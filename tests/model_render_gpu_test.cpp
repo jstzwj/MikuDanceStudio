@@ -32,7 +32,13 @@ struct Window {
 // stopping before scene drawing so the background RGBA remains observable.
 struct ClearOnlyDevice : SnapshotDeviceFixture {
     using SnapshotDeviceFixture::SnapshotDeviceFixture;
+    unsigned presents = 0;
     HRESULT STDMETHODCALLTYPE BeginScene() override { return E_FAIL; }
+    HRESULT STDMETHODCALLTYPE Present(const RECT* src, const RECT* dst, HWND window,
+                                      const RGNDATA* dirty) override {
+        ++presents;
+        return real->Present(src, dst, window, dirty);
+    }
 };
 bool Good(HRESULT hr, const char* call) {
     if (FAILED(hr))
@@ -223,6 +229,7 @@ int main() {
     app->state.messageSeen = 1;
     ClearOnlyDevice clearDevice(device.p);
     renderer->device = &clearDevice;
+    renderer->backbufferFormat = pp.BackBufferFormat;
     for (int stencil : {0, 1}) {
         renderer->d3dInitialized = static_cast<unsigned char>(stencil);
         for (int black : {0, 1}) {
@@ -239,8 +246,23 @@ int main() {
                 ++failures;
             }
             REQUIRE(readback->UnlockRect());
+            if (!RecordingReadbackPass(app.get()) || clearDevice.presents != 0 ||
+                *static_cast<const DWORD*>(app->CaptureReadbackPixels()) != expected) {
+                std::fprintf(stderr, "ordinary AVI must read the current frame before Present\n");
+                return 1;
+            }
         }
     }
+    app->AviStereoOutput() = 1;
+    app->AviStereoWidthMultiplier() = 1;
+    if (!RecordingReadbackPass(app.get()) || clearDevice.presents != 1) {
+        std::fprintf(stderr, "stereo AVI must present once during readback\n");
+        return 1;
+    }
+    renderer->backbufferSurface->Release();
+    app->CaptureRenderTarget()->Release();
+    app->CaptureSystemSurface()->Release();
+    ::operator delete(app->CaptureReadbackPixels());
     renderer->device = device.p;
     g_Block = nullptr;
     return failures ? 1 : 0;

@@ -25,11 +25,9 @@
 //     consumption (SetBitmapInfo seeds the ack, each push clears it,
 //     FillBuffer re-sets it); vtable slot 4, x64 call [vt+0x20] at
 //     0x7FF7CB44B1EF / polling loop head 0x7FF7CB44B200                 0x46E8D9
-//     lazy GetBackBuffer (sub+0x1D538) + Present(NULL, NULL, NULL,
-//     NULL) + D3DERR_DEVICELOST recovery (message pump + 0x440DB0)
-//                                                                   0x46E92C
-//     stereo enable (0x407470 -> nvapi 0x4CC0F0; -3 no-op without
-//     nvapi)                                                       0x46EA49
+//     lazy GetBackBuffer (sub+0x1D538)                              0x46E92C
+//     stereo output only: Present(NULL, NULL, NULL, NULL), recover a
+//     lost device, then enable stereo capture (0x407470)    0x46E97A..0x46EA51
 //     3D Vision side-by-side branch (A0D61 && A0D64 == 2):
 //       wide = CreateRenderTarget(2*screenW, screenH, ...);
 //       StretchRect(bb, {0,0,screenW,screenH}, wide,
@@ -193,24 +191,24 @@ bool RecordingReadbackPass(MMDApp* app) {
         Sleep(1);
     }
 
-    // ---- Present + device-lost recovery (0x46E92C) ---------------------
     IDirect3DSurface9** backBuffer = &wrapper->backbufferSurface; // +0x1D538
     if (*backBuffer == nullptr)
         device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, backBuffer);
-    if (mme::Present(app, device, nullptr, nullptr, nullptr, nullptr) == D3DERR_DEVICELOST) {
-        while (device->TestCooperativeLevel() != D3DERR_DEVICENOTRESET) {
-            Sleep(1);
-            MSG msg;
-            if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageA(&msg);
+    // Ordinary AVI reads the rendered back buffer before the frame driver's preview Present.
+    if (stereo3d) { // x86 0x46E988 / x64 RVA 0x2B2A3
+        if (mme::Present(app, device, nullptr, nullptr, nullptr, nullptr) == D3DERR_DEVICELOST) {
+            while (device->TestCooperativeLevel() != D3DERR_DEVICENOTRESET) {
+                Sleep(1);
+                MSG msg;
+                if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageA(&msg);
+                }
             }
+            PostDeviceReset(app); // 0x440DB0
         }
-        PostDeviceReset(app); // 0x440DB0
+        StereoActivationToggle(reinterpret_cast<unsigned char*>(wrapper), 1); // 0x46EA49
     }
-    // StereoActivationToggle (io_device_helpers.cpp) still works on the raw wrapper
-    // bytes - hand it the object address unchanged.
-    StereoActivationToggle(reinterpret_cast<unsigned char*>(wrapper), 1); // 0x46EA49
 
     HRESULT stretch = 0; // 0x46ED5D
     if (stereo3d && s.AviStereoWidthMultiplier() == 2) {
