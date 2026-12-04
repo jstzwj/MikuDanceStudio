@@ -6,6 +6,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -180,6 +181,50 @@ bool CheckMorphAndPoseSources() {
                  "per-bone physics disable selects the keyed pose before morph application");
 }
 
+bool CheckBoneMorphComposition() {
+    auto model = std::make_unique<mdl::ModelRecord>();
+    mdl::BoneMorphOffsetRecord offset{};
+    mdl::MaterialMorphPool additive{};
+    mdl::MorphRecord morphs[3]{};
+    mdl::PmxBoneMorphEntry entries[2]{};
+    mdl::PmxGroupMorphEntry reference{1, .5f};
+    model->physicsMode = 2;
+    model->boneMorphCount = 1;
+    model->boneMorphTable = &offset;
+    model->morphCount = 3;
+    model->morphs = morphs;
+    model->materialMorphPools.additive = &additive;
+    for (int axis = 0; axis < 2; ++axis) {
+        entries[axis].rotation[axis] = entries[axis].rotation[3] = .70710678f;
+        entries[axis].translation[axis] = 4;
+        morphs[axis].type = 2;
+        morphs[axis].value = 1;
+        morphs[axis].boneCount = 1;
+        morphs[axis].boneEntries = &entries[axis];
+    }
+    const auto matches = [&](float x, float y) {
+        const float expected[] = {x, y, -y, x};
+        for (int i = 0; i < 4; ++i) {
+            if (!(std::fabs(offset.rotation[i] - expected[i]) < 1e-6f))
+                return false;
+        }
+        return true;
+    };
+    ModelApplyMorphs(model.get());
+    if (!Check(matches(.5f, .5f) && offset.translation[1] == 4,
+               "a Y bone morph follows the accumulated X rotation"))
+        return false;
+
+    morphs[1].value = 0;
+    morphs[2].groupCount = 1;
+    morphs[2].groupEntries = &reference;
+    morphs[2].value = .5f;
+    ModelApplyMorphs(model.get());
+    return Check(matches(.69351992f, .13794969f) && offset.translation[0] == 4 &&
+                     offset.translation[1] == 1,
+                 "a group applies both weights before composing with the direct morph");
+}
+
 bool CheckRigidSynchronization() {
     auto model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bone{};
@@ -318,7 +363,8 @@ bool CheckPhysicsMenuModes() {
 
 int main() {
     return CheckPlayback() && CheckCursorRounding() && CheckMorphAndPoseSources() &&
-                   CheckRigidSynchronization() && CheckRigidCreation() && CheckPhysicsMenuModes()
+                   CheckBoneMorphComposition() && CheckRigidSynchronization() &&
+                   CheckRigidCreation() && CheckPhysicsMenuModes()
                ? 0
                : 1;
 }

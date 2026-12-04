@@ -226,9 +226,15 @@ public:
     WNDPROC& FrameCopyEditProc() { return m_runtime.dialogs.frameCopyEdit; }
     WNDPROC& GravitySettingEditProc() { return m_runtime.dialogs.gravityEdit; }
 
-    // Rotation-dialog working values (cases 300/302; x86 blob slots
-    // 0xA0B28..0xA0B40).
-    float& RotationDialogTemp(int index) { return m_runtime.dialogs.rotationValues[index]; }
+    NumericInputValues& NumericInput() { return m_runtime.dialogs.numericInput; }
+    float& RotationDialogTemp(int index) {
+        assert(index >= 0 && index < 7);
+        if (index < 3)
+            return NumericInput().position[index];
+        if (index < 6)
+            return NumericInput().rotation[index - 3];
+        return NumericInput().distance;
+    }
 
     // Frame-copy dialog (menu 262) staging buffers (172/140 bytes).
     // Physics editor arrays have separate native owners in DialogRuntimeState.

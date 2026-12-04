@@ -23,6 +23,12 @@ namespace mdl {
 struct BoneOrderEntry;
 }
 
+struct NumericInputValues {
+    float position[3]{};
+    float rotation[3]{};
+    float distance = 0.0f;
+};
+
 struct DialogRuntimeState {
     HWND englishNames = nullptr;
     HWND gravity = nullptr;
@@ -38,7 +44,7 @@ struct DialogRuntimeState {
     WNDPROC originalEdit = nullptr;
     WNDPROC originalTrackbar = nullptr;
     std::int32_t englishNameComboCursor[3]{};
-    float rotationValues[7]{};
+    NumericInputValues numericInput;
     std::int32_t morphFrameShift = 0;
     std::int32_t blinkStartFrame = 0;
     std::int32_t blinkEndFrame = 0;

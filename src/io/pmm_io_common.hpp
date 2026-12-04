@@ -186,22 +186,6 @@ inline void DiscardPmmMorphKey(int fd) {
     ReadPmmMorphKey(fd, ignored);
 }
 
-inline void DiscardPmmDisplayKey(int fd, std::int32_t ikCount, std::int32_t rigidBodyCount) {
-    std::uint32_t ignoredLink = 0;
-    std::uint8_t ignoredFlag = 0;
-    Rd(fd, &ignoredLink, 4);
-    Rd(fd, &ignoredLink, 4);
-    Rd(fd, &ignoredLink, 4);
-    Rd(fd, &ignoredFlag, 1);
-    for (std::int32_t i = 0; i < ikCount; ++i)
-        Rd(fd, &ignoredFlag, 1);
-    for (std::int32_t i = 0; i < rigidBodyCount; ++i) {
-        Rd(fd, &ignoredLink, 4);
-        Rd(fd, &ignoredLink, 4);
-    }
-    Rd(fd, &ignoredFlag, 1);
-}
-
 // AVIFIL32 imports used by both loader teardowns.
 extern "C" {
 __declspec(dllimport) std::int32_t __stdcall AVIStreamGetFrameClose(void* pg);

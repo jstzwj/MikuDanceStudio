@@ -174,20 +174,7 @@
 //   299 12B  0x0048BDA1    menu 0x12B toggle; BM_SETCHECK(0xF1, on/off)
 //                          into GetDlgItem(app+0xA0D38 ?: hwnd, 0x228);
 //                          byte app+0xA4420 mirrors
-//   300 12C  0x0048A2C1    "rotation" dialog: 0xBC=1.  app+0x2F8 set:
-//                          camera path - posx/y/z + cam2/3/4 + camangle
-//                          through degree/radian conversion (dbl_52B768
-//                          pi, dbl_52B760 180.0, dbl_52E678 (float)pi),
-//                          dialog 0x298 EN / 0x289 JP (sub_40FBC0),
-//                          writeback, dirty, PostViewRefresh.  else bone
-//                          path: cur bone frames pos/quat snapshot,
-//                          D3DXMatrixRotationQuaternion + asin/atan2
-//                          extraction (0x40A690/0x40A6B0) + quadrant
-//                          fixes (+-pi on m01/m13 when fabs(cos(t3))
-//                          < flt_52B740), clamp, dialog 0x297 EN /
-//                          0x288 JP (sub_40F860), PushBoneEditUndo, pos/angle
-//                          writeback, RotationZ*X*Y matrix, quaternion
-//                          writeback, frameFlag, dirty, PostViewRefresh
+//   300 12C  0x0048A2C1    Numeric input for the camera or the selected bone.
 //   301 12D  0x0048D700    menu 0x12D (enhanced mode / accessory column)
 //                          toggle only
 //   302 12E  0x0048E0A6    "reset rotation": 0x34=1.  app+0x2F8 set:
@@ -205,12 +192,6 @@
 //     GetDlgItem(hwnd, 0x1B4) - a no-op for every menu id in this family,
 //     so `break` == the original's `jmp def_47E903`.
 //   * `jmp loc_48F2E0` (function epilogue) is `return`.
-//   * Float math follows the original x87 shape (double intermediates,
-//     float stores).  Constants are bit-exact: dbl_52B768 = 0x400921FB
-//     00000000 (pi truncated to 0x921FB mantissa), dbl_52B760 = 180.0,
-//     dbl_52E678 = 0x400921FC80000000 (= (double)(float)pi),
-//     flt_52B740 = 0x358637BD, flt_52B73C = 0xC0490FD8 (-pi float),
-//     flt_52B738 = 0x40490FD8 (+pi float).
 //   * Model-order and gravity dialogs live in dedicated translation units;
 //     this file opens those dialogs and keeps the remaining menu handlers.
 //
@@ -226,6 +207,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -274,59 +256,30 @@ void ApplyBoneFrameScaleAdd(MMDApp* app, HWND hDlg);   // VA 0x0043E000
 void ApplyMorphScaleAdd(MMDApp* app, HWND hDlg);       // VA 0x0043E680
 void ApplyPhysicsOnOff(int on);                        // VA 0x004403C0
 
-// Model-frame seek helper shared by the numeric-input dialogs.
-void SeekSelectedModelToCurrentFrame(MMDApp* app); // VA 0x004220C0 (model_frame_seek.cpp)
-
 namespace {
 
-// Bit-exact original constants (see fidelity notes in the header).
-// C++17 has no std::bit_cast; MSVC's __builtin_bit_cast is accepted in
-// constant expressions, so the static_asserts pin each literal below to
-// the original .rdata bit pattern.
-constexpr double kPiTruncatedDouble = static_cast<double>(3.141592f); // pi (truncated)
-static_assert(__builtin_bit_cast(std::uint64_t, kPiTruncatedDouble) == 0x400921FB00000000ull,
-              "dbl_52B768 bit-exact");
-constexpr double kDegreesScale = 180.0; // 180.0
-static_assert(__builtin_bit_cast(std::uint64_t, kDegreesScale) == 0x4066800000000000ull,
-              "dbl_52B760 bit-exact");
-// 3.141594886779785 is the shortest round-trip decimal for dbl_52E678.
-constexpr double kPiWidenedFloat = 3.141594886779785; // (double)(float)pi
-static_assert(__builtin_bit_cast(std::uint64_t, kPiWidenedFloat) == 0x400921FC80000000ull,
-              "dbl_52E678 bit-exact");
-constexpr float kAngleEpsilon = 1e-6f; // ~1e-6 threshold
-static_assert(__builtin_bit_cast(std::uint32_t, kAngleEpsilon) == 0x358637BDu,
-              "flt_52B740 bit-exact");
-constexpr float kNegativePiFloat = -3.141592f; // -pi float
-static_assert(__builtin_bit_cast(std::uint32_t, kNegativePiFloat) == 0xC0490FD8u,
-              "flt_52B73C bit-exact");
-constexpr float kPiFloat = 3.141592f; // +pi float
-static_assert(__builtin_bit_cast(std::uint32_t, kPiFloat) == 0x40490FD8u, "flt_52B738 bit-exact");
+constexpr float kNumericInputPi = 3.141592f;
+// Camera confirmation uses a slightly different scale in both editions of MMD.
+constexpr float kCameraInputPi = 3.141595f;
+constexpr float kAngleEpsilon = 1.0e-6f;
 
-// 0x529688: swprintf_s format L"\0\0%s%s" - the leading NULs make the
-// original call (which passes NO varargs) write an empty string; the %s
-// slots are never consumed.  Kept byte-identical (same idiom as
-// command_panel_toggles.cpp case 472).
+#if defined(_M_IX86)
+using DialogAngle = double;
+#else
+using DialogAngle = float;
+#endif
+
+float DialogDegrees(float radians, DialogAngle pi) {
+    return static_cast<float>(radians / pi * 180);
+}
+
+float DialogRadians(float degrees, DialogAngle pi) {
+    return static_cast<float>(degrees * pi / 180);
+}
 
 // Active model = slot array at app+0x780 indexed by byte app+0x910.
 static mdl::ModelRecord* ActiveModel(MMDApp* app) {
     return app->SelectedModel();
-}
-
-// 0x40A680 / 0x40A690 / 0x40A6B0 / 0x40A6D0 - the D3DX angle helpers of the
-// bone-rotation dialog (case 300).  sub_40A6B0 dispatches to the CRT
-// atan2 (cintrin table entry "atan2" at 0x544C40): arg0 = x, arg1 = y;
-// every result is rounded to float before it is stored.
-double AngleFabs(float x) {
-    return static_cast<double>(std::fabs(x));
-}
-double AngleAsin(float x) {
-    return static_cast<double>(std::asin(x));
-}
-double AngleCos(float x) {
-    return static_cast<double>(std::cos(x));
-}
-double AngleAtan2(float y, float x) {
-    return static_cast<double>(static_cast<float>(std::atan2(y, x)));
 }
 
 // Capture uses the renderer-owned surface when multisampling is unavailable.
@@ -579,84 +532,102 @@ INT_PTR CALLBACK PhysicsOnOffFrameDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
 }
 
 // ===========================================================================
-// 0x40FBC0 - case 300 camera numeric-input dialog (template caption
-// "numeric input(camera)" / numeric input (camera); 0x298 EN / 0x289 JP).
-// WM_INITDIALOG: top-most gate; the seven temp floats app+0xA0B28..0xA0B40
-// (set by the case-300 camera path: posx/y/z, -cam2.., cam3.., cam4..,
-// -camangle) are written as "%7.3f" into edits 637..642 + 644 via
-// EM_REPLACESEL; focus 637 + select all.
-// WM_COMMAND: id 1 -> read all seven edits back into the temps (atof),
-// EndDialog(1); id 2 -> EndDialog(2).  The caller converts back to radians.
-// Reference: MikuMikuDance.exe sub_40FBC0.
-// ===========================================================================
-INT_PTR CALLBACK CameraNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
-                                           LPARAM lParam) { // VA 0x0040FBC0
-    (void)lParam;
-    MMDApp* app = g_Block;
-    if (msg == WM_INITDIALOG) {
-        MakeDialogTopmostIfRequested(app, hDlg);
-        static const std::size_t kEditIds[7] = {637, 638, 639, 640, 641, 642, 644};
-        char buf[20];
-        for (int i = 0; i < 7; ++i) {
-            sprintf_s(buf, 0x14, "%7.3f", static_cast<double>(app->RotationDialogTemp(i)));
-            PrefillEdit(hDlg, static_cast<int>(kEditIds[i]), buf);
+template <int FieldCount>
+INT_PTR CALLBACK NumericInputDlgProc(HWND dialog, UINT message, WPARAM wParam, LPARAM) {
+    constexpr int edits[] = {panel::kNumInputPosXEdit, panel::kNumInputPosYEdit,
+                             panel::kNumInputPosZEdit, panel::kNumInputRotXEdit,
+                             panel::kNumInputRotYEdit, panel::kNumInputRotZEdit,
+                             panel::kNumInputDistEdit};
+    if (message == WM_INITDIALOG) {
+        MakeDialogTopmostIfRequested(g_Block, dialog);
+        for (int i = 0; i < FieldCount; ++i) {
+            char text[20];
+            sprintf_s(text, "%7.3f", static_cast<double>(g_Block->RotationDialogTemp(i)));
+            PrefillEdit(dialog, edits[i], text);
         }
-        SelectAllEdit(hDlg, panel::kNumInputPosXEdit);
-        return 0;
-    }
-    if (msg == WM_COMMAND) {
-        const WORD id = LOWORD(wParam);
-        if (id == IDOK) {
-            static const std::size_t kEditIds[7] = {637, 638, 639, 640, 641, 642, 644};
-            for (int i = 0; i < 7; ++i) {
-                app->RotationDialogTemp(i) = ReadFloatFromEdit(hDlg, static_cast<int>(kEditIds[i]));
-            }
-            EndDialog(hDlg, IDOK);
-        } else if (id == IDCANCEL) {
-            EndDialog(hDlg, IDCANCEL);
+        SelectAllEdit(dialog, edits[0]);
+    } else if (message == WM_COMMAND) {
+        switch (wParam) {
+        case IDOK:
+            for (int i = 0; i < FieldCount; ++i)
+                g_Block->RotationDialogTemp(i) = ReadFloatFromEdit(dialog, edits[i]);
+            EndDialog(dialog, IDOK);
+            break;
+        case IDCANCEL:
+            EndDialog(dialog, IDCANCEL);
+            break;
         }
     }
-    return 0;
+    return FALSE;
 }
 
-// ===========================================================================
-// 0x40F860 - case 300 bone numeric-input dialog (template caption "numeric
-// input(bone)" / numeric input (bone); 0x297 EN / 0x288 JP).
-// WM_INITDIALOG: top-most gate; the six temp floats app+0xA0B28..0xA0B3C
-// (pos x/y/z + the three euler angles in degrees, set by the case-300 bone
-// path) are written as "%7.3f" into edits 637..642; focus 637 + select all.
-// WM_COMMAND: id 1 -> read the six edits back (atof), EndDialog(1);
-// id 2 -> EndDialog(2).  The caller converts back to radians.
-// Reference: MikuMikuDance.exe sub_40F860.
-// ===========================================================================
-INT_PTR CALLBACK BoneNumericInputDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
-                                         LPARAM lParam) { // VA 0x0040F860
-    (void)lParam;
-    MMDApp* app = g_Block;
-    if (msg == WM_INITDIALOG) {
-        MakeDialogTopmostIfRequested(app, hDlg);
-        static const std::size_t kEditIds[6] = {637, 638, 639, 640, 641, 642};
-        char buf[20];
-        for (int i = 0; i < 6; ++i) {
-            sprintf_s(buf, 0x14, "%7.3f", static_cast<double>(app->RotationDialogTemp(i)));
-            PrefillEdit(hDlg, static_cast<int>(kEditIds[i]), buf);
-        }
-        SelectAllEdit(hDlg, panel::kNumInputPosXEdit);
-        return 0;
+void EditCameraNumericInput(MMDApp* app, HWND owner, HINSTANCE instance, int resource) {
+    auto& input = app->NumericInput();
+    std::copy_n(app->CameraPosition(), 3, input.position);
+    input.rotation[0] = DialogDegrees(app->CameraPitch(), -kNumericInputPi);
+    input.rotation[1] = DialogDegrees(app->CameraYaw(), kNumericInputPi);
+    input.rotation[2] = DialogDegrees(app->CameraRoll(), kNumericInputPi);
+    input.distance = -app->CameraDistance();
+
+    if (DialogBoxParamA(instance, MAKEINTRESOURCEA(resource), owner, NumericInputDlgProc<7>, 0) ==
+        IDCANCEL)
+        return;
+
+    std::copy_n(input.position, 3, app->CameraPosition());
+    app->CameraPitch() = DialogRadians(input.rotation[0], -kCameraInputPi);
+    app->CameraYaw() = DialogRadians(input.rotation[1], kCameraInputPi);
+    app->CameraRoll() = DialogRadians(input.rotation[2], kCameraInputPi);
+    app->CameraDistance() = -input.distance;
+    app->SceneModified() = 1;
+    PostViewRefresh(app);
+}
+
+void EditBoneNumericInput(MMDApp* app, HWND owner, HINSTANCE instance, int resource) {
+    mdl::ModelRecord* model = app->SelectedModel();
+    if (model == nullptr || model->selectedBone == -1)
+        return;
+
+    const auto& bone = model->boneTable[model->selectedBone];
+    auto& input = app->NumericInput();
+    std::copy_n(bone.trans, 3, input.position);
+
+    const auto& api = d3dx::Get();
+    d3dx::D3DXMATRIXF rotation;
+    api.matrixRotationQuaternion(&rotation, bone.rotQuat);
+    const auto& m = rotation.m;
+    auto& angles = input.rotation;
+    angles[2] = static_cast<float>(std::atan2(DialogAngle(m[0][1]), DialogAngle(m[1][1])));
+    angles[0] = static_cast<float>(std::asin(DialogAngle(-m[2][1])));
+    angles[1] = static_cast<float>(std::atan2(DialogAngle(m[2][0]), DialogAngle(m[2][2])));
+    if (std::fabs(static_cast<float>(std::cos(DialogAngle(angles[0])))) < kAngleEpsilon) {
+        angles[2] += m[0][1] > 0.0f ? kNumericInputPi : -kNumericInputPi;
+        angles[1] += m[2][0] > 0.0f ? kNumericInputPi : -kNumericInputPi;
     }
-    if (msg == WM_COMMAND) {
-        const WORD id = LOWORD(wParam);
-        if (id == IDOK) {
-            static const std::size_t kEditIds[6] = {637, 638, 639, 640, 641, 642};
-            for (int i = 0; i < 6; ++i) {
-                app->RotationDialogTemp(i) = ReadFloatFromEdit(hDlg, static_cast<int>(kEditIds[i]));
-            }
-            EndDialog(hDlg, IDOK);
-        } else if (id == IDCANCEL) {
-            EndDialog(hDlg, IDCANCEL);
-        }
+    for (float& angle : angles) {
+        if (std::fabs(angle) < kAngleEpsilon)
+            angle = 0.0f;
     }
-    return 0;
+    angles[0] = DialogDegrees(angles[0], kNumericInputPi);
+    angles[1] = DialogDegrees(angles[1], -kNumericInputPi);
+    angles[2] = DialogDegrees(angles[2], -kNumericInputPi);
+
+    if (DialogBoxParamA(instance, MAKEINTRESOURCEA(resource), owner, NumericInputDlgProc<6>, 0) ==
+        IDCANCEL)
+        return;
+
+    PushBoneEditUndo(app);
+    model = app->SelectedModel();
+    std::copy_n(input.position, 3, model->boneTable[model->selectedBone].trans);
+    angles[0] = DialogRadians(angles[0], kNumericInputPi);
+    angles[1] = DialogRadians(angles[1], -kNumericInputPi);
+    angles[2] = DialogRadians(angles[2], -kNumericInputPi);
+    d3dx::D3DXMATRIXF axis;
+    api.rotZ(&rotation, angles[2]);
+    api.rotX(&axis, angles[0]);
+    api.multiply(&rotation, &rotation, &axis);
+    api.rotY(&axis, angles[1]);
+    api.multiply(&rotation, &rotation, &axis);
+    BoneRotationWriteback(app, rotation);
 }
 
 } // namespace
@@ -1634,121 +1605,18 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     // ------------------------------------------------------------------
-    // 300 (0x0048A2C1): rotation dialog.  Camera path when app+0x2F8 is
-    // set (posx/y/z + cam2/3/4 + camangle through the pi/180 conversion,
-    // dialog 0x298 EN / 0x289 JP, writeback, dirty, PostViewRefresh);
-    // bone path otherwise (quaternion extraction via D3DXMatrixRotation-
-    // Quaternion + asin/atan2 (0x40A690/0x40A6B0), quadrant fixes,
-    // clamp, dialog 0x297 EN / 0x288 JP, PushBoneEditUndo, pos/angle writeback,
-    // RotationZ*X*Y matrix, quaternion writeback, frameFlag, dirty,
-    // PostViewRefresh).  The 16-float temp block app+0xA0B28..0xA0B40 is
-    // shared with the dialog procs in the original.
-    // ------------------------------------------------------------------
-    case MDS_CMD_NUMERIC_INPUT: {
-        const double kD1 = kPiTruncatedDouble; // pi (truncated)
-        const double kD2 = kDegreesScale;      // 180.0
-        const double kD3 = kPiWidenedFloat;    // (double)(float)pi
-        const float kPi = kPiFloat;            // +pi float
-        const float kNegPi = kNegativePiFloat;
-        const float kThr = kAngleEpsilon;
+    case MDS_CMD_NUMERIC_INPUT:
         app->state.enterKeyState = 1;
         if (app->CameraMode() != 0) {
-            // ---- camera path (0x48A2D9..0x48A407) -----------------------
-            const float t0 = app->CameraPositionX();
-            const float t1 = app->CameraPositionY();
-            const float t2 = app->CameraPositionZ();
-            const float t3 =
-                static_cast<float>(-static_cast<double>(app->CameraPitch()) * kD2 / kD1);
-            const float t4 = static_cast<float>(static_cast<double>(app->CameraYaw()) * kD2 / kD1);
-            const float t5 = static_cast<float>(static_cast<double>(app->CameraRoll()) * kD2 / kD1);
-            const float t6 = static_cast<float>(-static_cast<double>(app->CameraDistance()));
-            if (DialogBoxParamA(hInst,
-                                MAKEINTRESOURCEA(english ? MDS_DLG_CAMERA_NUMERIC_INPUT_EN
-                                                         : MDS_DLG_CAMERA_NUMERIC_INPUT_JP),
-                                hwnd, CameraNumericInputDlgProc, 0) == IDCANCEL) {
-                return;
-            }
-            app->CameraPositionX() = t0;
-            app->CameraPositionY() = t1;
-            app->CameraPositionZ() = t2;
-            app->CameraPitch() = static_cast<float>(-static_cast<double>(t3) * kD3 / kD2);
-            app->CameraYaw() = static_cast<float>(static_cast<double>(t4) * kD3 / kD2);
-            app->CameraRoll() = static_cast<float>(kD2 / (kD3 * static_cast<double>(t5)));
-            app->CameraDistance() = static_cast<float>(-static_cast<double>(t6));
-            app->SceneModified() = 1;
-            PostViewRefresh(app); // 0x40D130
-            return;
+            EditCameraNumericInput(app, hwnd, hInst,
+                                   english ? MDS_DLG_CAMERA_NUMERIC_INPUT_EN
+                                           : MDS_DLG_CAMERA_NUMERIC_INPUT_JP);
+        } else {
+            EditBoneNumericInput(app, hwnd, hInst,
+                                 english ? MDS_DLG_BONE_NUMERIC_INPUT_EN
+                                         : MDS_DLG_BONE_NUMERIC_INPUT_JP);
         }
-        // ---- bone path (0x48A40C..0x48A85D) -----------------------------
-        mdl::ModelRecord* model = ActiveModel(app);
-        const std::int32_t curBone = model->selectedBone;
-        if (curBone == -1) {
-            return;
-        }
-        mikudancestudio::mdl::BoneRecord* bone = model->boneTable + curBone;
-        const float t0 = bone->trans[0];
-        const float t1 = bone->trans[1];
-        const float t2 = bone->trans[2];
-        // rotation matrix from the bone's stored quaternion (0x14C)
-        d3dx::D3DXMATRIXF m{};
-        d3dx::Get().matrixRotationQuaternion(&m, reinterpret_cast<const float*>(bone->rotQuat));
-        // euler extraction: t5 = atan2(m10, m01), t3 = asin(-m20),
-        // t4 = atan2(m21, m13) - helper results are float-rounded
-        float t5 = static_cast<float>(AngleAtan2(m.m[1][0], m.m[0][1]));
-        float t3 = static_cast<float>(AngleAsin(-m.m[2][0]));
-        float t4 = static_cast<float>(AngleAtan2(m.m[2][1], m.m[1][3]));
-        // quadrant fixes (0x48A531..0x48A5BB): when
-        // fabs(cos(t3)) < flt_52B740, add -pi/+pi to t5 and t4 depending
-        // on the sign of m01 / m13 (m13 == 0 -> +pi, as in the original's
-        // 0.0-vs-m13 compare)
-        const double r1 = AngleFabs(static_cast<float>(AngleCos(t3)));
-        if (r1 < static_cast<double>(kThr)) {
-            t5 = static_cast<float>(static_cast<double>(t5) + (!(m.m[0][1] > 0.0f) ? kNegPi : kPi));
-            t4 = static_cast<float>(static_cast<double>(t4) + (!(m.m[1][3] > 0.0f) ? kNegPi : kPi));
-        }
-        // clamp to zero (0x48A5BF..0x48A632)
-        if (static_cast<float>(AngleFabs(t3)) < kThr) {
-            t3 = 0.0f;
-        }
-        if (static_cast<float>(AngleFabs(t4)) < kThr) {
-            t4 = 0.0f;
-        }
-        if (static_cast<float>(AngleFabs(t5)) < kThr) {
-            t5 = 0.0f;
-        }
-        // degrees for the dialog (0x48A634..0x48A677)
-        t3 = static_cast<float>(static_cast<double>(t3) * kD2 / kD1);
-        t4 = static_cast<float>(-static_cast<double>(t4) * kD2 / kD1);
-        t5 = static_cast<float>(-kD1 * kD2 / static_cast<double>(t5));
-        if (DialogBoxParamA(hInst,
-                            MAKEINTRESOURCEA(english ? MDS_DLG_BONE_NUMERIC_INPUT_EN
-                                                     : MDS_DLG_BONE_NUMERIC_INPUT_JP),
-                            hwnd, BoneNumericInputDlgProc, 0) == IDCANCEL) {
-            return;
-        }
-        PushBoneEditUndo(app); // 0x42D6E0 (bone-edit keyframe register)
-        // write back position and angles
-        model = ActiveModel(app);
-        bone = model->boneTable + curBone;
-        bone->trans[0] = t0;
-        bone->trans[1] = t1;
-        bone->trans[2] = t2;
-        t3 = static_cast<float>(static_cast<double>(t3) * kD1 / kD2);
-        t4 = static_cast<float>(-static_cast<double>(t4) * kD1 / kD2);
-        t5 = static_cast<float>(-kD2 / (static_cast<double>(t5) * kD1));
-        // combined rotation matrix: Rz(t5) * Rx(t3) * Ry(t4) (0x48A746..)
-        d3dx::D3DXMATRIXF tmp{};
-        d3dx::D3DXMATRIXF rot{};
-        d3dx::Get().rotZ(&rot, t5);
-        d3dx::Get().rotX(&tmp, t3);
-        d3dx::Get().multiply(&rot, &rot, &tmp);
-        d3dx::Get().rotY(&tmp, t4);
-        d3dx::Get().multiply(&rot, &rot, &tmp);
-        // shared tail (0x48A805): quaternion writeback + frameFlag +
-        // dirty + PostViewRefresh
-        BoneRotationWriteback(app, rot);
         return;
-    }
 
     // ------------------------------------------------------------------
     // 301 (0x0048D700): menu 0x12D (enhanced-mode) toggle only.

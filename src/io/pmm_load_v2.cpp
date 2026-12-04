@@ -484,14 +484,66 @@ static void LoadSceneV2_DisposeAndHeader(PmmV2LoadContext& ctx, int fd) {
     EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, 1);          // 0x45044C
 }
 
-// ---- 0x450947..0x4511E7: skip-path stream consumption (the r==4
-// variant starts at 0x452363 with the counts/names already consumed) ---
-static void LoadSceneV2_SkipRecordConsumption(int fd, PmmModelLoadWorkspace& workspace, char* text,
-                                              bool skipFrom4) {
-    // ---- skip consumption (0x450947..0x4511E7; the r==4
-    // variant starts at 0x452363 with the counts/names and
-    // the &workspace.displayOrder byte already consumed) ----------------------
-    if (!skipFrom4) {
+static void ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace,
+                                 mdl::DisplayKey* keys) {
+    const auto readKey = [&](std::int32_t index) {
+        mdl::DisplayKey discarded{};
+        mdl::DisplayKey& key = keys ? keys[index] : discarded;
+        Rd(fd, &key.frame, 4);
+        Rd(fd, &key.previous, 4);
+        Rd(fd, &key.next, 4);
+        std::uint8_t flag = 0;
+        Rd(fd, &flag, 1);
+        key.visible = flag == 1;
+        for (int i = 0; i < workspace.ikCount; ++i) {
+            Rd(fd, &flag, 1);
+            const int mapped = keys ? workspace.ikIndexMap[i].mappedIndex : -1;
+            if (mapped >= 0)
+                mdl::IkStates(key)[mapped] = flag == 1;
+        }
+        for (int i = 0; i < workspace.selectorCount; ++i) {
+            mdl::BoneReference parent{};
+            Rd(fd, &parent.modelIndex, 4);
+            Rd(fd, &parent.boneIndex, 4);
+            const int mapped = keys ? workspace.selectorIndexMap[i].mappedIndex : -1;
+            if (mapped >= 0) {
+                auto* parents = mdl::SelectorStates(key);
+                if (index == 0)
+                    LogPmmModelStage(fd, "physics-rigid-item", i, mapped, parents);
+                parents[mapped] = parent;
+            }
+        }
+        Rd(fd, &flag, 1);
+        key.allocated = flag == 1;
+    };
+
+    readKey(0);
+    std::int32_t count = 0;
+    Rd(fd, &count, 4);
+    if (keys)
+        LogPmmModelStage(fd, "sparse-physics-count", count, workspace.selectorCount, keys);
+    for (std::int32_t i = 0; i < count; ++i) {
+        std::int32_t index = 0;
+        Rd(fd, &index, 4);
+        readKey(index);
+    }
+}
+
+enum class ModelRecordPosition {
+    GroupCount,
+    DisplayOrder
+};
+
+static void SkipModelRecord(int fd, mdl::ModelRecord*& slot, PmmModelLoadWorkspace& workspace,
+                            char* text, ModelRecordPosition position) {
+    if (slot) {
+        ModelDispose(slot);
+        ::operator delete(slot);
+        slot = nullptr;
+    }
+    workspace.skipped = 1;
+    if (position == ModelRecordPosition::GroupCount) {
+        Rd(fd, &workspace.boneGroupCount, 1);
         Rd(fd, &workspace.boneCount, 4); // 0x450951
         for (std::int32_t i = 0; i < workspace.boneCount; ++i) {
             unsigned char len = 0;
@@ -514,15 +566,8 @@ static void LoadSceneV2_SkipRecordConsumption(int fd, PmmModelLoadWorkspace& wor
             std::int32_t v = 0;
             Rd(fd, &v, 4);
         }
-        Rd(fd, &workspace.displayOrder, 1); // 0x450AA3
-    } else {
-        // x64 0x7FF7CB49B2F3: the r==4 variant stores the byte
-        // at the comboSelIndex file position into the record
-        // (workspace +584) - it is not discarded; the
-        // success-tail sweep compares every surviving model's
-        // comboSelIndex against it.
-        Rd(fd, &workspace.displayOrder, 1);
     }
+    Rd(fd, &workspace.displayOrder, 1);
     {
         unsigned char b = 0;
         std::int32_t v = 0;
@@ -560,33 +605,7 @@ static void LoadSceneV2_SkipRecordConsumption(int fd, PmmModelLoadWorkspace& wor
             DiscardPmmMorphKey(fd);
         }
     }
-    {
-        std::int32_t v = 0;
-        unsigned char b = 0;
-        Rd(fd, &v, 4);
-        Rd(fd, &v, 4);
-        Rd(fd, &v, 4);
-        Rd(fd, &b, 1); // 0x450EB1
-    }
-    for (std::int32_t i = 0; i < workspace.ikCount; ++i) {
-        unsigned char b = 0;
-        Rd(fd, &b, 1); // 0x450ED8
-    }
-    for (std::int32_t i = 0; i < workspace.selectorCount; ++i) {
-        std::int32_t v = 0;
-        Rd(fd, &v, 4);
-        Rd(fd, &v, 4); // 0x450F18
-    }
-    {
-        std::int32_t cnt = 0;
-        DiscardPmmDisplayKey(fd, workspace.ikCount, workspace.selectorCount);
-        Rd(fd, &cnt, 4); // 0x450F50
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t discardedKeyIndex = 0;
-            Rd(fd, &discardedKeyIndex, 4);
-            DiscardPmmDisplayKey(fd, workspace.ikCount, workspace.selectorCount);
-        }
-    }
+    ReadModelDisplayKeys(fd, workspace, nullptr);
     for (std::int32_t i = 0; i < workspace.boneCount; ++i) {
         std::int32_t v = 0;
         unsigned char b = 0;
@@ -817,75 +836,9 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
     }
     LogPmmModelStage(fd, "morph-section-complete", 0, 0, model->morphKeys);
     // Display/IK/external-parent key record 0 + sparse (0x4537D6..0x453B57)
-    {
-        mdl::DisplayKey* keys = model->displayKeys;
-        LogPmmModelStage(fd, "physics-section", workspace.ikCount, workspace.selectorCount, keys);
-        Rd(fd, &keys[0].frame, 4);
-        Rd(fd, &keys[0].previous, 4);
-        Rd(fd, &keys[0].next, 4);
-        unsigned char visible = 0;
-        Rd(fd, &visible, 1);
-        keys[0].visible = visible == 1;
-        for (std::int32_t i = 0; i < workspace.ikCount; ++i) {
-            unsigned char b = 0;
-            Rd(fd, &b, 1); // 0x4537FB
-            const std::int32_t m = ikMappings[i].mappedIndex;
-            if (m >= 0)
-                mdl::IkStates(keys[0])[m] = b == 1;
-        }
-        for (std::int32_t i = 0; i < workspace.selectorCount; ++i) {
-            std::int32_t bone = 0, val = 0;
-            Rd(fd, &bone, 4); // 0x45386D
-            Rd(fd, &val, 4);
-            const std::int32_t m = selectorMappings[i].mappedIndex;
-            if (m >= 0) {
-                auto* tbl = mdl::SelectorStates(keys[0]);
-                LogPmmModelStage(fd, "physics-rigid-item", i, m, tbl);
-                tbl[m].modelIndex = bone;
-                std::memcpy(&tbl[m].boneIndex, &val, sizeof(val));
-            }
-        }
-        {
-            unsigned char b = 0;
-            Rd(fd, &b, 1); // 0x4538F4
-            keys[0].allocated = b == 1;
-        }
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x453927
-        LogPmmModelStage(fd, "sparse-physics-count", cnt, workspace.selectorCount, keys);
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t frame = 0;
-            Rd(fd, &frame, 4);
-            mdl::DisplayKey& k = keys[frame];
-            Rd(fd, &k.frame, 4);
-            Rd(fd, &k.previous, 4);
-            Rd(fd, &k.next, 4);
-            unsigned char visible = 0;
-            Rd(fd, &visible, 1);
-            k.visible = visible == 1;
-            for (std::int32_t j = 0; j < workspace.ikCount; ++j) {
-                unsigned char b = 0;
-                Rd(fd, &b, 1);
-                const std::int32_t m = ikMappings[j].mappedIndex;
-                if (m >= 0)
-                    mdl::IkStates(k)[m] = b == 1;
-            }
-            for (std::int32_t j = 0; j < workspace.selectorCount; ++j) {
-                std::int32_t bone = 0, val = 0;
-                Rd(fd, &bone, 4);
-                Rd(fd, &val, 4);
-                const std::int32_t m = selectorMappings[j].mappedIndex;
-                if (m >= 0) {
-                    auto* tbl = mdl::SelectorStates(k);
-                    tbl[m].modelIndex = bone;
-                    std::memcpy(&tbl[m].boneIndex, &val, sizeof(val));
-                }
-            }
-            unsigned char b = 0;
-            Rd(fd, &b, 1); // 0x453B02
-            k.allocated = b == 1;
-        }
-    }
+    LogPmmModelStage(fd, "physics-section", workspace.ikCount, workspace.selectorCount,
+                     model->displayKeys);
+    ReadModelDisplayKeys(fd, workspace, model->displayKeys);
     LogPmmModelStage(fd, "physics-section-complete", 0, 0, model->displayKeys);
     // current pose: per display frame (0x453B72..0x453E15)
     {
@@ -1039,9 +992,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
     LogPmmModelStage(fd, "model-loaded", 0, 0, model);
     LogPmmHeapState(fd, "after-model-load");
 
-    bool doSkip = false;
-    bool skipFrom4 = false; // r==4: counts/names already consumed
-    if (!loaded) {          // 0x45066C
+    if (!loaded) {
         if (s->EnglishUI() != 0)
             sprintf_s(s->state.statusText, 0x100, "Cannot open the model file:%s",
                       workspace.sourceName);
@@ -1097,29 +1048,17 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 return false;
             }
         } else if (r == 3) {
-            doSkip = true; // 0x4508FC
+            SkipModelRecord(fd, slots[slotByte], workspace, text, ModelRecordPosition::GroupCount);
+            return true;
         }
         // other results fall through to the success path
     }
 
-    if (doSkip) {
-        if (model != nullptr) {
-            ModelDispose(model); // 0x450912
-            ::operator delete(model);
-        }
-        slots[slotByte] = nullptr;
-        workspace.skipped = 1; // 0x45093E
-        if (!skipFrom4)
-            Rd(fd, &workspace.boneGroupCount, 1); // 0x450942
-    } else {
-        Rd(fd, &workspace.boneGroupCount, 1); // 0x4508C5
-        workspace.boneGroupsMatch =
-            workspace.boneGroupCount == model->groupCount ? 1 : 0; // 0x4508DF
-        LogPmmModelStage(fd, "model-marker", workspace.boneGroupCount, model->groupCount, model);
-    }
+    Rd(fd, &workspace.boneGroupCount, 1);
+    workspace.boneGroupsMatch = workspace.boneGroupCount == model->groupCount;
+    LogPmmModelStage(fd, "model-marker", workspace.boneGroupCount, model->groupCount, model);
 
-    // ---- reconciliation + state load ------------------------------
-    if (!doSkip) {
+    {
         mdl::ModelRecord* const loadedModel = model;
         bool firstPass = true; // counts/names are read only once;
         bool reloaded = false; // r==3 re-load switches the status
@@ -1292,17 +1231,10 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 AbortV2Load(s, fd, workspaces, modelCount);
                 return false;
             }
-            if (r == 4) { // 0x45231C
-                if (model != nullptr) {
-                    ModelDispose(model);
-                    ::operator delete(model);
-                }
-                slots[slotByte] = nullptr;
-                workspace.skipped = 1;
-                doSkip = true;
-                skipFrom4 = true;
-                firstPass = false; // r==4: counts/names consumed
-                break;
+            if (r == 4) {
+                SkipModelRecord(fd, slots[slotByte], workspace, text,
+                                ModelRecordPosition::DisplayOrder);
+                return true;
             }
             if (r != 3)
                 break; // Neither 3 nor 4: proceed directly to state loading without reloading
@@ -1458,12 +1390,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
         }
     }
 
-    if (doSkip) {
-        LoadSceneV2_SkipRecordConsumption(fd, workspace, text, skipFrom4);
-    } else {
-        LoadSceneV2_ModelStateLoad(ctx, fd, model, workspace, modelIdx, modelCount);
-    }
-
+    LoadSceneV2_ModelStateLoad(ctx, fd, model, workspace, modelIdx, modelCount);
     return true;
 }
 
@@ -2372,7 +2299,10 @@ static void LoadSceneV2_PhysicsTracksAndClose(PmmV2LoadContext& ctx, int fd,
             for (unsigned char i = 0; i < modelCount; ++i) {
                 unsigned char mslot = 0;
                 Rd(fd, &mslot, 1); // 0x4580DB
-                Rd(fd, &slots[mslot]->frameRegistrationSelection, sizeof(std::int32_t));
+                std::int32_t selection = 0;
+                if (Rd(fd, &selection, sizeof selection) == sizeof selection &&
+                    mslot < kModelSlotCount && slots[mslot])
+                    slots[mslot]->frameRegistrationSelection = selection;
             }
         }
     }
