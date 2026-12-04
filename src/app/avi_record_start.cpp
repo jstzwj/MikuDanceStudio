@@ -140,35 +140,20 @@ void GrowRenderTarget(MMDApp* app, std::int32_t w, std::int32_t h) {
     }
 }
 
-// Lazy creation of the recording render target (0x45EA68..0x45EACC):
-// CreateRenderTarget into captureSurface gated by multisampleAvailable,
-// falling back to SetRenderTarget when creation is unavailable.
-void EnsureRecordRenderTarget(MMDApp* app) {
-    auto& s = *app;
-    D3DRenderer* r = s.Renderer();
-    if (r == nullptr)
+void BindRecordingRenderTarget(D3DRenderer* renderer) {
+    if (!renderer || renderer->multisampleAvailable || !renderer->device)
         return;
-    if (r->multisampleAvailable == 0) {
-        if (r->captureSurface == nullptr) {
-            auto* device = r->device;
-            if (device == nullptr)
-                return;
-            IDirect3DSurface9* surf = nullptr;
-            const HRESULT hr = device->CreateRenderTarget(
-                static_cast<std::uint32_t>(r->screenWidth),
-                static_cast<std::uint32_t>(r->screenHeight), r->backbufferFormat,
-                D3DMULTISAMPLE_NONE, 0, TRUE /*Lockable*/, &surf, nullptr);
-            r->captureSurface = surf;
-            if (SUCCEEDED(hr) && surf != nullptr)
-                r->multisampleAvailable = 1;
-        }
-        if (r->multisampleAvailable == 0) {
-            auto* device = r->device;
-            if (device == nullptr)
-                return;
-            device->SetRenderTarget(0, r->captureSurface);
+    auto* device = renderer->device;
+    if (!renderer->captureSurface) {
+        const HRESULT hr = device->CreateRenderTarget(
+            renderer->screenWidth, renderer->screenHeight, renderer->backbufferFormat,
+            D3DMULTISAMPLE_NONE, 0, TRUE, &renderer->captureSurface, nullptr);
+        if (hr != D3D_OK) {
+            renderer->multisampleAvailable = 1;
+            return;
         }
     }
+    device->SetRenderTarget(0, renderer->captureSurface);
 }
 
 // 0x409A80 - DirectShow recording graph builder (thiscall on the app+0xA06C0
@@ -275,7 +260,7 @@ void StartAviRecordWindow(MMDApp* app) {
     ShowWindow(recWnd, SW_SHOW); // 0x45EA38
     UpdateWindow(recWnd);
 
-    EnsureRecordRenderTarget(app);
+    BindRecordingRenderTarget(s.Renderer());
     RefreshMainWindowViewport(app);                           // 0x45EACC
     InvalidateRect(s.MainWindow(), &s.ViewportRect(), FALSE); // 0x45EAE9
 
@@ -319,7 +304,7 @@ void StartAviRecordFullscreen(MMDApp* app) {
     PostDeviceReset(app);            // 0x440DB0
     s.RecordingWindow() = main;      // 0xA0D24
 
-    EnsureRecordRenderTarget(app);
+    BindRecordingRenderTarget(s.Renderer());
     RefreshMainWindowViewport(app); // 0x464889
 
     const std::int32_t scale = s.AviStereoWidthMultiplier();

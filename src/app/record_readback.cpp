@@ -28,17 +28,9 @@
 //     lazy GetBackBuffer (sub+0x1D538)                              0x46E92C
 //     stereo output only: Present(NULL, NULL, NULL, NULL), recover a
 //     lost device, then enable stereo capture (0x407470)    0x46E97A..0x46EA51
-//     3D Vision side-by-side branch (A0D61 && A0D64 == 2):
-//       wide = CreateRenderTarget(2*screenW, screenH, ...);
-//       StretchRect(bb, {0,0,screenW,screenH}, wide,
-//                          {0,0,2*screenW,screenH}, LINEAR|NONE);
-//       StretchRect(wide, {0,0,capW,capH},       [9EB88],
-//                          {0,0,capW,capH},           LINEAR|NONE);
-//       StretchRect(wide, {screenW,0,screenW+capW,capH}, [9EB88],
-//                          {capW,0,2*capW,capH},        LINEAR|NONE)
-//                                                                   0x46EA93
-//     StretchRect(bb, {0,0,capW,capH}, [9EB88], same, LINEAR, then
-//     NONE on failure); still FAILED -> epilogue + return          0x46ED5D
+//     Side-by-side stereo copies the full screen into a lockable double-width
+//     surface, then copies one render-sized rectangle from each eye.
+//     Other modes copy directly from the back buffer to the capture target.
 //     GetRenderTargetData([0x9EB88] -> [0x9EB8C]); FAILED -> ditto
 //                                                                   0x46EDF1
 //     LockRect([0x9EB8C], &locked, NULL, D3DLOCK_READONLY); FAILED
@@ -119,6 +111,37 @@ long CallStreamingState(IPushSource* push, void* flagPtr) {
     return push->GetStreamingState(flagPtr);
 }
 
+HRESULT CopyCaptureRect(IDirect3DDevice9* device, IDirect3DSurface9* source, const RECT& from,
+                        IDirect3DSurface9* target, const RECT& to) {
+    HRESULT hr = device->StretchRect(source, &from, target, &to, D3DTEXF_LINEAR);
+    if (hr != D3D_OK)
+        hr = device->StretchRect(source, &from, target, &to, D3DTEXF_NONE);
+    return hr;
+}
+
+HRESULT CopyStereoFrame(IDirect3DDevice9* device, IDirect3DSurface9* backBuffer,
+                        IDirect3DSurface9* target, D3DFORMAT format, LONG eyeWidth, LONG height) {
+    const LONG screenWidth = GetSystemMetrics(SM_CXSCREEN);
+    const LONG screenHeight = GetSystemMetrics(SM_CYSCREEN);
+    const RECT screen{0, 0, screenWidth, screenHeight};
+    const RECT stereoScreen{0, 0, 2 * screenWidth, screenHeight};
+    IDirect3DSurface9* stereo = nullptr;
+    HRESULT hr = device->CreateRenderTarget(stereoScreen.right, screenHeight, format,
+                                            D3DMULTISAMPLE_NONE, 0, TRUE, &stereo, nullptr);
+    if (hr != D3D_OK)
+        return hr;
+
+    CopyCaptureRect(device, backBuffer, screen, stereo, stereoScreen);
+    const RECT leftEye{0, 0, eyeWidth, height};
+    CopyCaptureRect(device, stereo, leftEye, target, leftEye);
+    const RECT rightSource{screenWidth, 0, screenWidth + eyeWidth, height};
+    const RECT rightEye{eyeWidth, 0, 2 * eyeWidth, height};
+    // MMD uses the final eye copy to decide whether to submit this frame.
+    hr = CopyCaptureRect(device, stereo, rightSource, target, rightEye);
+    stereo->Release();
+    return hr;
+}
+
 } // namespace
 
 // Returns false when the original aborts the whole FrameDriver pass
@@ -133,17 +156,17 @@ bool RecordingReadbackPass(MMDApp* app) {
         return true;
 
     const bool stereo3d = s.AviStereoOutput() != 0;
-    const std::int32_t capW =
-        stereo3d ? s.AviStereoWidthMultiplier() * s.RenderWidth() : s.RenderWidth(); // 0x46E86A
-    const std::int32_t capH = s.RenderHeight();
+    const LONG eyeWidth = s.RenderWidth();
+    const LONG outputWidth = stereo3d ? s.AviStereoWidthMultiplier() * eyeWidth : eyeWidth;
+    const LONG height = s.RenderHeight();
     const D3DFORMAT fmt = wrapper->backbufferFormat; // +0x1D540
 
     // ---- one-time surfaces + bits buffer ------------------------------
     IDirect3DSurface9** rtSlot = &s.CaptureRenderTarget();
     if (*rtSlot == nullptr) { // 0x46E79A
         IDirect3DSurface9* surf = nullptr;
-        const HRESULT hr = device->CreateRenderTarget(capW, capH, fmt, D3DMULTISAMPLE_NONE, 0,
-                                                      FALSE, &surf, nullptr);
+        const HRESULT hr = device->CreateRenderTarget(outputWidth, height, fmt, D3DMULTISAMPLE_NONE,
+                                                      0, FALSE, &surf, nullptr);
         *rtSlot = surf;
         if (FAILED(hr) || surf == nullptr) {
             TraceRec("readback: CreateRenderTarget hr=%ld\n", (long)hr);
@@ -154,8 +177,8 @@ bool RecordingReadbackPass(MMDApp* app) {
     IDirect3DSurface9** sysSlot = &s.CaptureSystemSurface();
     if (*sysSlot == nullptr) { // 0x46E82D
         IDirect3DSurface9* surf = nullptr;
-        const HRESULT hr =
-            device->CreateOffscreenPlainSurface(capW, capH, fmt, D3DPOOL_SYSTEMMEM, &surf, nullptr);
+        const HRESULT hr = device->CreateOffscreenPlainSurface(outputWidth, height, fmt,
+                                                               D3DPOOL_SYSTEMMEM, &surf, nullptr);
         *sysSlot = surf;
         if (FAILED(hr)) {
             TraceRec("readback: sysmem hr=%ld\n", (long)hr);
@@ -165,7 +188,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     }
     if (s.CaptureReadbackPixels() == nullptr) { // 0x46E88D
         const std::size_t bytes =
-            static_cast<std::size_t>(capW) * static_cast<std::size_t>(capH) * 4;
+            static_cast<std::size_t>(outputWidth) * static_cast<std::size_t>(height) * 4;
         s.CaptureReadbackPixels() = ::operator new(bytes);
     }
 
@@ -210,42 +233,17 @@ bool RecordingReadbackPass(MMDApp* app) {
         StereoActivationToggle(reinterpret_cast<unsigned char*>(wrapper), 1); // 0x46EA49
     }
 
-    HRESULT stretch = 0; // 0x46ED5D
+    HRESULT stretch;
     if (stereo3d && s.AviStereoWidthMultiplier() == 2) {
-        // 3D Vision side-by-side packing (0x46EA93..0x46ED5C): stretch
-        // the back buffer into a double-width staging target, then copy
-        // the two eye regions down into the capture target.
-        const std::int32_t screenW = GetSystemMetrics(SM_CXSCREEN);
-        const std::int32_t screenH = GetSystemMetrics(SM_CYSCREEN);
-        IDirect3DSurface9* wide = nullptr;
-        device->CreateRenderTarget(screenW * 2, screenH, fmt, D3DMULTISAMPLE_NONE, 0, FALSE, &wide,
-                                   nullptr);
-        if (wide != nullptr) {
-            RECT srcR{0, 0, screenW, screenH};
-            RECT dstR{0, 0, screenW * 2, screenH};
-            stretch = device->StretchRect(*backBuffer, &srcR, wide, &dstR, D3DTEXF_LINEAR);
-            if (stretch != 0)
-                stretch = device->StretchRect(*backBuffer, &srcR, wide, &dstR, D3DTEXF_NONE);
-            RECT eyeL{0, 0, capW, capH};
-            HRESULT eye = device->StretchRect(wide, &eyeL, *rtSlot, &eyeL, D3DTEXF_LINEAR);
-            if (eye != 0)
-                device->StretchRect(wide, &eyeL, *rtSlot, &eyeL, D3DTEXF_NONE);
-            RECT eyeRsrc{screenW, 0, screenW + capW, capH};
-            RECT eyeRdst{capW, 0, capW * 2, capH};
-            eye = device->StretchRect(wide, &eyeRsrc, *rtSlot, &eyeRdst, D3DTEXF_LINEAR);
-            if (eye != 0)
-                device->StretchRect(wide, &eyeRsrc, *rtSlot, &eyeRdst, D3DTEXF_NONE);
-            wide->Release();
-        }
+        stretch = CopyStereoFrame(device, *backBuffer, *rtSlot, fmt, eyeWidth, height);
     } else {
-        RECT rect{0, 0, capW, capH};
-        stretch = device->StretchRect(*backBuffer, &rect, *rtSlot, &rect, D3DTEXF_LINEAR);
-        if (stretch != 0)
-            stretch = device->StretchRect(*backBuffer, &rect, *rtSlot, &rect, D3DTEXF_NONE);
+        const RECT source{0, 0, eyeWidth, height};
+        const RECT output{0, 0, outputWidth, height};
+        stretch = CopyCaptureRect(device, *backBuffer, source, *rtSlot, output);
     }
     if (stereo3d)
         StereoActivationToggle(reinterpret_cast<unsigned char*>(wrapper), 0); // 0x46EDE4
-    if (stretch != 0) {
+    if (stretch != D3D_OK) {
         TraceRec("readback: StretchRect hr=%ld\n", (long)stretch);
         FinishAviRecord(app); // 0x46EDEB
         return false;
@@ -266,11 +264,11 @@ bool RecordingReadbackPass(MMDApp* app) {
         return false;
     }
     {
-        const std::size_t rowBytes = static_cast<std::size_t>(capW) * 4;
+        const std::size_t rowBytes = static_cast<std::size_t>(outputWidth) * 4;
         unsigned char* dst = static_cast<unsigned char*>(s.CaptureReadbackPixels()) +
-                             (static_cast<std::size_t>(capH) - 1) * rowBytes;
+                             (static_cast<std::size_t>(height) - 1) * rowBytes;
         const unsigned char* src = static_cast<const unsigned char*>(locked.pBits);
-        for (std::int32_t y = 0; y < capH; ++y) { // 0x46EE81
+        for (std::int32_t y = 0; y < height; ++y) { // 0x46EE81
             std::memcpy(dst, src, rowBytes);
             src += locked.Pitch;
             dst -= rowBytes; // flip
@@ -278,9 +276,9 @@ bool RecordingReadbackPass(MMDApp* app) {
     }
     static LONG passCount = 0;
     if (++passCount <= 5 || passCount % 60 == 0)
-        TraceRec("readback pass#%ld push=%p capW=%d capH=%d"
+        TraceRec("readback pass#%ld push=%p capW=%ld capH=%ld"
                  "\n",
-                 passCount, (void*)push, (int)capW, (int)capH);
+                 passCount, (void*)push, outputWidth, height);
     if (push != nullptr) { // 0x46EEB0
         // Frame submission = slot 5: original x64 call [vt+0x28] at 0x7FF7CB44B836,
         // rdx = pixel buffer ([r12+0xA0298]); the return value is ignored.
