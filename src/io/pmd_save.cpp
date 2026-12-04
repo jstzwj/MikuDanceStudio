@@ -36,7 +36,7 @@ int SavePmdFile(mdl::ModelRecord& model, const wchar_t* path, D3DRenderer* rende
 
     int fh = -1;
     const errno_t openErr =
-        _wsopen_s(&fh, path, _O_BINARY | _O_WRONLY | _O_CREAT | _O_TRUNC, _SH_DENYNO, _S_IREAD);
+        _wsopen_s(&fh, path, _O_BINARY | _O_WRONLY | _O_CREAT | _O_TRUNC, _SH_DENYNO, _S_IWRITE);
     if (openErr != 0 || fh == -1) {
         char text[0x100];
         if (model.englishUI != 0) // English-data byte (set at load)

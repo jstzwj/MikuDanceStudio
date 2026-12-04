@@ -659,7 +659,7 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
     Rd(fd, &model->comboSelIndex,
        sizeof model->comboSelIndex); // 0x452A77
     model->comboSelIndex2 = model->comboSelIndex;
-    s->state.cameraParentBone = model->comboSelIndex;
+    s->state.mainModelComboSelection = model->comboSelIndex;
     {
         unsigned char b = 0;
         Rd(fd, &b, 1); // 0x452ACB

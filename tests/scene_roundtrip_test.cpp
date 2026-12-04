@@ -386,6 +386,10 @@ void Exercise(Fixture& f) {
     f.Reload(L"edited.pmm");
     auto* loaded = app.ModelSlot(0);
     Check(loaded && app.ModelSlot(7), "reload preserves sparse model slots");
+    Check(app.SelectedModelSlot() == 0 && app.MainModelComboSelection() == 1,
+          "model mode restores the selected model and its combo index");
+    Check(app.CameraParentModel() == parentSlot && app.CameraParentBone() == parentBone,
+          "restore the live camera attachment independently of model order");
     Check(loaded->undoRings[0].slots[loaded->UndoCursor()].operation == mdl::UndoOperation::Empty,
           "project reload starts with empty undo history");
     CompareFrames(expectedFrames, EvaluateFrames(f));
@@ -425,6 +429,15 @@ void Exercise(Fixture& f) {
     Near(loaded->boneTable[1].trans[0], 3.25f, "fixed-frame reloaded bone pose");
     Near(loaded->morphs[1].value, .75f, "fixed-frame reloaded morph pose");
     f.Save(L"reloaded.pmm");
+    f.Pick(panel::kMainComboModel, 0);
+    ApplyModelComboSelection(&app);
+    f.Save(L"camera-mode.pmm");
+    f.Reload(L"camera-mode.pmm");
+    Check(app.CameraMode() && app.MainModelComboSelection() == 2,
+          "camera mode retains the combo index read from the last model record");
+    Check(app.CameraParentModel() == parentSlot && app.CameraParentBone() == parentBone,
+          "camera mode restores the saved parent model and bone");
+
     f.Reload(L"reloaded.pmm");
     CompareFrames(expectedFrames, EvaluateFrames(f));
     Near(app.ModelSlot(0)->boneKeys[key].position[0], 3.25f, "second PMM generation");

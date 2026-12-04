@@ -20,13 +20,20 @@ void Check(bool ok, const char* message) {
     }
 }
 struct File {
+    wchar_t reservation[MAX_PATH]{};
     wchar_t path[MAX_PATH]{};
     File() {
         wchar_t directory[MAX_PATH];
-        if (!GetTempPathW(MAX_PATH, directory) || !GetTempFileNameW(directory, L"pmd", 0, path))
+        if (!GetTempPathW(MAX_PATH, directory) ||
+            !GetTempFileNameW(directory, L"pmd", 0, reservation))
             std::abort();
+        swprintf_s(path, L"%ls.pmd", reservation);
     }
-    ~File() { DeleteFileW(path); }
+    ~File() {
+        SetFileAttributesW(path, FILE_ATTRIBUTE_NORMAL);
+        DeleteFileW(path);
+        DeleteFileW(reservation);
+    }
     std::vector<unsigned char> Read() const {
         FILE* stream = nullptr;
         _wfopen_s(&stream, path, L"rb");
@@ -184,10 +191,17 @@ void Test(bool pmx, bool facial) {
           "menu wrapper saves the selected sparse model slot and updates only its path");
     Check(vertices[1].position[0] == 10 && vertices[3].position[0] == 30,
           "PMD save overwrites base-morph positions before writing vertices");
+    const DWORD attributes = GetFileAttributesW(file.path);
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_READONLY)) {
+        Check(false, "a newly saved PMD is writable");
+        return;
+    }
+    strcpy_s(model->name, "renamed model");
+    SaveEnhancedModel(app.get(), file.path);
     Bytes expected;
     expected.Text("Pmd", 3);
     expected.Float(1);
-    expected.Text("typed model", 20);
+    expected.Text("renamed model", 20);
     expected.Text("comment", 256);
     expected.U(4, 4);
     for (int i = 0; i < 4; ++i) {
