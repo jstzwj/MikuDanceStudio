@@ -560,6 +560,25 @@ if(BUILD_TESTING)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)
     add_test(NAME avi_recording COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow>)
     set_tests_properties(avi_recording PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+
+    add_library(nvapi_fixture SHARED tests/nvapi_fixture.cpp)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        set_target_properties(nvapi_fixture PROPERTIES OUTPUT_NAME nvapi64)
+    else()
+        set_target_properties(nvapi_fixture PROPERTIES OUTPUT_NAME nvapi)
+    endif()
+    set_target_properties(nvapi_fixture PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/nvapi"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/nvapi")
+    add_executable(stereo_startup_test tests/stereo_startup_test.cpp)
+    target_link_libraries(stereo_startup_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_dependencies(stereo_startup_test nvapi_fixture)
+    add_test(NAME stereo_startup COMMAND stereo_startup_test $<TARGET_FILE:nvapi_fixture>)
+
+    add_executable(fullscreen_window_test tests/fullscreen_window_test.cpp)
+    target_link_libraries(fullscreen_window_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME fullscreen_window COMMAND fullscreen_window_test)
+
     add_executable(scene_render_gpu_test tests/scene_render_gpu_test.cpp)
     target_link_libraries(scene_render_gpu_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
     target_compile_definitions(scene_render_gpu_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

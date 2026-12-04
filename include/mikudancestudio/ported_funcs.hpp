@@ -326,9 +326,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule); // 0x004080
 void InitRenderStates(MMDApp*);                                      // VA 0x00406E90
 bool ProbeStereo3D(IDirect3DDevice9* device, void** handleSlot);     // VA 0x004CB430
 void UpdateFrameStereo(MMDApp* app);                                 // VA 0x0046DC75
-int NvapiInitChain();                                                // VA 0x004C6940 (0/-1/-2)
-int NvapiStereoCaps(int arg);                                        // VA 0x004CAF10 (0/status/-3)
-int NvapiStereoSupportGate();                                        // VA 0x004CB210 (0/status/-3)
+bool InitializeStereoDriver();
 void PostViewRefresh(MMDApp*);                                       // VA 0x0040D130
 
 // ---- file loaders reached from the command dialogs ------------------------

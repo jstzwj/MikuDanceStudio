@@ -343,10 +343,8 @@ void ApplyFullscreenWindowState(MMDApp* app) {
         GetWindowPlacement(main, &s.SavedPlacement());
         s.state.savedMenu = GetMenu(main);
         SetWindowLongA(main, GWL_STYLE, WS_POPUP | WS_VISIBLE); // 0x462A44
-        SetWindowPos(main,
-                     reinterpret_cast<HWND>(static_cast<LONG_PTR>(0xFFFFFFFE /*HWND_NOTOPMOST*/)),
-                     0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN),
-                     SWP_SHOWWINDOW); // 0x462A73
+        SetWindowPos(main, HWND_NOTOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN),
+                     GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW);
         SetMenu(main, nullptr);
         for (int id = panel::kUndoButton; id <= panel::kCameraRefBoneCheckbox; ++id) { // 0x462A9F
             ShowWindow(GetDlgItem(main, id), SW_HIDE);
@@ -373,8 +371,7 @@ void ApplyFullscreenWindowState(MMDApp* app) {
                    WS_VISIBLE | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME |
                        WS_MINIMIZEBOX | WS_MAXIMIZEBOX); // 0x462B44
     SetWindowPlacement(main, &s.SavedPlacement());
-    SetWindowPos(main, reinterpret_cast<HWND>(static_cast<LONG_PTR>(0xFFFFFFFE /*HWND_NOTOPMOST*/)),
-                 0, 0, 0, 0, (SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW)); // 0x462B71
+    SetWindowPos(main, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW);
     SetMenu(main, s.state.savedMenu);
     for (int id = panel::kUndoButton; id <= panel::kCameraRefBoneCheckbox; ++id) { // 0x462BA2
         ShowWindow(GetDlgItem(main, id), SW_SHOW);

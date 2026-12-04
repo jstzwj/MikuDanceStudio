@@ -23,16 +23,16 @@ constexpr std::uint32_t kNvapiStereoCreateHandleId = 0xAC7E37F4u;
 constexpr std::uint32_t kNvapiStereoIsActivatedId = 0x1FB0BC30u;
 constexpr std::uint32_t kNvapiStereoActivateId = 0xF6A1AD68u;
 constexpr std::uint32_t kNvapiStereoSetConvergenceId = 0x3DD6B54Bu;
-constexpr std::uint32_t kNvapiStereoCapsId = 0xBE7692ECu;
-constexpr std::uint32_t kNvapiStereoSupportId = 0x239C4545u;
+constexpr std::uint32_t kNvapiStereoCreateConfigurationProfileRegistryKeyId = 0xBE7692ECu;
+constexpr std::uint32_t kNvapiStereoEnableId = 0x239C4545u;
+constexpr int kDx9RegistryProfile = 1;
 
 // Mirrors the original globals: hLibModule @0x545940 and the init-time
 // nvapi_QueryInterface pointer @0x545944 established by sub_4C6940.
 HMODULE g_nvapiModule = nullptr;
 QueryInterface g_nvapiQuery = nullptr;
-bool g_nvapiAttempted = false;
 
-int NvapiInitImpl() { // 0x4C6940
+int InitializeNvapi() { // 0x4C6940
     if (g_nvapiModule == nullptr) {
         // x86 loads "nvapi.dll" (0x4C695F); the x64 twin sub_7FF7CB4FEA80
         // loads "nvapi64.dll" (@0x4FEAA4).
@@ -61,17 +61,8 @@ int NvapiInitImpl() { // 0x4C6940
     return -1; // 0x4C69AD
 }
 
-QueryInterface NvQuery() {
-    if (!g_nvapiAttempted) {
-        g_nvapiAttempted = true;
-        NvapiInitImpl();
-    }
-    return g_nvapiQuery;
-}
-
 template <typename Fn> Fn Resolve(std::uint32_t id) {
-    QueryInterface query = NvQuery();
-    return query != nullptr ? reinterpret_cast<Fn>(query(id)) : nullptr;
+    return g_nvapiQuery ? reinterpret_cast<Fn>(g_nvapiQuery(id)) : nullptr;
 }
 
 bool ActivateStereo(D3DRenderer* wrapper) { // 0x407400
@@ -106,44 +97,19 @@ bool ProbeStereo3D(IDirect3DDevice9* device, void** handleSlot) { // 0x4CB430 wr
     return create == nullptr || create(device, handleSlot) != 0;
 }
 
-// VA 0x004CAF10 - stereo capability query, interface id 0xBE7692EC.
-// One-shot resolution into the cached slot (dword_542548 + byte_54254C in
-// the original), __cdecl(int) -> NvAPI status, -3 when unresolvable.
-int NvapiStereoCaps(int arg) {
-    using Caps = int(__cdecl*)(int);
-    static Caps call = nullptr;
-    static bool resolved = false;
-    if (!resolved) {
-        resolved = true;
-        QueryInterface query = NvQuery();
-        if (query != nullptr)
-            call = reinterpret_cast<Caps>(query(kNvapiStereoCapsId));
-    }
-    if (call == nullptr)
-        return -3;    // 0x4CAF56
-    return call(arg); // 0x4CAF99
-}
+bool InitializeStereoDriver() {
+    if (InitializeNvapi() != 0)
+        return false;
 
-// VA 0x004CB210 - stereo support gate, interface id 0x239C4545.
-// One-shot resolution (dword_542578 + byte_54257C), __cdecl(void) ->
-// NvAPI status, -3 when unresolvable.
-int NvapiStereoSupportGate() {
-    using Gate = int(__cdecl*)();
-    static Gate call = nullptr;
-    static bool resolved = false;
-    if (!resolved) {
-        resolved = true;
-        QueryInterface query = NvQuery();
-        if (query != nullptr)
-            call = reinterpret_cast<Gate>(query(kNvapiStereoSupportId));
-    }
-    if (call == nullptr)
-        return -3; // 0x4CB256
-    return call(); // 0x4CB292
-}
+    using CreateProfile = int(__cdecl*)(int);
+    static const auto createProfile =
+        Resolve<CreateProfile>(kNvapiStereoCreateConfigurationProfileRegistryKeyId);
+    if (!createProfile || createProfile(kDx9RegistryProfile) != 0)
+        return false;
 
-int NvapiInitChain() {
-    return NvapiInitImpl();
+    using EnableStereo = int(__cdecl*)();
+    static const auto enableStereo = Resolve<EnableStereo>(kNvapiStereoEnableId);
+    return enableStereo && enableStereo() == 0;
 }
 
 void UpdateFrameStereo(MMDApp* app) { // 0x46DC75..0x46DC9F

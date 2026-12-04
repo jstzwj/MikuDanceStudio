@@ -157,24 +157,7 @@ void RendererInit(D3DRenderer* r) {
     r->localeTable[1] = _create_locale(LC_ALL, ".OCP");
     r->localeTable[2] = _create_locale(LC_ALL, ".ACP");
     r->localeTable[3] = _create_locale(LC_ALL, "JPN");
-    // 0x406E18..0x406E42: nvapi stereo probe chain.  sub_4C6940 loads
-    // nvapi.dll and runs NvAPI_Initialize; on success sub_4CAF10(1) queries
-    // the stereo caps interface (0xBE7692EC) and sub_4CB210 the support
-    // gate (0x239C4545).  stereoEnabled = 1 only when every step returns 0.
-    // On drivers without 3D Vision support the caps call fails and the byte
-    // stays 0 - matching the measured original on this machine - but on a
-    // stereo-capable driver the port now follows the original instead of
-    // hard-disabling.
-    {
-        int status = NvapiInitChain(); // 0x406E18
-        if (status != 0)
-            status = NvapiStereoCaps(1); // 0x406E28
-        if (status != 0) {
-            r->stereoEnabled = 0; // 0x406E2F
-        } else {
-            r->stereoEnabled = (NvapiStereoSupportGate() == 0) ? 1 : 0; // 0x406E42
-        }
-    }
+    r->stereoEnabled = InitializeStereoDriver();
 }
 // 0x4C46F0: the original is the identity ctor `return this;` (verified on
 // the decompile) - callers ignore the return value, so an empty body is

@@ -1,0 +1,60 @@
+#include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/ported_funcs.hpp"
+
+#include <cstdio>
+#include <memory>
+
+using namespace mikudancestudio;
+
+int main() {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"FullscreenWindowTest";
+    if (!RegisterClassW(&wc))
+        return 1;
+    HMENU menu = CreateMenu();
+    if (!menu || !AppendMenuW(menu, MF_STRING, 1, L"File"))
+        return 1;
+    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, wc.lpszClassName,
+                                  L"Fullscreen test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 320,
+                                  240, nullptr, menu, wc.hInstance, nullptr);
+    WINDOWPLACEMENT before{sizeof(WINDOWPLACEMENT)};
+    if (!window || !GetWindowPlacement(window, &before) ||
+        !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST))
+        return 1;
+
+    auto app = std::make_unique<MMDApp>();
+    auto renderer = std::make_unique<D3DRenderer>();
+    app->state = {};
+    app->InitDefaults();
+    app->Hwnd() = window;
+    app->Renderer() = renderer.get();
+    renderer->screenWidth = 320;
+    renderer->screenHeight = 240;
+    app->FullscreenMode() = 1;
+    ApplyFullscreenWindowState(app.get());
+    const RECT screen{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
+    RECT rect{};
+    auto& pp = renderer->presentParameters;
+    const bool entered =
+        GetWindowRect(window, &rect) && EqualRect(&rect, &screen) && GetMenu(window) == nullptr &&
+        !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) && !pp.Windowed &&
+        pp.BackBufferWidth == screen.right && pp.BackBufferHeight == screen.bottom;
+
+    // Make leaving fullscreen exercise its own Z-order change.
+    if (!SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE))
+        return 1;
+    app->FullscreenMode() = 0;
+    ApplyFullscreenWindowState(app.get());
+    WINDOWPLACEMENT after{sizeof(WINDOWPLACEMENT)};
+    const bool restored = GetWindowPlacement(window, &after) && after.showCmd == before.showCmd &&
+                          EqualRect(&after.rcNormalPosition, &before.rcNormalPosition) &&
+                          GetMenu(window) == menu &&
+                          !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) &&
+                          pp.Windowed && pp.BackBufferWidth == 320 && pp.BackBufferHeight == 240;
+    DestroyWindow(window);
+    if (!entered || !restored)
+        std::fprintf(stderr, "fullscreen entered %d, restored %d\n", entered, restored);
+    return entered && restored ? 0 : 1;
+}
