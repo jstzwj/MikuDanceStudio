@@ -1697,7 +1697,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
     // ---- light-misc tail (0x45593E..0x45595E) -----------------------------
     Rd(fd, &s->SelectedAccessorySlot(), 1);
     Rd(fd, &s->DisplayObjectListScrollPosition(), 4);
-    if (s->SelectedAccessorySlot() >= kModelSlotCount) {
+    if (s->SelectedAccessorySlot() >= mdl::kAccessorySlotCount) {
         _close(fd);
         ResetAppState(s);
         HandleWindowSize(s);
@@ -1720,7 +1720,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
     for (unsigned char i = 0; i < accCount; ++i) {
         unsigned char accSlot = 0;
         Rd(fd, &accSlot, 1); // 0x455A3F
-        if (accSlot >= kModelSlotCount) {
+        if (accSlot >= mdl::kAccessorySlotCount) {
             _close(fd);
             ResetAppState(s);
             HandleWindowSize(s);

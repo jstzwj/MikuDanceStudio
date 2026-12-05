@@ -265,17 +265,12 @@ void ResetAppState(MMDApp* app) {
                                    panel::kReversePasteButton};
     for (int id : kDisable)
         EnableWindow(GetDlgItem(hwnd, id), FALSE);
-    {
-        char locale[0x100];
-        sprintf_s(locale, 0x100, "%%"); // 0x529679
-        static const int kPercentEdits[] = {
-            panel::kRangeStartEdit,    panel::kRangeStopEdit, panel::kPlayStartFrameEdit,
-            panel::kPlayStopFrameEdit, panel::kAccPosXEdit,   panel::kAccPosYEdit,
-            panel::kAccPosZEdit,       panel::kAccRotXEdit,   panel::kAccRotYEdit,
-            panel::kAccRotZEdit,       panel::kAccScaleEdit};
-        for (int id : kPercentEdits)
-            ReplaceEditText(hwnd, id, locale);
-    }
+    ReplaceEditText(hwnd, panel::kRangeStartEdit, "");
+    ReplaceEditText(hwnd, panel::kRangeStopEdit, "");
+    ReplaceEditText(hwnd, panel::kPlayStartFrameEdit, "");
+    ReplaceEditText(hwnd, panel::kPlayStopFrameEdit, "");
+    for (int id = panel::kAccPosXEdit; id <= panel::kAccScaleEdit; ++id)
+        ReplaceEditText(hwnd, id, "");
     ClearTimelineAndCurveDCs(app); // 0x44F29F
 
     // ---- menu state ---------------------------------------------------------

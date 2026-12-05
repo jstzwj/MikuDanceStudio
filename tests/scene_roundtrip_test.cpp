@@ -278,6 +278,20 @@ void DumpReference(Fixture& f) {
     metadata << '}';
 }
 
+mdl::AccessoryRecord& AddFixtureAccessory(Fixture& f, int slot, const std::filesystem::path& path,
+                                          const char* name) {
+    auto* accessory = new mdl::AccessoryRecord{};
+    f.app->AccessorySlot(slot) = accessory;
+    InitAccessoryRecord(accessory);
+    Check(LoadAccessoryObject(f.app.get(), accessory, path.c_str()), "load fixture accessory");
+    strcpy_s(accessory->name, name);
+    const auto order = SendDlgItemMessageA(f.window, panel::kAccessoryCombo, CB_ADDSTRING, 0,
+                                           reinterpret_cast<LPARAM>(name));
+    Check(order >= 0, "add accessory to combo");
+    accessory->order = static_cast<unsigned char>(order);
+    return *accessory;
+}
+
 void Exercise(Fixture& f) {
     auto& app = *f.app;
     auto& model = f.LoadModel(0, 1);
@@ -357,23 +371,15 @@ void Exercise(Fixture& f) {
     const auto expectedCamera = camera;
     const auto accessoryPath = f.directory / L"triangle.x";
     WriteAccessory(accessoryPath);
-    auto* accessory =
-        static_cast<mdl::AccessoryRecord*>(::operator new(sizeof(mdl::AccessoryRecord)));
-    std::memset(accessory, 0, sizeof(*accessory));
-    InitAccessoryRecord(accessory);
-    app.AccessorySlot(3) = accessory;
-    Check(LoadAccessoryObject(&app, accessory, accessoryPath.c_str()), "load fixture accessory");
-    strcpy_s(accessory->name, "triangle");
-    accessory->order = 0;
-    accessory->parentModel = parentSlot;
-    accessory->parentBone = parentBone;
-    accessory->position[0] = 4;
-    accessory->scale = 1.25f;
-    accessory->opacity = .75f;
-    accessory->visible = 1;
-    accessory->shadowEnabled = 1;
+    auto& accessory = AddFixtureAccessory(f, 3, accessoryPath, "triangle");
+    accessory.parentModel = parentSlot;
+    accessory.parentBone = parentBone;
+    accessory.position[0] = 4;
+    accessory.scale = 1.25f;
+    accessory.opacity = .75f;
+    accessory.visible = 1;
+    accessory.shadowEnabled = 1;
     app.SelectedAccessorySlot() = 3;
-    f.Add(panel::kAccessoryCombo, "triangle");
     f.Pick(panel::kAccessoryCombo, 0);
     RegisterAccessoryKey(&app, 24, 3);
     const auto expectedFrames = EvaluateFrames(f);
@@ -441,6 +447,31 @@ void Exercise(Fixture& f) {
     f.Reload(L"reloaded.pmm");
     CompareFrames(expectedFrames, EvaluateFrames(f));
     Near(app.ModelSlot(0)->boneKeys[key].position[0], 3.25f, "second PMM generation");
+}
+
+void ExerciseHighAccessorySlot(Fixture& f) {
+    auto& app = *f.app;
+    constexpr int highSlot = 254;
+    auto& accessory = AddFixtureAccessory(f, highSlot, f.directory / L"triangle.x", "upper");
+    accessory.parentModel = -1;
+    accessory.position[0] = 8.5f;
+    RegisterAccessoryKey(&app, 36, highSlot);
+    for (int slot : {3, highSlot}) {
+        app.SelectedAccessorySlot() = static_cast<unsigned char>(slot);
+        f.Pick(panel::kAccessoryCombo, app.AccessorySlot(slot)->order);
+        f.Save(L"high-slot.pmm");
+        f.Reload(L"high-slot.pmm");
+        Check(app.AccessorySlot(3) && app.AccessorySlot(highSlot) &&
+                  std::strcmp(app.AccessorySlot(highSlot)->name, "upper") == 0,
+              "reload both sparse accessory records");
+        Check(app.SelectedAccessorySlot() == slot &&
+                  SendDlgItemMessageA(f.window, panel::kAccessoryCombo, CB_GETCURSEL, 0, 0) ==
+                      (slot == highSlot ? 1 : 0),
+              "restore the selected accessory slot and its combo entry");
+        const auto* keys = app.AccessoryKeys(highSlot);
+        Check(keys[keys[0].next].frame == 36, "reload last accessory slot's keyframe");
+        Near(keys[keys[0].next].position[0], 8.5f, "reload last accessory slot's keyed position");
+    }
 }
 
 void ExerciseMotionAndPose(Fixture& f) {
@@ -708,6 +739,8 @@ int main(int argc, char** argv) {
                 ExerciseLegacy(fixture);
             }
             ExerciseUiCommands(fixture);
+            if (!complex && referenceDirectory.empty())
+                ExerciseHighAccessorySlot(fixture);
         }
         Check(dialogs == 0, "no unexpected dialogs");
         std::puts("scene roundtrip passed");

@@ -28,6 +28,12 @@ constexpr ButtonDefault kDefaults[] = {
     {panel::kAccessoryVisibleCheckbox, BST_UNCHECKED},
 };
 
+constexpr int kClearedEdits[] = {
+    panel::kRangeStartEdit,    panel::kRangeStopEdit, panel::kPlayStartFrameEdit,
+    panel::kPlayStopFrameEdit, panel::kAccPosXEdit,   panel::kAccPosYEdit,
+    panel::kAccPosZEdit,       panel::kAccRotXEdit,   panel::kAccRotYEdit,
+    panel::kAccRotZEdit,       panel::kAccScaleEdit};
+
 struct CommandObserver {
     MMDApp* app;
     bool floating;
@@ -64,6 +70,15 @@ bool MenuChecked(HWND window, UINT command) {
 
 void CheckDefaults(Fixture& fixture, HWND owner) {
     auto& app = *fixture.app;
+    char frame[16];
+    Check(GetDlgItemTextA(fixture.window, panel::kCurrentFrameEdit, frame, sizeof frame) == 1 &&
+              frame[0] == '0',
+          "new scene displays frame zero");
+    for (int id : kClearedEdits) {
+        HWND edit = GetDlgItem(fixture.window, id);
+        Check(edit && GetWindowTextLengthA(edit) == 0,
+              "new scene clears range and accessory edits");
+    }
     Check(app.FpsOverlayEnabled() == 0 && app.GroundGridEnabled() == 1,
           "new scene restores information off and coordinate axes on");
     Check(!MenuChecked(fixture.window, MDS_CMD_TOGGLE_INFORMATION) &&
@@ -158,6 +173,9 @@ void ExerciseReset(bool floating) {
             EnableMenuItem(GetSubMenu(menu, 7), 2, MF_BYPOSITION | MF_ENABLED);
             mainCommands.clicks = floatingCommands.clicks = 0;
 
+            SetDlgItemTextA(fixture.window, panel::kCurrentFrameEdit, "24");
+            for (int id : kClearedEdits)
+                SetDlgItemTextA(fixture.window, id, "24");
             ResetAppState(&app);
             Check(mainCommands.clicks == 0 && floatingCommands.clicks == 0,
                   "reset must not synthesize user clicks");
