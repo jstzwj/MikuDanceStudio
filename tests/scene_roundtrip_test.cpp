@@ -710,6 +710,47 @@ void ExerciseLegacy(Fixture& f) {
     Near(model->boneTable[1].trans[0], 2.5f, "v1 to v2 fixed-frame pose");
     Near(model->morphs[1].value, .625f, "v1 to v2 fixed-frame morph");
 }
+
+void ExerciseLegacyAccessoryParents(Fixture& f) {
+    const auto modelPath = f.directory / L"legacy.pmd";
+    const auto accessoryPath = f.directory / L"triangle.x";
+    const auto checkPanel = [&](int parentSlot) {
+        auto& app = *f.app;
+        const auto* accessory = app.AccessorySlot(3);
+        Check(accessory && app.SelectedAccessorySlot() == 3 && accessory->parentModel == parentSlot &&
+                  accessory->parentBone == 1,
+              "restore the accessory slot and saved attachment");
+        const auto* track = app.AccessoryKeys(3);
+        Check(track[0].parentModel == parentSlot && track[0].parentBone == 1,
+              "preserve the frame-zero attachment");
+        const auto combo = [&](int control, UINT message) {
+            return SendDlgItemMessageA(f.window, control, message, 0, 0);
+        };
+        const bool ground = parentSlot == -1;
+        Check(combo(panel::kAccessoryCombo, CB_GETCURSEL) == 0 &&
+                  combo(panel::kMainComboGround, CB_GETCURSEL) == (ground ? 0 : 1),
+              "restore accessory and parent combo selections");
+        Check(combo(panel::kAttachBoneCombo, CB_GETCOUNT) == (ground ? 0 : 2) &&
+                  combo(panel::kAttachBoneCombo, CB_GETCURSEL) == (ground ? CB_ERR : 1),
+              "ground clears the bone list and a model restores the child bone");
+        if (!ground) {
+            char bone[32]{};
+            SendDlgItemMessageA(f.window, panel::kAttachBoneCombo, CB_GETLBTEXT, 1,
+                                reinterpret_cast<LPARAM>(bone));
+            Check(std::strcmp(bone, "child") == 0, "show the stored parent bone by name");
+        }
+    };
+    for (int parentSlot : {0, -1}) {
+        const LegacyAccessory accessory{accessoryPath, parentSlot, 1};
+        const wchar_t* scene = parentSlot == -1 ? L"legacy-ground.pmm" : L"legacy-attached.pmm";
+        WriteLegacyScene(f.directory / scene, modelPath, BrokenLegacyChain::None, &accessory);
+        f.Reload(scene);
+        checkPanel(parentSlot);
+        f.Save(L"upgraded-accessory.pmm");
+        f.Reload(L"upgraded-accessory.pmm");
+        checkPanel(parentSlot);
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -737,6 +778,7 @@ int main(int argc, char** argv) {
             if (!complex) {
                 ExerciseMotionAndPose(fixture);
                 ExerciseLegacy(fixture);
+                ExerciseLegacyAccessoryParents(fixture);
             }
             ExerciseUiCommands(fixture);
             if (!complex && referenceDirectory.empty())

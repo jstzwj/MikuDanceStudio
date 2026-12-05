@@ -423,6 +423,7 @@ void IdentityCtor(void* obj); // VA 0x004C46F0
 bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory,
                          const wchar_t* path); // VA 0x004C5F40
 void SyncAccessoryEditPanel(MMDApp* app);      // VA 0x004134E0
+void RestoreLoadedAccessorySelection(MMDApp& app);
 // (/0x417130 - the 0x4168D0/0x417130 bg-overlay refresh twins
 //  unified into AviBgOverlayRefresh/PicBgOverlayRefresh declared above.)
 // (VA 0x004337A0 - superseded by LoadBackgroundPicture below;

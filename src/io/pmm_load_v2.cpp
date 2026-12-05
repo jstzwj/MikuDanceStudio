@@ -1643,7 +1643,6 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
     D3DRenderer* const wrap = ctx.wrap;
     mdl::AccessoryRecord** const accs = ctx.accs;
     mdl::AccessoryKey** const accTracks = ctx.accTracks;
-    mdl::ModelRecord** const slots = ctx.slots;
     char* const text = ctx.text;
     char* const mbPath = ctx.mbPath;
     wchar_t* const wideTmp = ctx.wideTmp;
@@ -1776,28 +1775,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
         }
         LogPmmModelStage(fd, "accessory-record-complete", i, accSlot, s->OverlayVertices());
     }
-    // current accessory selection UI (0x4564DD..0x456617)
-    {
-        const unsigned char cur = s->SelectedAccessorySlot();
-        if (accs[cur] != nullptr) {
-            mdl::AccessoryRecord& accessory = *mdl::Accessory(accs[cur]);
-            SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_SETCURSEL, accessory.order,
-                         0);
-            const std::int32_t parentSlot = accessory.parentModel;
-            if (parentSlot >= 0 && parentSlot < kModelSlotCount && slots[parentSlot] != nullptr &&
-                slots[parentSlot]->boneCount > 0) {
-                for (std::int32_t b = 0;
-                     b < static_cast<std::int32_t>(slots[parentSlot]->boneCount); ++b) {
-                    const mdl::BoneRecord& bone = slots[parentSlot]->boneTable[b];
-                    if (bone.type < mdl::BoneType::InertTip ||
-                        bone.type == mdl::BoneType::FixedAxis)
-                        SendMessageA(GetDlgItem(main, panel::kAttachBoneCombo), CB_ADDSTRING, 0,
-                                     reinterpret_cast<LPARAM>(bone.name));
-                }
-            }
-            SyncAccessoryEditPanel(s); // 0x456608
-        }
-    }
+    RestoreLoadedAccessorySelection(*s);
 
     return true;
 }

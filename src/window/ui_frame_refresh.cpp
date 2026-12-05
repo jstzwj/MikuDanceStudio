@@ -65,6 +65,19 @@ void ReplaceEditText(HWND main, int id, const char* text) {
     SendMessageA(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(text));
 }
 
+const mdl::ModelRecord* AccessoryParentModel(const MMDApp& app, const mdl::AccessoryRecord& accessory) {
+    const int slot = accessory.parentModel;
+    return slot >= 0 && slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
+}
+
+void AppendAccessoryParentBones(HWND combo, const mdl::ModelRecord& model) {
+    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+        const auto& bone = model.boneTable[i];
+        if (bone.type < mdl::BoneType::InertTip || bone.type == mdl::BoneType::FixedAxis)
+            SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(bone.name));
+    }
+}
+
 void FormatLegacyOneDecimal(char* text, std::size_t size, float value) {
     const double magnitude = std::floor(std::fabs(static_cast<double>(value)) * 10.0 + 0.5) / 10.0;
     const double rounded = std::signbit(value) ? -magnitude : magnitude;
@@ -215,54 +228,36 @@ void SyncAccessoryEditPanel(MMDApp* app) {
     const HWND main = app->state.hwnd;
     HWND modelCombo = GetDlgItem(main, panel::kMainComboGround);
     const LRESULT oldModel = SendMessageA(modelCombo, CB_GETCURSEL, 0, 0);
-    const std::int32_t parentSlot = accessory->parentModel;
-    const mdl::ModelRecord* parentModel = parentSlot >= 0 ? app->ModelSlot(parentSlot) : nullptr;
+    const mdl::ModelRecord* parentModel = AccessoryParentModel(*app, *accessory);
     // The stored parent is a model slot; the control contains model order.
     const int parentComboIndex = parentModel != nullptr ? parentModel->comboSelIndex : 0;
     if (oldModel != parentComboIndex) {
         HWND boneCombo = GetDlgItem(main, panel::kAttachBoneCombo);
         SendMessageA(boneCombo, CB_RESETCONTENT, 0, 0);
-        if (parentSlot >= 0) {
-            if (parentModel != nullptr) {
-                const mdl::ModelRecord& record = *parentModel;
-                const std::int32_t boneCount = record.boneCount;
-                mdl::BoneRecord* bones = record.boneTable;
-                for (std::int32_t i = 0; i < boneCount; ++i) {
-                    mdl::BoneRecord* bone = &bones[i];
-                    const mdl::BoneType type = bone->type;
-                    if (type < mdl::BoneType::InertTip || type == mdl::BoneType::FixedAxis)
-                        SendMessageA(boneCombo, CB_ADDSTRING, 0,
-                                     reinterpret_cast<LPARAM>(bone->name));
-                }
-                SendMessageA(modelCombo, CB_SETCURSEL, static_cast<WPARAM>(record.comboSelIndex),
-                             0);
-            }
-        } else {
+        if (parentModel) {
+            AppendAccessoryParentBones(boneCombo, *parentModel);
+            SendMessageA(modelCombo, CB_SETCURSEL, parentComboIndex, 0);
+        } else if (accessory->parentModel < 0) {
             SendMessageA(modelCombo, CB_SETCURSEL, 0, 0);
         }
     }
 
-    if (parentSlot >= 0) {
-        if (parentModel != nullptr) {
-            const mdl::BoneRecord* bones = parentModel->boneTable;
-            const std::int32_t boneIndex = accessory->parentBone;
-            if (bones != nullptr && boneIndex >= 0) {
-                const char* wanted = bones[boneIndex].name;
-                HWND boneCombo = GetDlgItem(main, panel::kAttachBoneCombo);
-                char actual[108]{};
-                const LRESULT current = SendMessageA(boneCombo, CB_GETCURSEL, 0, 0);
-                if (current >= 0)
-                    SendMessageA(boneCombo, CB_GETLBTEXT, current,
-                                 reinterpret_cast<LPARAM>(actual));
-                if (current < 0 || std::strcmp(wanted, actual) != 0) {
-                    const LRESULT count = SendMessageA(boneCombo, CB_GETCOUNT, 0, 0);
-                    for (LRESULT i = 0; i < count; ++i) {
-                        SendMessageA(boneCombo, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(actual));
-                        if (std::strcmp(wanted, actual) == 0) {
-                            SendMessageA(boneCombo, CB_SETCURSEL, i, 0);
-                            break;
-                        }
-                    }
+    const int boneIndex = accessory->parentBone;
+    if (parentModel && parentModel->boneTable && boneIndex >= 0 &&
+        static_cast<std::uint32_t>(boneIndex) < parentModel->boneCount) {
+        const char* wanted = parentModel->boneTable[boneIndex].name;
+        HWND boneCombo = GetDlgItem(main, panel::kAttachBoneCombo);
+        char actual[108]{};
+        const LRESULT current = SendMessageA(boneCombo, CB_GETCURSEL, 0, 0);
+        if (current >= 0)
+            SendMessageA(boneCombo, CB_GETLBTEXT, current, reinterpret_cast<LPARAM>(actual));
+        if (current < 0 || std::strcmp(wanted, actual) != 0) {
+            const LRESULT count = SendMessageA(boneCombo, CB_GETCOUNT, 0, 0);
+            for (LRESULT i = 0; i < count; ++i) {
+                SendMessageA(boneCombo, CB_GETLBTEXT, i, reinterpret_cast<LPARAM>(actual));
+                if (std::strcmp(wanted, actual) == 0) {
+                    SendMessageA(boneCombo, CB_SETCURSEL, i, 0);
+                    break;
                 }
             }
         }
@@ -293,6 +288,21 @@ void SyncAccessoryEditPanel(MMDApp* app) {
     ReplaceEditText(main, panel::kAccScaleEdit, text);
     sprintf_s(text, sizeof(text), "%3.2f", static_cast<double>(accessory->opacity));
     ReplaceEditText(main, panel::kAccOpacityEdit, text);
+}
+
+void RestoreLoadedAccessorySelection(MMDApp& app) {
+    const auto slot = app.SelectedAccessorySlot();
+    if (slot >= mdl::kAccessorySlotCount)
+        return;
+    const auto* accessory = app.AccessorySlot(slot);
+    if (!accessory)
+        return;
+
+    const HWND main = app.MainWindow();
+    SendDlgItemMessageA(main, panel::kAccessoryCombo, CB_SETCURSEL, accessory->order, 0);
+    if (const auto* parent = AccessoryParentModel(app, *accessory))
+        AppendAccessoryParentBones(GetDlgItem(main, panel::kAttachBoneCombo), *parent);
+    SyncAccessoryEditPanel(&app);
 }
 
 // VA 0x00411DF0 - self-shadow track's "register" backend:

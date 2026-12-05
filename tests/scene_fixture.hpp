@@ -350,8 +350,15 @@ void WriteAccessory(const std::filesystem::path& path) {
 }
 enum class BrokenLegacyChain { None, Display, Bone };
 
+struct LegacyAccessory {
+    std::filesystem::path path;
+    int parentModel;
+    int parentBone;
+};
+
 void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::path& modelPath,
-                      BrokenLegacyChain broken = BrokenLegacyChain::None) {
+                      BrokenLegacyChain broken = BrokenLegacyChain::None,
+                      const LegacyAccessory* accessory = nullptr) {
     Bytes b;
     b.Text("Polygon Movie maker 0001", 30);
     b.U(640);
@@ -481,9 +488,33 @@ void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::
     b.U(0);
     for (float value : {.6f, .6f, .6f, -.5f, -1.0f, .5f})
         b.F(value);
-    b.U(0, 1);
+    b.U(accessory ? 3 : 0, 1);
     b.U(0);
-    b.U(0, 1); // selected accessory, scroll, count
+    b.U(accessory ? 1 : 0, 1);
+    if (accessory) {
+        b.Text("triangle", 100);
+        b.U(3, 1);
+        b.Text("triangle", 100);
+        b.Text(accessory->path.string().c_str(), 256);
+        b.U(0, 1); // combo order
+        b.U(0); // frame-zero key
+        b.U(0);
+        b.U(0);
+        b.U(1, 1);
+        b.U(accessory->parentModel);
+        b.U(accessory->parentBone);
+        for (float v : {3.f, 0.f, 0.f, 0.f, 0.f, 0.f, 1.f})
+            b.F(v);
+        b.U(1, 1);
+        b.U(0, 1);
+        b.U(0); // sparse key count
+        b.U(1, 1); // current accessory
+        b.U(accessory->parentModel);
+        b.U(accessory->parentBone);
+        for (float v : {0.f, 0.f, 0.f, 1.f, 3.f, 0.f, 0.f})
+            b.F(v);
+        b.U(1, 1);
+    }
     b.U(24);
     b.U(0);
     b.U(24);

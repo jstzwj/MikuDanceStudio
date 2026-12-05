@@ -887,7 +887,6 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
     D3DRenderer* const wrap = ctx.wrap;
     mdl::AccessoryRecord** const accs = ctx.accs;
     mdl::AccessoryKey** const accTracks = ctx.accTracks;
-    mdl::ModelRecord** const slots = ctx.slots;
     char* const text = ctx.text;
     char* const mbPath = ctx.mbPath;
     wchar_t* const wideTmp = ctx.wideTmp;
@@ -1011,27 +1010,7 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
             accessory.shadowEnabled = (b == 1) ? 1 : 0;
         }
     }
-    // current accessory selection UI (0x45C357..0x45C479)
-    {
-        const unsigned char cur = s->SelectedAccessorySlot();
-        if (accs[cur] != nullptr) {
-            mdl::AccessoryRecord& accessory = *mdl::Accessory(accs[cur]);
-            SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_SETCURSEL, // 0x45C390
-                         accessory.order, 0);
-            const std::int32_t parentSlot = accessory.parentModel;
-            mdl::ModelRecord* pm = slots[parentSlot];
-            if (pm != nullptr && static_cast<std::int32_t>(pm->boneCount) > 0) {
-                for (std::int32_t b = 0; b < static_cast<std::int32_t>(pm->boneCount); ++b) {
-                    const mikudancestudio::mdl::BoneRecord& entry = pm->boneTable[b];
-                    if (entry.type < mikudancestudio::mdl::BoneType::InertTip ||
-                        entry.type == mikudancestudio::mdl::BoneType::FixedAxis)
-                        SendMessageA(GetDlgItem(main, panel::kAttachBoneCombo), CB_ADDSTRING, 0,
-                                     reinterpret_cast<LPARAM>(entry.name));
-                }
-            }
-            SyncAccessoryEditPanel(s); // 0x45C479
-        }
-    }
+    RestoreLoadedAccessorySelection(*s);
 
     LogV1Stage("accessories-done", _tell(fd));
     return true;
