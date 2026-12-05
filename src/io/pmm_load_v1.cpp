@@ -125,6 +125,7 @@
 // the loader string tables live here (see the header comment for the
 // v1/v2 parameterization points).
 #include "pmm_io_common.hpp"
+#include "pmm_key_chain.hpp"
 
 #pragma comment(lib, "avifil32.lib")
 
@@ -183,42 +184,6 @@ constexpr std::size_t kTrackAcc = sizeof(mdl::AccessoryKey) * mdl::kTimelineKeyC
 
 namespace {
 
-// ---- SJIS box texts (byte-exact; VA recorded) ----------------------------
-// kJpChainCapPhys / kJpCannotOpenModel / kJpOpenCaption are byte-identical
-// to their v2 copies and live in pmm_io_common.hpp.  Wave5-C IDA verdict
-// (x86 original): the four kept below are byte-identical to their v2
-// copies too - single .rdata originals (0x52D770 / 0x52D788 / 0x52D848 /
-// 0x52DAE0) referenced by both loader bodies (v1 sites 0x45E4FC /
-// 0x45E4DA / 0x45E37A / 0x45B9B7; v2 sites 0x458B54 / 0x458B32 /
-// 0x458A22 / 0x455B8C); the v2 file's former "and below" / bu / substitute / missing "retry"
-// readings were transcription errors, corrected in Wave5-C.  Per-body
-// duplicates stay until the loader split lands, then belong in
-// pmm_io_common.hpp.
-const char kJpChainCapDisp[] =
-    "\x83Z\x81[\x83u\x83\x66\x81[\x83^\x82\xCC\x88\xD9\x8F\xED"; // 0x52D770
-const char kJpChainFmtPhys[] = "\x22%s\x22\x83\x82\x83\x66\x83\x8B\x81\x41\x83{\x81[\x83"
-                               "\x93\x22%s\x22\x82\xCC\x83t\x83\x8C\x81[\x83\x80\x83\x66"
-                               "\x81[\x83^\x82\xC9\x88\xD9\x8F\xED\x82\xAA\x8C\xA9\x82\xC2"
-                               "\x82\xA9\x82\xE8\x82\xDC\x82\xB5\x82\xBD\x0A\x0A\x88\xD9"
-                               "\x8F\xED\x82\xC8\x83t\x83\x8C\x81[\x83\x80(\x83t\x83\x8C"
-                               "\x81[\x83\x80\x94\xD4\x8D\x86%d\x88\xC8\x8D~)\x82\xF0\x8D"
-                               "\xED\x8F\x9C\x82\xB5\x82\xDC\x82\xB7\x0A%d\x83t\x83\x8C\x81"
-                               "[\x83\x80\x88\xC8\x8D~\x82\xCC%s\x82\xCC\x83\x82\x81[\x83"
-                               "V\x83\x87\x83\x93\x82\xF0\x8D\xC4\x93x\x90\xDD\x92\xE8\x82"
-                               "\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2"; // 0x52D788
-const char kJpChainFmtDisp[] = "\x22%s\x22\x83\x82\x83\x66\x83\x8B\x81\x41\x22\x95\x5C\x8E"
-                               "\xA6\xA5IK\xA5\x8AO\x90\x65\x22\x82\xCC\x83t\x83\x8C\x81"
-                               "[\x83\x80\x83\x66\x81[\x83^\x82\xC9\x88\xD9\x8F\xED\x82\xAA"
-                               "\x8C\xA9\x82\xC2\x82\xA9\x82\xE8\x82\xDC\x82\xB5\x82\xBD"
-                               "\x0A\x0A\x88\xD9\x8F\xED\x82\xC8\x22\x95\x5C\x8E\xA6\xA5"
-                               "IK\xA5\x8AO\x90\x65\x22\x83t\x83\x8C\x81[\x83\x80\x81i\x83"
-                               "t\x83\x8C\x81[\x83\x80\x94\xD4\x8D\x86%d\x88\xC8\x8D~\x81"
-                               "j\x82\xF0\x8D\xED\x8F\x9C\x82\xB5\x82\xDC\x82\xB7\x0A\x90"
-                               "\x5C\x82\xB5\x96\xF3\x82\xA0\x82\xE8\x82\xDC\x82\xB9\x82"
-                               "\xF1\x82\xAA\x81\x41%s\x83\x82\x83\x66\x83\x8B\x82\xCC%d"
-                               "\x83t\x83\x8C\x81[\x83\x80\x88\xC8\x8D~\x82\xCC\x22\x95\x5C"
-                               "\x8E\xA6\xA5IK\x22\x82\xF0\x8D\xC4\x93x\x90\xDD\x92\xE8\x82"
-                               "\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2"; // 0x52D848
 const char kJpModelFailFmt[] = "%s\x82\xCC\x83\x82\x83\x66\x83\x8B\x83t\x83@\x83\x43\x83"
                                "\x8B\x82\xAA\x8C\xA9\x82\xC2\x82\xA9\x82\xE8\x82\xDC\x82"
                                "\xB9\x82\xF1\x0A\x0A\x83\x82\x83\x66\x83\x8B\x83t\x83@\x83"
@@ -1679,7 +1644,6 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
     HWND const main = ctx.main;
     D3DRenderer* const wrap = ctx.wrap;
     mdl::ModelRecord** const slots = ctx.slots;
-    char* const text = ctx.text;
     char* const lbText = ctx.lbText;
     wchar_t* const wndText = ctx.wndText;
 
@@ -1731,11 +1695,7 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
         std::int32_t prev = 0;
         for (;;) {
             if (static_cast<std::int32_t>(keys[cur].previous) != prev) {
-                // The original passes four varargs to a five-placeholder
-                // format; the fifth reads stack garbage.  Reproduced.
-                sprintf_s(text, 0x100, kJpChainFmtDisp, m->name, keys[prev].frame, keys[prev].frame,
-                          keys[prev].frame);
-                MessageBoxA(main, text, kJpChainCapPhys, 0);
+                WarnBrokenDisplayKeyChain(main, m->name, keys[prev].frame);
                 keys[prev].next = 0;
                 break;
             }
@@ -1765,10 +1725,7 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
             std::int32_t prev = b;
             for (;;) {
                 if (static_cast<std::int32_t>(keys[cur].previous) != prev) {
-                    const mdl::BoneRecord& frameEntry = m->boneTable[b];
-                    sprintf_s(text, 0x100, kJpChainFmtPhys, m->name, frameEntry.name,
-                              keys[prev].frame, keys[prev].frame);
-                    MessageBoxA(main, text, kJpChainCapDisp, 0);
+                    WarnBrokenBoneKeyChain(main, m->name, m->boneTable[b].name, keys[prev].frame);
                     keys[prev].next = 0;
                     break;
                 }

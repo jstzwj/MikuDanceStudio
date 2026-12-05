@@ -13,6 +13,8 @@ struct DialogReply {
     std::vector<const char*> edits;
     std::vector<float> initial;
     int visits = 0;
+    std::wstring caption;
+    std::wstring message;
 };
 DialogReply reply{IDCANCEL};
 
@@ -22,6 +24,12 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
     if (code == HCBT_ACTIVATE && GetClassNameA(dialog, name, sizeof(name)) &&
         std::strcmp(name, "#32770") == 0) {
         ++reply.visits;
+        wchar_t caption[128]{};
+        wchar_t message[512]{};
+        GetWindowTextW(dialog, caption, static_cast<int>(std::size(caption)));
+        GetDlgItemTextW(dialog, 0xffff, message, static_cast<int>(std::size(message)));
+        reply.caption = caption;
+        reply.message = message;
         const int fields[] = {panel::kNumInputPosXEdit, panel::kNumInputPosYEdit,
                               panel::kNumInputPosZEdit, panel::kNumInputRotXEdit,
                               panel::kNumInputRotYEdit, panel::kNumInputRotZEdit,
@@ -32,8 +40,10 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
             reply.initial.push_back(static_cast<float>(std::atof(text)));
             SetDlgItemTextA(dialog, fields[i], reply.edits[i]);
         }
-        const int button = GetDlgItem(dialog, reply.button) ? reply.button : IDCANCEL;
-        PostMessageA(dialog, WM_COMMAND, button, 0);
+        HWND button = GetDlgItem(dialog, reply.button);
+        if (!button)
+            button = GetDlgItem(dialog, IDCANCEL);
+        PostMessageW(button, BM_CLICK, 0, 0);
     }
     return CallNextHookEx(nullptr, code, window, data);
 }
@@ -144,6 +154,61 @@ void SkippedModel(Fixture& f) {
         Near(f.app->CameraKeys()[0].distance, -27, "read camera track after skipped model");
     }
 }
+
+// The original passes Shift-JIS text to MessageBoxA even with the English UI.
+std::wstring MessageBoxText(const wchar_t* japanese) {
+    char sjis[512];
+    wchar_t displayed[512];
+    Check(WideCharToMultiByte(932, 0, japanese, -1, sjis, sizeof sjis, nullptr, nullptr) &&
+              MultiByteToWideChar(CP_ACP, 0, sjis, -1, displayed,
+                                  static_cast<int>(std::size(displayed))),
+          "decode the native PMM warning for the current Windows code page");
+    return displayed;
+}
+
+void LegacyChainRecovery(Fixture& f) {
+    const auto path = f.directory / L"legacy.pmd";
+    WriteModel(path);
+    for (auto broken : {BrokenLegacyChain::Display, BrokenLegacyChain::Bone}) {
+        const bool display = broken == BrokenLegacyChain::Display;
+        const wchar_t* scene = display ? L"display-link.pmm" : L"bone-link.pmm";
+        WriteLegacyScene(f.directory / scene, path, broken);
+        reply = {IDOK};
+        f.Reload(scene);
+        const wchar_t* message =
+            display
+                ? L"\"loop\"モデル、\"表示･IK･外親\"のフレームデータに異常が見つかりました\n\n"
+                  L"異常な\"表示･IK･外親\"フレーム（フレーム番号12以降）を削除します\n"
+                  L"申し訳ありませんが、loopモデルの12フレーム以降の\"表示･IK\"を再度設定し直して下さい"
+                : L"\"loop\"モデル、ボーン\"child\"のフレームデータに異常が見つかりました\n\n"
+                  L"異常なフレーム(フレーム番号24以降)を削除します\n"
+                  L"24フレーム以降のchildのモーションを再度設定し直して下さい";
+        Check(reply.visits == 1 && reply.message == MessageBoxText(message) &&
+                  reply.caption ==
+                      MessageBoxText(display ? L"表示･IK･外親データ異常" : L"セーブデータの異常"),
+              "show the original warning with the last consistent frame and names");
+
+        const auto checkTracks = [&] {
+            const auto* model = f.app->ModelSlot(0);
+            Check(model && model->displayKeys[0].next == 1 && model->displayKeys[1].frame == 12 &&
+                      model->displayKeys[1].previous == 0 && model->displayKeys[1].next == 0,
+                  "keep the display chain through frame 12");
+            Check(model->boneKeys[1].next == 2 && model->boneKeys[2].previous == 1 &&
+                      model->boneKeys[2].frame == 24 && model->boneKeys[2].next == 0 &&
+                      model->boneKeys[2].position[0] == 2.5f,
+                  "keep the child bone chain and its pose through frame 24");
+        };
+        checkTracks();
+        const auto* model = f.app->ModelSlot(0);
+        Check((display ? model->displayKeys[2].frame : model->boneKeys[3].frame) == 48,
+              "unlink the inconsistent record without clearing its data");
+        f.Save(L"recovered.pmm");
+        reply = {IDOK};
+        f.Reload(L"recovered.pmm");
+        Check(reply.visits == 0, "the saved v2 scene reopens without a warning");
+        checkTracks();
+    }
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -169,6 +234,7 @@ int wmain(int argc, wchar_t** argv) {
         Check(f.ready, "PMM fixture");
         f.app->HInstance() = resources;
         SkippedModel(f);
+        LegacyChainRecovery(f);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         result = 1;

@@ -348,7 +348,10 @@ void WriteAccessory(const std::filesystem::path& path) {
     out << "xof 0303txt 0032\nMesh {3;0;0;0;,1;0;0;,0;1;0;;1;3;0,1,2;;}\n";
     Check(out.good(), "write accessory fixture");
 }
-void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::path& modelPath) {
+enum class BrokenLegacyChain { None, Display, Bone };
+
+void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::path& modelPath,
+                      BrokenLegacyChain broken = BrokenLegacyChain::None) {
     Bytes b;
     b.Text("Polygon Movie maker 0001", 30);
     b.U(640);
@@ -394,9 +397,14 @@ void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::
     };
     bone(0, 0, 0, 0);
     bone(0, 0, 2, 0);
-    b.U(1);
+    const bool brokenBone = broken == BrokenLegacyChain::Bone;
+    b.U(brokenBone ? 2 : 1);
     b.U(2);
-    bone(24, 1, 0, 2.5f);
+    bone(24, 1, brokenBone ? 3 : 0, 2.5f);
+    if (brokenBone) {
+        b.U(3);
+        bone(48, 1, 0, 5.0f);
+    }
     const auto morph = [&](unsigned frame, unsigned previous, unsigned next, float value) {
         b.U(frame);
         b.U(previous);
@@ -409,12 +417,27 @@ void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::
     b.U(1);
     b.U(2);
     morph(24, 1, 0, .625f);
-    b.U(0);
-    b.U(0);
-    b.U(0);
-    b.U(1, 1);
-    b.U(1, 1);
-    b.U(0);
+    const auto display = [&](unsigned frame, unsigned previous, unsigned next) {
+        b.U(frame);
+        b.U(previous);
+        b.U(next);
+        b.U(1, 1);
+        b.U(1, 1);
+    };
+    if (broken == BrokenLegacyChain::None) {
+        display(0, 0, 0);
+        b.U(0);
+    } else {
+        const bool brokenDisplay = broken == BrokenLegacyChain::Display;
+        display(0, 0, 1);
+        b.U(brokenDisplay ? 2 : 1);
+        b.U(1);
+        display(12, 0, brokenDisplay ? 2 : 0);
+        if (brokenDisplay) {
+            b.U(2);
+            display(48, 0, 0);
+        }
+    }
     for (int i = 0; i < 2; ++i) {
         b.F(i ? 2.5f : 0);
         b.F(0);

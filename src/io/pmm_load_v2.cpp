@@ -120,6 +120,7 @@
 // the loader string tables live here (see the header comment for the
 // v1/v2 parameterization points).
 #include "pmm_io_common.hpp"
+#include "pmm_key_chain.hpp"
 #include "pmm_playback_options.hpp"
 
 #pragma comment(lib, "avifil32.lib")
@@ -257,22 +258,6 @@ inline void LogPmmHeapState(int, const char*) {
 }
 #endif
 
-// ---- UI strings: see pmm_io_common.hpp (the byte-identical wide .rdata
-// mirrors, kNon, kJpCannotOpenModel, kJpOpenCaption and kJpChainCapPhys
-// moved there). --------------------------------------------------------------
-//
-// ---- SJIS box texts (byte-exact; VA recorded) ----------------------------
-// Wave5-C IDA verdict (x86 original): every text below exists ONCE in
-// .rdata - kJpChainCapDisp 0x52D770, kJpChainFmtPhys 0x52D788,
-// kJpChainFmtDisp 0x52D848, kJpCannotOpenAcc 0x52DAE0 - and BOTH loader
-// bodies reference those single copies (this body at 0x458B54 / 0x458B32 /
-// 0x458A22 / 0x455B8C, the v1 body at 0x45E4FC / 0x45E4DA / 0x45E37A /
-// 0x45B9B7). The former v2 variants ("and below" for "and later", bu for pu,
-// \x91\xB7="substitute" for \x91\xD6="replace", and a dropped "retry" in the display format)
-// were transcription errors - those byte sequences exist nowhere in the
-// original - and are now byte-identical to the v1 copies.  They stay
-// duplicated per-body only while the loader split is in flight; merge
-// into pmm_io_common.hpp afterwards.
 const char kJpQuoted[] = "\"%s\""; // 0x52DDB8
 // x64 0x7FF7CB550948 - the JP "This model structure is different from
 // pmm TOO" re-test text (r==3 re-load ring only; the first-pass gate
@@ -288,36 +273,6 @@ const char kJpCannotOpenAcc[] = // 0x52DAE0
     "\x82\xDC\x82\xB9\x82\xF1\x0A\x0A\x25\x73\x82\xCC\x8F\xEA\x8F\x8A"
     "\x82\xF0\x8E\x77\x92\xE8\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2"
     "\x28\x91\xE3\x91\xD6\x89\xC2\x29";
-const char kJpChainCapDisp[] = // 0x52D770
-    "\x83\x5A\x81\x5B\x83\x75\x83\x66\x81\x5B\x83\x5E\x82\xCC\x88\xD9"
-    "\x8F\xED";
-const char kJpChainFmtPhys[] = // 0x52D788
-    "\x22\x25\x73\x22\x83\x82\x83\x66\x83\x8B\x81\x41\x83\x7B\x81\x5B"
-    "\x83\x93\x22\x25\x73\x22\x82\xCC\x83\x74\x83\x8C\x81\x5B\x83\x80"
-    "\x83\x66\x81\x5B\x83\x5E\x82\xC9\x88\xD9\x8F\xED\x82\xAA\x8C\xA9"
-    "\x82\xC2\x82\xA9\x82\xE8\x82\xDC\x82\xB5\x82\xBD\x0A\x0A\x88\xD9"
-    "\x8F\xED\x82\xC8\x83\x74\x83\x8C\x81\x5B\x83\x80\x28\x83\x74\x83"
-    "\x8C\x81\x5B\x83\x80\x94\xD4\x8D\x86\x25\x64\x88\xC8\x8D\x7E\x29"
-    "\x82\xF0\x8D\xED\x8F\x9C\x82\xB5\x82\xDC\x82\xB7\x0A\x25\x64\x83"
-    "\x74\x83\x8C\x81\x5B\x83\x80\x88\xC8\x8D\x7E\x82\xCC\x25\x73\x82"
-    "\xCC\x83\x82\x81\x5B\x83\x56\x83\x87\x83\x93\x82\xF0\x8D\xC4\x93"
-    "\x78\x90\xDD\x92\xE8\x82\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82"
-    "\xB3\x82\xA2";
-const char kJpChainFmtDisp[] = // 0x52D848
-    "\x22\x25\x73\x22\x83\x82\x83\x66\x83\x8B\x81\x41\x22\x95\x5C\x8E"
-    "\xA6\xA5\x49\x4B\xA5\x8A\x4F\x90\x65\x22\x82\xCC\x83\x74\x83\x8C"
-    "\x81\x5B\x83\x80\x83\x66\x81\x5B\x83\x5E\x82\xC9\x88\xD9\x8F\xED"
-    "\x82\xAA\x8C\xA9\x82\xC2\x82\xA9\x82\xE8\x82\xDC\x82\xB5\x82\xBD"
-    "\x0A\x0A\x88\xD9\x8F\xED\x82\xC8\x22\x95\x5C\x8E\xA6\xA5\x49\x4B"
-    "\xA5\x8A\x4F\x90\x65\x22\x83\x74\x83\x8C\x81\x5B\x83\x80\x81\x69"
-    "\x83\x74\x83\x8C\x81\x5B\x83\x80\x94\xD4\x8D\x86\x25\x64\x88\xC8"
-    "\x8D\x7E\x81\x6A\x82\xF0\x8D\xED\x8F\x9C\x82\xB5\x82\xDC\x82\xB7"
-    "\x0A\x90\x5C\x82\xB5\x96\xF3\x82\xA0\x82\xE8\x82\xDC\x82\xB9\x82"
-    "\xF1\x82\xAA\x81\x41\x25\x73\x83\x82\x83\x66\x83\x8B\x82\xCC\x25"
-    "\x64\x83\x74\x83\x8C\x81\x5B\x83\x80\x88\xC8\x8D\x7E\x82\xCC\x22"
-    "\x95\x5C\x8E\xA6\xA5\x49\x4B\x22\x82\xF0\x8D\xC4\x93\x78\x90\xDD"
-    "\x92\xE8\x82\xB5\x92\xBC\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2";
-
 constexpr std::size_t kGlobalKeyCapacity = mdl::kTimelineKeyCapacity;
 
 } // namespace
@@ -2513,9 +2468,7 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx, PmmModelLoadWorkspace
                 }
             }
             if (!done) {
-                sprintf_s(text, 0x100, kJpChainFmtDisp, m->name, keys[prev].frame, m->name,
-                          keys[prev].frame);
-                MessageBoxA(main, text, kJpChainCapPhys, 0);
+                WarnBrokenDisplayKeyChain(main, m->name, keys[prev].frame);
                 keys[prev].next = 0;
             }
         }
@@ -2550,13 +2503,7 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx, PmmModelLoadWorkspace
                 LogPmmModelStage(
                     -1, "display-chain-links", keys[cur].previous, keys[cur].next,
                     reinterpret_cast<void*>(static_cast<std::uintptr_t>(keys[cur].frame)));
-                mikudancestudio::mdl::BoneRecord* bone = m->boneTable + b;
-                // 0x458B49: the format argument and the chain cut both
-                // use the EXPECTED-PREV record (iVar13's byte offset),
-                // not the mismatching cur record.
-                sprintf_s(text, 0x100, kJpChainFmtPhys, m->name, bone->name, keys[prev].frame,
-                          keys[prev].frame, bone->name);
-                MessageBoxA(main, text, kJpChainCapDisp, 0);
+                WarnBrokenBoneKeyChain(main, m->name, m->boneTable[b].name, keys[prev].frame);
                 keys[prev].next = 0;
             }
         }

@@ -14,12 +14,6 @@
 // Morph / light / self-shadow / gravity / accessory records and the whole
 // wide UI string table are byte-identical between the dialects.
 //
-// Wave5-C IDA verdict (x86 original): the four SJIS texts once believed to
-// differ per dialect (the chain formats' "and later", the "save data" caption, the
-// "substitution allowed" accessory note) are SINGLE .rdata copies referenced by both loader
-// bodies; byte-per-body duplicates live in pmm_load_v1/v2.cpp (merge
-// candidates once the loader split lands).
-//
 // Layout locks: every field the readers touch is pinned by static_assert in
 // its layout header (model.hpp / global_key_layout.hpp /
 // accessory_layout.hpp), all included here; the v2 workspace locks
@@ -220,9 +214,6 @@ inline const wchar_t kWFilterAccEn[] = L"accessory file(*.x,*.vac)\0*.x;*.vac\0"
 inline const char kNon[] = "non"; // 0x52D38C
 
 // ---- SJIS box texts shared verbatim by both loader bodies ----------------
-inline const char kJpChainCapPhys[] =
-    "\x95\x5C\x8E\xA6\xA5\x49\x4B\xA5\x8A\x4F\x90\x65\x83\x66\x81\x5B"
-    "\x83\x5E\x88\xD9\x8F\xED"; // 0x52D82C
 inline const char kJpCannotOpenModel[] =
     "\x83\x82\x83\x66\x83\x8B\x83\x74\x83\x40\x83\x43\x83\x8B\x93\xC7"
     "\x82\xDD\x8D\x9E\x82\xDD\x8E\xB8\x94\x73";                                          // 0x52DB64
