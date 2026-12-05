@@ -555,6 +555,11 @@ if(BUILD_TESTING)
     add_test(NAME model_render_gpu COMMAND model_render_gpu_test)
     set_tests_properties(model_render_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 
+    add_executable(d3d_device_creation_test tests/d3d_device_creation_test.cpp)
+    target_link_libraries(d3d_device_creation_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME d3d_device_creation COMMAND d3d_device_creation_test)
+    set_tests_properties(d3d_device_creation PROPERTIES TIMEOUT 30)
+
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)

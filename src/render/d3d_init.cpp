@@ -8,8 +8,8 @@
 //
 // Flow: monitor enum -> Direct3DCreate9 -> format probing (CheckDeviceType +
 // CheckDepthStencilMatch 75/77/80 + multisample ladder 8/4/2/1) ->
-// CreateDevice 7-attempt ladder (HAL/64 fmt22,21 -> SW/64 -> soft flags ->
-// SW/64,32 -> REF/64,32) -> caps gate (VS/PS major >= 2) -> HDR RT +
+// device creation with format and vertex-processing fallbacks ->
+// caps gate (VS/PS major >= 2) -> HDR RT +
 // sprite + effect (res 118 SM3 / 117 SM2; level-0 format check ->
 // SetInt("SKII1", 600/500)) -> aspect + PerspectiveFovLH(PI/4, aspect,
 // 1.0f, 10000.0f) -> SetTransform(PROJECTION) -> render states (0x406E90)
@@ -21,8 +21,8 @@
 #include <d3d9.h>
 
 #include <cstdio>
-#include <cstring>
 #include <cstdint>
+#include <initializer_list>
 
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
@@ -51,7 +51,7 @@ BOOL CALLBACK EnumMonitorsMax(HMONITOR, HDC, LPRECT rect, LPARAM lParam) {
 // nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
 void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS& pp, const HRESULT* attempts,
-                             int attemptCount, D3DFORMAT depthFormat) {
+                             int attemptCount) {
     char directory[MAX_PATH]{};
     const DWORD length =
         GetEnvironmentVariableA("MIKUDANCESTUDIO_VB_DUMP_DIR", directory, MAX_PATH);
@@ -67,7 +67,8 @@ void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS& pp, const HRESULT* att
                  "BackBuffer=%ux%u format=%u depth=%u swap=%u msaa=%u quality=%u "
                  "flags=%u interval=%u\r\n",
                  pp.BackBufferWidth, pp.BackBufferHeight,
-                 static_cast<unsigned>(pp.BackBufferFormat), static_cast<unsigned>(depthFormat),
+                 static_cast<unsigned>(pp.BackBufferFormat),
+                 static_cast<unsigned>(pp.AutoDepthStencilFormat),
                  static_cast<unsigned>(pp.SwapEffect), static_cast<unsigned>(pp.MultiSampleType),
                  pp.MultiSampleQuality, pp.Flags, pp.PresentationInterval);
     for (int index = 0; index < attemptCount; ++index)
@@ -98,11 +99,49 @@ void DumpEffectStatus(bool haveD3dx, int vsMajor, int psMajor, int maxTexW, int 
     std::fclose(stream);
 }
 #else
-inline void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS&, const HRESULT*, int, D3DFORMAT) {
+inline void DumpCreateDeviceFailure(const D3DPRESENT_PARAMETERS&, const HRESULT*, int) {
 }
 inline void DumpEffectStatus(bool, int, int, int, int, D3DRenderer*) {
 }
 #endif
+
+bool CreateRenderDevice(D3DRenderer& renderer) {
+    auto& pp = renderer.presentParameters;
+    HRESULT attempts[8];
+    int attemptCount = 0;
+    const auto tryDevice = [&](D3DDEVTYPE type, DWORD vertexProcessing) {
+        const HRESULT hr = renderer.d3d9->CreateDevice(D3DADAPTER_DEFAULT, type, renderer.hwnd,
+                                                       vertexProcessing, &pp, &renderer.device);
+        attempts[attemptCount++] = hr;
+        return SUCCEEDED(hr);
+    };
+
+    if (tryDevice(D3DDEVTYPE_HAL, D3DCREATE_HARDWARE_VERTEXPROCESSING))
+        return true;
+    pp.BackBufferFormat = renderer.backbufferFormat = D3DFMT_X8R8G8B8;
+    if (tryDevice(D3DDEVTYPE_HAL, D3DCREATE_HARDWARE_VERTEXPROCESSING))
+        return true;
+
+    pp.SwapEffect = D3DSWAPEFFECT_COPY;
+    pp.MultiSampleType = D3DMULTISAMPLE_NONE;
+    pp.MultiSampleQuality = 0;
+    pp.Flags = D3DPRESENTFLAG_LOCKABLE_BACKBUFFER;
+    renderer.multisampleAvailable = 0;
+    for (auto format : {D3DFMT_A8R8G8B8, D3DFMT_X8R8G8B8}) {
+        pp.BackBufferFormat = renderer.backbufferFormat = format;
+        if (tryDevice(D3DDEVTYPE_HAL, D3DCREATE_HARDWARE_VERTEXPROCESSING))
+            return true;
+    }
+
+    // MMD tries HAL hardware vertex processing once more before switching to software.
+    for (auto type : {D3DDEVTYPE_HAL, D3DDEVTYPE_REF}) {
+        if (tryDevice(type, D3DCREATE_HARDWARE_VERTEXPROCESSING) ||
+            tryDevice(type, D3DCREATE_SOFTWARE_VERTEXPROCESSING))
+            return true;
+    }
+    DumpCreateDeviceFailure(pp, attempts, attemptCount);
+    return false;
+}
 
 } // namespace
 
@@ -137,128 +176,54 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
         return false;
     }
 
-    // back-buffer format preference: A8R8G8B8(21) unless unsupported -> X8R8G8B8(22)
-    r->backbufferFormat = static_cast<D3DFORMAT>(21);
-    if (d3d->CheckDeviceType(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8 /*22*/, D3DFMT_A8R8G8B8 /*21*/,
+    auto& pp = r->presentParameters;
+    pp = {};
+    r->backbufferFormat = D3DFMT_A8R8G8B8;
+    if (d3d->CheckDeviceType(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, D3DFMT_A8R8G8B8,
                              TRUE) != D3D_OK)
-        r->backbufferFormat = static_cast<D3DFORMAT>(22);
+        r->backbufferFormat = D3DFMT_X8R8G8B8;
 
-    // depth format ladder: D24S8(75) -> D24X8(77) -> D16(80)
-    const D3DFORMAT bbFmt = r->backbufferFormat;
-    r->presentParameters.AutoDepthStencilFormat = static_cast<D3DFORMAT>(75);
-    if (d3d->CheckDepthStencilMatch(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, bbFmt, D3DFMT_D24S8) !=
-        D3D_OK) {
-        r->d3dInitialized = 0;
-        r->presentParameters.AutoDepthStencilFormat = static_cast<D3DFORMAT>(77);
-        if (d3d->CheckDepthStencilMatch(0, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8, bbFmt, D3DFMT_D24X8) !=
-            D3D_OK)
-            r->presentParameters.AutoDepthStencilFormat = static_cast<D3DFORMAT>(80);
-    }
-
-    // presentation parameters (fields land on the object layout exactly)
-    D3DPRESENT_PARAMETERS pp;
-    std::memset(&pp, 0, sizeof(pp));
     pp.BackBufferWidth = r->screenWidth;
     pp.BackBufferHeight = r->screenHeight;
-    pp.BackBufferFormat = bbFmt;
+    pp.BackBufferFormat = r->backbufferFormat;
     pp.BackBufferCount = 1;
-    pp.SwapEffect = D3DSWAPEFFECT_DISCARD /*1*/;
+    pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
     pp.hDeviceWindow = hwnd;
     pp.Windowed = TRUE;
     pp.EnableAutoDepthStencil = TRUE;
-    pp.AutoDepthStencilFormat = r->presentParameters.AutoDepthStencilFormat;
-    pp.PresentationInterval = 0x80000000; // D3DPRESENT_INTERVAL_IMMEDIATE
-
-    // multisample ladder 8 -> 4 -> 2 -> 1 (both depth-format candidates)
-    DWORD quality = 0;
-    auto msProbe = [&](D3DFORMAT fmt, DWORD type) {
-        DWORD q = 0;
-        return SUCCEEDED(d3d->CheckDeviceMultiSampleType(
-                   0, D3DDEVTYPE_HAL, fmt, TRUE, static_cast<D3DMULTISAMPLE_TYPE>(type), &q))
-                   ? (q, true)
-                   : false;
-    };
-    const D3DFORMAT fmt128 = r->backbufferFormat;
-    const D3DFORMAT fmt100 = r->presentParameters.AutoDepthStencilFormat;
-    if (msProbe(fmt128, 8) &&
-        SUCCEEDED(d3d->CheckDeviceMultiSampleType(0, D3DDEVTYPE_HAL, fmt100, TRUE,
-                                                  D3DMULTISAMPLE_8_SAMPLES, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_8_SAMPLES;
-    } else if (msProbe(fmt128, 4) &&
-               SUCCEEDED(d3d->CheckDeviceMultiSampleType(0, D3DDEVTYPE_HAL, fmt100, TRUE,
-                                                         D3DMULTISAMPLE_4_SAMPLES, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_4_SAMPLES;
-    } else if (msProbe(fmt128, 2) &&
-               SUCCEEDED(d3d->CheckDeviceMultiSampleType(0, D3DDEVTYPE_HAL, fmt100, TRUE,
-                                                         D3DMULTISAMPLE_2_SAMPLES, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_2_SAMPLES;
-    } else if (msProbe(fmt128, 1) &&
-               SUCCEEDED(d3d->CheckDeviceMultiSampleType(0, D3DDEVTYPE_HAL, fmt100, TRUE,
-                                                         D3DMULTISAMPLE_NONMASKABLE, &quality))) {
-        pp.MultiSampleType = D3DMULTISAMPLE_NONMASKABLE;
-    } else {
-        pp.SwapEffect = static_cast<D3DSWAPEFFECT>(3);
-        pp.MultiSampleType = D3DMULTISAMPLE_NONE;
-        pp.MultiSampleQuality = 0;
-        r->multisampleAvailable = 0;
+    pp.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+    pp.AutoDepthStencilFormat = D3DFMT_D24S8;
+    if (d3d->CheckDepthStencilMatch(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
+                                    pp.BackBufferFormat, D3DFMT_D24S8) != D3D_OK) {
+        r->d3dInitialized = 0;
+        pp.AutoDepthStencilFormat = D3DFMT_D24X8;
+        if (d3d->CheckDepthStencilMatch(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, D3DFMT_X8R8G8B8,
+                                        pp.BackBufferFormat, D3DFMT_D24X8) != D3D_OK)
+            pp.AutoDepthStencilFormat = D3DFMT_D16;
     }
-    if (pp.MultiSampleType != D3DMULTISAMPLE_NONE) {
-        pp.MultiSampleQuality = quality ? quality - 1 : 0;
-        r->multisampleAvailable = 1;
-    }
-    // mirror into the object (later code reads the embedded copy)
-    r->presentParameters = pp;
 
-    // CreateDevice ladder: HAL/64 fmt22, HAL/64 fmt21, (soft flags) HAL/64,
-    // HAL/32, REF/64, REF/32 - exactly the original retry sequence.
-    IDirect3DDevice9** deviceSlot = &r->device;
-    HRESULT attempts[7]{};
-    int attemptCount = 0;
-    const auto createDevice = [&](D3DDEVTYPE type, DWORD behavior) {
-        const HRESULT result = d3d->CreateDevice(0, type, hwnd, behavior, &pp, deviceSlot);
-        attempts[attemptCount++] = result;
-        return result;
-    };
-    HRESULT hr = createDevice(D3DDEVTYPE_HAL, 0x40 /*HARDWARE VP*/);
-    if (FAILED(hr)) {
-        r->backbufferFormat = static_cast<D3DFORMAT>(22);
-        r->presentParameters.BackBufferFormat = D3DFMT_X8R8G8B8;
-        pp.BackBufferFormat = D3DFMT_X8R8G8B8;
-        hr = createDevice(D3DDEVTYPE_HAL, 0x40);
-        if (FAILED(hr)) {
-            r->backbufferFormat = static_cast<D3DFORMAT>(21);
-            r->presentParameters.BackBufferFormat = D3DFMT_A8R8G8B8;
-            pp.BackBufferFormat = D3DFMT_A8R8G8B8;
-            pp.SwapEffect = static_cast<D3DSWAPEFFECT>(3);
-            pp.MultiSampleType = D3DMULTISAMPLE_NONE;
-            pp.MultiSampleQuality = 0;
-            pp.Flags = 1; // lockable back buffer
-            r->multisampleAvailable = 0;
-            hr = createDevice(D3DDEVTYPE_HAL, 0x40);
-            if (FAILED(hr)) {
-                r->backbufferFormat = static_cast<D3DFORMAT>(22);
-                r->presentParameters.BackBufferFormat = D3DFMT_X8R8G8B8;
-                pp.BackBufferFormat = D3DFMT_X8R8G8B8;
-                hr = createDevice(D3DDEVTYPE_HAL, 0x40);
-                if (FAILED(hr)) {
-                    hr = createDevice(D3DDEVTYPE_HAL, 0x20 /*SOFTWARE VP*/);
-                    if (FAILED(hr)) {
-                        hr = createDevice(D3DDEVTYPE_REF, 0x40);
-                        if (FAILED(hr)) {
-                            hr = createDevice(D3DDEVTYPE_REF, 0x20);
-                            if (FAILED(hr)) {
-                                DumpCreateDeviceFailure(
-                                    pp, attempts, attemptCount,
-                                    r->presentParameters.AutoDepthStencilFormat);
-                                MessageBoxA(hwnd, "CreateDevice Failed!", "Direct3D::Init", MB_OK);
-                                d3d->Release();
-                                return false;
-                            }
-                        }
-                    }
-                }
-            }
+    DWORD qualityLevels = 0;
+    for (auto samples : {D3DMULTISAMPLE_8_SAMPLES, D3DMULTISAMPLE_4_SAMPLES,
+                         D3DMULTISAMPLE_2_SAMPLES, D3DMULTISAMPLE_NONMASKABLE}) {
+        const HRESULT color = d3d->CheckDeviceMultiSampleType(
+            D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, pp.BackBufferFormat, TRUE, samples, &qualityLevels);
+        const HRESULT depth = d3d->CheckDeviceMultiSampleType(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL,
+                                                              pp.AutoDepthStencilFormat, TRUE,
+                                                              samples, &qualityLevels);
+        if (SUCCEEDED(color) && SUCCEEDED(depth)) {
+            pp.MultiSampleType = samples;
+            pp.MultiSampleQuality = qualityLevels - 1;
+            break;
         }
+    }
+    r->multisampleAvailable = pp.MultiSampleType != D3DMULTISAMPLE_NONE;
+    if (!r->multisampleAvailable)
+        pp.SwapEffect = D3DSWAPEFFECT_COPY;
+
+    if (!CreateRenderDevice(*r)) {
+        MessageBoxA(hwnd, "CreateDevice Failed!", "Direct3D::Init", MB_OK);
+        d3d->Release();
+        return false;
     }
     IDirect3DDevice9* device = r->device;
 
