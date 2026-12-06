@@ -81,6 +81,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
 
 #include "mikudancestudio/mmd_app.hpp"

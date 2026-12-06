@@ -28,7 +28,12 @@ if (MSVC)
     # including over-aligned classes without a class-specific allocator.
     add_compile_options(/Zc:alignedNew)
 else()
-    add_compile_options(-Wall -Wextra -Wno-unused-parameter)
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter -fpermissive)
+    if(MINGW)
+        add_compile_options(-fno-strict-aliasing -Wno-strict-aliasing -Wno-unknown-pragmas)
+        include_directories(SYSTEM "${CMAKE_CURRENT_SOURCE_DIR}/cmake/mingw_shim_include")
+        add_compile_definitions(BT_HAS_ALIGNED_ALLOCATOR)
+    endif()
 endif()
 
 if (CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -215,11 +220,15 @@ target_link_libraries(mikudancestudio_core PUBLIC
     ole32       # CoInitialize/CoUninitialize (0x467313 / 0x4096C0)
     strmiids    # DirectShow IIDs/CLSIDs (recording graph 0x408F20..0x409A80)
     uuid        # IID_IPropertyBag / IID_IAMVfwCompressDialogs etc.
+    dsound      # DirectSoundCreate (ui_init.cpp)
 )
 if (MSVC)
     # Align the PMX skinning stride workers with the original's VCOMP90
     # parallel regions (x64 _vcomp_fork, default static schedule).
     target_compile_options(mikudancestudio_core PRIVATE /openmp)
+elseif(MINGW)
+    target_compile_options(mikudancestudio_core PUBLIC -fopenmp)
+    target_link_libraries(mikudancestudio_core PUBLIC "-Wl,-Bstatic" gomp pthread "-Wl,-Bdynamic")
 endif()
 if(TARGET mikudancestudio_math)
     target_link_libraries(mikudancestudio_core PRIVATE mikudancestudio_math)
@@ -270,11 +279,21 @@ target_link_libraries(MikuDanceStudio PRIVATE
 # .res directly as an input file (CMake itself would classify it as <None>).
 # /MANIFEST:NO keeps the linker from adding a default manifest on top of the
 # original one embedded through the .res.
-target_link_options(MikuDanceStudio PRIVATE
-    "/MAP:${CMAKE_CURRENT_BINARY_DIR}/MikuDanceStudio.map"
-    "/MANIFEST:NO"
-    "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}"
-)
+if(MSVC)
+    target_link_options(MikuDanceStudio PRIVATE
+        "/MAP:${CMAKE_CURRENT_BINARY_DIR}/MikuDanceStudio.map"
+        "/MANIFEST:NO"
+        "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}"
+    )
+elseif(MINGW)
+    set(GEN_RES_OBJ "${CMAKE_CURRENT_BINARY_DIR}/gen_resources_x64.res.obj")
+    add_custom_command(
+        OUTPUT "${GEN_RES_OBJ}"
+        COMMAND "${CMAKE_RC_COMPILER}" -I "${CMAKE_CURRENT_SOURCE_DIR}" -i "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}" -o "${GEN_RES_OBJ}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}"
+        VERBATIM)
+    target_sources(MikuDanceStudio PRIVATE "${GEN_RES_OBJ}")
+endif()
 set_target_properties(MikuDanceStudio PROPERTIES
     OUTPUT_NAME "MikuDanceStudio"
     # Export the 37 Exp* symbols from the .def file (ordinals 1..37).
@@ -301,8 +320,13 @@ target_include_directories(MMDxShow PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/mmdx
 target_link_libraries(MMDxShow PRIVATE
     kernel32 advapi32 gdi32 user32 ole32 uuid
 )
-target_link_options(MMDxShow PRIVATE
-    "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/mmdxshow/MMDxShow.def")
+if(MSVC)
+    target_link_options(MMDxShow PRIVATE
+        "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/mmdxshow/MMDxShow.def")
+elseif(MINGW)
+    target_sources(MMDxShow PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/mmdxshow/MMDxShow.def")
+    set_target_properties(MMDxShow PROPERTIES PREFIX "")
+endif()
 set_target_properties(MMDxShow PROPERTIES
     OUTPUT_NAME "MMDxShow"
 )
@@ -355,6 +379,11 @@ target_link_libraries(MMEffect PRIVATE
     advapi32
 )
 target_link_libraries(MikuDanceStudio PRIVATE MMEffect)
+if(MINGW)
+    target_link_libraries(MMEffect INTERFACE mikudancestudio_core)
+    target_link_libraries(mikudancestudio_core INTERFACE MMEffect)
+    set_target_properties(MMEffect mikudancestudio_core PROPERTIES LINK_INTERFACE_MULTIPLICITY 3)
+endif()
 
 # Resource IDs are distinct from the host. Icon child IDs are explicit too.
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -370,8 +399,19 @@ add_custom_command(
             third_party/mmeffect/include/mme_resources.h
     VERBATIM)
 target_sources(MikuDanceStudio PRIVATE
-    third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES})
-target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
+    third_party/mmeffect/res/MMEffect.rc)
+if(MSVC)
+    target_sources(MikuDanceStudio PRIVATE ${MME_ICON_RES})
+    target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
+elseif(MINGW)
+    set(MME_ICON_OBJ "${CMAKE_CURRENT_BINARY_DIR}/mme_icon.res.obj")
+    add_custom_command(
+        OUTPUT "${MME_ICON_OBJ}"
+        COMMAND "${CMAKE_RC_COMPILER}" -i "${MME_ICON_RES}" -o "${MME_ICON_OBJ}"
+        DEPENDS "${MME_ICON_RES}"
+        VERBATIM)
+    target_sources(MikuDanceStudio PRIVATE "${MME_ICON_OBJ}")
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -682,8 +722,10 @@ if(BUILD_TESTING)
     add_executable(morph_navigation_test tests/morph_navigation_test.cpp
         src/app/app_utilities.cpp)
     target_include_directories(morph_navigation_test PRIVATE include)
-    target_compile_options(morph_navigation_test PRIVATE /Gy)
-    target_link_options(morph_navigation_test PRIVATE /OPT:REF)
+    if(MSVC)
+        target_compile_options(morph_navigation_test PRIVATE /Gy)
+        target_link_options(morph_navigation_test PRIVATE /OPT:REF)
+    endif()
     target_link_libraries(morph_navigation_test PRIVATE user32)
     add_test(NAME morph_navigation COMMAND morph_navigation_test)
     add_executable(accessory_drag_test tests/accessory_drag_test.cpp)
@@ -718,15 +760,19 @@ if(BUILD_TESTING)
     add_executable(accessory_selection_test tests/accessory_selection_test.cpp
         src/app/app_utilities.cpp src/window/ui_refresh.cpp)
     target_include_directories(accessory_selection_test PRIVATE include)
-    target_compile_options(accessory_selection_test PRIVATE /Gy)
-    target_link_options(accessory_selection_test PRIVATE /OPT:REF)
+    if(MSVC)
+        target_compile_options(accessory_selection_test PRIVATE /Gy)
+        target_link_options(accessory_selection_test PRIVATE /OPT:REF)
+    endif()
     target_link_libraries(accessory_selection_test PRIVATE user32)
     add_test(NAME accessory_selection COMMAND accessory_selection_test)
     add_executable(edit_target_layout_test tests/edit_target_layout_test.cpp
         src/window/ui_init.cpp src/model/model_query_helpers.cpp)
     target_include_directories(edit_target_layout_test PRIVATE include)
-    target_compile_options(edit_target_layout_test PRIVATE /Gy)
-    target_link_options(edit_target_layout_test PRIVATE /OPT:REF)
+    if(MSVC)
+        target_compile_options(edit_target_layout_test PRIVATE /Gy)
+        target_link_options(edit_target_layout_test PRIVATE /OPT:REF)
+    endif()
     target_link_libraries(edit_target_layout_test PRIVATE user32 dsound D3DXRuntime)
     add_test(NAME edit_target_layout COMMAND edit_target_layout_test)
     add_executable(physics_floor_test tests/physics_floor_test.cpp)
@@ -742,16 +788,20 @@ if(BUILD_TESTING)
         src/window/bone_pose_edit.cpp src/model/bone_edit_undo.cpp
         src/model/model_keyframe_edit.cpp)
     target_include_directories(bone_mirror_paste_test PRIVATE include)
-    target_compile_options(bone_mirror_paste_test PRIVATE /Gy)
-    target_link_options(bone_mirror_paste_test PRIVATE /OPT:REF)
+    if(MSVC)
+        target_compile_options(bone_mirror_paste_test PRIVATE /Gy)
+        target_link_options(bone_mirror_paste_test PRIVATE /OPT:REF)
+    endif()
     target_link_libraries(bone_mirror_paste_test PRIVATE user32 D3DXRuntime)
     add_test(NAME bone_mirror_paste COMMAND bone_mirror_paste_test)
     add_executable(option_dialog_test tests/option_dialog_test.cpp
         src/window/model_order_dialog.cpp src/window/gravity_setting_dialog.cpp
         src/model/global_key_registration.cpp)
     target_include_directories(option_dialog_test PRIVATE include)
-    target_compile_options(option_dialog_test PRIVATE /Gy)
-    target_link_options(option_dialog_test PRIVATE /OPT:REF)
+    if(MSVC)
+        target_compile_options(option_dialog_test PRIVATE /Gy)
+        target_link_options(option_dialog_test PRIVATE /OPT:REF)
+    endif()
     target_link_libraries(option_dialog_test PRIVATE user32 comctl32 BULLET275::BULLET275 D3DXRuntime)
     add_test(NAME option_dialog COMMAND option_dialog_test)
     add_executable(edge_thickness_dialog_test tests/edge_thickness_dialog_test.cpp)
@@ -813,8 +863,10 @@ if(BUILD_TESTING)
     add_executable(undo_frame_test tests/undo_frame_test.cpp
         src/model/model_keyframe_edit.cpp src/window/frame_line_edit.cpp
         src/window/ui_frame_step.cpp)
-    target_compile_options(undo_frame_test PRIVATE /Gy)
-    target_link_options(undo_frame_test PRIVATE /OPT:REF)
+    if(MSVC)
+        target_compile_options(undo_frame_test PRIVATE /Gy)
+        target_link_options(undo_frame_test PRIVATE /OPT:REF)
+    endif()
     target_link_libraries(undo_frame_test PRIVATE user32)
     add_executable(physics_scene_dispose_test tests/physics_scene_dispose_test.cpp
         src/physics/scene_dispose.cpp)
@@ -937,7 +989,20 @@ if(BUILD_TESTING)
         mme_technique_validation scene_comparison_inputs
         gui_export_comparison mme_effect_mapping mme_emm_save mme_initialization_test
         mme_host_object_cache embedded_mme_resources PROPERTIES LABELS cpu_no_windows)
-    if (TEST mmd_math)
-        set_tests_properties(mmd_math PROPERTIES LABELS cpu_no_windows)
+    add_executable(ray_dx9_ab_oracle tests/ray_dx9_ab_oracle.cpp)
+    target_link_libraries(ray_dx9_ab_oracle PRIVATE d3d9 user32 gdi32)
+    # Replace_tail_wmain_mingw
+    if(MINGW)
+        foreach(wmain_target IN ITEMS
+                background_picture_test mmdxshow_protocol_test
+                native_host_query_test mmh_host_parity_test
+                native_host_render_test native_scene_render_test
+                scene_render_gpu_test scene_effect_gpu_test scene_mme_gpu_test
+                scene_edit_dialog_test openni_loader_test
+                edge_thickness_dialog_test embedded_mme_resources_test)
+            if(TARGET ${wmain_target})
+                target_link_options(${wmain_target} PRIVATE -municode)
+            endif()
+        endforeach()
     endif()
 endif()
