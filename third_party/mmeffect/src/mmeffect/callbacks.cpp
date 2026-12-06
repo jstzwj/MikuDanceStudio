@@ -478,6 +478,17 @@ int __cdecl Initialize(IDirect3DDevice9* device)
             }
         }
     }
+    // Under Wine/DXVK, ID3DXEffect::ValidateTechnique() reports false negatives on
+    // complex multi-pass effects such as ray-mmd's DeferredLighting even when all
+    // vs_3_0/ps_3_0 shader caps match and every pass executes cleanly. Enable
+    // SkipValidation (still checking shaderCapsOk) automatically under Wine.
+    if (!g_skipValidation) {
+        if (HMODULE ntdll = GetModuleHandleA("ntdll.dll")) {
+            if (GetProcAddress(ntdll, "wine_get_version") != nullptr) {
+                g_skipValidation = 1;
+            }
+        }
+    }
 
     // [L156-157] ExpGetEnglishMode is resolved dynamically from the host exe.
     g_englishModeFn = reinterpret_cast<ExpGetEnglishModeFn>(

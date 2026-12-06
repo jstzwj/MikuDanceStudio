@@ -648,7 +648,8 @@ static int MmeFirstSceneTechnique(SasEffect* sas) {
     for (D3DXHANDLE handle : sas->techniqueOrder) {
         for (size_t index = 0; index < sas->techniques.size(); ++index) {
             const SasTechnique& technique = sas->techniques[index];
-            if (technique.handle == handle && !technique.empty && technique.hardwareOk)
+            const bool valid = g_skipValidation ? technique.shaderCapsOk : technique.hardwareOk;
+            if (technique.handle == handle && !technique.empty && valid)
                 return static_cast<int>(index);
         }
     }

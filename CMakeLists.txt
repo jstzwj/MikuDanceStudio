@@ -991,6 +991,10 @@ if(BUILD_TESTING)
         mme_host_object_cache embedded_mme_resources PROPERTIES LABELS cpu_no_windows)
     add_executable(ray_dx9_ab_oracle tests/ray_dx9_ab_oracle.cpp)
     target_link_libraries(ray_dx9_ab_oracle PRIVATE d3d9 user32 gdi32)
+    add_executable(ray_mmd_real_ab_runner tests/ray_mmd_real_ab_runner.cpp)
+    target_include_directories(ray_mmd_real_ab_runner PRIVATE third_party/mmeffect/src third_party/mmeffect/src/mmhack third_party/mmeffect/src/mmeffect)
+    target_link_libraries(ray_mmd_real_ab_runner PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+    target_compile_definitions(ray_mmd_real_ab_runner PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     # Replace_tail_wmain_mingw
     if(MINGW)
         foreach(wmain_target IN ITEMS
@@ -998,6 +1002,7 @@ if(BUILD_TESTING)
                 native_host_query_test mmh_host_parity_test
                 native_host_render_test native_scene_render_test
                 scene_render_gpu_test scene_effect_gpu_test scene_mme_gpu_test
+                ray_mmd_real_ab_runner
                 scene_edit_dialog_test openni_loader_test
                 edge_thickness_dialog_test embedded_mme_resources_test)
             if(TARGET ${wmain_target})
