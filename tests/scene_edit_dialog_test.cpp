@@ -136,6 +136,42 @@ void BoneInput(Fixture& f) {
           "cancel keeps bone pose and undo cursor");
 }
 
+void DeleteSelfShadowKeys(Fixture& f) {
+    auto& app = *f.app;
+    app.CameraMode() = 1;
+    app.CurrentFrame() = 0;
+    for (std::uint8_t effectFlag : {0, 0xff}) {
+        f.renderer->postProcessEnabled = effectFlag;
+        const std::uint8_t expectedMode = effectFlag != 0;
+        const std::uint8_t sceneMode = effectFlag ? 0 : 2;
+        app.SelfShadowMode() = sceneMode;
+        auto& head = app.ShadowKeys()[0];
+        head.mode = sceneMode;
+        head.distance = 0.125f;
+        Check(RegisterSelfShadowKey(&app, {24, 2, {}, 0.25f}) && head.next != 0,
+              "register a selected self-shadow key at frame 24");
+        const auto& key = app.ShadowKeys()[head.next];
+        CommandDispatch(nullptr, panel::kDeleteFramesButton);
+        Check(key.frame == 0 && !key.previous && !key.next && !key.selected &&
+                  key.mode == expectedMode && key.distance == 0.01125f,
+              "deleting a nonzero self-shadow key restores the renderer default");
+        Check(!head.next && head.mode == sceneMode && head.distance == 0.125f,
+              "deleting frame 24 preserves the unselected frame zero payload");
+
+        head.selected = 1;
+        CommandDispatch(nullptr, panel::kDeleteFramesButton);
+        Check(!head.selected && head.mode == expectedMode && head.distance == 0.01125f &&
+                  app.SelfShadowMode() == head.mode,
+              "deleting frame zero restores the renderer default on the track and in the panel");
+        f.Save(L"shadow-delete.pmm");
+        f.renderer->postProcessEnabled = !effectFlag;
+        f.Reload(L"shadow-delete.pmm");
+        const auto& saved = app.ShadowKeys()[0];
+        Check(saved.mode == expectedMode && saved.distance == 0.01125f && !saved.next,
+              "PMM restores the saved frame zero even on a renderer with the opposite capability");
+    }
+}
+
 void SkippedModel(Fixture& f) {
     const auto path = f.directory / L"complex.pmx";
     WriteComplexModel(path);
@@ -254,6 +290,7 @@ int wmain(int argc, wchar_t** argv) {
             EdgeColorPalette(f);
             CameraInput(f);
             BoneInput(f);
+            DeleteSelfShadowKeys(f);
         }
         Fixture f(true);
         Check(f.ready, "PMM fixture");

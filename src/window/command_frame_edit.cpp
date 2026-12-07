@@ -87,19 +87,9 @@ static void ResetLightRecord(mdl::LightKey& key, bool head) {
     }
 }
 
-static unsigned char DefaultShadowMode(MMDApp* app) {
-    D3DRenderer* locale = app->Renderer();
-    if (locale != nullptr && locale->postProcessEnabled != 0) { // 0x1D544
-        return 1;
-    }
-    // Fixed-function fallback: keep the PMM self-shadow mode when the
-    // optional post-effect object was unavailable on this device.
-    return app->state.selfShadowMode != 0 ? 1 : 0;
-}
-
 static void ResetShadowRecord(MMDApp* app, mdl::SelfShadowKey& key) {
     key.selected = 0;
-    key.mode = DefaultShadowMode(app) != 0 ? 1 : 0;
+    key.mode = app->Renderer()->postProcessEnabled != 0 ? 1 : 0;
     key.distance = 0.01125f;
 }
 
