@@ -9,8 +9,8 @@
 //      "x/y/z axis move", "rotation" (+ "distance","view angle" in camera
 //      mode, this+760) + "all"; select index 3.
 //   2. per-control texts for ids 400..567 (English literals below; the JP
-//      branch re-sets the same strings the controls were created with -
-//      restored from ui_controls.inc by id, single source of truth).
+//      branch uses the creation captions and selects the mode button text
+//      according to the current editing mode).
 //   3. model-slot language flag sweep: for each of the 100 slots at
 //      this+1920, englishUI(slot) = english (x86 12740 / x64 0x3560 =
 //      13664, x64 store at 0x7FF7CB43A4F5); subobject(this+204)+596 too.
@@ -172,7 +172,7 @@ void LocalizeUI(MMDApp* app) {
     } else {
         for (const TextEntry& t : kEnTexts)
             SetWindowTextW(Dlg(app, t.id), JpControlText(t.id));
-        SetWindowTextW(Dlg(app, panel::kModelEditToggle), JpControlText(panel::kModelEditToggle));
+        SetWindowTextW(Dlg(app, panel::kModelEditToggle), cameraMode ? L"モデル編" : L"カメラ編");
         // JP combo strings verified byte-exact against the push sequence
         // 0x442909..0x442991 of the original: X translation(0x52D3D4) Y translation(0x52D3CC)
         // Z translation(0x52D3C4) rotation(0x52D470, full-width space) [distance(0x52D3BC)

@@ -1,6 +1,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
+#include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <vector>
 
@@ -293,6 +295,27 @@ void TestCommandModelBoundary() {
               undo.operation == mdl::UndoOperation::BonePose && undo.bonePose[0].boneIndex == 2 &&
               undo.bonePose[0].position[0] == 14 && undo.bonePose[0].poseEdited == 7,
           "position reset snapshots the pre-edit pose flag before zeroing and marking the bone");
+}
+
+void TestModeButtonLanguage() {
+    Fixture f;
+    const auto id = static_cast<INT_PTR>(mds::panel::kModelEditToggle);
+    HWND button = CreateWindowW(L"BUTTON", L"", WS_CHILD, 0, 0, 60, 18, f.window,
+                                reinterpret_cast<HMENU>(id), GetModuleHandleW(nullptr), nullptr);
+    Check(button != nullptr, "create Unicode mode button");
+    const auto toggleLanguage = [&](const wchar_t* expected) {
+        mds::CommandDispatch(nullptr, MDS_CMD_TOGGLE_UI_LANGUAGE);
+        wchar_t caption[32]{};
+        GetWindowTextW(button, caption, static_cast<int>(std::size(caption)));
+        Check(std::wcscmp(caption, expected) == 0, "language menu shows the target editing mode");
+    };
+    f.app->EnglishUI() = 0;
+    f.app->CameraMode() = 1;
+    toggleLanguage(L"To model");
+    toggleLanguage(L"モデル編");
+    f.app->CameraMode() = 0;
+    toggleLanguage(L"camera");
+    toggleLanguage(L"カメラ編");
 }
 
 void TestModelSwitchBoundary() {
@@ -846,6 +869,7 @@ int main() {
     TestArrayConstruction();
     TestCurves();
     TestCommandModelBoundary();
+    TestModeButtonLanguage();
     TestModelSwitchBoundary();
     TestTimelineUndo();
     TestMorphRows();
