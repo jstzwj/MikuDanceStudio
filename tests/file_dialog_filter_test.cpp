@@ -49,10 +49,54 @@ void CheckFileCommand(WPARAM command, const wchar_t* label, const wchar_t* patte
                                  std::to_string(command));
 }
 
+void CheckBackgroundPictureFilter(bool english) {
+    fields.clear();
+    CommandDispatch(nullptr, MDS_CMD_LOAD_BACKGROUND_IMAGE);
+    const std::vector<std::wstring> expected = {english ? L"All Picture files"
+                                                        : L"全ての対応フォーマット",
+                                                L"*.bmp;*.jpg;*.png;*.tga;*.dds;*.dib;*.pfm;*.hdr",
+                                                L"Bmp files(*.bmp)",
+                                                L"*.bmp",
+                                                L"Jpeg files(*.jpg)",
+                                                L"*.jpg",
+                                                L"Png files(*.png)",
+                                                L"*.png",
+                                                L"Tga files(*.tga)",
+                                                L"*.tga",
+                                                L"Dds files(*.dds)",
+                                                L"*.dds",
+                                                L"DIB files(*.dib)",
+                                                L"*.dib",
+                                                L"pfm files(*.pfm)",
+                                                L"*.pfm",
+                                                L"HDR files(*.hdr)",
+                                                L"*.hdr",
+                                                L"All Files(*.*)",
+                                                L"*.*"};
+    Check(!saveDialog && fields == expected, "background picture open dialog filter");
+}
+
 void CheckCommands(Fixture& f) {
     f.app->CameraMode() = 0;
+    auto& model = f.LoadModel(0, 1);
+    f.app->SetSelectedModelSlot(0);
+    model.boneSelection[0] = 1;
+    model.boneKeys[0].allocated = 1;
+    f.app->DirectSoundAvailable() = 1;
+    f.app->SceneModified() = 0;
     for (bool english : {true, false}) {
         f.app->EnglishUI() = english;
+        CheckFileCommand(MDS_CMD_OPEN_PROJECT, L"PolygonMovieMaker files(*.pmm)", L"*.pmm", false);
+        CheckFileCommand(MDS_CMD_SAVE_PROJECT_AS, L"PolygonMovieMaker files(*.pmm)", L"*.pmm",
+                         true);
+        CheckFileCommand(MDS_CMD_LOAD_MOTION, L"Vocaloid Motion Data files(*.vmd)", L"*.vmd",
+                         false);
+        CheckFileCommand(MDS_CMD_SAVE_MOTION, L"Vocaloid Motion Data files(*.vmd)", L"*.vmd", true);
+        CheckFileCommand(MDS_CMD_LOAD_POSE, L"Vocaloid Pose Data files(*.vpd)", L"*.vpd", false);
+        CheckFileCommand(MDS_CMD_SAVE_POSE, L"Vocaloid Pose Data files(*.vpd)", L"*.vpd", true);
+        CheckFileCommand(MDS_CMD_LOAD_WAVE, L"Wave files(*.wav)", L"*.wav", false);
+        CheckBackgroundPictureFilter(english);
+
         fields.clear();
         CommandDispatch(nullptr, panel::kLoadModelButton);
         CheckModelFilter();

@@ -251,6 +251,24 @@ static const char kMsgSelectBoneJp[] =
 // read (only silence the compiler's format-string warning).
 static const wchar_t kEmptyPathFormat[] = L"\x0\x0%s%s";
 
+#define MDS_BACKGROUND_PICTURE_FILTER_TYPES                                                        \
+    L"*.bmp;*.jpg;*.png;*.tga;*.dds;*.dib;*.pfm;*.hdr\0"                                           \
+    L"Bmp files(*.bmp)\0*.bmp\0"                                                                   \
+    L"Jpeg files(*.jpg)\0*.jpg\0"                                                                  \
+    L"Png files(*.png)\0*.png\0"                                                                   \
+    L"Tga files(*.tga)\0*.tga\0"                                                                   \
+    L"Dds files(*.dds)\0*.dds\0"                                                                   \
+    L"DIB files(*.dib)\0*.dib\0"                                                                   \
+    L"pfm files(*.pfm)\0*.pfm\0"                                                                   \
+    L"HDR files(*.hdr)\0*.hdr\0"                                                                   \
+    L"All Files(*.*)\0*.*\0"
+
+static constexpr wchar_t kBackgroundPictureFilterEn[] =
+    L"All Picture files\0" MDS_BACKGROUND_PICTURE_FILTER_TYPES;
+static constexpr wchar_t kBackgroundPictureFilterJp[] =
+    L"全ての対応フォーマット\0" MDS_BACKGROUND_PICTURE_FILTER_TYPES;
+#undef MDS_BACKGROUND_PICTURE_FILTER_TYPES
+
 // 0x52B834: "The size exceeds what this PC can handle" (canvas-size dialog
 // "too big for your PC!" JP text, 0x40ECE0; x64 0x7FF7CB54F9E8 is
 // byte-identical)
@@ -1828,30 +1846,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.hwndOwner = app->state.floatingWindow != 0
                             ? reinterpret_cast<HWND>(app->state.floatingWindow)
                             : MainHwnd(app);
-        if (app->EnglishUI() != 0) {
-            ofn.lpstrFilter = L"All Picture files\0*.bmp;*.jpg;*.png;*.tga;*.dds;*.dib;"
-                              L"*.pfm;*.hdr\0"
-                              L"Bmp files(*.bmp)\0*.bmp\0"
-                              L"Jpeg files(*.jpg)\0*.jpg\0"
-                              L"Png files(*.png)\0*.png\0"
-                              L"Tga files(*.tga)\0*.tga\0"
-                              L"Dds files(*.dds)\0*.dds\0"
-                              L"DIB files(*.dib)\0*.dib\0"
-                              L"pfm files(*.pfm)\0*.pfm\0"
-                              L"HDR files(*.hdr)\0*.hdr\0\0";
-        } else {
-            ofn.lpstrFilter = L"\x5168\x3066\x306E\x5BFE\x5FDC\x30D5\x30A9\x30FC\x30DE"
-                              L"\x30C3\x30C8\0*.bmp;*.jpg;*.png;*.tga;*.dds;*.dib;*.pfm;"
-                              L"*.hdr\0"
-                              L"Bmp files(*.bmp)\0*.bmp\0"
-                              L"Jpeg files(*.jpg)\0*.jpg\0"
-                              L"Png files(*.png)\0*.png\0"
-                              L"Tga files(*.tga)\0*.tga\0"
-                              L"Dds files(*.dds)\0*.dds\0"
-                              L"DIB files(*.dib)\0*.dib\0"
-                              L"pfm files(*.pfm)\0*.pfm\0"
-                              L"HDR files(*.hdr)\0*.hdr\0\0";
-        }
+        ofn.lpstrFilter = app->EnglishUI() ? kBackgroundPictureFilterEn : kBackgroundPictureFilterJp;
         ofn.lpstrFile = path;
         ofn.nMaxFile = 0x100;
         ofn.Flags = OFN_FILEMUSTEXIST;

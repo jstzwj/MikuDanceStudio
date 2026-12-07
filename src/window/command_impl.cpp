@@ -128,6 +128,13 @@ const wchar_t kTitleSaveFileJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x4FDD\x5B58\
 const wchar_t kTitleOpenWaveJp[] = L"WAVE File";
 const wchar_t kTitleLoadAviJp[] = L"AVI";
 
+constexpr wchar_t kProjectFilter[] = L"PolygonMovieMaker files(*.pmm)\0*.pmm\0"
+                                     L"All Files(*.*)\0*.*\0";
+constexpr wchar_t kMotionFilter[] = L"Vocaloid Motion Data files(*.vmd)\0*.vmd\0"
+                                    L"All Files(*.*)\0*.*\0";
+constexpr wchar_t kPoseFilter[] = L"Vocaloid Pose Data files(*.vpd)\0*.vpd\0"
+                                  L"All Files(*.*)\0*.*\0";
+
 // x64 0x7FF7CB54A3BC: swprintf_s format L"\0\0%s%s"; the leading NUL makes an argument-free
 // call write an empty string (the path-buffer clearing idiom used by all file commands).
 const wchar_t kFmtEmptyPath[] = L"\x0\x0%s%s";
@@ -159,7 +166,7 @@ void CmdLoadPose(MMDApp* app) {
     ofn.hwndOwner = app->FloatingWindow() != nullptr // 0xA1DE0, otherwise main window
                         ? app->FloatingWindow()
                         : MainHwnd(app);
-    ofn.lpstrFilter = L"Vocaloid Pose Data files(*.vpd)\0*.vpd\0";
+    ofn.lpstrFilter = kPoseFilter;
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;                                     // 0x1000
@@ -225,7 +232,7 @@ void CmdSavePose(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = MainHwnd(app); // Save dialog owner is always the main window
-    ofn.lpstrFilter = L"Vocaloid Pose Data files(*.vpd)\0*.vpd\0";
+    ofn.lpstrFilter = kPoseFilter;
     ofn.lpstrFile = path;
     ofn.nFilterIndex = 1;
     ofn.nMaxFile = kDialogPathLen;
@@ -294,7 +301,7 @@ void CmdOpenScene(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = app->FloatingWindow() != nullptr ? app->FloatingWindow() : MainHwnd(app);
-    ofn.lpstrFilter = L"PolygonMovieMaker files(*.pmm)\0*.pmm\0";
+    ofn.lpstrFilter = kProjectFilter;
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;                                     // 0x1000
@@ -341,7 +348,8 @@ void CmdOpenWave(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = app->FloatingWindow() != nullptr ? app->FloatingWindow() : MainHwnd(app);
-    ofn.lpstrFilter = L"Wave files(*.wav)\0*.wav\0";
+    ofn.lpstrFilter = L"Wave files(*.wav)\0*.wav\0"
+                      L"All Files(*.*)\0*.*\0";
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;                                     // 0x1000
@@ -383,7 +391,7 @@ void CmdSaveScene(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = MainHwnd(app); // Save dialog owner is always the main window
-    ofn.lpstrFilter = L"PolygonMovieMaker files(*.pmm)\0*.pmm\0";
+    ofn.lpstrFilter = kProjectFilter;
     ofn.lpstrFile = path;
     ofn.nFilterIndex = 1;
     ofn.nMaxFile = kDialogPathLen;
@@ -420,7 +428,7 @@ void CmdLoadMotion(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = app->FloatingWindow() != nullptr ? app->FloatingWindow() : MainHwnd(app);
-    ofn.lpstrFilter = L"Vocaloid Motion Data files(*.vmd)\0*.vmd\0";
+    ofn.lpstrFilter = kMotionFilter;
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;                                       // 0x1000
@@ -510,7 +518,7 @@ void CmdSaveMotion(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = MainHwnd(app); // Save dialog owner is always the main window
-    ofn.lpstrFilter = L"Vocaloid Motion Data files(*.vmd)\0*.vmd\0";
+    ofn.lpstrFilter = kMotionFilter;
     ofn.lpstrFile = path;
     ofn.nFilterIndex = 1;
     ofn.nMaxFile = kDialogPathLen;
