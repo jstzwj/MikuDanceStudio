@@ -136,6 +136,40 @@ void BoneInput(Fixture& f) {
           "cancel keeps bone pose and undo cursor");
 }
 
+void DeleteLightKeys(Fixture& f) {
+    auto& app = *f.app;
+    app.CameraMode() = 1;
+    app.CurrentFrame() = 0;
+    for (unsigned frame : {0u, 12u, 24u})
+        Check(RegisterLightKey(&app, {frame, {1, -0.5f, -1}, {0.25f, 0.5f, 0.75f}}),
+              "register a light key");
+
+    auto* keys = app.LightKeys();
+    auto& head = keys[0];
+    auto& middle = keys[head.next];
+    const auto last = middle.next;
+    head.selected = 0;
+    keys[last].selected = 0;
+    middle.reserved1[0] = 0xa5;
+    CommandDispatch(nullptr, panel::kDeleteFramesButton);
+    Check(head.next == last && keys[last].frame == 24 && keys[last].previous == 0,
+          "deleting the middle light key reconnects its neighbours");
+    Check(!middle.frame && !middle.selected && !middle.previous && !middle.next &&
+              middle.reserved1[0] == 0xa5,
+          "release the deleted light key without changing its padding");
+    for (int i = 0; i < 3; ++i)
+        Check(middle.color[i] == 0.0f && middle.direction[i] == 0.0f,
+              "clear every color and direction component of the deleted light key");
+
+    head.selected = 1;
+    CommandDispatch(nullptr, panel::kDeleteFramesButton);
+    Check(!head.selected && !head.next && head.direction[0] == -0.5f &&
+              head.direction[1] == -1.0f && head.direction[2] == 0.5f,
+          "deleting frame zero restores the default light direction");
+    for (float color : head.color)
+        Check(color == 0.602f, "deleting frame zero restores the default light color");
+}
+
 void DeleteSelfShadowKeys(Fixture& f) {
     auto& app = *f.app;
     app.CameraMode() = 1;
@@ -291,6 +325,7 @@ int wmain(int argc, wchar_t** argv) {
             CameraInput(f);
             BoneInput(f);
             DeleteSelfShadowKeys(f);
+            DeleteLightKeys(f);
         }
         Fixture f(true);
         Check(f.ready, "PMM fixture");

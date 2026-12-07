@@ -83,7 +83,8 @@ static void ResetLightRecord(mdl::LightKey& key, bool head) {
         key.color[1] = 0.602f;
         key.color[2] = 0.602f;
     } else {
-        std::memset(key.direction, 0, sizeof(key.direction) + sizeof(key.color));
+        std::memset(key.color, 0, sizeof(key.color));
+        std::memset(key.direction, 0, sizeof(key.direction));
     }
 }
 
