@@ -363,9 +363,8 @@ LRESULT CALLBACK PhysicsEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam,
     MMDApp* app = g_Block;
     if (msg != WM_KEYDOWN || wParam != VK_RETURN)
         return CallWindowProcA(app->FrameCopyEditProc(), hWnd, msg, wParam, lParam);
-    // dirty write: invalidates the cached time like every WM_COMMAND of
-    // the dialog (original app+663064 = state.timeNowHigh)
-    app->state.timeNowHigh = 1;
+
+    app->MessageSeen() = 1;
     HWND hDlg = app->FrameCopyOrPhysicsDialog();
     Rigid* bodies = EditBodies();
     Joint* joints = EditJoints();
@@ -1299,7 +1298,7 @@ void CommitPhysicsEdits(HWND hDlg) { // VA 0x004220F0
 // 0x465020 (x64 sub_7FF7CB4AD800) - the dialog proc.
 // WM_INITDIALOG: subclass the name/float edits (705, 709..723, 740,
 // 744..767) with PhysicsEditSubclassProc, saving 705's old proc, then InitPhysicsModelDialog init.
-// WM_COMMAND (sets the cached-time dirty word first):
+// WM_COMMAND:
 //   0x2AD/0x2DF   add body / add joint (collect current edits first)
 //   0x2C2         delete body: drop it from the three body combos, drop
 //                 every joint attached to it (with combo renumbering),
@@ -1346,8 +1345,7 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     if (msg != WM_COMMAND)
         return 0;
 
-    // dirty write: the dialog deliberately invalidates the cached time
-    app->state.timeNowHigh = 1;
+    app->MessageSeen() = 1;
 
     const HWND hCtrl = reinterpret_cast<HWND>(lParam);
     Rigid* bodies = EditBodies();

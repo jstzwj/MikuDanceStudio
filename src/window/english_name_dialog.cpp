@@ -455,7 +455,7 @@ void SelectEnglishNameGroup(HWND hDlg) { // VA 0x0045EDC0
 }
 
 // VA 0x0045ECC0 - English-name dialog (259) edit subclass: WM_KEYDOWN +
-// VK_RETURN sets the in-dialog flag (app+0xA0D6C) and dispatches to the
+// VK_RETURN marks the frame active and dispatches to the
 // edge collector (0x43BED0) with 0/1/2/3 for edits 0x29B/0x2A0/0x2A4/
 // 0x2A8 (edit 0x2A0 additionally runs the language sweep 0x42F1E0);
 // everything else goes to the saved original proc (app+0xA0B54).
@@ -463,7 +463,7 @@ LRESULT CALLBACK EnglishNameEditSubclassProc( // VA 0x0045ECC0
     HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     MMDApp* app = g_Block;
     if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
-        app->state.messageSeen = 1;
+        app->MessageSeen() = 1;
         const HWND dlg = app->EnglishNameDialog();
         if (hwnd == GetDlgItem(dlg, panel::kModelNameEnEdit)) {
             CollectEnglishNameEdit(app, hwnd, 0); // 0x43BED0
@@ -491,7 +491,7 @@ LRESULT CALLBACK EnglishNameEditSubclassProc( // VA 0x0045ECC0
 // 0x464BD0 - case 259 English-name dialog (0x29A EN / 0x299 JP), modeless at
 // app+0xA0B50.  WM_INITDIALOG: subclass edits 667/672/676/680 with
 // sub_45ECC0 (old proc of 667 saved at app+0xA0B54), sub_43C430 init.
-// WM_COMMAND: sets app+0xA0B6C = 1.  id 1/2 close (sub_45F240 apply,
+// WM_COMMAND: id 1/2 close (sub_45F240 apply,
 // DestroyWindow, app+0xA0B50 = 0, re-enable main-window combo 0x1B4; id 1
 // additionally shows the "preserve edit result" box and sets app+0xA0B64).
 // ids 0x29E/0x29F/0x2A2/0x2A3/0x2A6/679 are the prev/next buttons of the
@@ -518,12 +518,10 @@ INT_PTR CALLBACK EnglishNameDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         InitEnglishNameDialog(hDlg); // 0x43C430
         return 0;
     }
-    if (msg != WM_COMMAND) {
+    if (msg != WM_COMMAND)
         return 0;
-    }
-    // dirty write: the English-name dialog deliberately invalidates the
-    // cached time (original blob reuse of app+0xA0B6C == timeNowHigh)
-    reinterpret_cast<std::int32_t&>(app->state.timeNowHigh) = 1;
+
+    app->MessageSeen() = 1;
     switch (LOWORD(wParam)) {
     case IDOK:
     case IDCANCEL:

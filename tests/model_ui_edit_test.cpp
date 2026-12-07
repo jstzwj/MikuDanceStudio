@@ -155,6 +155,9 @@ struct Fixture {
 }
 
 namespace mikudancestudio {
+INT_PTR CALLBACK PhysicsModelDlgProc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK PhysicsEditSubclassProc(HWND, UINT, WPARAM, LPARAM);
+
 // Exercise the real edit/selection/undo code without requiring a D3D device.
 // Only the final timeline paint is replaced by an observable sink.
 void PanelPaint(MMDApp*) {
@@ -163,6 +166,53 @@ void PanelPaint(MMDApp*) {
 }
 
 namespace {
+void TestModelDialogActivity() {
+    Fixture f;
+    auto& app = *f.app;
+    constexpr std::uint32_t tickLow = 8, tickHigh = 2;
+    const auto resetState = [&] {
+        app.MessageSeen() = 3;
+        app.TimeNowLow() = tickLow;
+        app.TimeNowHigh() = tickHigh;
+    };
+    const auto checkState = [&](std::uint32_t expected, const char* message) {
+        Check(app.MessageSeen() == expected && app.TimeNowLow() == tickLow &&
+                  app.TimeNowHigh() == tickHigh, message);
+    };
+
+    const auto checkCommand = [&](DLGPROC proc, HWND edit, const char* message) {
+        resetState();
+        proc(f.window, WM_NULL, 0, 0);
+        checkState(3, "Unrelated dialog messages preserve activity and frame time");
+        proc(f.window, WM_COMMAND, MAKEWPARAM(GetDlgCtrlID(edit), EN_CHANGE),
+             reinterpret_cast<LPARAM>(edit));
+        checkState(1, message);
+    };
+    checkCommand(mds::EnglishNameDlgProc, Child(f.window, mds::panel::kModelNameEnEdit),
+                 "English name commands restart rendering and preserve frame time");
+    constexpr int bodyPositionX = 712;
+    HWND edit = Child(f.window, bodyPositionX);
+    checkCommand(mds::PhysicsModelDlgProc, edit,
+                 "Physics model commands restart rendering and preserve frame time");
+
+    mdl::RigidRecord body{};
+    mdl::JointRecord joint{};
+    app.RigidScratchArray() = &body;
+    app.JointScratchArray() = &joint;
+    app.FrameCopyOrPhysicsDialog() = f.window;
+    SetWindowTextA(edit, "2.5");
+    app.FrameCopyEditProc() = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(edit, GWLP_WNDPROC));
+    resetState();
+    mds::PhysicsEditSubclassProc(edit, WM_KEYUP, VK_RETURN, 0);
+    mds::PhysicsEditSubclassProc(edit, WM_KEYDOWN, VK_SHIFT, 0);
+    checkState(3, "Only an Enter keydown marks the physics edit active");
+    mds::PhysicsEditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
+    checkState(1, "Confirming a physics edit restarts rendering and preserves frame time");
+    Check(body.position[0] == 2.5f, "Enter commits the edited rigid body position");
+    app.RigidScratchArray() = nullptr;
+    app.JointScratchArray() = nullptr;
+}
+
 void TestCurves() {
     Fixture f;
     std::vector<mdl::CameraKey> camera{mdl::kTimelineKeyCapacity};
@@ -867,6 +917,7 @@ int main() {
     if (!InitCommonControlsEx(&controls))
         return 1;
     TestArrayConstruction();
+    TestModelDialogActivity();
     TestCurves();
     TestCommandModelBoundary();
     TestModeButtonLanguage();
