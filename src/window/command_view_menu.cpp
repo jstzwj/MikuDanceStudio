@@ -859,9 +859,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     // ------------------------------------------------------------------
-    // 263 (0x0048AA6F): "save enhanced model" file dialog.  Filter
-    // "Polygon Model files(*.pmd)\0*.pmd\0All Files(*.*)\0\0" (0x52F688),
-    // title EN "save enhanced model" / JP 0x52F650, defext "pmd",
+    // 263 (0x0048AA6F): "save enhanced model" file dialog.
+    // Title EN "save enhanced model" / JP 0x52F650, defext "pmd",
     // Flags 6, nFilterIndex 1; initial dir = DirModel when menu 0x12D is
     // checked else "UserFile\Model" (0x52DCBC); on success the menu gate
     // copies the directory into DirModel, then sub_41EC10 saves the file.
@@ -877,8 +876,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd;
         ofn.nFilterIndex = 1;
-        ofn.lpstrFilter = L"Polygon Model files(*.pmd)\x00\x00*.pmd\x00\x00"
-                          L"All Files(*.*)\x00\x00";
+        ofn.lpstrFilter = L"Polygon Model files(*.pmd)\0*.pmd\0"
+                          L"All Files(*.*)\0*.*\0";
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = 0x100;
         ofn.Flags = (OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY);
@@ -1529,7 +1528,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         std::memset(&ofn, 0, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = app->state.floatingWindow != 0 ? app->state.floatingWindow : hwnd;
-        ofn.lpstrFilter = L"oni files(*.oni)\x00\x00*.oni\x00\x00All Files(*.*)\x00\x00";
+        ofn.lpstrFilter = L"oni files(*.oni)\0*.oni\0"
+                          L"All Files(*.*)\0*.*\0";
         ofn.lpstrFile = fileBuf;
         ofn.nMaxFile = 0x100;
         ofn.Flags = OFN_FILEMUSTEXIST;

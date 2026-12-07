@@ -116,6 +116,7 @@
 #include <cstring>
 #include <new>
 
+#include "mikudancestudio/accessory_file_filters.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -184,11 +185,6 @@ static const char kCaptionDelAccessoryJp[] =
 // are never read (only silence the compiler's format-string warning).
 static const wchar_t kEmptyPathFormat[] = L"\x0\x0%s%s";
 
-// 0x52D948: JP open-filter for accessories (double-NUL terminated):
-// "Supported files (*.x,*.vac)"
-static const wchar_t kFilterAccJp[] = L"\x8AAD\x8FBC\x53EF\x80FD\x30D5\x30A1\x30A4\x30EB"
-                                      L"(*.x,*.vac)\x00*.x;*.vac\x00x files(*.x)\x00*.x\x00"
-                                      L"vac files(*.vac)\x00";
 // 0x52DC84: JP dialog title "Open file"
 static const wchar_t kTitleOpenJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x958B\x304F";
 
@@ -462,10 +458,10 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
                             ? reinterpret_cast<HWND>(app->state.floatingWindow)
                             : hwnd;
         if (app->state.englishUI != 0) {
-            ofn.lpstrFilter = L"accessory files(*.x,*.vac)\0*.x;*.vac\0";
+            ofn.lpstrFilter = kAccessoryFilterEn;
             ofn.lpstrTitle = L"open file";
         } else {
-            ofn.lpstrFilter = kFilterAccJp;
+            ofn.lpstrFilter = kAccessoryFilterJp;
             ofn.lpstrTitle = kTitleOpenJp;
         }
         if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {

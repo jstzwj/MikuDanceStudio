@@ -106,6 +106,7 @@
 #include <cstdlib>
 #include <io.h>
 
+#include "mikudancestudio/accessory_file_filters.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
@@ -1705,7 +1706,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
             ofn.lStructSize = sizeof(ofn);
             ofn.hwndOwner =
                 s->state.floatingWindow ? reinterpret_cast<HWND>(s->state.floatingWindow) : main;
-            ofn.lpstrFilter = s->EnglishUI() != 0 ? kWFilterAccEn : kWFilterAccJp;
+            ofn.lpstrFilter = s->EnglishUI() ? kMissingAccessoryFilterEn : kAccessoryFilterJp;
             ofn.lpstrFile = ofnFile;
             ofn.nMaxFile = 0x100;
             ofn.Flags = OFN_FILEMUSTEXIST;
