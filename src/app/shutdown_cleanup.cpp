@@ -337,8 +337,7 @@ void ShutdownCleanup(MMDApp* app) {
     DrawDibClose(static_cast<HDRAWDIB>(s.AviDrawDib())); // 0x462CFE
 
     // ---- 6: toon texture slots and the first Release() run ---------------
-    ::operator delete(s.CaptureReadbackPixels()); // 0x462D0E
-    s.CaptureReadbackPixels() = nullptr;
+    s.ReleaseCaptureReadbackPixels();
     ReleaseSlot(s.LeftViewportVertices());          // 0x462D2C
     ReleaseSlot(s.RightViewportVertices());         // 0x462D44
     ReleaseSlot(s.GroundPlaneVertices());           // 0x462D5C

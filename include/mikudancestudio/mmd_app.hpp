@@ -502,7 +502,11 @@ public:
     ScreenCaptureMode& CaptureMode() {
         return reinterpret_cast<ScreenCaptureMode&>(state.captureMode);
     }
-    void*& CaptureReadbackPixels() { return state.captureReadbackPixels; }
+    std::uint8_t*& CaptureReadbackPixels() { return state.captureReadbackPixels; }
+    void ReleaseCaptureReadbackPixels() noexcept {
+        delete[] state.captureReadbackPixels;
+        state.captureReadbackPixels = nullptr;
+    }
     std::uint8_t*& RecordingCompletionFlag() {
         return reinterpret_cast<std::uint8_t*&>(state.recordingCompletionFlag);
     }

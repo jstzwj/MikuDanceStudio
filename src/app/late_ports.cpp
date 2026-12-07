@@ -89,10 +89,7 @@ void FinishAviRecord(MMDApp* app) {
         com->Release();
         s.CaptureSystemSurface() = nullptr;
     }
-    if (void* buf = s.state.captureReadbackPixels) { // 0x464B94
-        free(buf);
-        s.state.captureReadbackPixels = nullptr;
-    }
+    s.ReleaseCaptureReadbackPixels();
     if (s.state.aviStereoOutput == 0) {                   // 0x464BA2
         ShowWindow(static_cast<HWND>(s.Hwnd()), SW_SHOW); // 5
         HWND separate = s.FloatingWindow();

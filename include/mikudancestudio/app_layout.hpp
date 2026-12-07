@@ -420,7 +420,7 @@ struct MMDAppState {
     // and consumed by the capture save ladder
     wchar_t reservedCaptureSavePath[256];
 #endif
-    void* captureReadbackPixels;
+    std::uint8_t* captureReadbackPixels;
 #if defined(_M_X64)
     // x64: the path-resolution workspace lives outside the blob
     // (AppRuntimeState::paths); the blob reserves the same 3536 bytes

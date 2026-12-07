@@ -189,7 +189,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     if (s.CaptureReadbackPixels() == nullptr) { // 0x46E88D
         const std::size_t bytes =
             static_cast<std::size_t>(outputWidth) * static_cast<std::size_t>(height) * 4;
-        s.CaptureReadbackPixels() = ::operator new(bytes);
+        s.CaptureReadbackPixels() = new std::uint8_t[bytes];
     }
 
     // ---- previous-frame ack wait ---------------------------------------
@@ -265,8 +265,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     }
     {
         const std::size_t rowBytes = static_cast<std::size_t>(outputWidth) * 4;
-        unsigned char* dst = static_cast<unsigned char*>(s.CaptureReadbackPixels()) +
-                             (static_cast<std::size_t>(height) - 1) * rowBytes;
+        auto* dst = s.CaptureReadbackPixels() + (static_cast<std::size_t>(height) - 1) * rowBytes;
         const unsigned char* src = static_cast<const unsigned char*>(locked.pBits);
         for (std::int32_t y = 0; y < height; ++y) { // 0x46EE81
             std::memcpy(dst, src, rowBytes);

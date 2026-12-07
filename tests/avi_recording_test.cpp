@@ -79,7 +79,20 @@ void CheckAvi(const std::filesystem::path& path, bool stereo) {
     AVIStreamRelease(stream);
 }
 
-void Record(Fixture& f, RecordingDevice& device, bool stereo) {
+enum class RecordingCase { Windowed, CancelWindowed, Stereo };
+
+LRESULT CALLBACK AnswerRecordingDialog(int code, WPARAM window, LPARAM data) {
+    HWND dialog = reinterpret_cast<HWND>(window);
+    if (code == HCBT_ACTIVATE && g_Block && g_Block->RecordingWindow() &&
+        GetWindow(dialog, GW_OWNER) == g_Block->RecordingWindow() && GetDlgItem(dialog, IDYES)) {
+        PostMessageW(dialog, WM_COMMAND, IDYES, 0);
+        return 0;
+    }
+    return CloseUnexpectedDialog(code, window, data);
+}
+
+void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
+    const bool stereo = recording == RecordingCase::Stereo;
     auto& app = *f.app;
     auto& renderer = *f.renderer;
     const auto path = f.directory / (stereo ? L"stereo.avi" : L"ordinary.avi");
@@ -108,6 +121,8 @@ void Record(Fixture& f, RecordingDevice& device, bool stereo) {
     Check(device.GetRenderTarget(0, &bound) == D3D_OK && bound == renderer.captureSurface,
           "capture surface bound at slot zero");
     bound->Release();
+    Check(!app.CaptureReadbackPixels(), "no pixel buffer before the first readback");
+    const std::uint8_t* firstFrame = nullptr;
     for (int frame = 0; frame < 2; ++frame) {
         device.frame = frame;
         if (!stereo) {
@@ -121,6 +136,10 @@ void Record(Fixture& f, RecordingDevice& device, bool stereo) {
             back->Release();
         }
         Check(RecordingReadbackPass(&app), "submit recording frame");
+        if (frame == 0)
+            firstFrame = app.CaptureReadbackPixels();
+        Check(firstFrame && firstFrame == app.CaptureReadbackPixels(),
+              "reuse the pixel buffer across frames");
     }
     const auto deadline = GetTickCount64() + 5000;
     while (push->GetStreamingState(&ready) == S_OK && !ready && GetTickCount64() < deadline)
@@ -130,13 +149,26 @@ void Record(Fixture& f, RecordingDevice& device, bool stereo) {
         device.failRight = true;
         Check(!RecordingReadbackPass(&app) && recorder.framePush == nullptr,
               "right-eye failure finishes recording");
+    } else if (recording == RecordingCase::CancelWindowed) {
+        SendMessageW(app.RecordingWindow(), WM_KEYDOWN, VK_ESCAPE, 0);
     } else {
         FinishAviRecord(&app);
     }
+    Check(!app.CaptureReadbackPixels() && !recorder.framePush && !app.RecordingWindow(),
+          "ending the recording releases its pixel buffer and graph");
     app.Hwnd() = f.window;
     app.Recorder() = nullptr;
     app.RecordingCompletionFlag() = nullptr;
     CheckAvi(path, stereo);
+}
+
+void CheckShutdownWithRecordingBuffer() {
+    auto app = std::make_unique<MMDApp>();
+    std::memset(&app->state, 0, sizeof app->state);
+    app->CaptureReadbackPixels() = new std::uint8_t[eyeWidth * frameHeight * 4];
+    AVIFileInit();
+    ShutdownCleanup(app.get());
+    Check(!app->CaptureReadbackPixels(), "shutdown clears a live recording buffer");
 }
 
 int Run(const wchar_t* appExe, const wchar_t* filter) {
@@ -166,7 +198,7 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
     app.AviIncludeWave() = 0;
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpfnWndProc = DefWindowProcW;
+    wc.lpfnWndProc = RecWndProc;
     wc.lpszClassName = L"RecWindow";
     Check(RegisterClassW(&wc) != 0, "register recording window");
 
@@ -200,8 +232,9 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
     Check(handle != INVALID_HANDLE_VALUE && ActivateActCtx(handle, &cookie), "app COM manifest");
     Check(SUCCEEDED(CoInitialize(nullptr)), "COM initialization");
     AVIFileInit();
-    Record(f, device, false);
-    Record(f, device, true);
+    Record(f, device, RecordingCase::Windowed);
+    Record(f, device, RecordingCase::CancelWindowed);
+    Record(f, device, RecordingCase::Stereo);
     AVIFileExit();
     CoUninitialize();
     DeactivateActCtx(0, cookie);
@@ -214,8 +247,9 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
 int wmain(int argc, wchar_t** argv) {
     if (argc != 3)
         return 1;
-    SetWindowsHookExW(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
+    SetWindowsHookExW(WH_CBT, AnswerRecordingDialog, nullptr, GetCurrentThreadId());
     try {
+        CheckShutdownWithRecordingBuffer();
         return Run(argv[1], argv[2]);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

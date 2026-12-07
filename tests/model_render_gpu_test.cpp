@@ -247,7 +247,7 @@ int main() {
             }
             REQUIRE(readback->UnlockRect());
             if (!RecordingReadbackPass(app.get()) || clearDevice.presents != 0 ||
-                *static_cast<const DWORD*>(app->CaptureReadbackPixels()) != expected) {
+                std::memcmp(app->CaptureReadbackPixels(), &expected, sizeof expected) != 0) {
                 std::fprintf(stderr, "ordinary AVI must read the current frame before Present\n");
                 return 1;
             }
@@ -262,7 +262,7 @@ int main() {
     renderer->backbufferSurface->Release();
     app->CaptureRenderTarget()->Release();
     app->CaptureSystemSurface()->Release();
-    ::operator delete(app->CaptureReadbackPixels());
+    app->ReleaseCaptureReadbackPixels();
     renderer->device = device.p;
     g_Block = nullptr;
     return failures ? 1 : 0;
