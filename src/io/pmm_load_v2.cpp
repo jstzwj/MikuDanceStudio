@@ -115,6 +115,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/model.hpp"
+#include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 // Shared PMM record readers, the Rd helper and the byte-identical halves of
@@ -971,7 +972,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
             ofn.lStructSize = sizeof(ofn);
             ofn.hwndOwner =
                 s->state.floatingWindow ? reinterpret_cast<HWND>(s->state.floatingWindow) : main;
-            ofn.lpstrFilter = kWFilterModel;
+            ofn.lpstrFilter = kModelFileFilter;
             ofn.lpstrFile = ofnFile;
             ofn.nMaxFile = 0x100;
             ofn.Flags = OFN_FILEMUSTEXIST;
@@ -1217,7 +1218,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                 ofn.hwndOwner = s->state.floatingWindow
                                     ? reinterpret_cast<HWND>(s->state.floatingWindow)
                                     : main;
-                ofn.lpstrFilter = kWFilterModel;
+                ofn.lpstrFilter = kModelFileFilter;
                 ofn.lpstrFile = ofnFile;
                 ofn.nMaxFile = 0x100;
                 ofn.Flags = OFN_FILEMUSTEXIST;

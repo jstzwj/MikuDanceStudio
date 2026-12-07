@@ -118,6 +118,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -454,7 +455,7 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
         ofn.lStructSize = sizeof(ofn); // 0x459A22
         ofn.hwndOwner =
             s->state.floatingWindow ? reinterpret_cast<HWND>(s->state.floatingWindow) : main;
-        ofn.lpstrFilter = kWFilterModel;
+        ofn.lpstrFilter = kModelFileFilter;
         ofn.lpstrFile = ofnFile;
         ofn.nMaxFile = 0x100;
         ofn.Flags = OFN_FILEMUSTEXIST;

@@ -8,6 +8,7 @@ namespace {
 std::vector<std::wstring> fields;
 bool saveDialog;
 std::filesystem::path replacement;
+int modelPromptButton;
 
 BOOL CaptureDialog(OPENFILENAMEW* dialog, bool save) {
     saveDialog = save;
@@ -27,10 +28,26 @@ void CheckAccessories(const wchar_t* label) {
     Check(!saveDialog && fields == expected, "accessory open dialog filter");
 }
 
+void CheckModelFilter() {
+    const std::vector<std::wstring> expected = {L"All Model files(*.pmd,*.pmx)",
+                                                L"*.pmd;*.pmx",
+                                                L"Pmd files(*.pmd)",
+                                                L"*.pmd",
+                                                L"Pmx files(*.pmx)",
+                                                L"*.pmx",
+                                                L"All Files(*.*)",
+                                                L"*.*"};
+    Check(!saveDialog && fields == expected, "model open dialog filter");
+}
+
 void CheckCommands(Fixture& f) {
     f.app->CameraMode() = 0;
     for (bool english : {true, false}) {
         f.app->EnglishUI() = english;
+        fields.clear();
+        CommandDispatch(nullptr, panel::kLoadModelButton);
+        CheckModelFilter();
+
         fields.clear();
         CommandDispatch(nullptr, panel::kLoadAccessoryButton);
         CheckAccessories(english ? L"accessory files(*.x,*.vac)" : L"読込可能ファイル(*.x,*.vac)");
@@ -76,6 +93,47 @@ void CheckMissingAccessories(Fixture& f) {
     replacement.clear();
 }
 
+LRESULT CALLBACK AnswerLoadPrompt(int code, WPARAM window, LPARAM data) {
+    if (code == HCBT_ACTIVATE && modelPromptButton) {
+        if (HWND button = GetDlgItem(reinterpret_cast<HWND>(window), modelPromptButton)) {
+            modelPromptButton = 0;
+            PostMessageW(button, BM_CLICK, 0, 0);
+            return CallNextHookEx(nullptr, code, window, data);
+        }
+    }
+    return CloseUnexpectedDialog(code, window, data);
+}
+
+void CheckModelReplacement(Fixture& f) {
+    const auto model = f.directory / L"scene-model.pmd";
+    WriteModel(model);
+    WriteLegacyScene(f.directory / L"model-v1.pmm", model);
+    f.Reload(L"model-v1.pmm");
+    f.Save(L"model-v2.pmm");
+
+    replacement = f.directory / L"replacement.pmd";
+    std::filesystem::rename(model, replacement);
+    const auto checkReload = [&](const wchar_t* scene, int button) {
+        for (bool english : {false, true}) {
+            f.app->EnglishUI() = english;
+            fields.clear();
+            modelPromptButton = button;
+            f.Reload(scene);
+            Check(modelPromptButton == 0, "select a replacement in the PMM prompt");
+            CheckModelFilter();
+            const auto* loaded = f.app->ModelSlot(0);
+            Check(loaded && replacement == loaded->path, "load the selected replacement model");
+        }
+    };
+
+    constexpr int locateMissingModel = 0x2AF, replaceMismatchedModel = 0x2B0;
+    checkReload(L"model-v1.pmm", 0);
+    checkReload(L"model-v2.pmm", locateMissingModel);
+    WriteModel(model, "renamed-child");
+    checkReload(L"model-v2.pmm", replaceMismatchedModel);
+    replacement.clear();
+}
+
 BOOL WINAPI CaptureOpen(OPENFILENAMEW* dialog) {
     return CaptureDialog(dialog, false);
 }
@@ -97,19 +155,28 @@ FARPROC WINAPI ResolveFileDialog(unsigned event, PDelayLoadInfo info) {
 // Inspect the OPENFILENAMEW at the Win32 call without displaying a file picker.
 extern "C" const PfnDliHook __pfnDliNotifyHook2 = ResolveFileDialog;
 
-int main() {
+int wmain(int argc, wchar_t** argv) {
+    HMODULE resources =
+        argc == 2 ? LoadLibraryExW(argv[1], nullptr,
+                                   LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)
+                  : nullptr;
+    if (!resources)
+        return 1;
+    const HHOOK hook = SetWindowsHookExA(WH_CBT, AnswerLoadPrompt, nullptr, GetCurrentThreadId());
+    int result = 0;
     try {
         Fixture fixture(true);
         Check(fixture.ready, "create scene fixture");
-        const HHOOK hook =
-            SetWindowsHookExA(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
-        Check(hook != nullptr, "dismiss missing accessory notifications");
+        Check(hook != nullptr, "answer scene load prompts");
+        fixture.app->HInstance() = resources;
         CheckCommands(fixture);
         CheckMissingAccessories(fixture);
-        UnhookWindowsHookEx(hook);
-        return 0;
+        CheckModelReplacement(fixture);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
-        return 1;
+        result = 1;
     }
+    UnhookWindowsHookEx(hook);
+    FreeLibrary(resources);
+    return result;
 }

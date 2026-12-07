@@ -20,6 +20,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
+#include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "frame_clipboard.hpp"
 #include "frame_key_selection.hpp"
@@ -488,8 +489,6 @@ static const char kMsgDelModelEn[] = "Trying to delete Model(%s). \n"
                                      "(This operation cannot undo!!)\n\nAre you OK?";
 
 // Case-435 open-file strings (wide).
-// 0x52DCE0: "All Model files(*.pmd,*.pmx)" (used for both locales)
-static const wchar_t kFilterModel[] = L"All Model files(*.pmd,*.pmx)\x00*.pmd;*.pmx\x00";
 // 0x52DCBC: "UserFile\\Model"
 static const wchar_t kInitDirModel[] = L"UserFile\\Model";
 // 0x52DCAC: "pmd;pmx" def-ext
@@ -1136,7 +1135,7 @@ static void OpenModelFile(MMDApp* app, HWND hwnd) {
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner =
         app->state.floatingWindow != 0 ? reinterpret_cast<HWND>(app->state.floatingWindow) : hwnd;
-    ofn.lpstrFilter = kFilterModel;
+    ofn.lpstrFilter = kModelFileFilter;
     ofn.lpstrFile = fileBuf;
     ofn.nMaxFile = 0x100;
     ofn.Flags = OFN_FILEMUSTEXIST;

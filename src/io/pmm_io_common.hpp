@@ -207,7 +207,6 @@ inline const wchar_t kWOpenFile[] = L"\x30D5\x30A1\x30A4\x30EB\x3092"
                                     L"\x958B\x304F"; // 0x52DC84
 inline const wchar_t kWUserModel[] = L"UserFile\\Model";
 inline const wchar_t kWUserAcc[] = L"UserFile\\Accessory";
-inline const wchar_t kWFilterModel[] = L"All Model files(*.pmd,*.pmx)\0*.pmd;*.pmx\0"; // 0x52DCE0
 inline const char kNon[] = "non"; // 0x52D38C
 
 // ---- SJIS box texts shared verbatim by both loader bodies ----------------
