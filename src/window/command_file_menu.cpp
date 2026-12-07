@@ -1142,7 +1142,8 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         ofn.hwndOwner = app->state.floatingWindow != 0
                             ? reinterpret_cast<HWND>(app->state.floatingWindow)
                             : MainHwnd(app);
-        ofn.lpstrFilter = L"vsq files(*.vsq)\0*.vsq\0";
+        ofn.lpstrFilter = L"vsq files(*.vsq)\0*.vsq\0"
+                          L"All Files(*.*)\0*.*\0";
         ofn.lpstrFile = path;
         ofn.nMaxFile = 0x100;
         ofn.Flags = OFN_FILEMUSTEXIST;
@@ -1177,7 +1178,8 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         memset(&ofn, 0, sizeof(ofn));
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = MainHwnd(app);
-        ofn.lpstrFilter = L"AVI files(*.avi)\0*.avi\0"; // 0x52F720
+        ofn.lpstrFilter = L"AVI files(*.avi)\0*.avi\0"
+                          L"All Files(*.*)\0*.*\0";
         ofn.lpstrFile = path;
         if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
             ofn.lpstrInitialDir = app->DirUser(); // 0xA1540

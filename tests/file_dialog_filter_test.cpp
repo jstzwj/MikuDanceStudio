@@ -40,6 +40,15 @@ void CheckModelFilter() {
     Check(!saveDialog && fields == expected, "model open dialog filter");
 }
 
+void CheckFileCommand(WPARAM command, const wchar_t* label, const wchar_t* pattern, bool save) {
+    fields.clear();
+    CommandDispatch(nullptr, command);
+    const std::vector<std::wstring> expected = {label, pattern, L"All Files(*.*)", L"*.*"};
+    if (saveDialog != save || fields != expected)
+        throw std::runtime_error("Incorrect file type list or dialog for command " +
+                                 std::to_string(command));
+}
+
 void CheckCommands(Fixture& f) {
     f.app->CameraMode() = 0;
     for (bool english : {true, false}) {
@@ -52,18 +61,12 @@ void CheckCommands(Fixture& f) {
         CommandDispatch(nullptr, panel::kLoadAccessoryButton);
         CheckAccessories(english ? L"accessory files(*.x,*.vac)" : L"読込可能ファイル(*.x,*.vac)");
 
-        fields.clear();
-        CommandDispatch(nullptr, MDS_CMD_SAVE_ENHANCED_MODEL);
-        Check(saveDialog &&
-                  fields == std::vector<std::wstring>{L"Polygon Model files(*.pmd)", L"*.pmd",
-                                                      L"All Files(*.*)", L"*.*"},
-              "PMD save dialog filter");
-
-        fields.clear();
-        CommandDispatch(nullptr, MDS_CMD_LOAD_ONI);
-        Check(!saveDialog && fields == std::vector<std::wstring>{L"oni files(*.oni)", L"*.oni",
-                                                                 L"All Files(*.*)", L"*.*"},
-              "ONI open dialog filter");
+        CheckFileCommand(MDS_CMD_SAVE_ENHANCED_MODEL, L"Polygon Model files(*.pmd)", L"*.pmd",
+                         true);
+        CheckFileCommand(MDS_CMD_LOAD_ONI, L"oni files(*.oni)", L"*.oni", false);
+        CheckFileCommand(MDS_CMD_LOAD_BACKGROUND_VIDEO, L"avi files(*.avi)", L"*.avi", false);
+        CheckFileCommand(MDS_CMD_RENDER_VIDEO, L"AVI files(*.avi)", L"*.avi", true);
+        CheckFileCommand(MDS_CMD_LOAD_LIP_SYNC, L"vsq files(*.vsq)", L"*.vsq", false);
     }
 }
 

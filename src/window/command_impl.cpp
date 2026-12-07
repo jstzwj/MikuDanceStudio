@@ -548,7 +548,8 @@ void CmdLoadAvi(MMDApp* app) {
     memset(&ofn, 0, sizeof(ofn));
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = app->FloatingWindow() != nullptr ? app->FloatingWindow() : MainHwnd(app);
-    ofn.lpstrFilter = L"avi files(*.avi)\0*.avi\0";
+    ofn.lpstrFilter = L"avi files(*.avi)\0*.avi\0"
+                      L"All Files(*.*)\0*.*\0";
     ofn.lpstrFile = path;
     ofn.nMaxFile = kDialogPathLen;
     ofn.Flags = OFN_FILEMUSTEXIST;                                   // 0x1000
