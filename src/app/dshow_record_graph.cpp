@@ -474,7 +474,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
         BindSelectedCompressor(rec); // 0x409B3E
 
     // 1: filter graph + MMDxShow source
-    CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_IGraphBuilder,
+    CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC, IID_IGraphBuilder,
                      reinterpret_cast<void**>(&rec->graph));
     IGraphBuilder* graph = rec->graph;
     if (graph == nullptr) {
@@ -482,7 +482,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
                     0);
         return false;
     }
-    CoCreateInstance(kMmdxShowClsid, nullptr, CLSCTX_INPROC_SERVER, IID_IBaseFilter,
+    CoCreateInstance(kMmdxShowClsid, nullptr, CLSCTX_INPROC, IID_IBaseFilter,
                      reinterpret_cast<void**>(&rec->videoSource));
     IBaseFilter* source = rec->videoSource;
     if (source == nullptr) {
@@ -532,7 +532,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
     push->SetBitmapInfo(config, 40, fps); // SetBitmapInfo
 
     // 3: SampleGrabber with the video media type
-    if (CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC_SERVER, IID_IBaseFilter,
+    if (CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC, IID_IBaseFilter,
                          reinterpret_cast<void**>(&rec->videoGrabber)) < 0) {
         MessageBoxA(hwnd, english ? "Failed create a SampleGrabber filter" : JP_SG_FILTER,
                     "DirectShow", 0);
@@ -579,7 +579,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
 
     // 4: capture builder - mux + file writer
     ICaptureGraphBuilder2* builder = nullptr;
-    if (CoCreateInstance(CLSID_CaptureGraphBuilder2, nullptr, CLSCTX_INPROC_SERVER,
+    if (CoCreateInstance(CLSID_CaptureGraphBuilder2, nullptr, CLSCTX_INPROC,
                          IID_ICaptureGraphBuilder2, reinterpret_cast<void**>(&builder)) < 0 ||
         builder == nullptr) {
         MessageBoxA(hwnd, english ? "failed create a CaptureGraphBuilder" : JP_CGB, "DirectShow",
@@ -674,7 +674,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
         } else {
             rec->waveOutput = FindOutputPin(rec, waveSrc, 0);
             rec->muxAudioInput = FindInputPin(rec, mux, 1);
-            CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC_SERVER, IID_IBaseFilter,
+            CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC, IID_IBaseFilter,
                              reinterpret_cast<void**>(&rec->audioGrabber));
             IBaseFilter* grabber2 = rec->audioGrabber;
             ISampleGrabber* sg2 = nullptr;

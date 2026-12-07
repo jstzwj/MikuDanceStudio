@@ -171,6 +171,51 @@ void CheckShutdownWithRecordingBuffer() {
     Check(!app->CaptureReadbackPixels(), "shutdown clears a live recording buffer");
 }
 
+void RecordWithWave(Fixture& f, RecordingDevice& device) {
+    constexpr unsigned sampleRate = 48000;
+    constexpr unsigned sampleCount = sampleRate * 2 / 30;
+    Bytes wave;
+    wave.Text("RIFF", 4);
+    wave.U(36 + sampleCount);
+    wave.Text("WAVEfmt ", 8);
+    wave.U(16);
+    wave.U(WAVE_FORMAT_PCM, 2);
+    wave.U(1, 2); // mono
+    wave.U(sampleRate);
+    wave.U(sampleRate); // one byte per sample
+    wave.U(1, 2);
+    wave.U(8, 2);
+    wave.Text("data", 4);
+    wave.U(sampleCount);
+    for (unsigned i = 0; i < sampleCount; ++i)
+        wave.U(i, 1);
+    const auto path = f.directory / L"recording.wav";
+    wave.Save(path);
+
+    auto& app = *f.app;
+    wcscpy_s(app.WavePath(), 256, path.c_str());
+    app.AviIncludeWave() = 1;
+    Record(f, device, RecordingCase::Windowed);
+    app.AviIncludeWave() = 0;
+
+    PAVISTREAM stream = nullptr;
+    Check(AVIStreamOpenFromFileW(&stream, app.AviOutputPath(), streamtypeAUDIO, 0, OF_READ,
+                                 nullptr) == 0, "open recorded audio");
+    WAVEFORMATEX format{};
+    LONG size = sizeof format;
+    Check(AVIStreamReadFormat(stream, 0, &format, &size) == 0 &&
+              format.wFormatTag == WAVE_FORMAT_PCM && format.nChannels == 1 &&
+              format.nSamplesPerSec == sampleRate && format.wBitsPerSample == 8,
+          "recorded audio retains the WAV format");
+    std::uint8_t samples[32]{};
+    LONG bytes = 0;
+    Check(AVIStreamRead(stream, 0, sizeof samples, samples, sizeof samples, &bytes, nullptr) == 0 &&
+              bytes == sizeof samples, "read recorded PCM samples");
+    for (unsigned i = 0; i < sizeof samples; ++i)
+        Check(samples[i] == i, "recorded audio starts at the first WAV sample");
+    AVIStreamRelease(stream);
+}
+
 int Run(const wchar_t* appExe, const wchar_t* filter) {
     Fixture f;
     if (!f.ready)
@@ -234,6 +279,7 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
     AVIFileInit();
     Record(f, device, RecordingCase::Windowed);
     Record(f, device, RecordingCase::CancelWindowed);
+    RecordWithWave(f, device);
     Record(f, device, RecordingCase::Stereo);
     AVIFileExit();
     CoUninitialize();
