@@ -65,9 +65,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         return 0;
 
     MSG msg;
-    std::uint32_t timeHigh = 0;    // v7/ebp - high 32 bits of last tick
-    DWORD timeLow = timeGetTime(); // Time/ebx
-    app->MilliToSec() = 0.001f;    // [Block+0xA0B70] = flt_5318D0
+    std::uint64_t previousTick = timeGetTime();
+    app->MilliToSec() = 0.001f;
 
     PeekMessageA(&msg, nullptr, 0, 0, 0); // PM_NOREMOVE prime, original arg set
 #ifdef MIKUDANCESTUDIO_DIAG
@@ -92,15 +91,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                 ++statsMsgs;
 #endif
         } else {
-            std::uint32_t nowLow = timeGetTime(); // v9
-            std::uint32_t nowHigh = 0;            // v10
-            // v13 = (now - last) * 0.001.  x64 0x7FF7CB4FB4B0..0x7FF7CB4FB4B8:
-            // the subtraction runs against the FULL 64-bit last tick
-            // (sub rax, rdi), then one cvtsi2ss and a single-precision
-            // mulss by the 0.001f slot (xmm7, same bits as MilliToSec).
-            // The old port multiplied in double.
-            const std::int64_t lastTick = (static_cast<std::int64_t>(timeHigh) << 32) | timeLow;
-            float delta = static_cast<float>(static_cast<std::int64_t>(nowLow) - lastTick) * 0.001f;
+            std::uint64_t currentTick = timeGetTime();
+            const auto elapsedMs = static_cast<std::int64_t>(currentTick - previousTick);
+            const float delta = static_cast<float>(elapsedMs) * 0.001f;
             app->DeltaTime() = delta; // [Block+0xA077C]
 
             // v14 = 1/fpsLimit - delta (divss + subss, both float);
@@ -111,23 +104,16 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                 DWORD pre = timeGetTime();
 #endif
                 Sleep(static_cast<DWORD>(sleepSec * 1000.0f));
-                // x64 0x7FF7CB4FB4FD: divss by the same 0.001f slot, then
-                // cvttss2si r64.  Float division, not double: the last-ulp
-                // difference is magnified by the truncation below.
-                std::uint64_t addMs =
-                    static_cast<std::uint64_t>(static_cast<std::int64_t>(sleepSec / 0.001f));
-                nowHigh = static_cast<std::uint32_t>(addMs >> 32);
-                nowLow += static_cast<std::uint32_t>(addMs);
+                currentTick += static_cast<std::int64_t>(sleepSec / 0.001f);
                 app->DeltaTime() = sleepSec + app->DeltaTime();
 #ifdef MIKUDANCESTUDIO_DIAG
                 if (pumpStats != nullptr)
                     statsSleepMs += timeGetTime() - pre;
 #endif
             }
-            app->TimeNowLow() = nowLow;   // [Block+0xA0B68]
-            app->TimeNowHigh() = nowHigh; // [Block+0xA0B6C]
-            timeLow = nowLow;
-            timeHigh = nowHigh;
+            app->TimeNowLow() = static_cast<std::uint32_t>(currentTick);
+            app->TimeNowHigh() = static_cast<std::uint32_t>(currentTick >> 32);
+            previousTick = currentTick;
 
 #ifdef MIKUDANCESTUDIO_DIAG
             DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
