@@ -176,7 +176,7 @@ void MMDApp::InitDefaults() {
     state.modelOutlineColorRed = 0;
     state.modelOutlineColorGreen = 0;
     state.modelOutlineColorBlue = 0;
-    std::memset(state.customColorTable, 0, 0x40);
+    std::memset(state.customColorTable, 0, sizeof(state.customColorTable));
     state.wireframeRenderingEnabled = 0;
     state.activeRenderObject = nullptr;
     state.activeRenderPass = 0;

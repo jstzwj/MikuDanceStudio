@@ -1333,7 +1333,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     // ------------------------------------------------------------------
-    // 286 (0x0048B7B8): background-color picker - ChooseColorA with the
+    // 286 (0x0048B7B8): edge-color picker - ChooseColorA with the
     // current R/G/B from app+0xA0198/0xA019C/0xA01A0, custom colors at
     // app+0xA01A4, flags 3; the new color is written back and applied
     // via SetModelColor(model, r, g, b) over the 100 model slots.
@@ -1349,7 +1349,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         const std::uint16_t g = app->state.modelOutlineColorGreen;
         const std::uint8_t b = app->state.modelOutlineColorBlue;
         cc.rgbResult = (static_cast<COLORREF>(b) << 16) | (static_cast<COLORREF>(g) << 8) | r;
-        cc.lpCustColors = reinterpret_cast<COLORREF*>(app->state.customColorTable);
+        cc.lpCustColors = app->state.customColorTable;
         cc.Flags = 3; // CC_RGBINIT | CC_FULLOPEN
         if (!ChooseColorA(&cc)) {
             return;

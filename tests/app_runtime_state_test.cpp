@@ -130,7 +130,12 @@ int main() {
     auto other = std::make_unique<MMDApp>();
     app->state = {};
     other->state = {};
+    COLORREF (&palette)[16] = app->state.customColorTable;
+    for (COLORREF& color : palette)
+        color = RGB(1, 2, 3);
     app->InitDefaults();
+    for (COLORREF color : palette)
+        Check(color == 0, "All custom edge colors start black");
     Check(!app->EdgeThicknessDialog() && !app->FrameCopyOrPhysicsDialog() &&
               !app->EnglishNameDialog() && !app->GroundShadowColorDialog(),
           "Dialog handles start empty on both architectures");

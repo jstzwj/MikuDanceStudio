@@ -1,6 +1,7 @@
 #include "scene_fixture.hpp"
 #include "mikudancestudio/menu_commands.h"
 
+#include <colordlg.h>
 #include <algorithm>
 
 namespace mikudancestudio {
@@ -15,6 +16,7 @@ struct DialogReply {
     int visits = 0;
     std::wstring caption;
     std::wstring message;
+    int addColorClicks = 0;
 };
 DialogReply reply{IDCANCEL};
 
@@ -30,6 +32,8 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
         GetDlgItemTextW(dialog, 0xffff, message, static_cast<int>(std::size(message)));
         reply.caption = caption;
         reply.message = message;
+        for (int i = 0; i < reply.addColorClicks; ++i)
+            PostMessageW(GetDlgItem(dialog, COLOR_ADD), BM_CLICK, 0, 0);
         const int fields[] = {panel::kNumInputPosXEdit, panel::kNumInputPosYEdit,
                               panel::kNumInputPosZEdit, panel::kNumInputRotXEdit,
                               panel::kNumInputRotYEdit, panel::kNumInputRotZEdit,
@@ -54,6 +58,26 @@ void CheckNumeric(Fixture& f, std::initializer_list<float> expected) {
     size_t field = 0;
     for (float value : expected)
         Near(reply.initial[field++], value, "prefilled dialog value");
+}
+
+void EdgeColorPalette(Fixture& f) {
+    auto& state = f.app->state;
+    state.modelOutlineColorRed = 17;
+    state.modelOutlineColorGreen = 37;
+    state.modelOutlineColorBlue = 59;
+    reply = {IDOK};
+    reply.addColorClicks = NUM_CUSTOM_COLORS;
+    CommandDispatch(nullptr, MDS_CMD_EDGE_COLOR);
+    Check(reply.visits == 1 && state.customColorTable[15] == RGB(17, 37, 59),
+          "the edge color dialog saves the last custom color");
+
+    state.modelOutlineColorRed = 0;
+    reply = {IDOK};
+    reply.addColorClicks = 1;
+    CommandDispatch(nullptr, MDS_CMD_EDGE_COLOR);
+    Check(reply.visits == 1 && state.customColorTable[0] == RGB(0, 37, 59) &&
+              state.customColorTable[15] == RGB(17, 37, 59),
+          "reopening the color dialog preserves the last color when adding a new first color");
 }
 
 void CameraInput(Fixture& f) {
@@ -227,6 +251,7 @@ int wmain(int argc, wchar_t** argv) {
             Fixture f(true);
             Check(f.ready, "scene fixture");
             f.app->HInstance() = resources;
+            EdgeColorPalette(f);
             CameraInput(f);
             BoneInput(f);
         }

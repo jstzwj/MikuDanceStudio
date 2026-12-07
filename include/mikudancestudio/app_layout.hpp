@@ -453,10 +453,7 @@ struct MMDAppState {
     std::int32_t modelOutlineColorRed;
     std::int32_t modelOutlineColorGreen;
     std::int32_t modelOutlineColorBlue;
-    // ChooseColor custom-colours table (64 bytes; the trailing
-    // RawPad<16> pad209 completes the 16 COLORREFs) - was buf655780
-    unsigned char customColorTable[48];
-    RawPad<16> pad209; // +0xA01D4: unreferenced in both originals
+    COLORREF customColorTable[16];
     // +0xA01E4 (x64 twin +0xA1154, written/read 6+6 sites): the "wire frame"
     // menu toggle (command 287).  Both render frames gate D3DRS_FILLMODE on
     // this single byte - fixed sub_7FF7CB4BFB20 (3 reads) and effect
