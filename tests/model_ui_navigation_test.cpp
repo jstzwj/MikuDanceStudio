@@ -504,7 +504,7 @@ void PanelPaint(MMDApp* app) {
     boxActiveAtPaint = app->BoneBoxSelectionActive();
 }
 int DrawGlyph(MMDApp*, const char* text, HDC, int, int x, int y, unsigned char r, unsigned char g,
-              unsigned char b, int) {
+              unsigned char b, unsigned char) {
     labels.push_back({text, x, y, RGB(r, g, b)});
     return 0;
 }

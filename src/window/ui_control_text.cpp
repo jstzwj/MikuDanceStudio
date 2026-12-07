@@ -22,6 +22,7 @@
 
 #include <cstdint>
 
+#include "mikudancestudio/font_names.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -39,9 +40,7 @@ void DrawControlText(MMDApp* app, HWND hwnd, HDC hdc, RECT rc) {
         strcpy_s(lf->lfFaceName, sizeof(lf->lfFaceName), "Tahoma");
         lf->lfHeight = 13; // 0x0D
     } else {
-        // "MS P Gothic" as the original Shift-JIS bytes (0x52B7C4).
-        strcpy_s(lf->lfFaceName, sizeof(lf->lfFaceName),
-                 "\x82\x6c\x82\x72 \x82\x6f\x83\x53\x83\x56\x83\x62\x83\x4e");
+        strcpy_s(lf->lfFaceName, kMsPGothicSjis);
         lf->lfHeight = 12; // 0x0C
     }
     lf->lfWeight = 700; // FW_BOLD (0x2BC)

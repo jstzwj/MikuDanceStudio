@@ -253,8 +253,7 @@ int GetPmdNum(MMDApp* app); // VA 0x0042A110
 void CreateUiFont(MMDApp* app, HWND hwnd); // from 0x00466D20 phases 21-23
 void ApplyUiFontToControl(MMDApp* app, HWND control, int id);
 int DrawGlyph(MMDApp*, const char*, HDC, int size, int x, int y, unsigned char r, unsigned char g,
-              unsigned char b,
-              int bold);                // VA 0x0040E290
+              unsigned char b, unsigned char bold); // VA 0x0040E290
 bool InitToonTextures(MMDApp* app);     // VA 0x00424DC0 (reclassified: toon, not font)
 bool InitSceneFontTexture(MMDApp* app); // VA 0x0042AE80
 
