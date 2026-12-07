@@ -562,7 +562,7 @@ struct MMDAppState {
     unsigned char cameraAttachmentTransformSuppressed; // +0xA0478 / x64
                                                        // pin 660556
     RawPad<3> pad269;
-    unsigned char logFont[60];        // x64 pin 660560
+    LOGFONTA messageFont;
     unsigned char modelReloadPending; // +0xA04B8 / x64 pin 660620
     RawPad<3> pad271;
     HFONT hFontUI; // x64 pin 660624 (0xA1490)

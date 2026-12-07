@@ -1,51 +1,29 @@
-// ===========================================================================
-// VA 0x00466D20 phases 21-23 - CreateUiFont  (from sub_466D20)
-// ===========================================================================
-// Exact port of the font phase inside UI control creation (verified in the
-// raw Ghidra listing at lines ~1700-1760 of fcn_00466d20.c):
-//
-//   SystemParametersInfoA(SPI_GETNONCLIENTMETRICS, 0x154, &metrics, 0)
-//   copy lfMessageFont (15 dwords) -> this+656508
-//   english = *(byte*)(this+658252)
-//   hFont = CreateFontA(
-//       english ? 13 : 12,          // height (MS PGothic 12 / Tahoma 13)
-//       0, 0, 0, 400,               // FW_NORMAL
-//       0, 0, 0,
-//       0x80,                       // SHIFTJIS_CHARSET
-//       0, 0, 2,                    // PROOF_QUALITY
-//       0x31,                       // FIXED_PITCH | FF_MODERN
-//       english ? "Tahoma" : "MS PGothic")
-//   this+656572 = hFont
-//   ... every subsequent control creation issues
-//       SendMessageA(ctrl, WM_SETFONT, hFont, TRUE)
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 
-#include <cstdint>
-#include <cstring>
+#include <cstddef>
 
+#include "mikudancestudio/font_names.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+
 namespace mikudancestudio {
 
-void CreateUiFont(MMDApp* app, HWND hwnd) {
-    auto& s = *app;
+void CreateUiFont(MMDApp* app, HWND) {
+    NONCLIENTMETRICSA metrics{};
+    // The 32-bit MMD uses the pre-Vista layout, which ends before iPaddedBorderWidth.
+    metrics.cbSize =
+        sizeof(void*) == 4 ? offsetof(NONCLIENTMETRICSA, iPaddedBorderWidth) : sizeof(metrics);
+    if (SystemParametersInfoA(SPI_GETNONCLIENTMETRICS, metrics.cbSize, &metrics, 0))
+        app->state.messageFont = metrics.lfMessageFont;
 
-    NONCLIENTMETRICSA metrics; // 0x467A47
-    metrics.cbSize = sizeof(metrics);
-    SystemParametersInfoA(SPI_GETNONCLIENTMETRICS /*0x29*/, 0x154, &metrics, 0);
-    // lfMessageFont copy (15 dwords = 60 bytes) -> this+656508
-    std::memcpy(s.state.logFont, &metrics.lfMessageFont, sizeof(LOGFONTA));
-
-    const bool english = s.EnglishUI() != 0; // 658252
-    HFONT font = CreateFontA(english ? 13 : 12, 0, 0, 0, 400 /*FW_NORMAL*/, FALSE, FALSE, FALSE,
-                             SHIFTJIS_CHARSET /*0x80*/, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                             PROOF_QUALITY /*2*/, FIXED_PITCH | FF_MODERN /*0x31*/,
-                             english ? "Tahoma" : "MS PGothic"); // 0x52BD18/0x52B7C4
-    s.state.hFontUI = font;                                      // 656572
+    const bool english = app->EnglishUI() != 0;
+    app->state.hFontUI =
+        CreateFontA(english ? 13 : 12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, SHIFTJIS_CHARSET,
+                    OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, PROOF_QUALITY, FIXED_PITCH | FF_MODERN,
+                    english ? "Tahoma" : kMsPGothicSjis);
 }
 
 void ApplyUiFontToControl(MMDApp* app, HWND control, int id) {
