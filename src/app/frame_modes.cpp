@@ -81,23 +81,6 @@ float DragScale(MMDApp* app) {
     return 0.05f;      // flt_52E9A4 / dbl_52D738
 }
 
-void PanCameraPosition(MMDApp* app, int dx, int dy) {
-    const float scale = DragScale(app);
-    auto& api = d3dx::Get();
-    d3dx::D3DXMATRIXF mx{}, my{}, mz{}, matrix{};
-    api.rotY(&my, app->CameraYaw());
-    api.rotX(&mx, app->CameraPitch());
-    api.multiply(&matrix, &mx, &my);
-    api.rotZ(&mz, -app->CameraRoll());
-    api.multiply(&matrix, &mz, &matrix);
-
-    const float sx = static_cast<float>(-dx) * scale;
-    const float sy = static_cast<float>(dy) * scale;
-    app->CameraPositionX() += sx * matrix.m[0][0] + sy * matrix.m[1][0] + matrix.m[3][0];
-    app->CameraPositionY() += sx * matrix.m[0][1] + sy * matrix.m[1][1] + matrix.m[3][1];
-    app->CameraPositionZ() -= sx * matrix.m[0][2] + sy * matrix.m[1][2] + matrix.m[3][2];
-}
-
 ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
     app->ViewportToolHovered() = 0;
     app->ViewportToolOperation() = ViewportToolAction::None;
@@ -318,7 +301,8 @@ void DragViewportPan(MMDApp* app) {
     } else if (app->CameraParentModel() >= 0) {
         PanParentedCamera(app, dx, dy);
     } else {
-        PanCameraPosition(app, dx, dy);
+        const float scale = app->ShiftModifierActive() ? 1.0f : app->CtrlModifierActive() ? 0.01f : 0.1f;
+        PanFreeCamera(app, dx, dy, scale);
     }
     PostViewRefresh(app);
 }

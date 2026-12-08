@@ -1075,6 +1075,64 @@ void TestViewportBackgroundPan() {
           "ordinary pan still moves the model view after background dragging");
 }
 
+void TestFreeCameraPan() {
+    Fixture f;
+    auto& app = *f.app;
+    app.ViewportRect() = {10, 40, 800, 180};
+    app.ViewportInputActive() = 1;
+    app.CameraMode() = 1;
+    app.CameraParentModel() = -1;
+    app.PreviousMouseX() = 200;
+    app.PreviousMouseY() = 100;
+    struct PanCase {
+        int shift, ctrl;
+        float toolTravel, middleTravel;
+    };
+    const PanCase cases[] = {
+        {0, 0, 1.0f, 0.5f}, {3, 0, 10.0f, 5.0f}, {0, 3, 0.1f, 0.05f},
+        {3, 3, 10.0f, 5.0f}, {1, 1, 1.0f, 0.5f},
+    };
+    for (bool middleButton : {false, true}) {
+        app.ViewToolDragOperation() = middleButton ? mds::ViewportToolAction::None : mds::ViewportToolAction::CameraPan;
+        app.MiddleMouseButtonState() = middleButton ? 3 : 0;
+        app.LeftMouseButtonState() = middleButton ? 0 : 3;
+        app.CameraPitch() = app.CameraYaw() = app.CameraRoll() = 0;
+        app.MouseX() = 210;
+        app.MouseY() = 80;
+        for (const auto& c : cases) {
+            app.ShiftModifierState() = c.shift;
+            app.CtrlModifierState() = c.ctrl;
+            app.CameraPositionX() = app.CameraPositionY() = 0;
+            app.CameraPositionZ() = -12;
+            mds::ConsumeFrameInput(&app);
+            const float travel = middleButton ? c.middleTravel : c.toolTravel;
+            Check(PositionNear(app.CameraPosition(), -travel, -2 * travel, -12),
+                  "free camera pan uses the tool or middle-button rate and gives held Shift priority");
+        }
+
+        app.ShiftModifierState() = app.CtrlModifierState() = 0;
+        app.CameraPitch() = 0.5f;
+        app.CameraYaw() = 1.0f;
+        app.CameraRoll() = -0.8f;
+        app.CameraPositionX() = 1.25f;
+        app.CameraPositionY() = -0.5f;
+        app.CameraPositionZ() = 3.0f;
+        app.MouseX() = 213;
+        app.MouseY() = 93;
+        mds::ConsumeFrameInput(&app);
+        // Original multiply/add sequence replayed with the native D3DX rotation matrix.
+#if defined(_M_X64)
+        constexpr std::uint32_t toolBits[] = {0x3eeb0046, 0xbfdf89d1, 0x4041cfbc};
+        constexpr std::uint32_t middleBits[] = {0x3f5ac012, 0xbf8fc4e8, 0x4040e7de};
+#else
+        constexpr std::uint32_t toolBits[] = {0x3eeb0044, 0xbfdf89d1, 0x4041cfbc};
+        constexpr std::uint32_t middleBits[] = {0x3f5ac011, 0xbf8fc4e9, 0x4040e7de};
+#endif
+        Check(std::memcmp(app.CameraPosition(), middleButton ? middleBits : toolBits, sizeof toolBits) == 0,
+              "rotated free camera pan writes all three coordinates with native rounding");
+    }
+}
+
 void TestParentedCameraPan() {
     Fixture f;
     auto& app = *f.app;
@@ -1689,6 +1747,7 @@ int main() {
     TestCameraToolPress();
     TestViewportZoom();
     TestViewportBackgroundPan();
+    TestFreeCameraPan();
     TestParentedCameraPan();
     TestCameraToolRelease();
     TestMainWindowCameraWheel();

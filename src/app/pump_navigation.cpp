@@ -139,14 +139,9 @@ void ApplyNumpadModelPreset(MMDApp* app, const NumpadViewPreset& preset) {
     basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
 }
 
-// x64 0x44DCAC..0x44DE66 (x86 0x470DD5.. tail): free-camera MMB pan.  The
-// screen delta is rotated through RotZ(-roll) * (RotX(pitch) * RotY(yaw))
-// into the camera target (0x334/0x338/0x33C; x64 0x36C/0x370/0x374).
-// Twin of frame_modes.cpp's internal PanCameraPosition (file-local there).
-void PanCameraPosition(MMDApp* app, int dx, int dy) {
-    const float scale = app->ShiftModifierActive()  ? 0.5f   // 0x52B8F0
-                        : app->CtrlModifierActive() ? 0.005f // 0x52E9C0
-                                                    : 0.05f; // 0x52D738
+} // namespace
+
+void PanFreeCamera(MMDApp* app, int dx, int dy, float scale) {
     auto& api = d3dx::Get();
     d3dx::D3DXMATRIXF pitch{}, yaw{}, roll{}, rotation{};
     api.rotY(&yaw, app->CameraYaw());
@@ -155,19 +150,16 @@ void PanCameraPosition(MMDApp* app, int dx, int dy) {
     api.rotZ(&roll, -app->CameraRoll());
     api.multiply(&rotation, &roll, &rotation);
 
-    // x86 0x470EB8+: rx = prevX - curX, ry = curY - prevY; each product is
-    // scaled after the matrix multiply (x64 0x44DD73..0x44DD8E order).
-    const float rx = -static_cast<float>(dx);
-    const float ry = static_cast<float>(dy);
-    app->CameraPositionX() +=
-        rx * rotation.m[0][0] * scale + ry * rotation.m[1][0] * scale + rotation.m[3][0];
-    app->CameraPositionY() +=
-        rx * rotation.m[0][1] * scale + ry * rotation.m[1][1] * scale + rotation.m[3][1];
-    app->CameraPositionZ() -=
-        rx * rotation.m[0][2] * scale + ry * rotation.m[1][2] * scale + rotation.m[3][2];
+    const ViewportDragScalar horizontal = -dx;
+    const ViewportDragScalar vertical = dy;
+    const auto displacement = [&](int axis) {
+        return horizontal * rotation.m[0][axis] * scale +
+               vertical * rotation.m[1][axis] * scale + rotation.m[3][axis];
+    };
+    app->CameraPositionX() = static_cast<float>(app->CameraPositionX() + displacement(0));
+    app->CameraPositionY() = static_cast<float>(app->CameraPositionY() + displacement(1));
+    app->CameraPositionZ() = static_cast<float>(app->CameraPositionZ() - displacement(2));
 }
-
-} // namespace
 
 void PanParentedCamera(MMDApp* app, int dx, int dy) {
     const ViewportDragScalar pixelScale = app->ShiftModifierActive() ? 2e-4f
@@ -347,10 +339,8 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
     if (app->MiddleMouseButtonHeld() && ViewportInputEnabled(*app)) {
         const int dx = app->MouseX() - app->PreviousMouseX();
         const int dy = app->MouseY() - app->PreviousMouseY();
+        const float scale = app->ShiftModifierActive() ? 0.5f : app->CtrlModifierActive() ? 0.005f : 0.05f;
         if (app->CameraMode() == 0) {
-            const float scale = app->ShiftModifierActive() ? 0.5f
-                              : app->CtrlModifierActive()  ? 0.005f
-                                                           : 0.05f;
             app->ViewOffsetY() += static_cast<float>(dy) * scale;
             app->ViewOffsetX() -= static_cast<float>(dx) * scale;
             if (IsEditingCameraFollowTarget(*app))
@@ -358,7 +348,7 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
         } else if (app->CameraParentModel() >= 0) {
             PanParentedCamera(app, dx, dy);
         } else {
-            PanCameraPosition(app, dx, dy);
+            PanFreeCamera(app, dx, dy, scale);
         }
         PostViewRefresh(app);
     }
