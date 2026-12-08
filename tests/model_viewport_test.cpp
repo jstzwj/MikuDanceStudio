@@ -234,7 +234,7 @@ void TestLocalAxes() {
     Near(basis[4], -0.8f, "PMD perpendicular axis");
 }
 
-void TestAxisButtonHitBounds() {
+void TestViewportButtonHitBounds() {
     Fixture f;
     f.app->ViewportInputActive() = 1;
     f.app->ViewportRect() = {0, 0, 800, 600};
@@ -247,7 +247,7 @@ void TestAxisButtonHitBounds() {
         const Action actual = f.app->ViewportToolOperation();
         if (actual != expected || f.app->ViewportToolHovered() != (expected != Action::None)) {
             ++failures;
-            std::fprintf(stderr, "FAIL: axis button at (%d, %d), expected %d, got %d (hover %d)\n",
+            std::fprintf(stderr, "FAIL: viewport button at (%d, %d), expected %d, got %d (hover %d)\n",
                          x, y, static_cast<int>(expected), static_cast<int>(actual),
                          f.app->ViewportToolHovered());
         }
@@ -257,6 +257,7 @@ void TestAxisButtonHitBounds() {
         Action action;
     };
     const Button buttons[] = {
+        {{650, 456, 781, 487}, Action::CycleCoordinateSystem},
         {{641, 500, 684, 537}, Action::TransformAxisX},
         {{692, 500, 735, 537}, Action::TransformAxisY},
         {{740, 500, 783, 537}, Action::TransformAxisZ},
@@ -290,6 +291,30 @@ void TestAxisButtonHitBounds() {
 #else
     expectHit(673, 530, Action::TransformAxisX);
 #endif
+
+    f.renderer->viewScale = 1.0f;
+    expectHit(690, 515, Action::None);
+    f.app->EditMode() = ViewportEditMode::Move;
+    f.app->ViewportToolCenterX() = 710;
+    f.app->ViewportToolCenterY() = 500;
+    expectHit(760, 500, Action::CycleCoordinateSystem);
+    f.app->InteractionDragMode() = ViewportDragMode::BoneMoveHorizontal;
+    expectHit(760, 500, Action::BoneMoveHorizontalHandle);
+    f.app->InteractionDragMode() = ViewportDragMode::None;
+    f.app->PlaybackActive() = 1;
+    expectHit(760, 500, Action::None);
+    f.app->PlaybackActive() = 0;
+    f.app->ViewportInputActive() = 0;
+    expectHit(760, 500, Action::None);
+    f.app->ViewportInputActive() = 1;
+
+    f.renderer->viewScale = 0;
+    expectHit(695, 500, Action::None);
+    f.renderer->viewScale = 1.0f;
+    f.app->CameraMode() = 1;
+    f.app->LeftMouseButtonState() = 1;
+    expectHit(750, 500, Action::CycleCoordinateSystem);
+    Check(f.app->state.coordinateSystem == 1, "pressing the right side cycles the coordinate system");
 }
 
 void TestUndoTiming() {
@@ -369,7 +394,7 @@ int main() {
     TestRotation();
     TestScreenMovement();
     TestLocalAxes();
-    TestAxisButtonHitBounds();
+    TestViewportButtonHitBounds();
     TestUndoTiming();
     TestOperationAxis();
     return failures ? 1 : 0;
