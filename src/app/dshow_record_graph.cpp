@@ -324,9 +324,9 @@ void RebindCodecOnComboChange(DShowRecorder* rec, int sel, HWND hButton, char en
     ReleaseCom(rec->videoSource);
     ReleaseCom(rec->graph);
 
-    CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC_SERVER, IID_IGraphBuilder,
+    CoCreateInstance(CLSID_FilterGraph, nullptr, CLSCTX_INPROC, IID_IGraphBuilder,
                      reinterpret_cast<void**>(&rec->graph));
-    CoCreateInstance(kMmdxShowClsid, nullptr, CLSCTX_INPROC_SERVER, IID_IBaseFilter,
+    CoCreateInstance(kMmdxShowClsid, nullptr, CLSCTX_INPROC, IID_IBaseFilter,
                      reinterpret_cast<void**>(&rec->videoSource));
     IGraphBuilder* graph = rec->graph;
     IBaseFilter* source = rec->videoSource;
