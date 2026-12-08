@@ -21,6 +21,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "frame_state_dump.hpp"
 #include "bone_selection.hpp"
+#include "pump_input.hpp"
 
 namespace mikudancestudio {
 
@@ -242,16 +243,21 @@ void WarpCursor(MMDApp* app, POINT point) {
     app->state.separateWindowMouseSeen = 1;
 }
 
-void BeginCenteredDrag(MMDApp* app, ViewportToolAction operation) {
+void CenterViewportDrag(MMDApp* app, ViewportToolAction operation) {
     const RECT view = app->ViewportRect();
     POINT point{(view.left + view.right) / 2, (view.top + view.bottom) / 2};
     app->MouseX() = point.x;
     app->MouseY() = point.y;
     app->PreviousMouseX() = point.x;
     app->PreviousMouseY() = point.y;
-    app->ViewToolDragOperation() = operation;
-    app->state.mouseJumped = 0;
     WarpCursor(app, point);
+    app->state.mouseJumped = 0;
+    app->PreviousMouseX() = app->MouseX();
+    app->PreviousMouseY() = app->MouseY();
+    app->ViewToolDragOperation() = operation;
+}
+
+void HideViewportCursor() {
     while (ShowCursor(FALSE) >= 0) {}
 }
 
@@ -328,7 +334,17 @@ void BeginOrEndViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
     if (leftState == 1) {
         if (operation == ViewportToolAction::CameraOrbit ||
             operation == ViewportToolAction::CameraPan) {
-            BeginCenteredDrag(app, operation);
+            if (!ViewportInputEnabled(*app))
+                return;
+            if (DraggingFollowedModel(*app)) {
+                RefreshFollowedModelDrag(app, true);
+                return;
+            }
+            CenterViewportDrag(app, operation);
+            app->state.a06B5 = 1;
+            HideViewportCursor();
+            if (app->CameraMode() != 0)
+                SelectTimelineTrack(GlobalTimelineTrack::Camera);
             return;
         }
         static constexpr ViewportDragMode kDragMode[] = {ViewportDragMode::None,
@@ -355,8 +371,10 @@ void BeginOrEndViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
         if (operation >= ViewportToolAction::BoneRotateHorizontal &&
             operation <= ViewportToolAction::AngleAdjustZ) {
             const ViewportDragMode mode = kDragMode[static_cast<int>(operation)];
-            if (operation >= ViewportToolAction::TransformAxisX)
-                BeginCenteredDrag(app, operation);
+            if (operation >= ViewportToolAction::TransformAxisX) {
+                CenterViewportDrag(app, operation);
+                HideViewportCursor();
+            }
             app->InteractionDragMode() = mode;
             if (operation == ViewportToolAction::BoneRotateRing) {
                 app->ViewportToolDragOriginX() = app->ViewportToolCenterX();
@@ -398,6 +416,8 @@ void BeginOrEndViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
             }
         }
     } else if (leftState == 2) {
+        if (ViewportInputEnabled(*app) && DraggingFollowedModel(*app))
+            RefreshFollowedModelDrag(app, false);
         app->DraggedInterpolationPoint() = InterpolationControlPoint::None;
         const ViewportToolAction viewOperation = app->ViewToolDragOperation();
         const ViewportDragMode mode = app->InteractionDragMode();

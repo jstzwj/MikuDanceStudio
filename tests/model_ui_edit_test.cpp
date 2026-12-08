@@ -6,6 +6,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/app/bone_selection.hpp"
 #include "../src/app/pump_input.hpp"
 
 #include <commctrl.h>
@@ -801,6 +802,80 @@ void TestViewportDragFollow() {
           "a release during the synchronous readout refresh is handled in the same frame");
 }
 
+void TestCameraToolPress() {
+    Fixture f;
+    auto& app = *f.app;
+    using mds::ViewportToolAction;
+    using mds::GlobalTimelineTrack;
+    POINT center{};
+    GetCursorPos(&center);
+    ScreenToClient(f.window, &center);
+    app.ViewportRect() = {center.x - 100, center.y - 80, center.x + 100, center.y + 80};
+    const int selected = app.SelectedModelSlot();
+    struct Press {
+        unsigned char viewport, follow;
+        int parent;
+        unsigned char playing, cameraMode;
+        bool refresh, beginDrag;
+    };
+    const Press cases[] = {
+        {1, 1, selected, 0, 0, true, false},
+        {3, 3, selected, 0, 0, true, false},
+        {2, 1, selected, 0, 0, false, false},
+        {1, 2, selected, 0, 0, false, true},
+        {1, 1, selected - 1, 0, 0, false, true},
+        {1, 1, -1, 0, 0, false, true},
+        {1, 1, selected, 1, 0, false, true},
+        {1, 1, selected, 0, 1, false, true},
+    };
+    for (auto tool : {ViewportToolAction::CameraOrbit, ViewportToolAction::CameraPan}) {
+        for (const auto& c : cases) {
+            app.ViewportInputActive() = c.viewport;
+            app.CameraParentModel() = c.parent;
+            app.state.followCameraEnabled = c.follow;
+            app.PlaybackActive() = c.playing;
+            app.CameraMode() = c.cameraMode;
+            app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
+            app.WindowLayoutReady() = app.state.viewDirty = 0;
+            app.state.separateWindowMouseSeen = app.state.a06B5 = 0;
+            app.state.mouseJumped = 1;
+            app.MouseX() = center.x + 15;
+            app.MouseY() = center.y + 23;
+            app.PreviousMouseX() = center.x + 14;
+            app.PreviousMouseY() = center.y + 22;
+            app.ViewToolDragOperation() = ViewportToolAction::None;
+            app.LeftMouseButtonState() = 1;
+            const int cursorCount = ShowCursor(TRUE) - 1;
+            ShowCursor(FALSE);
+            mds::BeginOrEndViewportToolDrag(&app, tool);
+            Check(app.ViewToolDragOperation() == (c.beginDrag ? tool : ViewportToolAction::None) &&
+                      app.MouseX() == center.x + (c.beginDrag ? 0 : 15) &&
+                      app.MouseY() == center.y + (c.beginDrag ? 0 : 23) &&
+                      app.PreviousMouseX() == center.x + (c.beginDrag ? 0 : 14) &&
+                      app.PreviousMouseY() == center.y + (c.beginDrag ? 0 : 22),
+                  "only a camera tool that begins dragging centers the mouse");
+            Check(app.state.separateWindowMouseSeen == (c.beginDrag ? 1 : 0) &&
+                      app.state.a06B5 == (c.beginDrag ? 1 : 0) && app.state.mouseJumped == (c.beginDrag ? 0 : 1),
+                  "starting a camera drag sets the cursor warp and mouse move flags");
+            Check(app.state.viewDirty == (c.refresh ? 1 : 0) && app.WindowLayoutReady() == (c.refresh ? 1 : 0),
+                  "pressing a camera tool on the followed model refreshes the selection");
+            Check(app.GlobalTrackSelected(c.cameraMode ? GlobalTimelineTrack::Camera : GlobalTimelineTrack::Light),
+                  "a camera tool selects the camera track only in camera mode");
+            int count = ShowCursor(TRUE) - 1;
+            ShowCursor(FALSE);
+            Check(c.beginDrag ? count < 0 : count == cursorCount, "only a camera drag hides the cursor");
+            while (count < cursorCount)
+                count = ShowCursor(TRUE);
+            if (c.refresh) {
+                app.LeftMouseButtonState() = 2;
+                mds::BeginOrEndViewportToolDrag(&app, ViewportToolAction::None);
+                Check(app.state.viewDirty == 0 && app.WindowLayoutReady() == 1,
+                      "releasing the followed model clears its selection refresh");
+            }
+        }
+    }
+}
+
 void TestNumpadViewPresets() {
     Fixture f;
     auto& app = *f.app;
@@ -1247,6 +1322,7 @@ int main() {
     TestViewPresetButtons();
     TestNumpadViewPresets();
     TestViewportDragFollow();
+    TestCameraToolPress();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();
     TestAuxiliaryReset();

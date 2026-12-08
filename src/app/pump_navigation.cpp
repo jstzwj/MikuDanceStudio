@@ -91,24 +91,8 @@ constexpr float kNumpadDistance = -45.0f;            // 0xC2340000
 constexpr float kNumpadCloseUpDistance = -30.0f;
 constexpr float kNumpadTargetY = 10.0f;              // 0x41200000
 
-bool ViewportInputEnabled(const MMDApp& app) {
-    return (app.state.viewportInputActive & 1) != 0;
-}
-
 bool CameraFollowsParent(const MMDApp& app) {
     return app.state.cameraParentModel >= 0 && (app.state.followCameraEnabled & 1) != 0;
-}
-
-bool DraggingFollowedModel(const MMDApp& app) {
-    return app.CameraMode() == 0 && app.PlaybackActive() == 0 && CameraFollowsParent(app) &&
-           app.state.cameraParentModel == app.SelectedModelSlot();
-}
-
-void RefreshFollowedModelDrag(MMDApp* app, bool held) {
-    app->state.viewDirty = held;
-    app->WindowLayoutReady() = 0;
-    InvalidateSelectionReadouts(app);
-    app->WindowLayoutReady() = 1;
 }
 
 // Camera/accessory-mode branch shared by every preset key (x64 sites
@@ -204,6 +188,22 @@ void PanSelectedCameraKey(MMDApp* app, int dx, int dy) {
 }
 
 } // namespace
+
+bool ViewportInputEnabled(const MMDApp& app) {
+    return (app.state.viewportInputActive & 1) != 0;
+}
+
+bool DraggingFollowedModel(const MMDApp& app) {
+    return app.CameraMode() == 0 && app.PlaybackActive() == 0 && CameraFollowsParent(app) &&
+           app.state.cameraParentModel == app.SelectedModelSlot();
+}
+
+void RefreshFollowedModelDrag(MMDApp* app, bool held) {
+    app->state.viewDirty = held;
+    app->WindowLayoutReady() = 0;
+    InvalidateSelectionReadouts(app);
+    app->WindowLayoutReady() = 1;
+}
 
 // ---------------------------------------------------------------------------
 // Arrow-key navigation + hold auto-repeat (G1)
