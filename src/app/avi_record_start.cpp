@@ -323,9 +323,10 @@ void StartAviRecordFullscreen(MMDApp* app) {
 
 // VA 0x004629D0 - fullscreen enter/restore window manager (app method).
 // Enter (app+0xA0274 != 0): remembers the window placement/menu, strips the
-// frame, sizes to the screen, hides the control band and mirrors the client
-// size into the present parameters.  Restore: reapplies the saved style,
-// placement and menu, shows the control band and restores the RT dimensions.
+// frame, sizes the window and back buffer to the screen, hides the control
+// band and stores the client rectangle as the viewport. Restore: reapplies
+// the saved style, placement and menu, shows the control band and restores
+// the RT dimensions.
 void ApplyFullscreenWindowState(MMDApp* app) {
     auto& s = *app;
     const HWND main = static_cast<HWND>(s.state.hwnd);
@@ -343,18 +344,18 @@ void ApplyFullscreenWindowState(MMDApp* app) {
         GetWindowPlacement(main, &s.SavedPlacement());
         s.state.savedMenu = GetMenu(main);
         SetWindowLongA(main, GWL_STYLE, WS_POPUP | WS_VISIBLE); // 0x462A44
-        SetWindowPos(main, HWND_NOTOPMOST, 0, 0, GetSystemMetrics(SM_CXSCREEN),
-                     GetSystemMetrics(SM_CYSCREEN), SWP_SHOWWINDOW);
+        const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
+        const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
+        SetWindowPos(main, HWND_NOTOPMOST, 0, 0, screenWidth, screenHeight, SWP_SHOWWINDOW);
         SetMenu(main, nullptr);
         for (int id = panel::kUndoButton; id <= panel::kCameraRefBoneCheckbox; ++id) { // 0x462A9F
             ShowWindow(GetDlgItem(main, id), SW_HIDE);
         }
         ValidateRect(main, nullptr);
-        RECT rc;
-        GetClientRect(main, &rc); // 0x462AD0
+        GetClientRect(main, &s.ViewportRect());
         if (D3DRenderer* r = s.Renderer()) {
-            r->presentParameters.BackBufferWidth = rc.right;
-            r->presentParameters.BackBufferHeight = rc.bottom;
+            r->presentParameters.BackBufferWidth = screenWidth;
+            r->presentParameters.BackBufferHeight = screenHeight;
             r->presentParameters.Windowed = 0;
         }
         s.state.recordFullscreenActive = 1;

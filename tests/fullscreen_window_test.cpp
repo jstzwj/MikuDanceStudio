@@ -16,9 +16,10 @@ int main() {
     HMENU menu = CreateMenu();
     if (!menu || !AppendMenuW(menu, MF_STRING, 1, L"File"))
         return 1;
-    HWND window = CreateWindowExW(WS_EX_TOPMOST | WS_EX_NOACTIVATE, wc.lpszClassName,
-                                  L"Fullscreen test", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 320,
-                                  240, nullptr, menu, wc.hInstance, nullptr);
+    // The client edge keeps the fullscreen client area smaller than the back buffer.
+    HWND window = CreateWindowExW(WS_EX_CLIENTEDGE | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                                  wc.lpszClassName, L"Fullscreen test", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+                                  60, 60, 320, 240, nullptr, menu, wc.hInstance, nullptr);
     WINDOWPLACEMENT before{sizeof(WINDOWPLACEMENT)};
     if (!window || !GetWindowPlacement(window, &before) ||
         !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST))
@@ -32,13 +33,18 @@ int main() {
     app->Renderer() = renderer.get();
     renderer->screenWidth = 320;
     renderer->screenHeight = 240;
+    app->ViewportRect() = {10, 20, 300, 200};
     app->FullscreenMode() = 1;
     ApplyFullscreenWindowState(app.get());
     const RECT screen{0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)};
     RECT rect{};
+    RECT client{};
     auto& pp = renderer->presentParameters;
     const bool entered =
-        GetWindowRect(window, &rect) && EqualRect(&rect, &screen) && GetMenu(window) == nullptr &&
+        GetWindowRect(window, &rect) && EqualRect(&rect, &screen) &&
+        GetClientRect(window, &client) && client.right < screen.right &&
+        client.bottom < screen.bottom && EqualRect(&app->ViewportRect(), &client) &&
+        GetMenu(window) == nullptr &&
         !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) && !pp.Windowed &&
         pp.BackBufferWidth == screen.right && pp.BackBufferHeight == screen.bottom;
 
