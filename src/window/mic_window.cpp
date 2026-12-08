@@ -42,10 +42,10 @@ int FilterSeparateWindowMouseMove(MMDApp* app, unsigned short x, unsigned short 
         s.state.a06B5 = 0; // 0x42902E
     }
     int result = y;
-    if (s.state.a06B4 != 0) {            // 0x429034
+    if (s.state.ignoreMouseMovesBelowViewport != 0) {            // 0x429034
         if (y > s.ViewportRect().bottom) // 0x42904A
             return result;
-        s.state.a06B4 = 0; // 0x429050
+        s.state.ignoreMouseMovesBelowViewport = 0; // 0x429050
     }
     if (s.MouseX() != x || s.MouseY() != y) { // 0x42906F
         const bool first = s.state.separateWindowMouseSeen == 0;

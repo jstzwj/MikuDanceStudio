@@ -629,12 +629,8 @@ struct MMDAppState {
     // +0xA0674 view-rotation matrix (D3DMATRIX)
     float reservedViewRotationTransform[16];
 #endif
-    // +0xA06B4..0xA06B6: separate-window hide-margin mouse latches -
-    // armed while the pointer sits outside the auto-hide margins (and by
-    // viewport-tool drags), cleared once it crosses back in (mic_window /
-    // ui_mousemove).  The three bytes' margin mapping differs between the
-    // main and separate windows, so no per-byte rename is made.
-    unsigned char a06B4;
+    // Mouse-move filters for the viewport margins (+0xA06B4..0xA06B6).
+    unsigned char ignoreMouseMovesBelowViewport;
     unsigned char a06B5;
     unsigned char a06B6;
 #if defined(_M_X64)

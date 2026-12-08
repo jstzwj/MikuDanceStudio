@@ -253,10 +253,10 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
             return;
         app->state.a06B5 = 0;
     }
-    if (app->state.a06B4 != 0) {
+    if (app->state.ignoreMouseMovesBelowViewport != 0) {
         if (Y > app->state.hideBottom)
             return;
-        app->state.a06B4 = 0;
+        app->state.ignoreMouseMovesBelowViewport = 0;
     }
     if (app->state.a06B6 != 0) {
         if (X > app->state.hideLeft || X < app->state.hideRight)

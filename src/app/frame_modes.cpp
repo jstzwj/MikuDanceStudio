@@ -276,14 +276,6 @@ bool DragViewportBackground(MMDApp* app, ViewportToolAction tool) {
 void DragViewportZoom(MMDApp* app) {
     const bool shift = app->ShiftModifierActive();
     const bool ctrl = app->CtrlModifierActive();
-    const RECT view = app->ViewportRect();
-    if ((app->MouseY() < 0 || app->MouseY() > view.bottom) && !app->state.mouseJumped) {
-        app->MouseY() = (view.top + view.bottom) / 2;
-        app->PreviousMouseY() = app->MouseY();
-        WarpCursor(app, {app->MouseX(), app->MouseY()});
-        app->PreviousMouseX() = app->MouseX();
-        app->PreviousMouseY() = app->MouseY();
-    }
     const bool parentedCamera = (app->CameraMode() & 1) && app->CameraParentModel() >= 0;
     float& zoom = parentedCamera ? app->CameraPositionZ() : app->CameraDistance();
     ViewportDragScalar rate = 0.1f;
@@ -295,23 +287,28 @@ void DragViewportZoom(MMDApp* app) {
     PostViewRefresh(app);
 }
 
-void DragViewportPan(MMDApp* app) {
+void RecenterViewportDragCursor(MMDApp* app, ViewportToolAction tool) {
     const RECT& view = app->ViewportRect();
+    const bool pan = tool == ViewportToolAction::CameraPan;
+    const int top = pan ? view.top : 0;
     const auto syncCursor = [&] {
         SetClientCursorPosition(ViewportWindow(app), {app->MouseX(), app->MouseY()});
         app->PreviousMouseX() = app->MouseX();
         app->PreviousMouseY() = app->MouseY();
     };
-    if ((app->MouseY() < view.top || app->MouseY() > view.bottom) && !app->state.mouseJumped) {
+    if ((app->MouseY() < top || app->MouseY() > view.bottom) && !app->state.mouseJumped) {
         app->PreviousMouseY() = app->MouseY() = (view.top + view.bottom) / 2;
         syncCursor();
-        app->state.a06B4 = 1;
+        app->state.ignoreMouseMovesBelowViewport = 1;
     }
-    if ((app->MouseX() < view.left || app->MouseX() > view.right) && !app->state.mouseJumped) {
+    if (pan && (app->MouseX() < view.left || app->MouseX() > view.right) && !app->state.mouseJumped) {
         app->PreviousMouseX() = app->MouseX() = (view.left + view.right) / 2;
         syncCursor();
         app->state.a06B6 = 1;
     }
+}
+
+void DragViewportPan(MMDApp* app) {
     const int dx = app->MouseX() - app->PreviousMouseX();
     const int dy = app->MouseY() - app->PreviousMouseY();
     if (app->CameraMode() == 0) {
@@ -698,6 +695,7 @@ void ConsumeFrameInput(MMDApp* app) {
     const auto tool = app->ViewToolDragOperation();
     if (tool == ViewportToolAction::CameraZoom || tool == ViewportToolAction::CameraPan) {
         if (!DragViewportBackground(app, tool)) {
+            RecenterViewportDragCursor(app, tool);
             if (tool == ViewportToolAction::CameraZoom)
                 DragViewportZoom(app);
             else

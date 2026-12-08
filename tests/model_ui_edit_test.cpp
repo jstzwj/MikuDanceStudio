@@ -940,13 +940,30 @@ void TestViewportZoom() {
 #else
     Check(app.CameraDistance() == -0x1p-26f, "x86 zoom retains the scaled delta through subtraction");
 #endif
-    app.CameraDistance() = 40;
     app.MouseX() = 321;
-    cursorWindow = nullptr;
-    drag(131);
-    Check(cursorWindow == f.window && requestedCursor.x == 321 && requestedCursor.y == 110 &&
-              app.MouseY() == 110 && app.PreviousMouseY() == 110 && app.CameraDistance() == 40,
-          "crossing the viewport bottom recenters vertically before applying zoom");
+    for (bool detached : {false, true}) {
+        app.FloatingWindow() = detached ? f.window : nullptr;
+        const auto wndProc = detached ? mds::MicWndProc : mds::MainWndProc;
+        app.CameraDistance() = 40;
+        app.state.mouseJumped = app.state.separateWindowMouseSeen = 0;
+        cursorWindow = nullptr;
+        drag(131);
+        Check(cursorWindow == f.window && requestedCursor.x == 321 && requestedCursor.y == 110 &&
+                  app.MouseY() == 110 && app.PreviousMouseY() == 110 && app.CameraDistance() == 40 &&
+                  app.state.ignoreMouseMovesBelowViewport == 1 && app.state.separateWindowMouseSeen == 0,
+              "zoom recenters vertically and arms the vertical mouse filter");
+        wndProc(f.window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(321, 181));
+        Check(app.MouseY() == 110 && app.PreviousMouseY() == 110 && app.state.ignoreMouseMovesBelowViewport == 1 &&
+                  app.state.mouseJumped == 0,
+              "a queued move below the viewport leaves the recentered sample intact");
+        wndProc(f.window, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(321, 180));
+        mds::ConsumeFrameInput(&app);
+        Check(app.MouseY() == 180 && app.PreviousMouseY() == 110 && app.state.ignoreMouseMovesBelowViewport == 0 &&
+                  app.state.mouseJumped == 0 && app.CameraDistance() == 33,
+              "a move on the bottom edge clears the filter and zooms from the center");
+    }
+    app.FloatingWindow() = nullptr;
+    app.CameraDistance() = 40;
     app.state.mouseJumped = 1;
     cursorWindow = nullptr;
     drag(-60);
@@ -1125,7 +1142,7 @@ void TestParentedCameraPan() {
     mds::ConsumeFrameInput(&app);
     Check(cursorWindow == f.window && requestedCursor.x == 405 && requestedCursor.y == 110 &&
               app.PreviousMouseX() == 405 && app.PreviousMouseY() == 110 &&
-              app.state.a06B4 && app.state.a06B6 &&
+              app.state.ignoreMouseMovesBelowViewport && app.state.a06B6 &&
               app.CameraPositionX() == 3 && app.CameraPositionY() == 4,
           "crossing both viewport edges recenters before computing the parented pan delta");
 }

@@ -234,7 +234,7 @@ void MMDApp::InitDefaults() {
     state.accessoryEditDialogOpen = 0;
     state.physicsBodiesMoved = 0;
     state.playbackAlwaysOnOffMode = 0;
-    state.a06B4 = 0;
+    state.ignoreMouseMovesBelowViewport = 0;
     state.a06B5 = 0;
     state.a06B6 = 0;
 }
