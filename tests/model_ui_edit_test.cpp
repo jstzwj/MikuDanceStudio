@@ -648,6 +648,53 @@ void TestNumericCommitAndReadout() {
           "camera readouts retain each architecture's original rounding stages");
 }
 
+void TestMainWindowCameraWheel() {
+    Fixture f;
+    auto& app = *f.app;
+    using mds::GlobalTimelineTrack;
+    app.MouseX() = app.SidebarWidth() + 1;
+    app.CameraParentModel() = app.SelectedModelSlot();
+    app.CameraPositionZ() = 10.0f;
+    app.CameraDistance() = 20.0f;
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
+    mdl::AccessoryRecord accessory{};
+    app.AccessorySlot(mdl::kAccessorySlotCount - 1) = &accessory;
+    accessory.rowSelected = 1;
+    const auto roll = [&] {
+        mds::MainWndProc(f.window, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+    };
+
+    app.state.followCameraEnabled = 3;
+    roll();
+    Check(app.CameraDistance() == 20.0f && app.CameraPositionZ() == 10.0f &&
+              app.state.viewDirty && app.WindowLayoutReady() && app.state.b6568482 &&
+              app.GlobalTrackSelected(GlobalTimelineTrack::Light) && accessory.rowSelected &&
+              paints == 0,
+          "following the selected model refreshes the view and preserves the timeline selection");
+
+    app.state.followCameraEnabled = 2;
+    roll();
+    Check(app.CameraDistance() == 26.0f && app.CameraPositionZ() == 10.0f &&
+              app.GlobalTrackSelected(GlobalTimelineTrack::Camera) &&
+              !app.GlobalTrackSelected(GlobalTimelineTrack::Light) && !accessory.rowSelected &&
+              paints == 1,
+          "a clear follow bit allows a distance change and selects the camera track");
+
+    app.CameraMode() = 1;
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
+    accessory.rowSelected = 1;
+    roll();
+    Check(app.CameraPositionZ() == 16.0f && app.CameraDistance() == 26.0f &&
+              app.GlobalTrackSelected(GlobalTimelineTrack::Camera) &&
+              !app.GlobalTrackSelected(GlobalTimelineTrack::Light) && !accessory.rowSelected &&
+              paints == 2,
+          "changing the parented camera Z selects the camera track");
+    roll();
+    Check(app.CameraPositionZ() == 22.0f && paints == 2 &&
+              TextIs(f.window, mds::panel::kReadoutPosZEdit, "-22.00"),
+          "rolling again updates the readout without rebuilding the selected track");
+}
+
 void TestSeparateWindowWheel() {
     Fixture f;
     f.app->CameraMode() = 1;
@@ -946,6 +993,7 @@ int main() {
     TestMorphRows();
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
+    TestMainWindowCameraWheel();
     TestSeparateWindowWheel();
     TestAuxiliaryReset();
     TestTimelineDoubleClick();

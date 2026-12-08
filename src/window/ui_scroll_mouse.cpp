@@ -113,51 +113,14 @@ void HandleVScroll(LPARAM lParam, WPARAM wParam) {
     }
 }
 
-// ===========================================================================
-// VA 0x0044BD70 - HandleMouseWheel  (original: sub_44BD70)
-// ===========================================================================
-// WM_MOUSEWHEEL handler.  delta is the signed 16-bit wheel notch (the
-// original signature is __int16; the value is movsx-extended from the
-// wParam HIWORD).
-//
-// While playing (this+4 <= this+657096): drives the timeline strip
-// (control 427) with three line-steps per notch - delta <= 0 sends
-// SB_LINEDOWN (1) three times, delta > 0 sends SB_LINEUP (0) three times.
-// The original re-fetches GetDlgItem(.., 427) before every call (the
-// handle is identical each time).
-//
-// Otherwise the wheel scales a float by delta * 0.05 - x86 runs
-// fild/fmul dbl_52D738/fadd/fstp dword (double multiply, one rounding at
-// the float store); the x64 twin sub_7FF7CB45F300 is pure SSE single
-// precision (movsx/movd/cvtdq2ps, mulss against the dword slot
-// 0x7FF7CB552CB0 whose image value IS 0x3D4CCCCD = 0.05f, addss the
-// field, movss back) - the port follows the x64 form:
-//   camera mode (this+760 set AND this+656432 >= 0) -> this+828 (0x33C)
-//   morph-follow special branch (this+760 == 0 && this+650648 &&
-//       this+816 == 0 && this+656432 == this+2320 && this+656432 >= 0):
-//       this+656849 = 1; this+672812 = 0; InvalidateSelectionReadouts (0x40D070);
-//       this+672812 = 1; this+656850 = 1; then PostViewRefresh (0x40D130)
-//       and return
-//   otherwise -> this+657628 (0xA08DC)
-//   camera-row switch (x64 0x7FF7CB45F36F / 0x7FF7CB45F434, on both the
-//       distance and the angle branch): when the camera track flag
-//       this+656356 (0xA03E4) is already set the tail reduces to
-//       PostViewRefresh (0x40D130) only; otherwise a DWORD store sets
-//       656356 = 1 and clears the light / self-shadow / gravity flags
-//       656357..656359, the rowSelected byte (x86 +0x4AC / x64 +0x4BC)
-//       of all 255 display-object slots is cleared, and the tail runs
-//       RebuildTimelineTrackPanel (0x42F1E0) + PostViewRefresh (0x40D130).  The
-//       x64 original never calls RefreshRequest from this handler.
-//
-// Reference: ../translated/MikuMikuDance/fcn_0044bd70.cpp
-// =========================================================================//
+// Main-window mouse wheel (original VA 0x0044BD70).
 void HandleMouseWheel(int delta) {
     MMDApp* app = g_Block;
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     const std::int16_t wheel = static_cast<std::int16_t>(delta); // original __int16
 
     if (app->MouseX() <= app->SidebarWidth()) {
-        // playing: three line-steps on the timeline strip per notch
+        // Scroll the timeline three lines per wheel message.
         if (wheel <= 0) {
             HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 1);
             HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(hwnd, panel::kTimelineVScroll)), 1);
@@ -170,56 +133,26 @@ void HandleMouseWheel(int delta) {
         return;
     }
 
-    const std::int32_t axis = app->CameraParentModel();
-    const std::uint8_t mode = app->CameraMode(); // 760
-
-    if ((mode & (axis >= 0 ? 1u : 0u)) != 0) {
-        // camera distance: this+828 (float) += wheel * 0.05
-        // (x64 0x7FF7CB45F340: cvtdq2ps/mulss 0.05f/addss/movss)
-        app->CameraPosition()[2] = static_cast<float>(wheel) * 0.05f + app->CameraPosition()[2];
-        if (app->GlobalTrackSelected(GlobalTimelineTrack::Camera) == 0) {
-            // switch the edit selection to the camera row (x64 0x7FF7CB45F36F:
-            // DWORD store - camera 656356 = 1, light / self-shadow / gravity
-            // 656357..656359 = 0), drop every accessory rowSelected mark
-            // (byte +0x4AC x86 / +0x4BC x64, 255 slots, 0x7FF7CB45F379) and
-            // sweep the label column.
-            app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
-            for (int slot = 0; slot < 0xFF; ++slot) {
-                mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
-                if (accessory != nullptr)
-                    accessory->rowSelected = 0;
-            }
-            RebuildTimelineTrackPanel(app); // 0x42F1E0
-        }
+    const int parentModel = app->CameraParentModel();
+    const auto cameraMode = app->CameraMode();
+    if ((cameraMode & 1) != 0 && parentModel >= 0) {
+        app->CameraPositionZ() = wheel * 0.05f + app->CameraPositionZ();
+    } else if (cameraMode == 0 && (app->state.followCameraEnabled & 1) != 0 &&
+               app->PlaybackActive() == 0 && parentModel >= 0 &&
+               parentModel == app->SelectedModelSlot()) {
+        app->state.viewDirty = 1;
+        app->WindowLayoutReady() = 0;
+        InvalidateSelectionReadouts(app);
+        app->WindowLayoutReady() = 1;
+        app->state.b6568482 = 1;
+        PostViewRefresh(app);
+        return;
     } else {
-        const bool morphFollow = mode == 0 && app->state.followCameraEnabled != 0 &&
-                                 app->PlaybackActive() == 0 &&
-                                 axis == static_cast<int>(app->SelectedModelSlot()) && axis >= 0;
-        if (morphFollow) {
-            app->state.viewDirty = 1; // 656849 (0xA05D1)
-            app->WindowLayoutReady() = 0;
-            InvalidateSelectionReadouts(app); // 0x40D070
-            app->WindowLayoutReady() = 1;
-            app->state.b6568482 = 1; // 656850 (0xA05D2)
-            PostViewRefresh(app);    // 0x40D130
-            return;
-        }
-        // view angle: this+657628 (float) += wheel * 0.05
-        // (x64 0x7FF7CB45F410: same single-precision chain)
-        app->CameraDistance() = static_cast<float>(wheel) * 0.05f + app->CameraDistance();
-        if (app->GlobalTrackSelected(GlobalTimelineTrack::Camera) == 0) {
-            // same camera-row switch on the angle branch (x64 DWORD store
-            // 0x7FF7CB45F434, slot loop 0x7FF7CB45F43E)
-            app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
-            for (int slot = 0; slot < 0xFF; ++slot) {
-                mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
-                if (accessory != nullptr)
-                    accessory->rowSelected = 0;
-            }
-            RebuildTimelineTrackPanel(app); // 0x42F1E0
-        }
+        app->CameraDistance() = wheel * 0.05f + app->CameraDistance();
     }
-    PostViewRefresh(app); // 0x40D130 (x64 sub_7FF7CB440DD0)
+
+    SelectTimelineTrack(GlobalTimelineTrack::Camera);
+    PostViewRefresh(app);
 }
 
 } // namespace mikudancestudio
