@@ -26,6 +26,7 @@ void PumpEscStop(MMDApp* app, bool focusNotInPanelEdit);
 bool ViewportInputEnabled(const MMDApp& app);
 bool DraggingFollowedModel(const MMDApp& app);
 void RefreshFollowedModelDrag(MMDApp* app, bool held);
+void SetClientCursorPosition(HWND window, POINT point);
 void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeRightButtonDrag(MMDApp* app);

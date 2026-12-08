@@ -170,6 +170,7 @@ add_library(mikudancestudio_core STATIC
     src/window/dialog_select_ops.cpp
     src/window/ui_viewport_refresh.cpp
     src/window/ui_viewport_layout.cpp
+    src/window/viewport_cursor.cpp
     src/window/ui_mouse_misc.cpp
     src/window/ui_palette.cpp
     src/window/command_file_menu.cpp

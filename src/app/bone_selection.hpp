@@ -2,7 +2,6 @@
 
 namespace mikudancestudio {
 class MMDApp;
-enum class ViewportToolAction : int;
 namespace mdl {
 struct ModelRecord;
 }
@@ -13,5 +12,5 @@ void SelectBonesInScreenRect(mdl::ModelRecord& model, int left, int top, int rig
                              bool additive);
 void FinishBoneBoxSelection(mdl::ModelRecord& model, bool additive);
 // Consume the polled mouse edge before applying this frame's drag delta.
-void BeginOrEndViewportToolDrag(MMDApp* app, ViewportToolAction operation);
+void BeginOrEndViewportToolDrag(MMDApp* app);
 }

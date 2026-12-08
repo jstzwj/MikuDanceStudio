@@ -101,7 +101,7 @@ void PanCameraPosition(MMDApp* app, int dx, int dy) {
 // PanSelectedCameraKey (parented-camera-key MMB pan) moved to
 // pump_navigation.cpp with the rest of the x86 0x470BF5..0x47133D block.
 
-ViewportToolAction ViewportToolAtPoint(MMDApp* app) {
+ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
     app->ViewportToolHovered() = 0;
     app->ViewportToolOperation() = ViewportToolAction::None;
     if (app->ViewportInputActive() == 0)
@@ -110,17 +110,12 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app) {
     const int x = app->MouseX();
     const int y = app->MouseY();
     const RECT view = app->ViewportRect();
-    HWND window = app->FloatingWindow();
-    if (window == nullptr)
-        window = app->state.hwnd;
-    RECT client{};
-    GetClientRect(window, &client);
 
     ViewportToolAction operation = ViewportToolAction::None;
     if (y > view.top - 25 && y < view.top) {
-        if (x > client.right - 60 && x < client.right - 36)
+        if (x > clientWidth - 60 && x < clientWidth - 36)
             operation = ViewportToolAction::CameraOrbit;
-        else if (x > client.right - 30 && x < client.right - 6)
+        else if (x > clientWidth - 30 && x < clientWidth - 6)
             operation = ViewportToolAction::CameraPan;
     }
 
@@ -238,8 +233,7 @@ void WarpCursor(MMDApp* app, POINT point) {
     HWND window = ViewportWindow(app);
     if (window == nullptr)
         return;
-    ClientToScreen(window, &point);
-    SetCursorPos(point.x, point.y);
+    SetClientCursorPosition(window, point);
     app->state.separateWindowMouseSeen = 1;
 }
 
@@ -261,18 +255,15 @@ void HideViewportCursor() {
     while (ShowCursor(FALSE) >= 0) {}
 }
 
-void RestoreViewportToolCursor(MMDApp* app, ViewportToolAction operation) {
+void RestoreViewportToolCursor(MMDApp* app, ViewportToolAction operation, int clientWidth) {
     const RECT view = app->ViewportRect();
-    const float scale = ViewportScale(app);
     POINT point{};
     if (operation == ViewportToolAction::CameraOrbit ||
         operation == ViewportToolAction::CameraPan) {
-        HWND mainWindow = app->state.hwnd;
-        RECT client{};
-        GetClientRect(mainWindow, &client);
-        point.x = client.right - (operation == ViewportToolAction::CameraOrbit ? 48 : 18);
+        point.x = clientWidth - (operation == ViewportToolAction::CameraOrbit ? 50 : 17);
         point.y = view.top - 12;
     } else {
+        const float scale = ViewportScale(app);
         const int column = operation == ViewportToolAction::TransformAxisX ||
                                    operation == ViewportToolAction::PhysicsAxisX ||
                                    operation == ViewportToolAction::CameraAdjustX ||
@@ -295,6 +286,9 @@ void RestoreViewportToolCursor(MMDApp* app, ViewportToolAction operation) {
         point.y = view.bottom - static_cast<int>((upper ? 65.0f : 25.0f) * scale);
     }
     WarpCursor(app, point);
+    app->PreviousMouseX() = app->MouseX();
+    app->PreviousMouseY() = app->MouseY();
+    app->ViewToolDragOperation() = ViewportToolAction::None;
     while (ShowCursor(TRUE) < 0) {}
 }
 
@@ -329,7 +323,10 @@ void UpdateBoneBoxSelection(MMDApp* app) {
 
 } // namespace
 
-void BeginOrEndViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
+void BeginOrEndViewportToolDrag(MMDApp* app) {
+    RECT client{};
+    GetClientRect(ViewportWindow(app), &client);
+    const ViewportToolAction operation = ViewportToolAtPoint(app, client.right);
     const int leftState = app->LeftMouseButtonState();
     if (leftState == 1) {
         if (operation == ViewportToolAction::CameraOrbit ||
@@ -415,16 +412,15 @@ void BeginOrEndViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
                 }
             }
         }
-    } else if (leftState == 2) {
-        if (ViewportInputEnabled(*app) && DraggingFollowedModel(*app))
+    } else if (leftState == 2 && ViewportInputEnabled(*app)) {
+        if (DraggingFollowedModel(*app))
             RefreshFollowedModelDrag(app, false);
         app->DraggedInterpolationPoint() = InterpolationControlPoint::None;
         const ViewportToolAction viewOperation = app->ViewToolDragOperation();
         const ViewportDragMode mode = app->InteractionDragMode();
         if (viewOperation == ViewportToolAction::CameraOrbit ||
             viewOperation == ViewportToolAction::CameraPan) {
-            RestoreViewportToolCursor(app, viewOperation);
-            app->ViewToolDragOperation() = ViewportToolAction::None;
+            RestoreViewportToolCursor(app, viewOperation, client.right);
         } else if (mode != ViewportDragMode::None) {
             if (mode >= ViewportDragMode::ViewAxisRotateX &&
                 mode <= ViewportDragMode::ViewAxisRotateZ)
@@ -434,8 +430,7 @@ void BeginOrEndViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
                 app->EditMode() = ViewportEditMode::Move;
             if (viewOperation >= ViewportToolAction::TransformAxisX &&
                 viewOperation <= ViewportToolAction::AngleAdjustZ) {
-                RestoreViewportToolCursor(app, viewOperation);
-                app->ViewToolDragOperation() = ViewportToolAction::None;
+                RestoreViewportToolCursor(app, viewOperation, client.right);
             }
             app->InteractionDragMode() = ViewportDragMode::None;
             app->state.a06B5 = 0;
@@ -593,8 +588,7 @@ void MouseInteractionBegin(MMDApp* app) {
     if (active == nullptr)
         active = app->state.hwnd;
     app->ViewportInputActive() = static_cast<std::uint8_t>(GetForegroundWindow() == active);
-    const ViewportToolAction operation = ViewportToolAtPoint(app);
-    BeginOrEndViewportToolDrag(app, operation);
+    BeginOrEndViewportToolDrag(app);
     if (app->ViewportInputActive() == 0)
         return;
 

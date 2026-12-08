@@ -236,9 +236,12 @@ void TestLocalAxes() {
 
 void TestUndoTiming() {
     Fixture f;
+    f.app->ViewportInputActive() = 1;
+    f.app->EditMode() = ViewportEditMode::Move;
+    f.app->MouseX() = 50;
     f.app->PreviousMouseX() = 0;
     f.app->LeftMouseButtonState() = 1;
-    BeginOrEndViewportToolDrag(f.app.get(), ViewportToolAction::BoneMoveHorizontalHandle);
+    BeginOrEndViewportToolDrag(f.app.get());
     const int cursor = f.model->UndoCursor();
     auto& record = f.model->undoRings[0].slots[cursor];
     Check(record.operation == mdl::UndoOperation::BonePose && record.recordCount == 1 &&
@@ -246,12 +249,12 @@ void TestUndoTiming() {
           "press captures the pose before the first movement");
     f.app->LeftMouseButtonState() = 3;
     f.app->MouseX() = 6;
-    BeginOrEndViewportToolDrag(f.app.get(), ViewportToolAction::BoneMoveHorizontalHandle);
+    BeginOrEndViewportToolDrag(f.app.get());
     BoneEditModes(f.app.get());
     Check(f.model->UndoCursor() == cursor && record.bonePose[0].position[0] == 0,
           "held movement retains one original undo snapshot");
     f.app->LeftMouseButtonState() = 2;
-    BeginOrEndViewportToolDrag(f.app.get(), ViewportToolAction::BoneMoveHorizontalHandle);
+    BeginOrEndViewportToolDrag(f.app.get());
     Check(f.model->UndoCursor() == cursor &&
               f.app->InteractionDragMode() == ViewportDragMode::None &&
               f.app->EditMode() == ViewportEditMode::Move,

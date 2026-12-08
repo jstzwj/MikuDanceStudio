@@ -363,15 +363,16 @@ void TestAccessoryRows() {
 }
 void TestBoxReleaseRefresh() {
     Fixture f;
+    f.app->ViewportInputActive() = 1;
     f.selected[2] = 1;
     f.model->selectedBone = 1;
     f.app->BoneBoxSelectionActive() = 1;
     f.app->LeftMouseButtonState() = 2;
-    mds::BeginOrEndViewportToolDrag(f.app.get(), mds::ViewportToolAction::None);
+    mds::BeginOrEndViewportToolDrag(f.app.get());
     Check(f.model->selectedBone == 2 && f.app->BoneBoxSelectionActive() == 0 && paints == 1 &&
               boxActiveAtPaint == 0,
           "box release chooses the sole selected bone before refreshing the timeline panel");
-    mds::BeginOrEndViewportToolDrag(f.app.get(), mds::ViewportToolAction::None);
+    mds::BeginOrEndViewportToolDrag(f.app.get());
     Check(paints == 1, "repeated release does not refresh an already finished box");
 }
 

@@ -22,6 +22,8 @@
 namespace mds = mikudancestudio;
 namespace mdl = mikudancestudio::mdl;
 namespace {
+HWND cursorWindow;
+POINT requestedCursor;
 int failures, paints;
 void Check(bool ok, const char* message) {
     if (!ok) {
@@ -161,9 +163,13 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK PhysicsEditSubclassProc(HWND, UINT, WPARAM, LPARAM);
 
 // Exercise the real edit/selection/undo code without requiring a D3D device.
-// Only the final timeline paint is replaced by an observable sink.
 void PanelPaint(MMDApp*) {
     ++paints;
+}
+
+void SetClientCursorPosition(HWND window, POINT point) {
+    cursorWindow = window;
+    requestedCursor = point;
 }
 }
 
@@ -807,9 +813,7 @@ void TestCameraToolPress() {
     auto& app = *f.app;
     using mds::ViewportToolAction;
     using mds::GlobalTimelineTrack;
-    POINT center{};
-    GetCursorPos(&center);
-    ScreenToClient(f.window, &center);
+    const POINT center{300, 200};
     app.ViewportRect() = {center.x - 100, center.y - 80, center.x + 100, center.y + 80};
     const int selected = app.SelectedModelSlot();
     struct Press {
@@ -829,6 +833,10 @@ void TestCameraToolPress() {
         {1, 1, selected, 0, 1, false, true},
     };
     for (auto tool : {ViewportToolAction::CameraOrbit, ViewportToolAction::CameraPan}) {
+        RECT client{};
+        GetClientRect(f.window, &client);
+        const int buttonX = client.right - (tool == ViewportToolAction::CameraOrbit ? 48 : 18);
+        const int buttonY = app.ViewportRect().top - 12;
         for (const auto& c : cases) {
             app.ViewportInputActive() = c.viewport;
             app.CameraParentModel() = c.parent;
@@ -839,18 +847,18 @@ void TestCameraToolPress() {
             app.WindowLayoutReady() = app.state.viewDirty = 0;
             app.state.separateWindowMouseSeen = app.state.a06B5 = 0;
             app.state.mouseJumped = 1;
-            app.MouseX() = center.x + 15;
-            app.MouseY() = center.y + 23;
+            app.MouseX() = buttonX;
+            app.MouseY() = buttonY;
             app.PreviousMouseX() = center.x + 14;
             app.PreviousMouseY() = center.y + 22;
             app.ViewToolDragOperation() = ViewportToolAction::None;
             app.LeftMouseButtonState() = 1;
             const int cursorCount = ShowCursor(TRUE) - 1;
             ShowCursor(FALSE);
-            mds::BeginOrEndViewportToolDrag(&app, tool);
+            mds::BeginOrEndViewportToolDrag(&app);
             Check(app.ViewToolDragOperation() == (c.beginDrag ? tool : ViewportToolAction::None) &&
-                      app.MouseX() == center.x + (c.beginDrag ? 0 : 15) &&
-                      app.MouseY() == center.y + (c.beginDrag ? 0 : 23) &&
+                      app.MouseX() == (c.beginDrag ? center.x : buttonX) &&
+                      app.MouseY() == (c.beginDrag ? center.y : buttonY) &&
                       app.PreviousMouseX() == center.x + (c.beginDrag ? 0 : 14) &&
                       app.PreviousMouseY() == center.y + (c.beginDrag ? 0 : 22),
                   "only a camera tool that begins dragging centers the mouse");
@@ -868,12 +876,66 @@ void TestCameraToolPress() {
                 count = ShowCursor(TRUE);
             if (c.refresh) {
                 app.LeftMouseButtonState() = 2;
-                mds::BeginOrEndViewportToolDrag(&app, ViewportToolAction::None);
+                mds::BeginOrEndViewportToolDrag(&app);
                 Check(app.state.viewDirty == 0 && app.WindowLayoutReady() == 1,
                       "releasing the followed model clears its selection refresh");
             }
         }
     }
+}
+
+void TestCameraToolRelease() {
+    Fixture f;
+    auto& app = *f.app;
+    using mds::ViewportToolAction;
+    SetWindowPos(f.window, nullptr, 16, 20, 310, 230, SWP_NOACTIVATE | SWP_NOZORDER);
+    HWND floating = CreateWindowExA(0, "STATIC", "", WS_POPUP, 41, 47, 220, 180,
+                                    nullptr, nullptr, GetModuleHandleA(nullptr), nullptr);
+    if (!floating)
+        std::abort();
+    app.ViewportRect() = {7, 60, 192, 170};
+    app.LeftMouseButtonState() = 2;
+    for (HWND window : {f.window, floating}) {
+        app.FloatingWindow() = window == floating ? floating : nullptr;
+        RECT client{};
+        GetClientRect(window, &client);
+        for (auto tool : {ViewportToolAction::CameraOrbit, ViewportToolAction::CameraPan}) {
+            const int initialCount = ShowCursor(FALSE) + 1;
+            int count = initialCount - 1;
+            while (count >= 0)
+                count = ShowCursor(FALSE);
+            cursorWindow = nullptr;
+            app.ViewToolDragOperation() = tool;
+            app.MouseX() = 83;
+            app.MouseY() = 91;
+            app.PreviousMouseX() = 24;
+            app.PreviousMouseY() = 35;
+            app.state.separateWindowMouseSeen = 0;
+            app.ViewportInputActive() = 2;
+            mds::BeginOrEndViewportToolDrag(&app);
+            Check(cursorWindow == nullptr && app.ViewToolDragOperation() == tool && app.state.separateWindowMouseSeen == 0 &&
+                      app.PreviousMouseX() == 24 && app.PreviousMouseY() == 35,
+                  "an inactive viewport leaves the camera drag pending on release");
+
+            app.ViewportInputActive() = 3;
+            mds::BeginOrEndViewportToolDrag(&app);
+            const LONG expectedX = client.right - (tool == ViewportToolAction::CameraOrbit ? 50 : 17);
+            Check(cursorWindow == window && requestedCursor.x == expectedX && requestedCursor.y == 48,
+                  "release returns the cursor to the camera tool in its own viewport window");
+            Check(app.ViewToolDragOperation() == ViewportToolAction::None &&
+                      app.state.separateWindowMouseSeen == 1 && app.MouseX() == 83 && app.MouseY() == 91 &&
+                      app.PreviousMouseX() == 83 && app.PreviousMouseY() == 91,
+                  "release copies the sampled mouse position to the previous frame and ends the drag");
+            count = ShowCursor(FALSE);
+            Check(count == -1, "release shows the hidden cursor");
+            while (count < initialCount)
+                count = ShowCursor(TRUE);
+            while (count > initialCount)
+                count = ShowCursor(FALSE);
+        }
+    }
+    app.FloatingWindow() = nullptr;
+    DestroyWindow(floating);
 }
 
 void TestNumpadViewPresets() {
@@ -1323,6 +1385,7 @@ int main() {
     TestNumpadViewPresets();
     TestViewportDragFollow();
     TestCameraToolPress();
+    TestCameraToolRelease();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();
     TestAuxiliaryReset();
