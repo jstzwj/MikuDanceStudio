@@ -33,8 +33,8 @@
 //   editFocus: the same panel-edit probe as key_ladder.cpp (x86 var_14D0),
 //            duplicated below to keep this TU self-contained.
 //
-// Bone-edit drag path shared by RMB/MMB/numpad (x86 0x470C15/0x470D78/
-// 0x47318F): slotIdx(0x910) == cameraParentModel(0xA0430) &&
+// Bone-edit drag path shared by RMB/MMB (x86 0x470C15/0x470D78):
+// slotIdx(0x910) == cameraParentModel(0xA0430) &&
 // cameraParentModel >= 0 && !playing(0x330) && followCameraEnabled != 0 (the pump reads
 // the BYTE 0x9ED98, unlike frame_modes.cpp ViewRefreshGate's dword read).
 // Hit: view-dirty viewDirty (0xA05D1) = 1 on hold / 0 on release, then the
@@ -96,7 +96,7 @@ void JumpPrevKeyframe(MMDApp* app);          // VA 0x004414C0 (app_utilities.cpp
 namespace {
 
 constexpr float kNumpadDistance = -45.0f;            // 0xC2340000
-constexpr float kNumpadDistance1 = -30.0f;           // 0xC1F00000 (NUMPAD1)
+constexpr float kNumpadCloseUpDistance = -30.0f;
 constexpr float kNumpadTargetY = 10.0f;              // 0x41200000
 
 // Bone-edit drag path gate (see header): the active model slot is also the
@@ -131,29 +131,40 @@ void ApplyNumpadCameraPreset(MMDApp* app, float pitch, float yaw) {
     SelectTimelineTrack(GlobalTimelineTrack::Camera); // 0x440AC0
 }
 
-// Model-mode branch shared by NUMPAD 2/4/6/8/5/1 (x64 0x450224..): reset
-// the accessory transform block and the camera target/angles.  The skip
-// gate (bone-edit path) is checked by the caller.
-void ApplyNumpadModelPreset(MMDApp* app, float pitch, float yaw, float distance,
-                            bool targetFollowsReference) {
-    auto& state = app->state;
-    if (state.cameraParentModel >= 0 && state.followCameraEnabled != 0)
-        app->CameraAttachmentTransformSuppressed() = 1; // 0xA0478
-    app->ViewOffsetX() = 0.0f;                          // 0x308 / x64 0x340
-    app->CameraDistance() = distance;
-    app->ViewOffsetY() = // 0x30C / x64 0x344
-        targetFollowsReference && app->CameraReferenceMode() !=
-                                      CameraAttachmentReference::SelectedBone // x86 0x340 != 2
-            ? kNumpadTargetY
-            : 0.0f;
-    app->CameraPitch() = pitch;
-    app->CameraYaw() = yaw;
+struct NumpadViewPreset {
+    int key;
+    float pitch;
+    float yaw;
+};
+
+void ApplyNumpadModelPreset(MMDApp* app, const NumpadViewPreset& preset) {
+    const int parent = app->CameraParentModel();
+    const bool followingParent = parent >= 0 && (app->state.followCameraEnabled & 1) != 0;
+    if (followingParent && parent == app->SelectedModelSlot() && app->PlaybackActive() == 0)
+        return;
+
+    if (preset.key == 0) {
+        app->CameraAttachmentTransformSuppressed() = 0;
+        app->ViewOffsetX() = 0.0f;
+        app->ViewOffsetY() = 0.0f;
+        ReloadModels(app);
+        PostModelReload(app);
+        return;
+    }
+
+    if (followingParent)
+        app->CameraAttachmentTransformSuppressed() = 1;
+    app->ViewOffsetX() = 0.0f;
+    app->CameraDistance() = preset.key == 1 ? kNumpadCloseUpDistance : kNumpadDistance;
+    const bool useReferenceHeight =
+        preset.pitch == 0.0f && app->CameraReferenceMode() != CameraAttachmentReference::SelectedBone;
+    app->ViewOffsetY() = useReferenceHeight ? kNumpadTargetY : 0.0f;
+    app->CameraPitch() = preset.pitch;
+    app->CameraYaw() = preset.yaw;
     app->CameraRoll() = 0.0f;
-    // 0xA0438..0xA0478 (x64 0xA140C..0xA144C): 4x4 identity basis.
     D3DMATRIX& basis = app->CameraAttachmentBasis();
-    for (int row = 0; row < 4; ++row)
-        for (int col = 0; col < 4; ++col)
-            basis.m[row][col] = row == col ? 1.0f : 0.0f;
+    basis = {};
+    basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
 }
 
 // x64 0x44DCAC..0x44DE66 (x86 0x470DD5.. tail): free-camera MMB pan.  The
@@ -391,97 +402,27 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Numpad view presets (G9) - x86 0x473127..0x473848 / x64 0x7FF7CB4501B5..
-// ---------------------------------------------------------------------------
-// One outer gate (0x473127/0x4501B5) covers all seven blocks; NUMPAD3/7/9
-// have no block in either binary.  Camera/accessory mode presets the
-// rotation + distance and refreshes the target panel; model mode resets
-// the accessory transform block (identity basis at 0xA0438..0xA0478, and
-// the suppressed byte 0xA0478) unless the bone-edit gate skips it.
-// NUMPAD0's model path is the full reload reset instead.
-// ---------------------------------------------------------------------------
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
-    auto& state = app->state;
-    const bool gate = app->ViewportInputActive() != 0 && // 0x9EDD1
-                      app->PlaybackActive() == 0 &&      // 0x330
-                      input.focusNotInPanelEdit;
-    if (!gate) // 0x473145
+    if ((app->ViewportInputActive() & 1) == 0 || app->PlaybackActive() || !input.focusNotInPanelEdit)
         return;
 
-    const bool cameraMode = app->CameraMode() != 0; // 0x2F8/0x328
-
-    // ---- NUMPAD2 (x86 0x47314B / x64 0x4501DA): front view --------------
-    if (state.numpadKeyState[2] == 1) { // 0x98/0x9C
-        if (cameraMode)
-            ApplyNumpadCameraPreset(app, 0.0f, 0.0f);
-        else if (!BoneEditPathActive(app)) // 0x47318F..
-            ApplyNumpadModelPreset(app, 0.0f, 0.0f, kNumpadDistance,
-                                   /*targetFollowsReference=*/true);
-        PostViewRefresh(app); // 0x40D130
-    }
-
-    // ---- NUMPAD4 (x86 0x473282 / x64 0x450335): yaw +90 degrees ---------
-    if (state.numpadKeyState[4] == 1) { // 0xA0/0xA4
-        if (cameraMode)
-            ApplyNumpadCameraPreset(app, 0.0f, kViewQuarterTurn);
-        else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, 0.0f, kViewQuarterTurn, kNumpadDistance,
-                                   /*targetFollowsReference=*/true);
-        PostViewRefresh(app);
-    }
-
-    // ---- NUMPAD6 (x86 0x4733CC / x64 0x45049E): yaw -90 degrees ---------
-    if (state.numpadKeyState[6] == 1) { // 0xA8/0xAC
-        if (cameraMode)
-            ApplyNumpadCameraPreset(app, 0.0f, -kViewQuarterTurn);
-        else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, 0.0f, -kViewQuarterTurn, kNumpadDistance,
-                                   /*targetFollowsReference=*/true);
-        PostViewRefresh(app);
-    }
-
-    // ---- NUMPAD8 (x86 0x473520 / x64 0x450617): yaw 180 degrees ---------
-    if (state.numpadKeyState[8] == 1) { // 0xB0/0xB4
-        if (cameraMode)
-            ApplyNumpadCameraPreset(app, 0.0f, kViewHalfTurn);
-        else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, 0.0f, kViewHalfTurn, kNumpadDistance,
-                                   /*targetFollowsReference=*/true);
-        PostViewRefresh(app);
-    }
-
-    // ---- NUMPAD5 (x86 0x473670 / x64 0x450780): top view ----------------
-    if (state.numpadKeyState[5] == 1) { // 0xA4/0xA8
-        if (cameraMode)
-            ApplyNumpadCameraPreset(app, -kViewQuarterTurn, 0.0f);
-        else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, -kViewQuarterTurn, 0.0f, kNumpadDistance,
-                                   /*targetFollowsReference=*/false);
-        PostViewRefresh(app);
-    }
-
-    // ---- NUMPAD0 (x86 0x473799 / x64 0x4508D8): transform reload reset --
-    if (state.numpadKeyState[0] == 1) { // 0x90/0x94
-        if (cameraMode) {
-            ApplyNumpadCameraPreset(app, kViewQuarterTurn, 0.0f);
-        } else if (!BoneEditPathActive(app)) {              // 0x4737DE..
-            app->CameraAttachmentTransformSuppressed() = 0; // 0xA0478
-            app->ViewOffsetX() = 0.0f;                      // 0x308
-            app->ViewOffsetY() = 0.0f;                      // 0x30C
-            ReloadModels(app);                              // 0x42E640
-            PostModelReload(app);                           // 0x41A650
-        }
-        PostViewRefresh(app);
-    }
-
-    // ---- NUMPAD1 (x86 0x473848 / x64 0x45098A): near-ground view --------
-    if (state.numpadKeyState[1] == 1) { // 0x94/0x98
-        if (cameraMode)
-            ApplyNumpadCameraPreset(app, kViewQuarterTurn, 0.0f);
-        else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, kViewQuarterTurn, 0.0f, kNumpadDistance1,
-                                   /*targetFollowsReference=*/false);
+    // Multiple keys can be pressed in one frame. Process the reload before the close-up.
+    static constexpr NumpadViewPreset presets[] = {
+        {2, 0.0f, 0.0f},
+        {4, 0.0f, kViewQuarterTurn},
+        {6, 0.0f, -kViewQuarterTurn},
+        {8, 0.0f, kViewHalfTurn},
+        {5, -kViewQuarterTurn, 0.0f},
+        {0, kViewQuarterTurn, 0.0f},
+        {1, kViewQuarterTurn, 0.0f},
+    };
+    for (const auto& preset : presets) {
+        if (app->state.numpadKeyState[preset.key] != 1)
+            continue;
+        if (app->CameraMode() != 0)
+            ApplyNumpadCameraPreset(app, preset.pitch, preset.yaw);
+        else
+            ApplyNumpadModelPreset(app, preset);
         PostViewRefresh(app);
     }
 }

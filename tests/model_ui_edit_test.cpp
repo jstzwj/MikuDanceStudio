@@ -6,6 +6,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/app/pump_input.hpp"
 
 #include <commctrl.h>
 #include <array>
@@ -717,6 +718,104 @@ void TestViewPresetButtons() {
           "a preset during playback suppresses the followed attachment and uses the selected bone height");
 }
 
+void TestNumpadViewPresets() {
+    Fixture f;
+    auto& app = *f.app;
+    app.ViewportInputActive() = 1;
+    mdl::CameraKey camera{};
+    camera.parentModel = app.SelectedModelSlot();
+    camera.eye[2] = 17.0f;
+    app.CameraKeys() = &camera;
+    app.CameraParentModel() = camera.parentModel;
+    app.CameraParentBone() = 0;
+    const auto press = [&](int key) {
+        app.state.numpadKeyState[key] = 1;
+        mds::ConsumeKeyboardInput(&app, {f.window, true});
+        app.state.numpadKeyState[key] = 0;
+    };
+
+    struct ExpectedView {
+        int key;
+        float pitch, yaw, targetHeight;
+    };
+    const ExpectedView views[] = {
+        {2, 0.0f, 0.0f, 10.0f},     {4, 0.0f, 1.5708f, 10.0f},
+        {6, 0.0f, -1.5708f, 10.0f}, {8, 0.0f, 3.141592f, 10.0f},
+        {5, -1.5708f, 0.0f, 0.0f},  {0, 1.5708f, 0.0f, 0.0f},
+        {1, 1.5708f, 0.0f, 0.0f},
+    };
+    for (const auto& view : views) {
+        app.CameraMode() = 0;
+        app.SelectGlobalTimelineTrack(mds::GlobalTimelineTrack::Light);
+        app.state.followCameraEnabled = 3;
+        app.CameraDistance() = 21.0f;
+        app.ViewOffsetX() = 8.0f;
+        app.CameraAttachmentTransformSuppressed() = 0;
+        SetDlgItemTextA(f.window, mds::panel::kReadoutPosXEdit, "");
+        press(view.key);
+        Check(app.CameraDistance() == 21.0f && app.ViewOffsetX() == 8.0f &&
+                  app.GlobalTrackSelected(mds::GlobalTimelineTrack::Light) &&
+                  TextIs(f.window, mds::panel::kReadoutPosXEdit, "12.00"),
+              "following the selected model preserves the numpad view and refreshes the readouts");
+
+        app.state.followCameraEnabled = 2;
+        if (view.key == 0)
+            app.CameraAttachmentTransformSuppressed() = 1;
+        press(view.key);
+        Check(app.ViewOffsetX() == 0.0f &&
+                  app.CameraAttachmentTransformSuppressed() == 0 &&
+                  app.GlobalTrackSelected(mds::GlobalTimelineTrack::Light),
+              "a clear follow bit allows the model preset or keyed camera reload");
+        if (view.key == 0) {
+            Check(app.CameraDistance() == camera.eye[2] && app.CameraPositionZ() == camera.eye[2],
+                  "numpad 0 restores the keyed camera in model mode");
+        } else {
+            Check(app.CameraPitch() == view.pitch && app.CameraYaw() == view.yaw &&
+                      app.CameraRoll() == 0.0f && app.ViewOffsetY() == view.targetHeight &&
+                      app.CameraDistance() == (view.key == 1 ? -30.0f : -45.0f),
+                  "the model preset applies its rotation, target height and distance");
+        }
+
+        app.CameraMode() = 1;
+        app.state.followCameraEnabled = 3;
+        app.CameraPitch() = app.CameraYaw() = app.CameraRoll() = 7.0f;
+        press(view.key);
+        Check(app.CameraPitch() == view.pitch && app.CameraYaw() == view.yaw &&
+                  app.CameraRoll() == 0.0f && app.CameraDistance() == -45.0f &&
+                  app.GlobalTrackSelected(mds::GlobalTimelineTrack::Camera),
+              "camera mode applies the preset and selects its track while follow is enabled");
+    }
+
+    app.CameraMode() = 0;
+    app.CameraParentModel() = app.SelectedModelSlot() - 1;
+    for (int flag : {2, 3}) {
+        app.state.followCameraEnabled = static_cast<unsigned char>(flag);
+        app.CameraAttachmentTransformSuppressed() = 0;
+        app.CameraDistance() = 21.0f;
+        press(2);
+        Check(app.CameraDistance() == -45.0f && app.CameraAttachmentTransformSuppressed() == (flag & 1),
+              "a preset suppresses a different parent's transform only when follow is enabled");
+    }
+
+    app.CameraParentModel() = -1;
+    app.state.numpadKeyState[0] = 1;
+    press(1);
+    app.state.numpadKeyState[0] = 0;
+    Check(app.CameraParentModel() == camera.parentModel && app.CameraDistance() == camera.eye[2],
+          "numpad 1 sees the followed parent restored by numpad 0 in the same input frame");
+
+    app.CameraParentModel() = -1;
+    app.CameraDistance() = 21.0f;
+    app.CameraAttachmentTransformSuppressed() = 0;
+    app.ViewportInputActive() = 2;
+    press(1);
+    Check(app.CameraDistance() == 21.0f, "a clear viewport input bit blocks numpad presets");
+    app.ViewportInputActive() = 3;
+    press(1);
+    Check(app.CameraDistance() == -30.0f && app.CameraAttachmentTransformSuppressed() == 0,
+          "an active viewport applies the close-up with no camera parent");
+}
+
 void TestMainWindowCameraWheel() {
     Fixture f;
     auto& app = *f.app;
@@ -1063,6 +1162,7 @@ int main() {
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
     TestViewPresetButtons();
+    TestNumpadViewPresets();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();
     TestAuxiliaryReset();
