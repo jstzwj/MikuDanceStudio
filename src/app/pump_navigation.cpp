@@ -33,14 +33,6 @@
 //   editFocus: the same panel-edit probe as key_ladder.cpp (x86 var_14D0),
 //            duplicated below to keep this TU self-contained.
 //
-// Bone-edit drag path shared by RMB/MMB (x86 0x470C15/0x470D78):
-// slotIdx(0x910) == cameraParentModel(0xA0430) &&
-// cameraParentModel >= 0 && !playing(0x330) && followCameraEnabled != 0 (the pump reads
-// the BYTE 0x9ED98, unlike frame_modes.cpp ViewRefreshGate's dword read).
-// Hit: view-dirty viewDirty (0xA05D1) = 1 on hold / 0 on release, then the
-// view-lock windowLayoutReady (0xA442C) 0 -> InvalidateSelectionReadouts (0x40D070)
-// -> 1.
-//
 // Static constants (read from the x64 image; the x86 0x52xxxx slots are
 // runtime-initialized zeros in the file image, see frame_modes.cpp):
 //   arrow hold threshold   0.4    x64 .rdata 0x7FF7CB552D0C (x86 0x52E908)
@@ -99,24 +91,24 @@ constexpr float kNumpadDistance = -45.0f;            // 0xC2340000
 constexpr float kNumpadCloseUpDistance = -30.0f;
 constexpr float kNumpadTargetY = 10.0f;              // 0x41200000
 
-// Bone-edit drag path gate (see header): the active model slot is also the
-// camera's parent model and the select-state byte is set.  Callers inside
-// the model-mode branch; the RMB/MMB release sequences additionally check
-// optflag[0] == 0 themselves (implied here by the caller's branch).
-bool BoneEditPathActive(MMDApp* app) {
-    auto& state = app->state;
-    return state.slotIdx == state.cameraParentModel &&                  // 0x910 == 0xA0430
-           state.cameraParentModel >= 0 && state.playbackActive == 0 && // 0x330
-           state.followCameraEnabled != 0;                              // byte 0x9ED98
+bool ViewportInputEnabled(const MMDApp& app) {
+    return (app.state.viewportInputActive & 1) != 0;
 }
 
-// The view-lock sequence around InvalidateSelectionReadouts (0x40D070):
-// 0xA442C = windowLayoutReady, 0xA05D1 = viewDirty view-dirty.
-void EnterBoneEditRefresh(MMDApp* app, bool hold) {
-    app->state.viewDirty = hold ? 1 : 0; // 0xA05D1
-    app->state.windowLayoutReady = 0;    // 0xA442C
-    InvalidateSelectionReadouts(app);    // 0x40D070
-    app->state.windowLayoutReady = 1;
+bool CameraFollowsParent(const MMDApp& app) {
+    return app.state.cameraParentModel >= 0 && (app.state.followCameraEnabled & 1) != 0;
+}
+
+bool DraggingFollowedModel(const MMDApp& app) {
+    return app.CameraMode() == 0 && app.PlaybackActive() == 0 && CameraFollowsParent(app) &&
+           app.state.cameraParentModel == app.SelectedModelSlot();
+}
+
+void RefreshFollowedModelDrag(MMDApp* app, bool held) {
+    app->state.viewDirty = held;
+    app->WindowLayoutReady() = 0;
+    InvalidateSelectionReadouts(app);
+    app->WindowLayoutReady() = 1;
 }
 
 // Camera/accessory-mode branch shared by every preset key (x64 sites
@@ -139,7 +131,7 @@ struct NumpadViewPreset {
 
 void ApplyNumpadModelPreset(MMDApp* app, const NumpadViewPreset& preset) {
     const int parent = app->CameraParentModel();
-    const bool followingParent = parent >= 0 && (app->state.followCameraEnabled & 1) != 0;
+    const bool followingParent = CameraFollowsParent(*app);
     if (followingParent && parent == app->SelectedModelSlot() && app->PlaybackActive() == 0)
         return;
 
@@ -321,49 +313,39 @@ void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input) {
 // (0x9ED9C) sits on the accessory slot.
 // ---------------------------------------------------------------------------
 void ConsumeRightButtonDrag(MMDApp* app) {
-    auto& state = app->state;
-    const bool inputActive = app->ViewportInputActive() != 0; // 0x9EDD1
-    const bool modelMode = app->CameraMode() == 0;            // 0x2F8/0x328
-    const int dx = app->MouseX() - app->PreviousMouseX();     // +8/+4 diff
-    const int dy = app->MouseY() - app->PreviousMouseY();
-    constexpr float kPanScale = 0.1f;     // x64 0x7FF7CB552B38 / x86 0x52BEA8
-    constexpr float kRotateScale = 0.01f; // x64 0x7FF7CB552C28 / x86 0x52E9C8
+    if (app->RightMouseButtonHeld() && ViewportInputEnabled(*app)) {
+        if (DraggingFollowedModel(*app)) {
+            RefreshFollowedModelDrag(app, true);
+        } else {
+            const int dx = app->MouseX() - app->PreviousMouseX();
+            const int dy = app->MouseY() - app->PreviousMouseY();
+            constexpr float kPanScale = 0.1f;
+            constexpr float kRotateScale = 0.01f;
 
-    if (state.rightMouseButtonState == 3 && inputActive) { // 0x470BF5
-        if (modelMode && BoneEditPathActive(app)) {        // 0x470C15..
-            EnterBoneEditRefresh(app, /*hold=*/true);      // 0x470C57..
-            return;                                        // bone path skips PostViewRefresh
+            if (app->CameraMode() == 0 && app->ShiftModifierActive()) {
+                app->ViewOffsetY() += static_cast<float>(dy) * kPanScale;
+                app->ViewOffsetX() -= static_cast<float>(dx) * kPanScale;
+            } else if (app->CtrlModifierActive()) {
+                app->CameraDistance() -= static_cast<float>(dy) * kPanScale;
+            } else {
+                app->CameraYaw() -= static_cast<float>(dx) * kRotateScale;
+                app->CameraPitch() -= static_cast<float>(dy) * kRotateScale;
+            }
+            if (app->CameraMode() != 0 && app->state.coordinateSystem != 2)
+                SelectTimelineTrack(GlobalTimelineTrack::Camera);
+            PostViewRefresh(app);
         }
-        if (modelMode && app->ShiftModifierActive()) { // 0x470C7A
-            app->ViewOffsetY() = app->ViewOffsetY() +  // 0x30C
-                                 static_cast<float>(dy) * kPanScale;
-            app->ViewOffsetX() = app->ViewOffsetX() - // 0x308
-                                 static_cast<float>(dx) * kPanScale;
-        } else if (app->CtrlModifierActive()) {             // 0x470CD4
-            app->CameraDistance() = app->CameraDistance() - // 0xA08DC
-                                    static_cast<float>(dy) * kPanScale;
-        } else {                                  // 0x470D02
-            app->CameraYaw() = app->CameraYaw() - // 0x314
-                               static_cast<float>(dx) * kRotateScale;
-            app->CameraPitch() = app->CameraPitch() - // 0x310
-                                 static_cast<float>(dy) * kRotateScale;
-        }
-        if (!modelMode && state.coordinateSystem != 2)        // 0x470D3C
-            SelectTimelineTrack(GlobalTimelineTrack::Camera); // 0x440AC0
-        PostViewRefresh(app);                                 // 0x40D130
-        return;
     }
 
-    if (state.rightMouseButtonState == 2 && inputActive) { // 0x470D62
-        if (modelMode && BoneEditPathActive(app))
-            EnterBoneEditRefresh(app, /*hold=*/false); // 0x470DB9..
-    }
+    if (app->RightMouseButtonState() == 2 && ViewportInputEnabled(*app) &&
+        DraggingFollowedModel(*app))
+        RefreshFollowedModelDrag(app, false);
 }
 
 // ---------------------------------------------------------------------------
 // Middle-button camera pan (G11)
-//   hold    x86 0x470DD5..0x47133C / x64 0x7FF7CB44D93D..0x44DE6E
-//   release x64 0x7FF7CB44DE6E..                (x86 0x47133D..)
+//   hold    x86 0x470DD5..0x4712CA / x64 0x7FF7CB44D93D..0x7FF7CB44DE6E
+//   release x86 0x4712CA..0x47133D / x64 0x7FF7CB44DE6E..0x7FF7CB44DEF6
 // ---------------------------------------------------------------------------
 // Model mode pans the view offsets (and runs the bone-edit refresh path
 // under the shared gate); camera/accessory mode pans the camera target -
@@ -372,38 +354,32 @@ void ConsumeRightButtonDrag(MMDApp* app) {
 // ends in PostViewRefresh (0x40D130).
 // ---------------------------------------------------------------------------
 void ConsumeMiddleButtonPan(MMDApp* app) {
-    auto& state = app->state;
-    const bool inputActive = app->ViewportInputActive() != 0; // 0x9EDD1
-    const bool modelMode = app->CameraMode() == 0;            // 0x2F8/0x328
-    const int dx = app->MouseX() - app->PreviousMouseX();
-    const int dy = app->MouseY() - app->PreviousMouseY();
-
-    if (state.middleMouseButtonState == 3 && inputActive) {                           // 0x470DD5
-        if (modelMode) {                                                              // 0x44D995
-            const float scale = app->ShiftModifierActive()  ? 0.5f                    //0x52B8F0
-                                : app->CtrlModifierActive() ? 0.005f                  //0x52E9C0
-                                                            : 0.05f;                  //0x52D738
-            app->ViewOffsetY() = app->ViewOffsetY() + static_cast<float>(dy) * scale; // 0x30C
-            app->ViewOffsetX() = app->ViewOffsetX() - static_cast<float>(dx) * scale; // 0x308
-            if (BoneEditPathActive(app))                                              // 0x44DA78..
-                EnterBoneEditRefresh(app, /*hold=*/true);                             // 0x44DAC8..
-        } else if (app->CameraParentModel() >= 0) {                                   // 0x44DAF0
-            PanSelectedCameraKey(app, dx, dy);                                        // 0x44DAFF..
+    if (app->MiddleMouseButtonHeld() && ViewportInputEnabled(*app)) {
+        const int dx = app->MouseX() - app->PreviousMouseX();
+        const int dy = app->MouseY() - app->PreviousMouseY();
+        if (app->CameraMode() == 0) {
+            const float scale = app->ShiftModifierActive() ? 0.5f
+                              : app->CtrlModifierActive()  ? 0.005f
+                                                           : 0.05f;
+            app->ViewOffsetY() += static_cast<float>(dy) * scale;
+            app->ViewOffsetX() -= static_cast<float>(dx) * scale;
+            if (DraggingFollowedModel(*app))
+                RefreshFollowedModelDrag(app, true);
+        } else if (app->CameraParentModel() >= 0) {
+            PanSelectedCameraKey(app, dx, dy);
         } else {
-            PanCameraPosition(app, dx, dy); // 0x44DCAC..
+            PanCameraPosition(app, dx, dy);
         }
-        PostViewRefresh(app); // 0x44DE66
-        return;
+        PostViewRefresh(app);
     }
 
-    if (state.middleMouseButtonState == 2 && inputActive) { // 0x44DE6E
-        if (modelMode && BoneEditPathActive(app))
-            EnterBoneEditRefresh(app, /*hold=*/false); // 0x44DED3..
-    }
+    if (app->MiddleMouseButtonState() == 2 && ViewportInputEnabled(*app) &&
+        DraggingFollowedModel(*app))
+        RefreshFollowedModelDrag(app, false);
 }
 
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
-    if ((app->ViewportInputActive() & 1) == 0 || app->PlaybackActive() || !input.focusNotInPanelEdit)
+    if (!ViewportInputEnabled(*app) || app->PlaybackActive() || !input.focusNotInPanelEdit)
         return;
 
     // Multiple keys can be pressed in one frame. Process the reload before the close-up.

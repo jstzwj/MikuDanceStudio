@@ -718,6 +718,89 @@ void TestViewPresetButtons() {
           "a preset during playback suppresses the followed attachment and uses the selected bone height");
 }
 
+LRESULT CALLBACK ReleaseMiddleButtonOnReadout(HWND window, UINT message, WPARAM wparam,
+                                              LPARAM lparam, UINT_PTR, DWORD_PTR data) {
+    if (message == WM_SETTEXT)
+        reinterpret_cast<mds::MMDApp*>(data)->MiddleMouseButtonState() = 2;
+    return DefSubclassProc(window, message, wparam, lparam);
+}
+
+void TestViewportDragFollow() {
+    Fixture f;
+    auto& app = *f.app;
+    app.MouseX() = 100;
+    app.MouseY() = 50;
+    const int selected = app.SelectedModelSlot();
+    struct DragCase {
+        unsigned char viewport, follow;
+        int parent;
+        unsigned char playing;
+        bool acceptsInput, followsSelection;
+    };
+    const DragCase cases[] = {
+        {2, 3, selected, 0, false, false},
+        {3, 2, selected, 0, true, false},
+        {3, 3, selected, 0, true, true},
+        {1, 1, selected - 1, 0, true, false},
+        {1, 1, -1, 0, true, false},
+        {1, 1, selected, 1, true, false},
+    };
+    for (const auto& c : cases) {
+        app.ViewportInputActive() = c.viewport;
+        app.state.followCameraEnabled = c.follow;
+        app.CameraParentModel() = c.parent;
+        app.PlaybackActive() = c.playing;
+        for (bool right : {true, false}) {
+            auto& button = right ? app.RightMouseButtonState() : app.MiddleMouseButtonState();
+            const auto drag = right ? mds::ConsumeRightButtonDrag : mds::ConsumeMiddleButtonPan;
+            app.CameraYaw() = app.CameraPitch() = 0.0f;
+            app.ViewOffsetX() = app.ViewOffsetY() = 0.0f;
+            app.state.viewDirty = 0;
+            app.WindowLayoutReady() = 0;
+            SetDlgItemTextA(f.window, mds::panel::kReadoutPosXEdit, "");
+            button = 3;
+            drag(&app);
+            const bool orbit = right && c.acceptsInput && !c.followsSelection;
+            const bool pan = !right && c.acceptsInput;
+            Check(app.CameraYaw() == (orbit ? -1.0f : 0.0f) &&
+                      app.CameraPitch() == (orbit ? -0.5f : 0.0f),
+                  "right drag orbits only when the viewport accepts input and the camera is free to orbit");
+            Check(app.ViewOffsetX() == (pan ? -5.0f : 0.0f) &&
+                      app.ViewOffsetY() == (pan ? 2.5f : 0.0f),
+                  "middle drag pans the active model view even while following it");
+            const int invalidated = c.followsSelection ? 1 : 0;
+            Check(app.state.viewDirty == invalidated && app.WindowLayoutReady() == invalidated,
+                  "holding a viewport button invalidates the followed selection");
+            Check(TextIs(f.window, mds::panel::kReadoutPosXEdit, orbit || pan ? "12.00" : ""),
+                  "only an orbit or pan updates the model readout on hold");
+
+            app.state.viewDirty = 1;
+            app.WindowLayoutReady() = 0;
+            SetDlgItemTextA(f.window, mds::panel::kReadoutPosXEdit, "");
+            button = 2;
+            drag(&app);
+            Check(app.state.viewDirty == (c.followsSelection ? 0 : 1) &&
+                      app.WindowLayoutReady() == invalidated &&
+                      TextIs(f.window, mds::panel::kReadoutPosXEdit, ""),
+                  "release clears the followed selection's dirty flag without overwriting the readout");
+            button = 0;
+        }
+    }
+
+    app.PlaybackActive() = 0;
+    app.CameraParentModel() = selected;
+    app.ViewportInputActive() = app.state.followCameraEnabled = 3;
+    app.MiddleMouseButtonState() = 3;
+    app.state.viewDirty = 1;
+    HWND readout = GetDlgItem(f.window, mds::panel::kReadoutPosXEdit);
+    Check(SetWindowSubclass(readout, ReleaseMiddleButtonOnReadout, 1, reinterpret_cast<DWORD_PTR>(&app)) != 0,
+          "install the readout callback that releases the middle button");
+    mds::ConsumeMiddleButtonPan(&app);
+    RemoveWindowSubclass(readout, ReleaseMiddleButtonOnReadout, 1);
+    Check(app.MiddleMouseButtonState() == 2 && app.state.viewDirty == 0,
+          "a release during the synchronous readout refresh is handled in the same frame");
+}
+
 void TestNumpadViewPresets() {
     Fixture f;
     auto& app = *f.app;
@@ -1163,6 +1246,7 @@ int main() {
     TestNumericCommitAndReadout();
     TestViewPresetButtons();
     TestNumpadViewPresets();
+    TestViewportDragFollow();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();
     TestAuxiliaryReset();
