@@ -24,6 +24,7 @@ namespace {
 HWND cursorWindow;
 POINT requestedCursor;
 int failures, paints;
+int aviRefreshes, pictureRefreshes;
 void Check(bool ok, const char* message) {
     if (!ok) {
         std::fprintf(stderr, "FAIL: %s\n", message);
@@ -170,6 +171,8 @@ void SetClientCursorPosition(HWND window, POINT point) {
     cursorWindow = window;
     requestedCursor = point;
 }
+void AviBgOverlayRefresh(MMDApp*) { ++aviRefreshes; }
+void PicBgOverlayRefresh(MMDApp*) { ++pictureRefreshes; }
 }
 
 namespace {
@@ -975,6 +978,85 @@ void TestViewportZoom() {
     app.PictureBackgroundTexture() = nullptr;
 }
 
+void TestViewportBackgroundPan() {
+    Fixture f;
+    auto& app = *f.app;
+    app.ViewToolDragOperation() = mds::ViewportToolAction::CameraPan;
+    app.ViewportInputActive() = 1;
+    app.LeftMouseButtonState() = 3;
+    app.CameraMode() = 1;
+    app.CameraPositionX() = 12;
+    app.CameraPositionY() = 8;
+    app.ViewOffsetX() = 4;
+    app.ViewOffsetY() = 2;
+    app.AviStream() = &f;
+    app.PictureBackgroundTexture() = reinterpret_cast<IDirect3DTexture9*>(&f);
+    app.AviScale() = 2;
+    app.PictureScale() = 3;
+    app.AviOffsetX() = app.PictureOffsetX() = 7;
+    app.AviOffsetY() = app.PictureOffsetY() = 9;
+    f.renderer->viewScale = 0.25f;
+    aviRefreshes = pictureRefreshes = 0;
+    auto drag = [&](int dx, int dy) {
+        app.PreviousMouseX() = 200;
+        app.PreviousMouseY() = 100;
+        app.MouseX() = 200 + dx;
+        app.MouseY() = 100 + dy;
+        mds::ConsumeFrameInput(&app);
+    };
+
+    app.ShiftModifierState() = app.CtrlModifierState() = 3;
+    app.AviBackgroundEnabled() = 2;
+    app.PictureBackgroundEnabled() = 1;
+    drag(10, -4);
+    Check(app.AviOffsetX() == 57 && app.AviOffsetY() == -11 &&
+              app.PictureOffsetX() == 7 && app.PictureOffsetY() == 9 &&
+              aviRefreshes == 0 && pictureRefreshes == 0 &&
+              TextIs(f.window, mds::panel::kReadoutPosXEdit, "12.00"),
+          "Shift and Ctrl pan the loaded AVI first and update the readout even with the overlay hidden");
+    app.AviBackgroundEnabled() = 1;
+    drag(-2, 3);
+    Check(app.AviOffsetX() == 47 && app.AviOffsetY() == 4 && aviRefreshes == 1,
+          "dragging a visible AVI accumulates both offsets and refreshes the overlay");
+
+    app.ShiftModifierState() = 1;
+    app.PictureBackgroundEnabled() = 2;
+    drag(-3, 7);
+    Check(app.PictureOffsetX() == 4 && app.PictureOffsetY() == 17 &&
+              aviRefreshes == 1 && pictureRefreshes == 1,
+          "held Ctrl pans the picture at view scale and truncates the signed deltas before adding");
+    app.ShiftModifierState() = 3;
+    app.AviStream() = nullptr;
+    app.CameraMode() = 0;
+    app.CameraParentModel() = app.SelectedModelSlot();
+    app.state.followCameraEnabled = 1;
+    app.ViewportInputActive() = 0;
+    app.LeftMouseButtonState() = 0;
+    app.PictureBackgroundEnabled() = 0;
+    f.renderer->viewScale = 0.7f;
+    drag(10, -10);
+#if defined(_M_X64)
+    constexpr int offset = 35;
+#else
+    constexpr int offset = 34;
+#endif
+    Check(app.PictureOffsetX() == 4 + offset && app.PictureOffsetY() == 17 - offset &&
+              app.AviOffsetX() == 47 && app.AviOffsetY() == 4 && pictureRefreshes == 1,
+          "the active pan tool still moves a hidden picture when Shift has no AVI stream");
+    Check(app.ViewOffsetX() == 4 && app.ViewOffsetY() == 2 && !app.state.viewDirty &&
+              app.CameraPositionX() == 12 && app.CameraPositionY() == 8 &&
+              app.AviScale() == 2 && app.PictureScale() == 3,
+          "background pan preserves the camera, model view and both background scales");
+
+    app.PictureBackgroundTexture() = nullptr;
+    app.ViewportInputActive() = 1;
+    app.LeftMouseButtonState() = 3;
+    app.ShiftModifierState() = app.CtrlModifierState() = 0;
+    drag(20, -20);
+    Check(app.ViewOffsetX() == 3 && app.ViewOffsetY() == 1,
+          "ordinary pan still moves the model view after background dragging");
+}
+
 void TestCameraToolRelease() {
     Fixture f;
     auto& app = *f.app;
@@ -1516,6 +1598,7 @@ int main() {
     TestViewportDragFollow();
     TestCameraToolPress();
     TestViewportZoom();
+    TestViewportBackgroundPan();
     TestCameraToolRelease();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();

@@ -237,52 +237,84 @@ void WarpCursor(MMDApp* app, POINT point) {
     app->state.separateWindowMouseSeen = 1;
 }
 
-void DragViewportZoom(MMDApp* app) {
 #if defined(_M_X64)
-    using Scalar = float;
+using ViewportDragScalar = float;
 #else
-    using Scalar = double; // x87 retains intermediate precision until the store.
+using ViewportDragScalar = double; // x87 retains intermediate precision until the store.
 #endif
-    const bool shift = app->ShiftModifierActive();
-    const bool ctrl = app->CtrlModifierActive();
+
+bool DragViewportBackground(MMDApp* app, ViewportToolAction tool) {
+    constexpr ViewportDragScalar panRate = 5;
+    const int dx = app->MouseX() - app->PreviousMouseX();
     const int dy = app->MouseY() - app->PreviousMouseY();
-    if (shift && app->AviStream()) {
-        constexpr Scalar scalePerPixel = 0.01f;
-        constexpr Scalar offsetPerPixel = 0.005f;
-        app->AviScale() = static_cast<float>(app->AviScale() - dy * scalePerPixel);
-        app->AviOffsetX() += static_cast<int>((dy * app->AviFrameWidth()) * offsetPerPixel);
-        app->AviOffsetY() += static_cast<int>((dy * app->AviFrameHeight()) * offsetPerPixel);
+    if (app->ShiftModifierActive() && app->AviStream()) {
+        if (tool == ViewportToolAction::CameraPan) {
+            app->AviOffsetX() += static_cast<int>(dx * panRate);
+            app->AviOffsetY() += static_cast<int>(dy * panRate);
+        } else {
+            constexpr ViewportDragScalar scalePerPixel = 0.01f;
+            constexpr ViewportDragScalar offsetPerPixel = 0.005f;
+            app->AviScale() = static_cast<float>(app->AviScale() - dy * scalePerPixel);
+            app->AviOffsetX() += static_cast<int>((dy * app->AviFrameWidth()) * offsetPerPixel);
+            app->AviOffsetY() += static_cast<int>((dy * app->AviFrameHeight()) * offsetPerPixel);
+        }
         if (app->AviBackgroundEnabled() == 1)
             AviBgOverlayRefresh(app);
-    } else if (ctrl && app->PictureBackgroundTexture()) {
-        const Scalar viewScale = app->Renderer()->viewScale;
-        const int width = app->PictureWidth();
-        const Scalar scaleDelta = (dy * Scalar{10} / width) * viewScale;
-        const Scalar offset = dy * Scalar{5};
-        app->PictureScale() = static_cast<float>(app->PictureScale() - scaleDelta);
-        app->PictureOffsetX() += static_cast<int>(offset * viewScale);
-        app->PictureOffsetY() += static_cast<int>(offset / width * app->PictureHeight() * viewScale);
+    } else if (app->CtrlModifierActive() && app->PictureBackgroundTexture()) {
+        const ViewportDragScalar viewScale = app->Renderer()->viewScale;
+        if (tool == ViewportToolAction::CameraPan) {
+            app->PictureOffsetX() += static_cast<int>(dx * panRate * viewScale);
+            app->PictureOffsetY() += static_cast<int>(dy * panRate * viewScale);
+        } else {
+            const int width = app->PictureWidth();
+            const ViewportDragScalar scaleDelta = dy * ViewportDragScalar{10} / width * viewScale;
+            const ViewportDragScalar offset = dy * panRate;
+            app->PictureScale() = static_cast<float>(app->PictureScale() - scaleDelta);
+            app->PictureOffsetX() += static_cast<int>(offset * viewScale);
+            app->PictureOffsetY() += static_cast<int>(offset / width * app->PictureHeight() * viewScale);
+        }
         if (app->PictureBackgroundEnabled())
             PicBgOverlayRefresh(app);
     } else {
-        const RECT view = app->ViewportRect();
-        if ((app->MouseY() < 0 || app->MouseY() > view.bottom) && !app->state.mouseJumped) {
-            app->MouseY() = (view.top + view.bottom) / 2;
-            app->PreviousMouseY() = app->MouseY();
-            WarpCursor(app, {app->MouseX(), app->MouseY()});
-            app->PreviousMouseX() = app->MouseX();
-            app->PreviousMouseY() = app->MouseY();
-        }
-        const bool parentedCamera = (app->CameraMode() & 1) && app->CameraParentModel() >= 0;
-        float& zoom = parentedCamera ? app->CameraPositionZ() : app->CameraDistance();
-        Scalar rate = 0.1f;
-        if (shift)
-            rate = 1;
-        else if (ctrl && parentedCamera)
-            rate = 0.01f;
-        zoom = static_cast<float>(zoom - (app->MouseY() - app->PreviousMouseY()) * rate);
+        return false;
     }
     PostViewRefresh(app);
+    return true;
+}
+
+void DragViewportZoom(MMDApp* app) {
+    const bool shift = app->ShiftModifierActive();
+    const bool ctrl = app->CtrlModifierActive();
+    const RECT view = app->ViewportRect();
+    if ((app->MouseY() < 0 || app->MouseY() > view.bottom) && !app->state.mouseJumped) {
+        app->MouseY() = (view.top + view.bottom) / 2;
+        app->PreviousMouseY() = app->MouseY();
+        WarpCursor(app, {app->MouseX(), app->MouseY()});
+        app->PreviousMouseX() = app->MouseX();
+        app->PreviousMouseY() = app->MouseY();
+    }
+    const bool parentedCamera = (app->CameraMode() & 1) && app->CameraParentModel() >= 0;
+    float& zoom = parentedCamera ? app->CameraPositionZ() : app->CameraDistance();
+    ViewportDragScalar rate = 0.1f;
+    if (shift)
+        rate = 1;
+    else if (ctrl && parentedCamera)
+        rate = 0.01f;
+    zoom = static_cast<float>(zoom - (app->MouseY() - app->PreviousMouseY()) * rate);
+    PostViewRefresh(app);
+}
+
+void DragViewportPan(MMDApp* app) {
+    const int dx = app->MouseX() - app->PreviousMouseX();
+    const int dy = app->MouseY() - app->PreviousMouseY();
+    if (app->CameraMode() != 0) {
+        PanCameraPosition(app, dx, dy);
+    } else {
+        const float scale = DragScale(app);
+        app->ViewOffsetX() -= static_cast<float>(dx) * scale;
+        app->ViewOffsetY() += static_cast<float>(dy) * scale;
+    }
+    ViewRefreshGate(app);
 }
 
 void CenterViewportDrag(MMDApp* app, ViewportToolAction operation) {
@@ -654,27 +686,17 @@ void ConsumeFrameInput(MMDApp* app) {
     if (app->LeftMouseButtonState() == 2 && ViewportInputEnabled(*app))
         EndViewportToolDrag(app, client.right);
 
-    if (app->ViewToolDragOperation() == ViewportToolAction::CameraZoom)
-        DragViewportZoom(app);
-
-    if (app->ViewportInputActive() == 0)
-        return;
-
-    if (app->LeftMouseButtonHeld())
-        UpdateBoneBoxSelection(app);
-
-    const int dx = app->MouseX() - app->PreviousMouseX();
-    const int dy = app->MouseY() - app->PreviousMouseY();
-
-    if (app->LeftMouseButtonHeld() && app->ViewToolDragOperation() == ViewportToolAction::CameraPan) {
-        if (app->CameraMode() != 0)
-            PanCameraPosition(app, dx, dy);
-        else {
-            app->ViewOffsetX() -= static_cast<float>(dx) * DragScale(app);
-            app->ViewOffsetY() += static_cast<float>(dy) * DragScale(app);
+    const auto tool = app->ViewToolDragOperation();
+    if (tool == ViewportToolAction::CameraZoom || tool == ViewportToolAction::CameraPan) {
+        if (!DragViewportBackground(app, tool)) {
+            if (tool == ViewportToolAction::CameraZoom)
+                DragViewportZoom(app);
+            else if (app->ViewportInputActive() && app->LeftMouseButtonHeld())
+                DragViewportPan(app);
         }
-        ViewRefreshGate(app);
     }
+    if (app->ViewportInputActive() && app->LeftMouseButtonHeld())
+        UpdateBoneBoxSelection(app);
 }
 
 void MouseInteractionEnd(MMDApp* app) {
