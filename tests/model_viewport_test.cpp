@@ -234,6 +234,64 @@ void TestLocalAxes() {
     Near(basis[4], -0.8f, "PMD perpendicular axis");
 }
 
+void TestAxisButtonHitBounds() {
+    Fixture f;
+    f.app->ViewportInputActive() = 1;
+    f.app->ViewportRect() = {0, 0, 800, 600};
+    f.renderer->viewScale = 1.25f;
+    using Action = ViewportToolAction;
+    const auto expectHit = [&](int x, int y, Action expected) {
+        f.app->MouseX() = x;
+        f.app->MouseY() = y;
+        ConsumeFrameInput(f.app.get());
+        const Action actual = f.app->ViewportToolOperation();
+        if (actual != expected || f.app->ViewportToolHovered() != (expected != Action::None)) {
+            ++failures;
+            std::fprintf(stderr, "FAIL: axis button at (%d, %d), expected %d, got %d (hover %d)\n",
+                         x, y, static_cast<int>(expected), static_cast<int>(actual),
+                         f.app->ViewportToolHovered());
+        }
+    };
+    struct Button {
+        RECT bounds;
+        Action action;
+    };
+    const Button buttons[] = {
+        {{641, 500, 684, 537}, Action::TransformAxisX},
+        {{692, 500, 735, 537}, Action::TransformAxisY},
+        {{740, 500, 783, 537}, Action::TransformAxisZ},
+        {{641, 550, 684, 587}, Action::PhysicsAxisX},
+        {{692, 550, 735, 587}, Action::PhysicsAxisY},
+        {{740, 550, 783, 587}, Action::PhysicsAxisZ},
+    };
+    for (const auto& [r, action] : buttons) {
+        const int x = (r.left + r.right) / 2;
+        const int y = (r.top + r.bottom) / 2;
+        expectHit(r.left, y, Action::None);
+        expectHit(r.left + 1, y, action);
+        expectHit(r.right - 1, y, action);
+        expectHit(r.right, y, Action::None);
+        expectHit(x, r.top, Action::None);
+        expectHit(x, r.top + 1, action);
+        expectHit(x, r.bottom - 1, action);
+        expectHit(x, r.bottom, Action::None);
+    }
+
+    f.app->ViewportRect() = {0, 0, 100, 70};
+    expectHit(-58, 2, Action::None);
+    expectHit(-57, 2, Action::TransformAxisX);
+    expectHit(-15, 2, Action::TransformAxisX);
+    expectHit(-14, 2, Action::None);
+
+    f.app->ViewportRect() = {0, 0, 800, 600};
+    f.renderer->viewScale = std::nextafter(1.0f, 2.0f);
+#ifdef _WIN64
+    expectHit(673, 530, Action::None);
+#else
+    expectHit(673, 530, Action::TransformAxisX);
+#endif
+}
+
 void TestUndoTiming() {
     Fixture f;
     f.app->ViewportInputActive() = 1;
@@ -311,6 +369,7 @@ int main() {
     TestRotation();
     TestScreenMovement();
     TestLocalAxes();
+    TestAxisButtonHitBounds();
     TestUndoTiming();
     TestOperationAxis();
     return failures ? 1 : 0;

@@ -81,6 +81,12 @@ float DragScale(MMDApp* app) {
     return 0.05f;      // flt_52E9A4 / dbl_52D738
 }
 
+bool InsideAxisButtonSpan(int pixel, int edge, int inset, int size, ViewportDragScalar scale) {
+    const int start = static_cast<int>(edge - inset * scale);
+    const int end = static_cast<int>(start + size * scale);
+    return pixel > start && pixel < end;
+}
+
 ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
     app->ViewportToolHovered() = 0;
     app->ViewportToolOperation() = ViewportToolAction::None;
@@ -106,29 +112,17 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
         scale = 1.0f;
 
     if (operation == ViewportToolAction::None && app->PlaybackActive() == 0) {
-        const float fx = static_cast<float>(x);
-        const float fy = static_cast<float>(y);
-        const float x0 = view.right - 127.0f * scale;
-        const float x1 = view.right - 92.0f * scale;
-        const float x2 = view.right - 86.0f * scale;
-        const float x3 = view.right - 51.0f * scale;
-        const float x4 = view.right - 48.0f * scale;
-        const float x5 = view.right - 13.0f * scale;
-        const float upperTop = view.bottom - 80.0f * scale;
-        const float upperBottom = view.bottom - 50.0f * scale;
-        const float lowerTop = view.bottom - 40.0f * scale;
-        const float lowerBottom = view.bottom - 10.0f * scale;
         int column = -1;
-        if (fx > x0 && fx < x1)
+        if (InsideAxisButtonSpan(x, view.right, 127, 35, scale))
             column = 0;
-        else if (fx > x2 && fx < x3)
+        else if (InsideAxisButtonSpan(x, view.right, 86, 35, scale))
             column = 1;
-        else if (fx > x4 && fx < x5)
+        else if (InsideAxisButtonSpan(x, view.right, 48, 35, scale))
             column = 2;
         if (column >= 0) {
             const bool modelPanel = app->CameraMode() != 0;
             const std::uint32_t axisMode = app->state.v32c;
-            if (fy > upperTop && fy < upperBottom) {
+            if (InsideAxisButtonSpan(y, view.bottom, 80, 30, scale)) {
                 if (modelPanel)
                     operation = std::array{ViewportToolAction::AngleAdjustX,
                                            ViewportToolAction::AngleAdjustY,
@@ -137,7 +131,7 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
                     operation = std::array{ViewportToolAction::TransformAxisX,
                                            ViewportToolAction::TransformAxisY,
                                            ViewportToolAction::TransformAxisZ}[column];
-            } else if (fy > lowerTop && fy < lowerBottom) {
+            } else if (InsideAxisButtonSpan(y, view.bottom, 40, 30, scale)) {
                 if (modelPanel)
                     operation = std::array{ViewportToolAction::CameraAdjustX,
                                            ViewportToolAction::CameraAdjustY,
@@ -181,6 +175,8 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
 
         if (operation == ViewportToolAction::None &&
             app->InteractionDragMode() == ViewportDragMode::None) {
+            const float fx = static_cast<float>(x);
+            const float fy = static_cast<float>(y);
             const float coordLeft = view.right - 120.0f * scale;
             const float coordTop = view.bottom - 105.0f * scale;
             if (fx > coordLeft && fx < coordLeft + 25.0f * scale && fy > coordTop &&
