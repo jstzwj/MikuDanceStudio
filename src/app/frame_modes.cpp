@@ -448,7 +448,6 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
         const int limit = app->CameraMode() != 0 ? 3 : 2;
         if (++target >= limit)
             target = 0;
-        RebuildTimelineTrackPanel(app);
     } else if (operation == ViewportToolAction::None && app->PlaybackActive() == 0) {
         const RECT view = app->ViewportRect();
         const int x = app->MouseX();

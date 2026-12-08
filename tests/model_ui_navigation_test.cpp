@@ -361,6 +361,35 @@ void TestAccessoryRows() {
     Check(f.app->DisplayObjectListScrollPosition() == 0,
           "accessory page scroll updates accessory state independently of the model list");
 }
+void TestCoordinateSystemClick() {
+    Fixture f;
+    f.app->ViewportInputActive() = 1;
+    f.app->ViewportRect() = {0, 0, 800, 600};
+    f.renderer->viewScale = 1.0f;
+    f.app->MouseX() = 750;
+    f.app->MouseY() = 500;
+    f.app->PanelRowFlags()[2] = 1;
+
+    const auto click = [&](int expected) {
+        f.app->LeftMouseButtonState() = 1;
+        mds::ConsumeFrameInput(f.app.get());
+        Check(f.app->state.coordinateSystem == expected,
+              "click advances to the next coordinate system");
+        Check(f.app->PanelRowFlags()[2] == 1, "switching coordinates preserves the marked row");
+        Check(paints == 0, "switching coordinates skips the timeline repaint");
+        f.app->LeftMouseButtonState() = 2;
+        mds::ConsumeFrameInput(f.app.get());
+    };
+
+    f.app->CameraMode() = 0;
+    click(1);
+    click(0);
+    f.app->CameraMode() = 1;
+    click(1);
+    click(2);
+    click(0);
+}
+
 void TestBoxReleaseRefresh() {
     Fixture f;
     f.app->ViewportInputActive() = 1;
@@ -517,6 +546,7 @@ int main() {
     TestRowCapacity();
     TestAccessoryParent();
     TestAccessoryRows();
+    TestCoordinateSystemClick();
     TestBoxReleaseRefresh();
     TestNameSelectionRefresh();
     TestSelectedBoneStatus();
