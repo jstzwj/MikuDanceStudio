@@ -75,6 +75,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/view_preset_angles.hpp"
 
 #include "pump_input.hpp"
 
@@ -94,11 +95,6 @@ void JumpPrevKeyframe(MMDApp* app);          // VA 0x004414C0 (app_utilities.cpp
 
 namespace {
 
-// Angle presets bit-exact as stored by the original - deliberately NOT the
-// correctly rounded PI constants (float(PI) is 0x40490FDB, float(PI/2) is
-// 0x3FC90FDB; the image stores 3 ulps / 30 ulps off respectively).
-constexpr float kNumpadHalfPi = 1.5707999467849731f; // 0x3FC90FF9
-constexpr float kNumpadPi = 3.1415920257568359f;     // 0x40490FD8
 constexpr float kNumpadDistance = -45.0f;            // 0xC2340000
 constexpr float kNumpadDistance1 = -30.0f;           // 0xC1F00000 (NUMPAD1)
 constexpr float kNumpadTargetY = 10.0f;              // 0x41200000
@@ -428,9 +424,9 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
     // ---- NUMPAD4 (x86 0x473282 / x64 0x450335): yaw +90 degrees ---------
     if (state.numpadKeyState[4] == 1) { // 0xA0/0xA4
         if (cameraMode)
-            ApplyNumpadCameraPreset(app, 0.0f, kNumpadHalfPi);
+            ApplyNumpadCameraPreset(app, 0.0f, kViewQuarterTurn);
         else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, 0.0f, kNumpadHalfPi, kNumpadDistance,
+            ApplyNumpadModelPreset(app, 0.0f, kViewQuarterTurn, kNumpadDistance,
                                    /*targetFollowsReference=*/true);
         PostViewRefresh(app);
     }
@@ -438,9 +434,9 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
     // ---- NUMPAD6 (x86 0x4733CC / x64 0x45049E): yaw -90 degrees ---------
     if (state.numpadKeyState[6] == 1) { // 0xA8/0xAC
         if (cameraMode)
-            ApplyNumpadCameraPreset(app, 0.0f, -kNumpadHalfPi);
+            ApplyNumpadCameraPreset(app, 0.0f, -kViewQuarterTurn);
         else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, 0.0f, -kNumpadHalfPi, kNumpadDistance,
+            ApplyNumpadModelPreset(app, 0.0f, -kViewQuarterTurn, kNumpadDistance,
                                    /*targetFollowsReference=*/true);
         PostViewRefresh(app);
     }
@@ -448,9 +444,9 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
     // ---- NUMPAD8 (x86 0x473520 / x64 0x450617): yaw 180 degrees ---------
     if (state.numpadKeyState[8] == 1) { // 0xB0/0xB4
         if (cameraMode)
-            ApplyNumpadCameraPreset(app, 0.0f, kNumpadPi);
+            ApplyNumpadCameraPreset(app, 0.0f, kViewHalfTurn);
         else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, 0.0f, kNumpadPi, kNumpadDistance,
+            ApplyNumpadModelPreset(app, 0.0f, kViewHalfTurn, kNumpadDistance,
                                    /*targetFollowsReference=*/true);
         PostViewRefresh(app);
     }
@@ -458,9 +454,9 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
     // ---- NUMPAD5 (x86 0x473670 / x64 0x450780): top view ----------------
     if (state.numpadKeyState[5] == 1) { // 0xA4/0xA8
         if (cameraMode)
-            ApplyNumpadCameraPreset(app, -kNumpadHalfPi, 0.0f);
+            ApplyNumpadCameraPreset(app, -kViewQuarterTurn, 0.0f);
         else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, -kNumpadHalfPi, 0.0f, kNumpadDistance,
+            ApplyNumpadModelPreset(app, -kViewQuarterTurn, 0.0f, kNumpadDistance,
                                    /*targetFollowsReference=*/false);
         PostViewRefresh(app);
     }
@@ -468,7 +464,7 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
     // ---- NUMPAD0 (x86 0x473799 / x64 0x4508D8): transform reload reset --
     if (state.numpadKeyState[0] == 1) { // 0x90/0x94
         if (cameraMode) {
-            ApplyNumpadCameraPreset(app, kNumpadHalfPi, 0.0f);
+            ApplyNumpadCameraPreset(app, kViewQuarterTurn, 0.0f);
         } else if (!BoneEditPathActive(app)) {              // 0x4737DE..
             app->CameraAttachmentTransformSuppressed() = 0; // 0xA0478
             app->ViewOffsetX() = 0.0f;                      // 0x308
@@ -482,9 +478,9 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
     // ---- NUMPAD1 (x86 0x473848 / x64 0x45098A): near-ground view --------
     if (state.numpadKeyState[1] == 1) { // 0x94/0x98
         if (cameraMode)
-            ApplyNumpadCameraPreset(app, kNumpadHalfPi, 0.0f);
+            ApplyNumpadCameraPreset(app, kViewQuarterTurn, 0.0f);
         else if (!BoneEditPathActive(app))
-            ApplyNumpadModelPreset(app, kNumpadHalfPi, 0.0f, kNumpadDistance1,
+            ApplyNumpadModelPreset(app, kViewQuarterTurn, 0.0f, kNumpadDistance1,
                                    /*targetFollowsReference=*/false);
         PostViewRefresh(app);
     }

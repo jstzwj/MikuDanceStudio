@@ -648,6 +648,75 @@ void TestNumericCommitAndReadout() {
           "camera readouts retain each architecture's original rounding stages");
 }
 
+void TestViewPresetButtons() {
+    Fixture f;
+    auto& app = *f.app;
+    mdl::CameraKey key{};
+    key.parentModel = app.SelectedModelSlot();
+    key.eye[2] = 17.0f;
+    app.CameraKeys() = &key;
+    app.CameraParentModel() = key.parentModel;
+    app.CameraParentBone() = 0;
+    struct Preset {
+        int button;
+        std::uint32_t pitch, yaw;
+    };
+    const Preset presets[] = {
+        {mds::panel::kViewFrontButton, 0, 0},
+        {mds::panel::kViewBackButton, 0, 0x40490FD8},
+        {mds::panel::kViewTopButton, 0xBFC90FF9, 0},
+        {mds::panel::kViewLeftButton, 0, 0x3FC90FF9},
+        {mds::panel::kViewRightButton, 0, 0xBFC90FF9},
+        {mds::panel::kViewBottomButton, 0x3FC90FF9, 0},
+    };
+    for (const auto& preset : presets) {
+        const auto click = [&] {
+            mds::CommandDispatch(nullptr, MAKEWPARAM(preset.button, BN_CLICKED));
+        };
+        const std::uint32_t expected[] = {preset.pitch, preset.yaw, 0};
+        app.CameraMode() = 1;
+        app.CameraPitch() = app.CameraYaw() = app.CameraRoll() = 1.0f;
+        app.CameraDistance() = 21.0f;
+        click();
+        Check(std::memcmp(app.CameraRotation(), expected, sizeof expected) == 0 &&
+                  app.CameraDistance() == -45.0f, "camera button writes the native preset angles");
+
+        app.CameraMode() = 0;
+        app.state.followCameraEnabled = 3;
+        app.CameraDistance() = 21.0f;
+        app.ViewOffsetX() = 8.0f;
+        app.CameraAttachmentTransformSuppressed() = 0;
+        app.SelectGlobalTimelineTrack(mds::GlobalTimelineTrack::Light);
+        click();
+        Check(app.CameraDistance() == 21.0f && app.ViewOffsetX() == 8.0f &&
+                  app.GlobalTrackSelected(mds::GlobalTimelineTrack::Camera),
+              "stopped follow preserves the view and selects the camera track");
+
+        app.state.followCameraEnabled = 2;
+        app.CameraPitch() = app.CameraYaw() = app.CameraRoll() = 1.0f;
+        click();
+        if (preset.button == mds::panel::kViewBottomButton) {
+            Check(app.CameraPositionZ() == key.eye[2] && app.CameraDistance() == key.eye[2] &&
+                      app.CameraAttachmentTransformSuppressed() == 0,
+                  "model bottom button reloads the keyed camera and applies its attachment");
+        } else {
+            const float expectedHeight = preset.button == mds::panel::kViewTopButton ? 0.0f : 10.0f;
+            Check(std::memcmp(app.CameraRotation(), expected, sizeof expected) == 0 &&
+                      app.CameraDistance() == -45.0f && app.ViewOffsetX() == 0.0f &&
+                      app.ViewOffsetY() == expectedHeight &&
+                      app.CameraAttachmentTransformSuppressed() == 0,
+                  "clear follow bit applies the model preset without suppressing its attachment");
+        }
+    }
+    app.state.followCameraEnabled = 3;
+    app.PlaybackActive() = 1;
+    app.CameraReferenceMode() = mds::CameraAttachmentReference::SelectedBone;
+    mds::CommandDispatch(nullptr, MAKEWPARAM(mds::panel::kViewFrontButton, BN_CLICKED));
+    Check(app.CameraDistance() == -45.0f && app.ViewOffsetY() == 0.0f &&
+              app.CameraAttachmentTransformSuppressed() == 1,
+          "a preset during playback suppresses the followed attachment and uses the selected bone height");
+}
+
 void TestMainWindowCameraWheel() {
     Fixture f;
     auto& app = *f.app;
@@ -993,6 +1062,7 @@ int main() {
     TestMorphRows();
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
+    TestViewPresetButtons();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();
     TestAuxiliaryReset();

@@ -19,6 +19,7 @@
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/view_preset_angles.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -212,93 +213,58 @@ void DeleteMarkedKeyframes(MMDApp* app) {
     }
 }
 
-// The view-reset shared tail loc_47EFF6: PostViewRefresh + SelectTimelineTrack(GlobalTimelineTrack::Camera)
-// (the 0x2F8!=0 fast paths and the gate-skip path all land here).
-void ViewResetRefresh(MMDApp* app) {
-    PostViewRefresh(app);
-    SelectTimelineTrack(GlobalTimelineTrack::Camera);
-}
+static void ApplyViewPreset(MMDApp* app, std::uint16_t button) {
+    if (app->CameraMode() == 0) {
+        const int parent = app->CameraParentModel();
+        const bool followingParent = parent >= 0 && (app->state.followCameraEnabled & 1) != 0;
+        if (followingParent && parent == app->SelectedModelSlot() && app->PlaybackActive() == 0)
+            return;
 
-void ResetCameraAttachmentBasis(MMDApp* app) {
-    D3DMATRIX& basis = app->CameraAttachmentBasis();
-    basis = {};
-    basis.m[0][0] = 1.0f;
-    basis.m[1][1] = 1.0f;
-    basis.m[2][2] = 1.0f;
-    basis.m[3][3] = 1.0f;
-}
-
-namespace {
-
-enum class ViewPreset {
-    Front,
-    Back,
-    Top,
-    Left,
-    Right
-};
-
-struct ViewPresetSettings {
-    float rotation;
-    bool useReferenceHeight;
-    bool rotatePitch;
-};
-
-// Shared behavior of original cases 402..406 (0x47EEDF / 0x47F163 /
-// 0x47F211 / 0x47F00B / 0x47F0B5). Keep the original float constants:
-// flt_52B738 = PI, flt_52E8FC = -PI/2, flt_52E900 = +PI/2.
-// Top view rotates pitch and always clears the height; the other presets
-// rotate yaw and select height from the camera's bone-reference mode.
-void ResetViewPreset(MMDApp* app, ViewPreset preset) {
-    static constexpr ViewPresetSettings kPresets[] = {
-        {0.0f, true, false},        // Front
-        {3.1415927f, true, false},  // Back
-        {-1.5707964f, false, true}, // Top
-        {1.5707964f, true, false},  // Left
-        {-1.5707964f, true, false}, // Right
-    };
-    const ViewPresetSettings& settings = kPresets[static_cast<std::size_t>(preset)];
-    if (app->CameraMode() != 0) {
-        app->CameraRotation()[0] = settings.rotatePitch ? settings.rotation : 0.0f;
-        app->CameraRotation()[1] = settings.rotatePitch ? 0.0f : settings.rotation;
-        app->CameraRotation()[2] = 0.0f;
-        app->CameraDistance() = -45.0f;
-        ViewResetRefresh(app);
-        return;
-    }
-    const std::int32_t parentModelSlot = app->CameraParentModel();
-    const std::uint8_t selectedModelSlot = app->SelectedModelSlot();
-    const std::uint8_t followCameraEnabled = app->state.followCameraEnabled;
-    const bool hasParentModel = parentModelSlot >= 0; // setnl cl
-    const bool followingParentModelWhileStopped =
-        (selectedModelSlot == parentModelSlot) && app->PlaybackActive() == 0 &&
-        followCameraEnabled != 0; // setz bl / setz al / and / and
-    if (hasParentModel && followingParentModelWhileStopped) {
-        ViewResetRefresh(app); // test ecx, ebx; jnz loc_47EFF6
-        return;
-    }
-    if (hasParentModel && followCameraEnabled != 0) {
-        app->CameraAttachmentTransformSuppressed() = 1;
-    }
-    app->ViewOffsetX() = 0.0f;
-    app->CameraDistance() = -45.0f;
-    if (settings.useReferenceHeight) {
-        if (app->CameraReferenceMode() == CameraAttachmentReference::SelectedBone) {
+        if (button == panel::kViewBottomButton) {
+            app->CameraAttachmentTransformSuppressed() = 0;
+            app->ViewOffsetX() = 0.0f;
             app->ViewOffsetY() = 0.0f;
-        } else {
-            app->ViewOffsetY() = 10.0f;
+            ReloadModels(app);
+            PostModelReload(app);
+            return;
         }
-    } else {
-        app->ViewOffsetY() = 0.0f;
-    }
-    app->CameraRotation()[0] = settings.rotatePitch ? settings.rotation : 0.0f;
-    app->CameraRotation()[1] = settings.rotatePitch ? 0.0f : settings.rotation;
-    app->CameraRotation()[2] = 0.0f;
-    ResetCameraAttachmentBasis(app);
-    ViewResetRefresh(app);
-}
 
-} // namespace
+        if (followingParent)
+            app->CameraAttachmentTransformSuppressed() = 1;
+        app->ViewOffsetX() = 0.0f;
+        const bool useReferenceHeight =
+            button != panel::kViewTopButton &&
+            app->CameraReferenceMode() != CameraAttachmentReference::SelectedBone;
+        app->ViewOffsetY() = useReferenceHeight ? 10.0f : 0.0f;
+        D3DMATRIX& basis = app->CameraAttachmentBasis();
+        basis = {};
+        basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
+    }
+
+    float pitch = 0.0f;
+    float yaw = 0.0f;
+    switch (button) {
+    case panel::kViewBackButton:
+        yaw = kViewHalfTurn;
+        break;
+    case panel::kViewTopButton:
+        pitch = -kViewQuarterTurn;
+        break;
+    case panel::kViewLeftButton:
+        yaw = kViewQuarterTurn;
+        break;
+    case panel::kViewRightButton:
+        yaw = -kViewQuarterTurn;
+        break;
+    case panel::kViewBottomButton:
+        pitch = kViewQuarterTurn;
+        break;
+    }
+    app->CameraPitch() = pitch;
+    app->CameraYaw() = yaw;
+    app->CameraRoll() = 0.0f;
+    app->CameraDistance() = -45.0f;
+}
 
 // The frame/30 conversion of case 408 (0x487446): fild (int -> double),
 // fadd 4294967296.0 when negative (i.e. unsigned re-interpretation), then
@@ -559,35 +525,6 @@ static void RedoKeyframeEdit(MMDApp* app, HWND hwnd) {
     }
     SetFocus(hwnd);
     app->PhysicsResetPending() = 1;
-}
-// ------------------------------------------------------------------
-// 407 (0x0047F29C): view reset + model reload.  Fast path (0x2F8!=0):
-// 0x310 = +PI/2, 0x314/0x318 = 0, angle -45, refresh.  Full path:
-// gate (slot==0xA0430 && 0x330==0 && 0x9ED98!=0 && 0xA0430>=0 -> skip
-// the reset, only refresh), else flag 0xA0478 = 0, 0x308/0x30C = 0,
-// ReloadModels (0x42E640) + PostModelReload, refresh.
-// ------------------------------------------------------------------
-static void ResetViewAndReloadModels(MMDApp* app) {
-    if (app->CameraMode() != 0) {
-        app->CameraRotation()[0] = 1.5707964f;
-        app->CameraRotation()[1] = 0.0f;
-        app->CameraRotation()[2] = 0.0f;
-        app->CameraDistance() = -45.0f;
-        ViewResetRefresh(app);
-        return; // was: break (switch exit)
-    }
-    const std::int32_t a0430 = app->CameraParentModel();
-    const std::uint8_t slot = app->SelectedModelSlot();
-    const bool hit = (slot == a0430) && app->PlaybackActive() == 0 &&
-                     app->state.followCameraEnabled != 0 && a0430 >= 0;
-    if (!hit) {
-        app->CameraAttachmentTransformSuppressed() = 0;
-        app->ViewOffsetX() = 0.0f;
-        app->ViewOffsetY() = 0.0f;
-        ReloadModels(app); // 0x42E640
-        PostModelReload(app);
-    }
-    ViewResetRefresh(app);
 }
 // ------------------------------------------------------------------
 // 408 (0x00487446): play-range edits.  When byte 0x330 != 0: clear it,
@@ -1372,37 +1309,15 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         RedoKeyframeEdit(app, hwnd);
         break;
 
-    // ------------------------------------------------------------------
-    // 402 (0x0047EEDF): camera/view reset - 0x308..0x318 cleared, angle
-    // -45, 0x30C = 0 (byte 0x340 == 2) or 10, light matrix identity; the
-    // 0x2F8==0 path is gated: skipped when dword[0xA0430] >= 0 AND slot
-    // == dword[0xA0430] AND byte 0x330 == 0 AND byte 0x9ED98 != 0; flag
-    // 0xA0478 set when (0xA0430 >= 0 && 0x9ED98 != 0).  All paths end at
-    // loc_47EFF6 (PostViewRefresh + SelectTimelineTrack(GlobalTimelineTrack::Camera)).
-    // 403 (0x0047F163): same with 0x314 = PI (flt_52B738).
-    // 404 (0x0047F211): 0x310 = -PI/2 (flt_52E8FC), 0x30C = 0 without the
-    // byte-0x340 gate.
-    // 405 (0x0047F00B): 0x314 = +PI/2 (flt_52E900).
-    // 406 (0x0047F0B5): 0x314 = -PI/2 (flt_52E8FC).
-    // ------------------------------------------------------------------
     case panel::kViewFrontButton:
-        ResetViewPreset(app, ViewPreset::Front);
-        break;
     case panel::kViewBackButton:
-        ResetViewPreset(app, ViewPreset::Back);
-        break;
     case panel::kViewTopButton:
-        ResetViewPreset(app, ViewPreset::Top);
-        break;
     case panel::kViewLeftButton:
-        ResetViewPreset(app, ViewPreset::Left);
-        break;
     case panel::kViewRightButton:
-        ResetViewPreset(app, ViewPreset::Right);
-        break;
-
-    case panel::kViewBottomButton: // view reset + reload (0x0047F29C) -> ResetViewAndReloadModels
-        ResetViewAndReloadModels(app);
+    case panel::kViewBottomButton:
+        ApplyViewPreset(app, id);
+        PostViewRefresh(app);
+        SelectTimelineTrack(GlobalTimelineTrack::Camera);
         break;
 
     case panel::kPlayButton: // play-range edits (0x00487446) -> ApplyPlaybackRangeEdits
