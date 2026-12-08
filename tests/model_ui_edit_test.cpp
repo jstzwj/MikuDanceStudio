@@ -831,10 +831,10 @@ void TestCameraToolPress() {
         {1, 1, selected, 1, 0, false, true},
         {1, 1, selected, 0, 1, false, true},
     };
-    for (auto tool : {ViewportToolAction::CameraOrbit, ViewportToolAction::CameraPan}) {
+    for (auto tool : {ViewportToolAction::CameraZoom, ViewportToolAction::CameraPan}) {
         RECT client{};
         GetClientRect(f.window, &client);
-        const int buttonX = client.right - (tool == ViewportToolAction::CameraOrbit ? 48 : 18);
+        const int buttonX = client.right - (tool == ViewportToolAction::CameraZoom ? 48 : 18);
         const int buttonY = app.ViewportRect().top - 12;
         for (const auto& c : cases) {
             app.ViewportInputActive() = c.viewport;
@@ -883,6 +883,98 @@ void TestCameraToolPress() {
     }
 }
 
+void TestViewportZoom() {
+    Fixture f;
+    auto& app = *f.app;
+    app.ViewportRect() = {10, 40, 800, 180};
+    app.ViewToolDragOperation() = mds::ViewportToolAction::CameraZoom;
+    app.LeftMouseButtonState() = 3;
+    app.ViewportInputActive() = 1;
+    auto drag = [&](int dy) {
+        app.PreviousMouseY() = 50;
+        app.MouseY() = 50 + dy;
+        mds::ConsumeFrameInput(&app);
+    };
+
+    struct ZoomCase {
+        int cameraMode, parent, shift, ctrl;
+        float positionZ, distance;
+    };
+    const ZoomCase cases[] = {
+        {1, 0, 0, 0, 22.0f, 40.0f}, {1, 0, 3, 0, 4.0f, 40.0f},
+        {3, 0, 0, 3, 23.8f, 40.0f}, {1, 0, 3, 3, 4.0f, 40.0f},
+        {1, -1, 0, 0, 24.0f, 38.0f}, {1, -1, 3, 0, 24.0f, 20.0f},
+        {1, -1, 0, 3, 24.0f, 38.0f}, {0, 0, 3, 0, 24.0f, 20.0f},
+        {2, 0, 0, 3, 24.0f, 38.0f}, {1, 0, 1, 1, 22.0f, 40.0f},
+    };
+    for (const auto& c : cases) {
+        app.CameraMode() = static_cast<unsigned char>(c.cameraMode);
+        app.CameraParentModel() = c.parent;
+        app.ShiftModifierState() = c.shift;
+        app.CtrlModifierState() = c.ctrl;
+        app.CameraPositionZ() = 24;
+        app.CameraDistance() = 40;
+        drag(20);
+        Check(app.CameraPositionZ() == c.positionZ && app.CameraDistance() == c.distance,
+              "zoom writes the camera parameter at the rate selected by the held modifiers");
+    }
+
+    app.CameraMode() = 1;
+    app.CameraParentModel() = -1;
+    app.ShiftModifierState() = app.CtrlModifierState() = 0;
+    app.CameraDistance() = 40;
+    app.ViewportInputActive() = 0;
+    app.LeftMouseButtonState() = 0;
+    drag(-20);
+    Check(app.CameraDistance() == 42 && TextIs(f.window, mds::panel::kReadoutDistEdit, "-42.00"),
+          "the active zoom tool continues updating the distance and readout until release ends it");
+    app.ViewportInputActive() = 1;
+    app.LeftMouseButtonState() = 3;
+    app.CameraDistance() = 1.0f;
+    drag(10);
+#if defined(_M_X64)
+    Check(app.CameraDistance() == 0.0f, "x64 zoom rounds the scaled delta before subtracting");
+#else
+    Check(app.CameraDistance() == -0x1p-26f, "x86 zoom retains the scaled delta through subtraction");
+#endif
+    app.CameraDistance() = 40;
+    app.MouseX() = 321;
+    cursorWindow = nullptr;
+    drag(131);
+    Check(cursorWindow == f.window && requestedCursor.x == 321 && requestedCursor.y == 110 &&
+              app.MouseY() == 110 && app.PreviousMouseY() == 110 && app.CameraDistance() == 40,
+          "crossing the viewport bottom recenters vertically before applying zoom");
+    app.state.mouseJumped = 1;
+    cursorWindow = nullptr;
+    drag(-60);
+    Check(cursorWindow == nullptr && app.CameraDistance() == 46,
+          "a previously detected cursor jump suppresses recentering");
+
+    app.CameraParentModel() = 0;
+    app.CameraPositionZ() = 24;
+    app.CameraDistance() = 40;
+    app.ShiftModifierState() = app.CtrlModifierState() = 3;
+    app.AviStream() = &f;
+    app.AviFrameWidth() = 320;
+    app.AviFrameHeight() = 240;
+    app.AviScale() = 1;
+    app.PictureBackgroundTexture() = reinterpret_cast<IDirect3DTexture9*>(&f);
+    app.PictureWidth() = 100;
+    app.PictureHeight() = 50;
+    app.PictureScale() = 2;
+    f.renderer->viewScale = 0.5f;
+    drag(3);
+    Check(app.AviScale() == 0.97f && app.AviOffsetX() == 4 && app.AviOffsetY() == 3 &&
+              app.PictureScale() == 2 && app.CameraPositionZ() == 24 && app.CameraDistance() == 40,
+          "Shift with an AVI stream zooms the video first even when Ctrl and a picture are present");
+    app.AviStream() = nullptr;
+    drag(10);
+    Check(app.PictureScale() == 1.5f && app.PictureOffsetX() == 25 && app.PictureOffsetY() == 12 &&
+              app.CameraPositionZ() == 24 && app.CameraDistance() == 40,
+          "Ctrl with a picture texture zooms the picture around its center");
+    app.PictureBackgroundTexture() = nullptr;
+}
+
 void TestCameraToolRelease() {
     Fixture f;
     auto& app = *f.app;
@@ -898,7 +990,7 @@ void TestCameraToolRelease() {
         app.FloatingWindow() = window == floating ? floating : nullptr;
         RECT client{};
         GetClientRect(window, &client);
-        for (auto tool : {ViewportToolAction::CameraOrbit, ViewportToolAction::CameraPan}) {
+        for (auto tool : {ViewportToolAction::CameraZoom, ViewportToolAction::CameraPan}) {
             const int initialCount = ShowCursor(FALSE) + 1;
             int count = initialCount - 1;
             while (count >= 0)
@@ -918,7 +1010,7 @@ void TestCameraToolRelease() {
 
             app.ViewportInputActive() = 3;
             mds::ConsumeFrameInput(&app);
-            const LONG expectedX = client.right - (tool == ViewportToolAction::CameraOrbit ? 50 : 17);
+            const LONG expectedX = client.right - (tool == ViewportToolAction::CameraZoom ? 50 : 17);
             Check(cursorWindow == window && requestedCursor.x == expectedX && requestedCursor.y == 48,
                   "release returns the cursor to the camera tool in its own viewport window");
             Check(app.ViewToolDragOperation() == ViewportToolAction::None &&
@@ -1423,6 +1515,7 @@ int main() {
     TestNumpadViewPresets();
     TestViewportDragFollow();
     TestCameraToolPress();
+    TestViewportZoom();
     TestCameraToolRelease();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();

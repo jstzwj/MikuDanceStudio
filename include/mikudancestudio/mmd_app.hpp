@@ -137,7 +137,7 @@ enum class ViewportDragMode : std::int32_t {
 
 enum class ViewportToolAction : std::int32_t {
     None = 0,
-    CameraOrbit = 1,
+    CameraZoom = 1,
     CameraPan = 2,
     BoneRotateHorizontal = 3,
     BoneRotateVertical = 4,
