@@ -6,6 +6,12 @@
 namespace mikudancestudio {
 class MMDApp;
 
+#if defined(_M_X64)
+using ViewportDragScalar = float;
+#else
+using ViewportDragScalar = double; // x87 retains intermediate precision until the store.
+#endif
+
 // Focus is sampled before the panel traversal. SetFocus and synchronous
 // commands may change live focus; later keys still consume this snapshot.
 struct KeyboardInputContext {
@@ -33,6 +39,7 @@ void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeRightButtonDrag(MMDApp* app);
 void ConsumeMiddleButtonPan(MMDApp* app);
+void PanParentedCamera(MMDApp* app, int dx, int dy);
 
 void FineShadowModeNotice(MMDApp* app);
 void RefreshAfterFrameApply(MMDApp* app);

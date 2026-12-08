@@ -98,9 +98,6 @@ void PanCameraPosition(MMDApp* app, int dx, int dy) {
     app->CameraPositionZ() -= sx * matrix.m[0][2] + sy * matrix.m[1][2] + matrix.m[3][2];
 }
 
-// PanSelectedCameraKey (parented-camera-key MMB pan) moved to
-// pump_navigation.cpp with the rest of the x86 0x470BF5..0x47133D block.
-
 ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
     app->ViewportToolHovered() = 0;
     app->ViewportToolOperation() = ViewportToolAction::None;
@@ -237,12 +234,6 @@ void WarpCursor(MMDApp* app, POINT point) {
     app->state.separateWindowMouseSeen = 1;
 }
 
-#if defined(_M_X64)
-using ViewportDragScalar = float;
-#else
-using ViewportDragScalar = double; // x87 retains intermediate precision until the store.
-#endif
-
 bool DragViewportBackground(MMDApp* app, ViewportToolAction tool) {
     constexpr ViewportDragScalar panRate = 5;
     const int dx = app->MouseX() - app->PreviousMouseX();
@@ -305,16 +296,34 @@ void DragViewportZoom(MMDApp* app) {
 }
 
 void DragViewportPan(MMDApp* app) {
+    const RECT& view = app->ViewportRect();
+    const auto syncCursor = [&] {
+        SetClientCursorPosition(ViewportWindow(app), {app->MouseX(), app->MouseY()});
+        app->PreviousMouseX() = app->MouseX();
+        app->PreviousMouseY() = app->MouseY();
+    };
+    if ((app->MouseY() < view.top || app->MouseY() > view.bottom) && !app->state.mouseJumped) {
+        app->PreviousMouseY() = app->MouseY() = (view.top + view.bottom) / 2;
+        syncCursor();
+        app->state.a06B4 = 1;
+    }
+    if ((app->MouseX() < view.left || app->MouseX() > view.right) && !app->state.mouseJumped) {
+        app->PreviousMouseX() = app->MouseX() = (view.left + view.right) / 2;
+        syncCursor();
+        app->state.a06B6 = 1;
+    }
     const int dx = app->MouseX() - app->PreviousMouseX();
     const int dy = app->MouseY() - app->PreviousMouseY();
-    if (app->CameraMode() != 0) {
-        PanCameraPosition(app, dx, dy);
-    } else {
+    if (app->CameraMode() == 0) {
         const float scale = DragScale(app);
         app->ViewOffsetX() -= static_cast<float>(dx) * scale;
         app->ViewOffsetY() += static_cast<float>(dy) * scale;
+    } else if (app->CameraParentModel() >= 0) {
+        PanParentedCamera(app, dx, dy);
+    } else {
+        PanCameraPosition(app, dx, dy);
     }
-    ViewRefreshGate(app);
+    PostViewRefresh(app);
 }
 
 void CenterViewportDrag(MMDApp* app, ViewportToolAction operation) {
@@ -691,7 +700,7 @@ void ConsumeFrameInput(MMDApp* app) {
         if (!DragViewportBackground(app, tool)) {
             if (tool == ViewportToolAction::CameraZoom)
                 DragViewportZoom(app);
-            else if (app->ViewportInputActive() && app->LeftMouseButtonHeld())
+            else
                 DragViewportPan(app);
         }
     }

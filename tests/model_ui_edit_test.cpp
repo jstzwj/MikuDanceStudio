@@ -981,6 +981,7 @@ void TestViewportZoom() {
 void TestViewportBackgroundPan() {
     Fixture f;
     auto& app = *f.app;
+    app.ViewportRect() = {10, 40, 800, 180};
     app.ViewToolDragOperation() = mds::ViewportToolAction::CameraPan;
     app.ViewportInputActive() = 1;
     app.LeftMouseButtonState() = 3;
@@ -1055,6 +1056,78 @@ void TestViewportBackgroundPan() {
     drag(20, -20);
     Check(app.ViewOffsetX() == 3 && app.ViewOffsetY() == 1,
           "ordinary pan still moves the model view after background dragging");
+}
+
+void TestParentedCameraPan() {
+    Fixture f;
+    auto& app = *f.app;
+    app.ViewportRect() = {10, 40, 800, 180};
+    app.ViewportInputActive() = 1;
+    app.CameraMode() = 1;
+    app.CameraParentModel() = 0;
+    app.CameraPitch() = 0.5f;
+    app.CameraYaw() = 1.0f;
+    app.CameraRoll() = -0.8f;
+
+    struct PanCase {
+        float z, fov;
+        int shift, ctrl;
+        float horizontalTravel;
+    };
+    const PanCase cases[] = {
+        {-20, 30, 0, 0, 0.12f},
+        {0, 30, 0, 0, 0.06f},
+        {-0.3f, 30, 0, 0, 0.06f},
+        {std::nextafter(0.3f, 1.0f), 30, 0, 0, 0.006f},
+        {-0.5f, 60, 3, 3, 0.12f},
+        {1, 30, 1, 3, 0.0006f},
+        {1.5f, 30, 3, 0, 0.09f},
+    };
+    for (bool middleButton : {false, true}) {
+        app.ViewToolDragOperation() = middleButton ? mds::ViewportToolAction::None : mds::ViewportToolAction::CameraPan;
+        app.LeftMouseButtonState() = middleButton ? 0 : 3;
+        app.MiddleMouseButtonState() = middleButton ? 3 : 0;
+        for (const auto& c : cases) {
+            app.CameraPositionX() = app.CameraPositionY() = 0;
+            app.CameraPositionZ() = c.z;
+            app.CameraFov() = c.fov;
+            app.ShiftModifierState() = c.shift;
+            app.CtrlModifierState() = c.ctrl;
+            app.PreviousMouseX() = 200;
+            app.PreviousMouseY() = 100;
+            app.MouseX() = 210;
+            app.MouseY() = 95;
+            mds::ConsumeFrameInput(&app);
+            Check(std::fabs(app.CameraPositionX() + c.horizontalTravel) < 1e-7f &&
+                      std::fabs(app.CameraPositionY() + c.horizontalTravel * 0.5f) < 1e-7f &&
+                      app.CameraPositionZ() == c.z,
+                  "parented pan moves X and Y in screen axes at the depth-, FOV- and modifier-dependent rate");
+            if (c.z == -20) {
+#if defined(_M_X64)
+                constexpr float travel = 0x1.eb851cp-4f;
+#else
+                constexpr float travel = 0x1.eb851ep-4f;
+#endif
+                Check(app.CameraPositionX() == -travel && app.CameraPositionY() == -travel / 2 &&
+                          TextIs(f.window, mds::panel::kReadoutPosXEdit, "-0.12"),
+                      "the viewport tool and middle button use the native rounding and refresh the position readout");
+            }
+        }
+    }
+
+    app.ViewToolDragOperation() = mds::ViewportToolAction::CameraPan;
+    app.MiddleMouseButtonState() = 0;
+    app.CameraPositionX() = 3;
+    app.CameraPositionY() = 4;
+    app.MouseX() = 805;
+    app.MouseY() = 190;
+    cursorWindow = nullptr;
+    mds::ConsumeFrameInput(&app);
+    Check(cursorWindow == f.window && requestedCursor.x == 405 && requestedCursor.y == 110 &&
+              app.PreviousMouseX() == 405 && app.PreviousMouseY() == 110 &&
+              app.state.a06B4 && app.state.a06B6 &&
+              app.CameraPositionX() == 3 && app.CameraPositionY() == 4,
+          "crossing both viewport edges recenters before computing the parented pan delta");
 }
 
 void TestCameraToolRelease() {
@@ -1599,6 +1672,7 @@ int main() {
     TestCameraToolPress();
     TestViewportZoom();
     TestViewportBackgroundPan();
+    TestParentedCameraPan();
     TestCameraToolRelease();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();

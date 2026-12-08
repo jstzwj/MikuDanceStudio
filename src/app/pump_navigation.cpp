@@ -167,23 +167,17 @@ void PanCameraPosition(MMDApp* app, int dx, int dy) {
         rx * rotation.m[0][2] * scale + ry * rotation.m[1][2] * scale + rotation.m[3][2];
 }
 
-// x64 0x44DAFF..0x44DCA7 (x86 0x4711xx): MMB pan while the camera key is
-// parented to a model - the delta is scaled by pixel size, view depth and
-// FOV.  Twin of frame_modes.cpp's internal PanSelectedCameraKey.
-void PanSelectedCameraKey(MMDApp* app, int dx, int dy) {
-    const float pixelScale = app->ShiftModifierActive()  ? 2e-4f  // 0x52D18
-                             : app->CtrlModifierActive() ? 2e-6f  // 0x52D14
-                                                         : 2e-5f; // 0x52D10
-    const float depth = std::fabs(app->CameraPositionZ());
-    const float depthFactor = depth <= 0.3f                // 0x7FF7CB552C54
-                                  ? 10.0f                  // 0x7FF7CB552980
-                                  : std::max(depth, 1.0f); // 0x7FF7CB552984
-    const float fov = app->CameraFov();                    // 0x9E1E8 / 0x9F0B4
-    app->CameraPositionX() -= static_cast<float>(dx) * pixelScale * depthFactor * fov;
-    app->CameraPositionY() += static_cast<float>(dy) * pixelScale * depthFactor * fov;
-}
-
 } // namespace
+
+void PanParentedCamera(MMDApp* app, int dx, int dy) {
+    const ViewportDragScalar pixelScale = app->ShiftModifierActive() ? 2e-4f
+                                        : app->CtrlModifierActive() ? 2e-6f : 2e-5f;
+    const float depth = std::fabs(app->CameraPositionZ());
+    const float depthFactor = depth <= 0.3f ? 10.0f : std::max(depth, 1.0f);
+    const float fov = app->CameraFov();
+    app->CameraPositionX() = static_cast<float>(app->CameraPositionX() - dx * pixelScale * depthFactor * fov);
+    app->CameraPositionY() = static_cast<float>(app->CameraPositionY() + dy * pixelScale * depthFactor * fov);
+}
 
 bool ViewportInputEnabled(const MMDApp& app) {
     return (app.state.viewportInputActive & 1) != 0;
@@ -362,7 +356,7 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
             if (IsEditingCameraFollowTarget(*app))
                 SetCameraFollowHintHighlighted(app, true);
         } else if (app->CameraParentModel() >= 0) {
-            PanSelectedCameraKey(app, dx, dy);
+            PanParentedCamera(app, dx, dy);
         } else {
             PanCameraPosition(app, dx, dy);
         }
