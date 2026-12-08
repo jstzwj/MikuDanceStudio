@@ -258,7 +258,6 @@ bool InitToonTextures(MMDApp* app);     // VA 0x00424DC0 (reclassified: toon, no
 bool InitSceneFontTexture(MMDApp* app); // VA 0x0042AE80
 
 // ---- frame driver sub-phases (0x0046B090) -----------------
-void MouseInteractionBegin(MMDApp*);                        // mouse-delta snapshot
 void MouseInteractionEnd(MMDApp*);                          // mouse position update
 void ModeRotate(MMDApp*, int axis);                         // modes 1..3 view-axis bone rotation
 void ModeTranslate(MMDApp*, int axis);                      // modes 4..6 local-axis bone rotation

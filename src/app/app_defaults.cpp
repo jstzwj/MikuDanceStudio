@@ -228,7 +228,7 @@ void MMDApp::InitDefaults() {
     ClearPanelRowFlags();
     TimelineRangeApplyEnabled() = 0;
     state.viewDirty = 0;
-    state.b6568482 = 0;
+    state.cameraFollowWheelRefreshPending = 0;
     state.mouseJumped = 0;
     SelectNavRecords() = 0;
     state.accessoryEditDialogOpen = 0;

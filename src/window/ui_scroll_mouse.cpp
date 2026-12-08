@@ -31,6 +31,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../app/pump_input.hpp"
 
 namespace mikudancestudio {
 
@@ -137,14 +138,9 @@ void HandleMouseWheel(int delta) {
     const auto cameraMode = app->CameraMode();
     if ((cameraMode & 1) != 0 && parentModel >= 0) {
         app->CameraPositionZ() = wheel * 0.05f + app->CameraPositionZ();
-    } else if (cameraMode == 0 && (app->state.followCameraEnabled & 1) != 0 &&
-               app->PlaybackActive() == 0 && parentModel >= 0 &&
-               parentModel == app->SelectedModelSlot()) {
-        app->state.viewDirty = 1;
-        app->WindowLayoutReady() = 0;
-        InvalidateSelectionReadouts(app);
-        app->WindowLayoutReady() = 1;
-        app->state.b6568482 = 1;
+    } else if (IsEditingCameraFollowTarget(*app)) {
+        SetCameraFollowHintHighlighted(app, true);
+        app->state.cameraFollowWheelRefreshPending = 1;
         PostViewRefresh(app);
         return;
     } else {

@@ -594,10 +594,7 @@ struct MMDAppState {
     // +0xA05D1: view-dirty flag - panel repaint picks the busy palette
     // while set (original 0x42C574); armed by the camera-follow refresh.
     unsigned char viewDirty;
-    // +0xA05D2: written by the morph-follow refresh path, read by the
-    // pump's camera-follow gate (original 0x473D07); the port has no
-    // reader ported yet - exact semantics unrecovered.
-    unsigned char b6568482;
+    unsigned char cameraFollowWheelRefreshPending;
     // +0xA05D3: pointer jumped >50px (separate window / warped cursor) -
     // the pump's re-center step is skipped while set (original 0x47527C).
     unsigned char mouseJumped;

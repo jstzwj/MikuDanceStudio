@@ -3,7 +3,7 @@
 // ===========================================================================
 // The main pump (x86 0x46B090 / x64 sub_7FF7CB4474F0) consumes the arrow
 // keys, the right/middle mouse drags and the numpad view presets inline,
-// using the 0/1/2/3 edge cells that MouseInteractionBegin polls
+// using the 0/1/2/3 edge cells that PollFrameInput polls
 // (frame_modes.cpp kKeySlots / model_query_helpers.cpp PollKeyboardStates; values:
 // 0 idle, 1 pressed, 2 released, 3 held).  This file ports the four
 // segments as self-contained free functions so the frame driver can call
@@ -50,11 +50,7 @@
 //
 // Not ported here: the ESC/frame-step block before the numpad gate and the
 // 'R' block after it (both letter-ladder territory, key_ladder.cpp), and
-// the letter blocks themselves.  The older coarse RMB/MMB handling inside
-// MouseInteractionBegin (frame_modes.cpp) covers the same pump region
-// without the bone-edit path details; when this file is wired into the
-// frame driver that block should be retired to avoid double-applying
-// drags.
+// the letter blocks themselves.
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -193,13 +189,13 @@ bool ViewportInputEnabled(const MMDApp& app) {
     return (app.state.viewportInputActive & 1) != 0;
 }
 
-bool DraggingFollowedModel(const MMDApp& app) {
+bool IsEditingCameraFollowTarget(const MMDApp& app) {
     return app.CameraMode() == 0 && app.PlaybackActive() == 0 && CameraFollowsParent(app) &&
            app.state.cameraParentModel == app.SelectedModelSlot();
 }
 
-void RefreshFollowedModelDrag(MMDApp* app, bool held) {
-    app->state.viewDirty = held;
+void SetCameraFollowHintHighlighted(MMDApp* app, bool highlighted) {
+    app->state.viewDirty = highlighted;
     app->WindowLayoutReady() = 0;
     InvalidateSelectionReadouts(app);
     app->WindowLayoutReady() = 1;
@@ -314,8 +310,8 @@ void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input) {
 // ---------------------------------------------------------------------------
 void ConsumeRightButtonDrag(MMDApp* app) {
     if (app->RightMouseButtonHeld() && ViewportInputEnabled(*app)) {
-        if (DraggingFollowedModel(*app)) {
-            RefreshFollowedModelDrag(app, true);
+        if (IsEditingCameraFollowTarget(*app)) {
+            SetCameraFollowHintHighlighted(app, true);
         } else {
             const int dx = app->MouseX() - app->PreviousMouseX();
             const int dy = app->MouseY() - app->PreviousMouseY();
@@ -338,8 +334,8 @@ void ConsumeRightButtonDrag(MMDApp* app) {
     }
 
     if (app->RightMouseButtonState() == 2 && ViewportInputEnabled(*app) &&
-        DraggingFollowedModel(*app))
-        RefreshFollowedModelDrag(app, false);
+        IsEditingCameraFollowTarget(*app))
+        SetCameraFollowHintHighlighted(app, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -363,8 +359,8 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
                                                            : 0.05f;
             app->ViewOffsetY() += static_cast<float>(dy) * scale;
             app->ViewOffsetX() -= static_cast<float>(dx) * scale;
-            if (DraggingFollowedModel(*app))
-                RefreshFollowedModelDrag(app, true);
+            if (IsEditingCameraFollowTarget(*app))
+                SetCameraFollowHintHighlighted(app, true);
         } else if (app->CameraParentModel() >= 0) {
             PanSelectedCameraKey(app, dx, dy);
         } else {
@@ -374,8 +370,8 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
     }
 
     if (app->MiddleMouseButtonState() == 2 && ViewportInputEnabled(*app) &&
-        DraggingFollowedModel(*app))
-        RefreshFollowedModelDrag(app, false);
+        IsEditingCameraFollowTarget(*app))
+        SetCameraFollowHintHighlighted(app, false);
 }
 
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {

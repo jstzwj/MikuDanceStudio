@@ -8,7 +8,7 @@
 // Rotation uses sin/cos of the full scaled drag angle, then the original
 // D3DXQuaternionMultiply order. Keep the per-architecture float stores.
 // Drags set bonePhysicsState (pending pose edits), leaving ikBackup intact;
-// the press-edge undo snapshot is owned by BeginOrEndViewportToolDrag.
+// the press-edge undo snapshot is owned by BeginViewportToolDrag.
 // With the physics editor open, these modes edit RigidRecord/JointRecord
 // position, rotation or size instead, according to physicsEditorJointPage.
 #define WIN32_LEAN_AND_MEAN

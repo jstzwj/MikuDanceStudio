@@ -13,6 +13,8 @@ struct KeyboardInputContext {
     bool focusNotInPanelEdit{};
 };
 
+void PollFrameInput(MMDApp* app);
+void ConsumeFrameInput(MMDApp* app);
 void ConsumeKeyboardInput(MMDApp* app);
 void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input);
 bool PumpPanelFocusChain(MMDApp* app, HWND focus);
@@ -24,8 +26,8 @@ void PumpGlobalEnterRegister(MMDApp* app, HWND focus, bool focusNotInPanelEdit);
 void PumpModelEnterRegister(MMDApp* app);
 void PumpEscStop(MMDApp* app, bool focusNotInPanelEdit);
 bool ViewportInputEnabled(const MMDApp& app);
-bool DraggingFollowedModel(const MMDApp& app);
-void RefreshFollowedModelDrag(MMDApp* app, bool held);
+bool IsEditingCameraFollowTarget(const MMDApp& app);
+void SetCameraFollowHintHighlighted(MMDApp* app, bool highlighted);
 void SetClientCursorPosition(HWND window, POINT point);
 void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input);

@@ -321,129 +321,125 @@ void UpdateBoneBoxSelection(MMDApp* app) {
     // Selection bytes update while held; the panel refresh belongs to release.
 }
 
-} // namespace
-
-void BeginOrEndViewportToolDrag(MMDApp* app) {
-    RECT client{};
-    GetClientRect(ViewportWindow(app), &client);
-    const ViewportToolAction operation = ViewportToolAtPoint(app, client.right);
-    const int leftState = app->LeftMouseButtonState();
-    if (leftState == 1) {
-        if (operation == ViewportToolAction::CameraOrbit ||
-            operation == ViewportToolAction::CameraPan) {
-            if (!ViewportInputEnabled(*app))
-                return;
-            if (DraggingFollowedModel(*app)) {
-                RefreshFollowedModelDrag(app, true);
-                return;
-            }
-            CenterViewportDrag(app, operation);
-            app->state.a06B5 = 1;
-            HideViewportCursor();
-            if (app->CameraMode() != 0)
-                SelectTimelineTrack(GlobalTimelineTrack::Camera);
+void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
+    if (operation == ViewportToolAction::CameraOrbit ||
+        operation == ViewportToolAction::CameraPan) {
+        if (!ViewportInputEnabled(*app))
+            return;
+        if (IsEditingCameraFollowTarget(*app)) {
+            SetCameraFollowHintHighlighted(app, true);
             return;
         }
-        static constexpr ViewportDragMode kDragMode[] = {ViewportDragMode::None,
-                                                         ViewportDragMode::None,
-                                                         ViewportDragMode::None,
-                                                         ViewportDragMode::ViewAxisRotateX,
-                                                         ViewportDragMode::ViewAxisRotateY,
-                                                         ViewportDragMode::ViewAxisRotateZ,
-                                                         ViewportDragMode::BoneMoveHorizontal,
-                                                         ViewportDragMode::BoneMoveVertical,
-                                                         ViewportDragMode::BoneMoveScreenPlane,
-                                                         ViewportDragMode::AxisRotateX,
-                                                         ViewportDragMode::AxisRotateY,
-                                                         ViewportDragMode::AxisRotateZ,
-                                                         ViewportDragMode::PhysicsAxisX,
-                                                         ViewportDragMode::PhysicsAxisY,
-                                                         ViewportDragMode::PhysicsAxisZ,
-                                                         ViewportDragMode::CameraAdjustX,
-                                                         ViewportDragMode::CameraAdjustY,
-                                                         ViewportDragMode::CameraAdjustZ,
-                                                         ViewportDragMode::AngleAdjustX,
-                                                         ViewportDragMode::AngleAdjustY,
-                                                         ViewportDragMode::AngleAdjustZ};
-        if (operation >= ViewportToolAction::BoneRotateHorizontal &&
-            operation <= ViewportToolAction::AngleAdjustZ) {
-            const ViewportDragMode mode = kDragMode[static_cast<int>(operation)];
-            if (operation >= ViewportToolAction::TransformAxisX) {
-                CenterViewportDrag(app, operation);
-                HideViewportCursor();
-            }
-            app->InteractionDragMode() = mode;
-            if (operation == ViewportToolAction::BoneRotateRing) {
-                app->ViewportToolDragOriginX() = app->ViewportToolCenterX();
-                app->ViewportToolDragOriginY() = app->ViewportToolCenterY();
-            }
-            if (operation <= ViewportToolAction::BoneMovePlaneHandle) {
-                app->EditMode() = ViewportEditMode::ToolDrag;
-                PushBoneEditUndo(app);
-            } else if (operation <= ViewportToolAction::PhysicsAxisZ) {
-                PushBoneEditUndo(app);
-                app->state.a06B5 = 1;
-            } else {
-                const int target = app->state.coordinateSystem;
-                if (target == 2)
-                    SelectAccessoryTimelineTrack(app->state.selectedObjectSlot);
-                else
-                    SelectTimelineTrack(GlobalTimelineTrack::Camera);
-                app->state.a06B5 = 1;
-            }
-        } else if (operation == ViewportToolAction::CycleCoordinateSystem) {
-            int& target = app->state.coordinateSystem;
-            const int limit = app->CameraMode() != 0 ? 3 : 2;
-            if (++target >= limit)
-                target = 0;
-            RebuildTimelineTrackPanel(app);
-        } else if (operation == ViewportToolAction::None && app->PlaybackActive() == 0) {
-            const RECT view = app->ViewportRect();
-            const int x = app->MouseX();
-            const int y = app->MouseY();
-            if (x > view.left && x < view.right && y > view.top && y < view.bottom) {
-                const ViewportEditMode panelMode = app->EditMode();
-                if (panelMode == ViewportEditMode::Bone)
-                    PickBoneAtCursor(app);
-                else if (panelMode == ViewportEditMode::BoneBox) {
-                    app->BoneBoxStartX() = x;
-                    app->BoneBoxStartY() = y;
-                    app->BoneBoxSelectionActive() = 1;
-                }
-            }
+        CenterViewportDrag(app, operation);
+        app->state.a06B5 = 1;
+        HideViewportCursor();
+        if (app->CameraMode() != 0)
+            SelectTimelineTrack(GlobalTimelineTrack::Camera);
+        return;
+    }
+    static constexpr ViewportDragMode kDragMode[] = {ViewportDragMode::None,
+                                                     ViewportDragMode::None,
+                                                     ViewportDragMode::None,
+                                                     ViewportDragMode::ViewAxisRotateX,
+                                                     ViewportDragMode::ViewAxisRotateY,
+                                                     ViewportDragMode::ViewAxisRotateZ,
+                                                     ViewportDragMode::BoneMoveHorizontal,
+                                                     ViewportDragMode::BoneMoveVertical,
+                                                     ViewportDragMode::BoneMoveScreenPlane,
+                                                     ViewportDragMode::AxisRotateX,
+                                                     ViewportDragMode::AxisRotateY,
+                                                     ViewportDragMode::AxisRotateZ,
+                                                     ViewportDragMode::PhysicsAxisX,
+                                                     ViewportDragMode::PhysicsAxisY,
+                                                     ViewportDragMode::PhysicsAxisZ,
+                                                     ViewportDragMode::CameraAdjustX,
+                                                     ViewportDragMode::CameraAdjustY,
+                                                     ViewportDragMode::CameraAdjustZ,
+                                                     ViewportDragMode::AngleAdjustX,
+                                                     ViewportDragMode::AngleAdjustY,
+                                                     ViewportDragMode::AngleAdjustZ};
+    if (operation >= ViewportToolAction::BoneRotateHorizontal &&
+        operation <= ViewportToolAction::AngleAdjustZ) {
+        const ViewportDragMode mode = kDragMode[static_cast<int>(operation)];
+        if (operation >= ViewportToolAction::TransformAxisX) {
+            CenterViewportDrag(app, operation);
+            HideViewportCursor();
         }
-    } else if (leftState == 2 && ViewportInputEnabled(*app)) {
-        if (DraggingFollowedModel(*app))
-            RefreshFollowedModelDrag(app, false);
-        app->DraggedInterpolationPoint() = InterpolationControlPoint::None;
-        const ViewportToolAction viewOperation = app->ViewToolDragOperation();
-        const ViewportDragMode mode = app->InteractionDragMode();
-        if (viewOperation == ViewportToolAction::CameraOrbit ||
-            viewOperation == ViewportToolAction::CameraPan) {
-            RestoreViewportToolCursor(app, viewOperation, client.right);
-        } else if (mode != ViewportDragMode::None) {
-            if (mode >= ViewportDragMode::ViewAxisRotateX &&
-                mode <= ViewportDragMode::ViewAxisRotateZ)
-                app->EditMode() = ViewportEditMode::Rotate;
-            else if (mode >= ViewportDragMode::BoneMoveHorizontal &&
-                     mode <= ViewportDragMode::BoneMoveScreenPlane)
-                app->EditMode() = ViewportEditMode::Move;
-            if (viewOperation >= ViewportToolAction::TransformAxisX &&
-                viewOperation <= ViewportToolAction::AngleAdjustZ) {
-                RestoreViewportToolCursor(app, viewOperation, client.right);
-            }
-            app->InteractionDragMode() = ViewportDragMode::None;
-            app->state.a06B5 = 0;
-        } else if (app->BoneBoxSelectionActive() != 0) {
-            app->BoneBoxSelectionActive() = 0;
-            if (auto* model = app->SelectedModel()) {
-                FinishBoneBoxSelection(*model, app->ShiftModifierActive());
-                RebuildTimelineTrackPanel(app);
-                InvalidateSelectionReadouts(app);
+        app->InteractionDragMode() = mode;
+        if (operation == ViewportToolAction::BoneRotateRing) {
+            app->ViewportToolDragOriginX() = app->ViewportToolCenterX();
+            app->ViewportToolDragOriginY() = app->ViewportToolCenterY();
+        }
+        if (operation <= ViewportToolAction::BoneMovePlaneHandle) {
+            app->EditMode() = ViewportEditMode::ToolDrag;
+            PushBoneEditUndo(app);
+        } else if (operation <= ViewportToolAction::PhysicsAxisZ) {
+            PushBoneEditUndo(app);
+            app->state.a06B5 = 1;
+        } else {
+            const int target = app->state.coordinateSystem;
+            if (target == 2)
+                SelectAccessoryTimelineTrack(app->state.selectedObjectSlot);
+            else
+                SelectTimelineTrack(GlobalTimelineTrack::Camera);
+            app->state.a06B5 = 1;
+        }
+    } else if (operation == ViewportToolAction::CycleCoordinateSystem) {
+        int& target = app->state.coordinateSystem;
+        const int limit = app->CameraMode() != 0 ? 3 : 2;
+        if (++target >= limit)
+            target = 0;
+        RebuildTimelineTrackPanel(app);
+    } else if (operation == ViewportToolAction::None && app->PlaybackActive() == 0) {
+        const RECT view = app->ViewportRect();
+        const int x = app->MouseX();
+        const int y = app->MouseY();
+        if (x > view.left && x < view.right && y > view.top && y < view.bottom) {
+            const ViewportEditMode panelMode = app->EditMode();
+            if (panelMode == ViewportEditMode::Bone)
+                PickBoneAtCursor(app);
+            else if (panelMode == ViewportEditMode::BoneBox) {
+                app->BoneBoxStartX() = x;
+                app->BoneBoxStartY() = y;
+                app->BoneBoxSelectionActive() = 1;
             }
         }
     }
 }
+
+void EndViewportToolDrag(MMDApp* app, int clientWidth) {
+    if (IsEditingCameraFollowTarget(*app))
+        SetCameraFollowHintHighlighted(app, false);
+    app->DraggedInterpolationPoint() = InterpolationControlPoint::None;
+    const ViewportToolAction viewOperation = app->ViewToolDragOperation();
+    const ViewportDragMode mode = app->InteractionDragMode();
+    if (viewOperation == ViewportToolAction::CameraOrbit ||
+        viewOperation == ViewportToolAction::CameraPan) {
+        RestoreViewportToolCursor(app, viewOperation, clientWidth);
+    } else if (mode != ViewportDragMode::None) {
+        if (mode >= ViewportDragMode::ViewAxisRotateX &&
+            mode <= ViewportDragMode::ViewAxisRotateZ)
+            app->EditMode() = ViewportEditMode::Rotate;
+        else if (mode >= ViewportDragMode::BoneMoveHorizontal &&
+                 mode <= ViewportDragMode::BoneMoveScreenPlane)
+            app->EditMode() = ViewportEditMode::Move;
+        if (viewOperation >= ViewportToolAction::TransformAxisX &&
+            viewOperation <= ViewportToolAction::AngleAdjustZ) {
+            RestoreViewportToolCursor(app, viewOperation, clientWidth);
+        }
+        app->InteractionDragMode() = ViewportDragMode::None;
+        app->state.a06B5 = 0;
+    } else if (app->BoneBoxSelectionActive() != 0) {
+        app->BoneBoxSelectionActive() = 0;
+        if (auto* model = app->SelectedModel()) {
+            FinishBoneBoxSelection(*model, app->ShiftModifierActive());
+            RebuildTimelineTrackPanel(app);
+            InvalidateSelectionReadouts(app);
+        }
+    }
+}
+
+} // namespace
 
 bool PickBoneAtPoint(mdl::ModelRecord& model, int x, int y, int physicsMode, bool additive) {
     if (!model.boneTable || !model.boneSelection || model.boneCount == 0)
@@ -534,7 +530,7 @@ void FinishBoneBoxSelection(mdl::ModelRecord& model, bool additive) {
         model.selectedBone = last;
 }
 
-void MouseInteractionBegin(MMDApp* app) {
+void PollFrameInput(MMDApp* app) {
     // 0x46FF02 -> 0x42D3A0 -> 0x40E3D0.  State values are exactly
     // 0 idle, 1 pressed, 2 released, 3 held.
     struct KeySlot {
@@ -588,7 +584,28 @@ void MouseInteractionBegin(MMDApp* app) {
     if (active == nullptr)
         active = app->state.hwnd;
     app->ViewportInputActive() = static_cast<std::uint8_t>(GetForegroundWindow() == active);
-    BeginOrEndViewportToolDrag(app);
+}
+
+void ConsumeFrameInput(MMDApp* app) {
+    RECT client{};
+    GetClientRect(ViewportWindow(app), &client);
+    const ViewportToolAction operation = ViewportToolAtPoint(app, client.right);
+    ConsumeRightButtonDrag(app);
+    ConsumeMiddleButtonPan(app);
+    ConsumeKeyboardInput(app);
+
+    if (app->LeftMouseButtonState() == 1)
+        BeginViewportToolDrag(app, operation);
+
+    if (app->state.cameraFollowWheelRefreshPending) {
+        if (IsEditingCameraFollowTarget(*app))
+            SetCameraFollowHintHighlighted(app, false);
+        app->state.cameraFollowWheelRefreshPending = 0;
+    }
+
+    if (app->LeftMouseButtonState() == 2 && ViewportInputEnabled(*app))
+        EndViewportToolDrag(app, client.right);
+
     if (app->ViewportInputActive() == 0)
         return;
 
@@ -613,11 +630,6 @@ void MouseInteractionBegin(MMDApp* app) {
             ViewRefreshGate(app);
         }
     }
-
-    // Right/middle-button camera drags (x86 0x470BF5..0x47133D) live in
-    // pump_navigation.cpp ConsumeRightButtonDrag / ConsumeMiddleButtonPan,
-    // wired from FrameDriver before the letter ladder; the approximation
-    // that used to live here was removed with their arrival.
 }
 
 void MouseInteractionEnd(MMDApp* app) {

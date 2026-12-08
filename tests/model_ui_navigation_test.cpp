@@ -2,7 +2,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "../src/app/bone_selection.hpp"
+#include "../src/app/pump_input.hpp"
 
 #include <array>
 #include <cstdio>
@@ -368,11 +368,11 @@ void TestBoxReleaseRefresh() {
     f.model->selectedBone = 1;
     f.app->BoneBoxSelectionActive() = 1;
     f.app->LeftMouseButtonState() = 2;
-    mds::BeginOrEndViewportToolDrag(f.app.get());
+    mds::ConsumeFrameInput(f.app.get());
     Check(f.model->selectedBone == 2 && f.app->BoneBoxSelectionActive() == 0 && paints == 1 &&
               boxActiveAtPaint == 0,
           "box release chooses the sole selected bone before refreshing the timeline panel");
-    mds::BeginOrEndViewportToolDrag(f.app.get());
+    mds::ConsumeFrameInput(f.app.get());
     Check(paints == 1, "repeated release does not refresh an already finished box");
 }
 

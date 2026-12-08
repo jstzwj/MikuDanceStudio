@@ -387,11 +387,9 @@ void FrameDriver(MMDApp* app) {
     if (s.state.framesPerSecond == 59)
         s.state.framesPerSecond = 60;
 
-    // ---- 1. mouse-delta snapshot reset ------------------------------------
-    MouseInteractionBegin(app); // per-frame
-    ConsumeRightButtonDrag(app);
-    ConsumeMiddleButtonPan(app);
-    ConsumeKeyboardInput(app);
+    // ---- 1. frame input ----------------------------------------------------
+    PollFrameInput(app);
+    ConsumeFrameInput(app);
 #ifdef MIKUDANCESTUDIO_DIAG
     TraceOperationInput(app, "before");
 #endif

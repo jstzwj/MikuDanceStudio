@@ -6,7 +6,6 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "../src/app/bone_selection.hpp"
 #include "../src/app/pump_input.hpp"
 
 #include <commctrl.h>
@@ -855,7 +854,7 @@ void TestCameraToolPress() {
             app.LeftMouseButtonState() = 1;
             const int cursorCount = ShowCursor(TRUE) - 1;
             ShowCursor(FALSE);
-            mds::BeginOrEndViewportToolDrag(&app);
+            mds::ConsumeFrameInput(&app);
             Check(app.ViewToolDragOperation() == (c.beginDrag ? tool : ViewportToolAction::None) &&
                       app.MouseX() == (c.beginDrag ? center.x : buttonX) &&
                       app.MouseY() == (c.beginDrag ? center.y : buttonY) &&
@@ -876,7 +875,7 @@ void TestCameraToolPress() {
                 count = ShowCursor(TRUE);
             if (c.refresh) {
                 app.LeftMouseButtonState() = 2;
-                mds::BeginOrEndViewportToolDrag(&app);
+                mds::ConsumeFrameInput(&app);
                 Check(app.state.viewDirty == 0 && app.WindowLayoutReady() == 1,
                       "releasing the followed model clears its selection refresh");
             }
@@ -912,13 +911,13 @@ void TestCameraToolRelease() {
             app.PreviousMouseY() = 35;
             app.state.separateWindowMouseSeen = 0;
             app.ViewportInputActive() = 2;
-            mds::BeginOrEndViewportToolDrag(&app);
+            mds::ConsumeFrameInput(&app);
             Check(cursorWindow == nullptr && app.ViewToolDragOperation() == tool && app.state.separateWindowMouseSeen == 0 &&
                       app.PreviousMouseX() == 24 && app.PreviousMouseY() == 35,
                   "an inactive viewport leaves the camera drag pending on release");
 
             app.ViewportInputActive() = 3;
-            mds::BeginOrEndViewportToolDrag(&app);
+            mds::ConsumeFrameInput(&app);
             const LONG expectedX = client.right - (tool == ViewportToolAction::CameraOrbit ? 50 : 17);
             Check(cursorWindow == window && requestedCursor.x == expectedX && requestedCursor.y == 48,
                   "release returns the cursor to the camera tool in its own viewport window");
@@ -1055,10 +1054,49 @@ void TestMainWindowCameraWheel() {
     app.state.followCameraEnabled = 3;
     roll();
     Check(app.CameraDistance() == 20.0f && app.CameraPositionZ() == 10.0f &&
-              app.state.viewDirty && app.WindowLayoutReady() && app.state.b6568482 &&
+              app.state.viewDirty && app.WindowLayoutReady() && app.state.cameraFollowWheelRefreshPending &&
               app.GlobalTrackSelected(GlobalTimelineTrack::Light) && accessory.rowSelected &&
               paints == 0,
           "following the selected model refreshes the view and preserves the timeline selection");
+
+    app.WindowLayoutReady() = 0;
+    mds::ConsumeFrameInput(&app);
+    Check(!app.state.viewDirty && !app.state.cameraFollowWheelRefreshPending && app.WindowLayoutReady() &&
+              app.CameraDistance() == 20.0f && app.GlobalTrackSelected(GlobalTimelineTrack::Light) && paints == 0,
+          "an idle input frame restores the normal camera follow hint after a wheel message");
+    app.state.viewDirty = 1;
+    app.WindowLayoutReady() = 0;
+    mds::ConsumeFrameInput(&app);
+    Check(app.state.viewDirty && !app.WindowLayoutReady(),
+          "the wheel refresh runs once");
+
+    roll();
+    app.ViewportInputActive() = 1;
+    app.RightMouseButtonState() = 3;
+    mds::ConsumeFrameInput(&app);
+    Check(!app.state.viewDirty && !app.state.cameraFollowWheelRefreshPending,
+          "wheel cleanup follows a right-button drag in the same frame");
+    app.RightMouseButtonState() = 0;
+
+    roll();
+    const auto selected = app.SelectedModelSlot();
+    app.SetSelectedModelSlot(selected - 1);
+    app.WindowLayoutReady() = 0;
+    mds::ConsumeFrameInput(&app);
+    Check(!app.state.cameraFollowWheelRefreshPending && app.state.viewDirty && !app.WindowLayoutReady(),
+          "switching models discards the pending wheel refresh without refreshing the new selection");
+    app.SetSelectedModelSlot(selected);
+
+    roll();
+    app.LeftMouseButtonState() = 1;
+    RECT client{};
+    GetClientRect(f.window, &client);
+    app.MouseX() = client.right - 50;
+    app.MouseY() = app.ViewportRect().top - 12;
+    mds::ConsumeFrameInput(&app);
+    Check(!app.state.viewDirty && !app.state.cameraFollowWheelRefreshPending,
+          "the pending wheel refresh runs after a camera tool press in the same frame");
+    app.LeftMouseButtonState() = 0;
 
     app.state.followCameraEnabled = 2;
     roll();

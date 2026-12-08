@@ -1,7 +1,6 @@
 #pragma once
 
 namespace mikudancestudio {
-class MMDApp;
 namespace mdl {
 struct ModelRecord;
 }
@@ -11,6 +10,4 @@ bool PickBoneAtPoint(mdl::ModelRecord& model, int x, int y, int physicsMode, boo
 void SelectBonesInScreenRect(mdl::ModelRecord& model, int left, int top, int right, int bottom,
                              bool additive);
 void FinishBoneBoxSelection(mdl::ModelRecord& model, bool additive);
-// Consume the polled mouse edge before applying this frame's drag delta.
-void BeginOrEndViewportToolDrag(MMDApp* app);
 }
