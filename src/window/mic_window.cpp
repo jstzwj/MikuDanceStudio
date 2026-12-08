@@ -125,13 +125,17 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_LBUTTONUP: // 0x466C27
         ReleaseCapture();
         return 0;
-    case WM_MOUSEWHEEL: // 0x466C8C
-        // x87 double math then float store: angle += wheel * 0.05.
-        s.CameraDistance() = static_cast<float>(
-            static_cast<double>(static_cast<short>(HIWORD(wParam))) * 0.05000000074505806 +
-            static_cast<double>(s.CameraDistance()));
+    case WM_MOUSEWHEEL: {
+#if defined(_M_X64)
+        constexpr float distancePerUnit = 0.05f;
+#else
+        constexpr double distancePerUnit = 0.05f; // x87 uses the widened float constant.
+#endif
+        const short delta = GET_WHEEL_DELTA_WPARAM(wParam);
+        s.CameraDistance() = static_cast<float>(delta * distancePerUnit + s.CameraDistance());
         PostViewRefresh(app); // 0x466D00
         return 0;
+    }
     case 792 /*WM_PALETTECHANGED*/: // 0x466CBC
         PaintViewportStatus(reinterpret_cast<HDC>(wParam));
         return 0;

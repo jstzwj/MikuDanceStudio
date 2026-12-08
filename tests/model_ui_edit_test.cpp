@@ -648,6 +648,26 @@ void TestNumericCommitAndReadout() {
           "camera readouts retain each architecture's original rounding stages");
 }
 
+void TestSeparateWindowWheel() {
+    Fixture f;
+    f.app->CameraMode() = 1;
+    f.app->FloatingWindow() = f.window;
+    f.app->CameraDistance() = -6.0f;
+    mds::MicWndProc(f.window, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
+#if defined(_M_X64)
+    constexpr float expectedDistance = 0.0f;
+#else
+    constexpr float expectedDistance = 0x1.8p-24f;
+#endif
+    Check(f.app->CameraDistance() == expectedDistance,
+          "separate window wheel rounds camera distance at native precision");
+
+    mds::MicWndProc(f.window, WM_MOUSEWHEEL, MAKEWPARAM(0, -WHEEL_DELTA / 2), 0);
+    Check(f.app->CameraDistance() == -3.0f &&
+              TextIs(f.window, mds::panel::kReadoutDistEdit, "3.00"),
+          "negative half-notch updates camera distance and its readout");
+}
+
 void TestAuxiliaryReset() {
     for (int axis = 0; axis < 3; ++axis) {
         Fixture f;
@@ -926,6 +946,7 @@ int main() {
     TestMorphRows();
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
+    TestSeparateWindowWheel();
     TestAuxiliaryReset();
     TestTimelineDoubleClick();
     TestBindingDialog();
