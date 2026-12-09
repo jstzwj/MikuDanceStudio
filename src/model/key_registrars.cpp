@@ -32,9 +32,9 @@
 
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 
+#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/bone_axis.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -43,35 +43,6 @@
 
 namespace mikudancestudio {
 namespace {
-
-// JP overflow strings (0x52B918 / 0x52B908, SJIS byte-exact)
-const char kJpOverflow[] = "\x93\x6f\x98\x5e\x83\x7c\x83\x43\x83\x93\x83\x67\x90\x94\x82\xaa%d"
-                           "\x8c\xc2\x82\xf0\x89\x7a\x82\xa6\x82\xdc\x82\xb5\x82\xbd\n"
-                           "\x82\xb1\x82\xea\x88\xc8\x8f\xe3\x82\xcc\x93\x6f\x98\x5e\x82\xcd\x8d"
-                           "\x73\x82\xa6\x82\xdc\x82\xb9\x82\xf1\n"
-                           "\x81\x75\xcc\xda\xb0\xd1\x95\xd2\x8f\x57\x81\x76\x82\xcc\x81\x75\x95"
-                           "\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c\x81\x76\x82\xf0\x8e\xc0"
-                           "\x8d\x73\x82\xb5\x82\xc4\x89\xba\x82\xb3\x82\xa2";
-const char kJpFrameRegTitle[] = // 0x52B908 "Register frame"
-    "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-
-// shared overflow message (limit differs per registrar); the box owner
-// HWND is read from model+0
-void OverflowBox(const mdl::ModelRecord* model, int limit) {
-    char text[256];
-    // x64 sub_7FF7CB4E9390 @0x7FF7CB4E9D4B: language byte selects both the
-    // format and the caption ("register frame" / JP "register frame").
-    if (model->englishUI != 0) {
-        sprintf_s(text, 0x100,
-                  "You cannot regist over %d point\n"
-                  "Please execute 'delete unused frame'",
-                  limit);
-        MessageBoxA(static_cast<HWND>(model->hwnd), text, "register frame", 0);
-    } else {
-        sprintf_s(text, 0x100, kJpOverflow, limit);
-        MessageBoxA(static_cast<HWND>(model->hwnd), text, kJpFrameRegTitle, 0);
-    }
-}
 
 // copy the parsed bone-key fields into a 60-byte record (the exact-
 // overwrite and fresh-record paths share this; dst frame/links excluded)
@@ -237,7 +208,7 @@ void RegisterMorphKeyCurrent(mdl::ModelRecord* model, int morph, int frameArg) {
         while (index < static_cast<int>(mdl::kMorphKeyCapacity) && keys[index].frame != 0)
             ++index;
         if (index >= static_cast<int>(mdl::kMorphKeyCapacity)) {
-            OverflowBox(model, mdl::kMorphKeyCapacity);
+            ShowFrameRegistrationLimit(*model, mdl::kMorphKeyCapacity);
             return -1;
         }
         return index;
@@ -349,7 +320,7 @@ bool RegisterBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec, int
                     ++model->searchCursor;
                     ++free_;
                     if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                        OverflowBox(model, static_cast<int>(mdl::kBoneKeyCapacity));
+                        ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
                         return false;
                     }
                     if (keys[free_].frame == 0)
@@ -381,7 +352,7 @@ bool RegisterBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec, int
                 ++model->searchCursor;
                 ++free_;
                 if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                    OverflowBox(model, static_cast<int>(mdl::kBoneKeyCapacity));
+                    ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
                     return false;
                 }
                 if (keys[free_].frame == 0)
@@ -484,7 +455,7 @@ bool RegisterMirroredBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& 
                     ++model->searchCursor;
                     ++free_;
                     if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                        OverflowBox(model, static_cast<int>(mdl::kBoneKeyCapacity));
+                        ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
                         return false;
                     }
                     if (keys[free_].frame == 0)
@@ -513,7 +484,7 @@ bool RegisterMirroredBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& 
                 ++model->searchCursor;
                 ++free_;
                 if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                    OverflowBox(model, static_cast<int>(mdl::kBoneKeyCapacity));
+                    ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
                     return false;
                 }
                 if (keys[free_].frame == 0)
@@ -574,7 +545,7 @@ bool RegisterMorphKeyFromRecord(mdl::ModelRecord* model, const mdl::MorphClipboa
                     ++model->searchCursor;
                     ++free_;
                     if (free_ >= static_cast<int>(mdl::kMorphKeyCapacity)) {
-                        OverflowBox(model, mdl::kMorphKeyCapacity);
+                        ShowFrameRegistrationLimit(*model, mdl::kMorphKeyCapacity);
                         return false;
                     }
                     if (keys[free_].frame == 0)
@@ -604,7 +575,7 @@ bool RegisterMorphKeyFromRecord(mdl::ModelRecord* model, const mdl::MorphClipboa
             ++model->searchCursor;
             ++free_;
             if (free_ >= static_cast<int>(mdl::kMorphKeyCapacity)) {
-                OverflowBox(model, mdl::kMorphKeyCapacity);
+                ShowFrameRegistrationLimit(*model, mdl::kMorphKeyCapacity);
                 return false;
             }
             if (keys[free_].frame == 0)
@@ -703,7 +674,7 @@ bool RegisterDisplayKeyFromRecord(mdl::ModelRecord* model, int frameArg, unsigne
                     ++model->searchCursor;
                     ++free_;
                     if (free_ >= static_cast<int>(mdl::kDisplayKeyCapacity)) {
-                        OverflowBox(model, mdl::kDisplayKeyCapacity);
+                        ShowFrameRegistrationLimit(*model, mdl::kDisplayKeyCapacity);
                         return false;
                     }
                     if (keys[free_].frame == 0)
@@ -735,7 +706,7 @@ bool RegisterDisplayKeyFromRecord(mdl::ModelRecord* model, int frameArg, unsigne
             ++model->searchCursor;
             ++free_;
             if (free_ >= static_cast<int>(mdl::kDisplayKeyCapacity)) {
-                OverflowBox(model, mdl::kDisplayKeyCapacity);
+                ShowFrameRegistrationLimit(*model, mdl::kDisplayKeyCapacity);
                 return false;
             }
             if (keys[free_].frame == 0)
@@ -804,7 +775,7 @@ void RegisterDisplayKeyCurrent(mdl::ModelRecord* model, int frameArg) {
     while (freeIndex < static_cast<int>(mdl::kDisplayKeyCapacity) && keys[freeIndex].frame != 0)
         ++freeIndex;
     if (freeIndex >= static_cast<int>(mdl::kDisplayKeyCapacity)) {
-        OverflowBox(model, mdl::kDisplayKeyCapacity);
+        ShowFrameRegistrationLimit(*model, mdl::kDisplayKeyCapacity);
         return;
     }
 

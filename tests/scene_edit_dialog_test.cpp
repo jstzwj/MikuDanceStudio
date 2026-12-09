@@ -1,5 +1,6 @@
 #include "scene_fixture.hpp"
 #include "mikudancestudio/menu_commands.h"
+#include "../src/app/pump_input.hpp"
 
 #include <colordlg.h>
 #include <algorithm>
@@ -249,15 +250,57 @@ void SkippedModel(Fixture& f) {
     }
 }
 
-// The original passes Shift-JIS text to MessageBoxA even with the English UI.
 std::wstring MessageBoxText(const wchar_t* japanese) {
     char sjis[512];
     wchar_t displayed[512];
     Check(WideCharToMultiByte(932, 0, japanese, -1, sjis, sizeof sjis, nullptr, nullptr) &&
               MultiByteToWideChar(CP_ACP, 0, sjis, -1, displayed,
                                   static_cast<int>(std::size(displayed))),
-          "decode the native PMM warning for the current Windows code page");
+          "decode the Shift-JIS message for the current Windows code page");
     return displayed;
+}
+
+void FullKeyTracks(HWND window) {
+    auto app = std::make_unique<MMDApp>();
+    app->MainWindow() = window;
+    mdl::AccessoryRecord accessory{};
+    std::vector<mdl::AccessoryKey> accessoryKeys(mdl::kTimelineKeyCapacity);
+    std::vector<mdl::SelfShadowKey> shadowKeys(mdl::kTimelineKeyCapacity);
+    app->AccessorySlot(0) = &accessory;
+    app->AccessoryKeys(0) = accessoryKeys.data();
+    app->ShadowKeys() = shadowKeys.data();
+    for (unsigned i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+        accessoryKeys[i].frame = shadowKeys[i].frame = 2 * i;
+        accessoryKeys[i].previous = shadowKeys[i].previous = i == 0 ? 0 : i - 1;
+        accessoryKeys[i].next = shadowKeys[i].next = i + 1 < mdl::kTimelineKeyCapacity ? i + 1 : 0;
+    }
+    const auto lastFrame = shadowKeys.back().frame;
+    app->LastRegisteredFrame() = lastFrame;
+    for (bool english : {false, true}) {
+        app->EnglishUI() = english;
+        const auto caption = english ? L"register frame" : MessageBoxText(L"ﾌﾚｰﾑ登録");
+        const auto message = english
+            ? L"You cannot regist over 10000point.\nPlease execute 'delete unused frame'"
+            : MessageBoxText(L"登録ポイント数が10000個を越えました\nこれ以上の登録は行えません\n"
+                             L"「ﾌﾚｰﾑ編集」の「不要ﾌﾚｰﾑ削除」を実行して下さい");
+        for (int frame : {1, static_cast<int>(lastFrame + 1)}) {
+            reply = {IDOK};
+            RegisterAccessoryKey(app.get(), frame, 0);
+            Check(reply.visits == 1 && reply.caption == caption && reply.message == message,
+                  "full accessory track shows the native localized warning");
+            reply = {IDOK};
+            RegisterSelfShadowState(app.get(), frame);
+            Check(reply.visits == 1 && reply.caption == caption && reply.message == message,
+                  "full self-shadow track shows the native localized warning");
+        }
+    }
+    Check(app->LastRegisteredFrame() == lastFrame && accessoryKeys.back().next == 0 &&
+              shadowKeys.back().next == 0, "failed registrations preserve the timeline end");
+    reply = {IDOK};
+    RegisterAccessoryKey(app.get(), lastFrame, 0);
+    RegisterSelfShadowState(app.get(), lastFrame);
+    Check(reply.visits == 0 && accessoryKeys.back().selected && shadowKeys.back().selected,
+          "an existing key can still be overwritten on a full track");
 }
 
 void LegacyChainRecovery(Fixture& f) {
@@ -326,6 +369,7 @@ int wmain(int argc, wchar_t** argv) {
             BoneInput(f);
             DeleteSelfShadowKeys(f);
             DeleteLightKeys(f);
+            FullKeyTracks(f.window);
         }
         Fixture f(true);
         Check(f.ready, "PMM fixture");

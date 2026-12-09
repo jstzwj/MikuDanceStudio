@@ -22,6 +22,7 @@
 #include <cstring>
 #include <cmath>
 
+#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
@@ -327,15 +328,10 @@ void RegisterSelfShadowState(MMDApp* app, int frameValue) {
     }
 
     std::uint32_t freeIndex = 1;
-    while (freeIndex < 10000 && keys[freeIndex * 6] != 0)
+    while (freeIndex < mdl::kTimelineKeyCapacity && keys[freeIndex * 6] != 0)
         ++freeIndex;
-    if (freeIndex >= 10000) {
-        char message[0x100];
-        sprintf_s(message, sizeof(message),
-                  "You cannot regist over %dpoint.\n"
-                  "Please execute 'delete unused frame'",
-                  10000);
-        MessageBoxA(app->state.hwnd, message, "register frame", 0);
+    if (freeIndex >= mdl::kTimelineKeyCapacity) {
+        ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
         return;
     }
 

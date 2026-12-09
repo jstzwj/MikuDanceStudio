@@ -8,6 +8,7 @@
 // ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <d3d9.h>
@@ -695,16 +696,11 @@ void RegisterAccessoryKey(MMDApp* app, int frameArg, int slot) { // 0x413CB0
         return;
     }
 
-    int freeIndex = 1;
-    while (freeIndex < 10000 && keys[freeIndex].frame != 0)
+    std::uint32_t freeIndex = 1;
+    while (freeIndex < mdl::kTimelineKeyCapacity && keys[freeIndex].frame != 0)
         ++freeIndex;
-    if (freeIndex >= 10000) {
-        char text[256];
-        sprintf_s(text, 0x100,
-                  "You cannot regist over %dpoint.\n"
-                  "Please execute 'delete unused frame'",
-                  10000);
-        MessageBoxA(static_cast<HWND>(app->Hwnd()), text, "register frame", 0);
+    if (freeIndex >= mdl::kTimelineKeyCapacity) {
+        ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
         return;
     }
 

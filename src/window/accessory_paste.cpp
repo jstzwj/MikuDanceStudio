@@ -24,9 +24,9 @@
 #include <Windows.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 
+#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -41,19 +41,6 @@ template <typename T> const T& At(const unsigned char* p, std::size_t offset) {
     return *reinterpret_cast<const T*>(p + offset);
 }
 
-// JP overflow strings 0x52B918 / 0x52B908, Shift-JIS byte-exact (same
-// resources as the global-track registrar in command_frame_edit.cpp).
-const char kJpOverflow[] = "\x93\x6f\x98\x5e\x83\x7c\x83\x43\x83\x93\x83\x67"
-                           "\x90\x94\x82\xaa%d\x8c\xc2\x82\xf0\x89\x7a\x82\xa6"
-                           "\x82\xdc\x82\xb5\x82\xbd\n\x82\xb1\x82\xea\x88\xc8"
-                           "\x8f\xe3\x82\xcc\x93\x6f\x98\x5e\x82\xcd\x8d\x73"
-                           "\x82\xa6\x82\xdc\x82\xb9\x82\xf1\n\x81\x75\xcc\xda"
-                           "\xb0\xd1\x95\xd2\x8f\x57\x81\x76\x82\xcc\x81\x75"
-                           "\x95\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c"
-                           "\x81\x76\x82\xf0\x8e\xc0\x8d\x73\x82\xb5\x82\xc4"
-                           "\x89\xba\x82\xb3\x82\xa2";
-const char kJpTitle[] = "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-
 // Free-slot scan of a 10000-record accessory table starting at index 1
 // (0x4143E2..0x414428 / 0x4145C9..0x414601).  Returns 0 (and raises the
 // overflow box) when no frame == 0 slot remains.
@@ -61,18 +48,8 @@ std::uint32_t FindFreeAccSlot(MMDApp* app, mdl::AccessoryKey* table) {
     std::uint32_t freeIndex = 1;
     while (table[freeIndex].frame != 0) {
         ++freeIndex;
-        if (freeIndex >= 10000) {
-            char message[0x100];
-            if (app->state.englishUI != 0) {
-                sprintf_s(message, sizeof(message),
-                          "You cannot regist over %dpoint.\n"
-                          "Please execute 'delete unused frame'",
-                          10000);
-                MessageBoxA(app->state.hwnd, message, "register frame", 0);
-            } else {
-                sprintf_s(message, sizeof(message), kJpOverflow, 10000);
-                MessageBoxA(app->state.hwnd, message, kJpTitle, 0);
-            }
+        if (freeIndex >= mdl::kTimelineKeyCapacity) {
+            ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
             return 0;
         }
     }

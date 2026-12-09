@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -189,29 +190,6 @@ void RebuildBoneInterpolation(mdl::ModelRecord* model, int index, int lane) {
     }
 }
 
-void BoneKeyOverflow(mdl::ModelRecord* model) {
-    static const char kJpOverflow[] =
-        "\x93\x6f\x98\x5e\x83\x7c\x83\x43\x83\x93\x83\x67\x90\x94\x82\xaa%d"
-        "\x8c\xc2\x82\xf0\x89\x7a\x82\xa6\x82\xdc\x82\xb5\x82\xbd\n"
-        "\x82\xb1\x82\xea\x88\xc8\x8f\xe3\x82\xcc\x93\x6f\x98\x5e\x82\xcd\x8d"
-        "\x73\x82\xa6\x82\xdc\x82\xb9\x82\xf1\n"
-        "\x81\x75\xcc\xda\xb0\xd1\x95\xd2\x8f\x57\x81\x76\x82\xcc\x81\x75\x95"
-        "\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c\x81\x76\x82\xf0\x8e\xc0"
-        "\x8d\x73\x82\xb5\x82\xc4\x89\xba\x82\xb3\x82\xa2";
-    static const char kJpTitle[] = "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-    char text[0x100];
-    if (model->englishUI != 0) {
-        sprintf_s(text, sizeof(text),
-                  "You cannot regist over %d point\n"
-                  "Please execute 'delete unused frame'",
-                  static_cast<int>(mdl::kBoneKeyCapacity));
-        MessageBoxA(static_cast<HWND>(model->hwnd), text, "register frame", 0);
-    } else {
-        sprintf_s(text, sizeof(text), kJpOverflow, static_cast<int>(mdl::kBoneKeyCapacity));
-        MessageBoxA(static_cast<HWND>(model->hwnd), text, kJpTitle, 0);
-    }
-}
-
 } // namespace
 
 void AppendBoneKeyToUndo(mdl::ModelRecord* model, int index) { // VA 0x0049D410
@@ -304,7 +282,7 @@ int RegisterBonePoseAtFrame(mdl::ModelRecord* model, int boneIndex, // VA 0x004B
             for (;;) {
                 ++freeIndex;
                 if (freeIndex >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                    BoneKeyOverflow(model);
+                    ShowFrameRegistrationLimit(*model, mdl::kBoneKeyCapacity);
                     return 0;
                 }
                 if (keys[freeIndex].frame == 0)

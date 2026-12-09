@@ -4,9 +4,9 @@
 #include <Windows.h>
 
 #include <cstdint>
-#include <cstdio>
 #include <cstring>
 
+#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -62,28 +62,7 @@ static int InsertGlobalFrame(MMDApp* app, Key* table, std::uint32_t relativeFram
         ++freeIndex;
     }
     if (freeIndex >= static_cast<int>(mdl::kTimelineKeyCapacity)) {
-        char message[0x100];
-        if (app->state.englishUI != 0) {
-            sprintf_s(message, sizeof(message),
-                      "You cannot regist over %dpoint.\n"
-                      "Please execute 'delete unused frame'",
-                      advertisedCapacity);
-            MessageBoxA(app->MainWindow(), message, "register frame", 0);
-        } else {
-            // 0x52B918 / 0x52B908, original Shift-JIS resources.
-            static const char kJpOverflow[] = "\x93\x6f\x98\x5e\x83\x7c\x83\x43\x83\x93\x83\x67"
-                                              "\x90\x94\x82\xaa%d\x8c\xc2\x82\xf0\x89\x7a\x82\xa6"
-                                              "\x82\xdc\x82\xb5\x82\xbd\n\x82\xb1\x82\xea\x88\xc8"
-                                              "\x8f\xe3\x82\xcc\x93\x6f\x98\x5e\x82\xcd\x8d\x73"
-                                              "\x82\xa6\x82\xdc\x82\xb9\x82\xf1\n\x81\x75\xcc\xda"
-                                              "\xb0\xd1\x95\xd2\x8f\x57\x81\x76\x82\xcc\x81\x75"
-                                              "\x95\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c"
-                                              "\x81\x76\x82\xf0\x8e\xc0\x8d\x73\x82\xb5\x82\xc4"
-                                              "\x89\xba\x82\xb3\x82\xa2";
-            static const char kJpTitle[] = "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-            sprintf_s(message, sizeof(message), kJpOverflow, advertisedCapacity);
-            MessageBoxA(app->MainWindow(), message, kJpTitle, 0);
-        }
+        ShowFrameRegistrationLimit(*app, advertisedCapacity);
         return 0;
     }
 
@@ -232,19 +211,6 @@ void RegisterLightState(MMDApp* app, int frame) {
 // (limit 10000, EN/JP by englishUI) and returns without registering.
 // GravitySettingDlgProc registers through ApplyGravitySettingDialog at the current frame.
 void RegisterGravityKeyCurrent(MMDApp* app, std::int32_t frame) { // VA 0x00412B20
-    // JP overflow strings (0x52B918 / 0x52B908, SJIS byte-exact - the
-    // same pair key_registrars.cpp uses for the model-track registrars)
-    static const char kJpOverflow[] =
-        "\x93\x6f\x98\x5e\x83\x7c\x83\x43\x83\x93\x83\x67\x90\x94\x82\xaa%d"
-        "\x8c\xc2\x82\xf0\x89\x7a\x82\xa6\x82\xdc\x82\xb5\x82\xbd\n"
-        "\x82\xb1\x82\xea\x88\xc8\x8f\xe3\x82\xcc\x93\x6f\x98\x5e\x82\xcd\x8d"
-        "\x73\x82\xa6\x82\xdc\x82\xb5\x82\xf1\n"
-        "\x81\x75\xcc\xda\xb0\xd1\x95\xd2\x8f\x57\x81\x76\x82\xcc\x81\x75\x95"
-        "\x73\x97\x70\xcc\xda\xb0\xd1\x8d\xed\x8f\x9c\x81\x76\x82\xf0\x8e\xc0"
-        "\x8d\x73\x82\xb5\x82\xc4\x89\xba\x82\xb3\x82\xa2";
-    static const char kJpFrameRegTitle[] = // "Register frame"
-        "\xcc\xda\xb0\xd1\x93\x6f\x98\x5e";
-
     mdl::GravityKey* keys = app->GravityKeys();
     const std::uint32_t target = static_cast<std::uint32_t>(frame);
 
@@ -292,17 +258,7 @@ void RegisterGravityKeyCurrent(MMDApp* app, std::int32_t frame) { // VA 0x00412B
             }
         }
         if (!freeFound) {
-            char text[256];
-            if (app->EnglishUI() != 0) {
-                sprintf_s(text, 0x100,
-                          "You cannot regist over %dpoint.\n"
-                          "Please execute 'delete unused frame'",
-                          static_cast<int>(mdl::kTimelineKeyCapacity));
-                MessageBoxA(static_cast<HWND>(app->Hwnd()), text, "register frame", 0);
-            } else {
-                sprintf_s(text, 0x100, kJpOverflow, static_cast<int>(mdl::kTimelineKeyCapacity));
-                MessageBoxA(static_cast<HWND>(app->Hwnd()), text, kJpFrameRegTitle, 0);
-            }
+            ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
             return;
         }
     }
