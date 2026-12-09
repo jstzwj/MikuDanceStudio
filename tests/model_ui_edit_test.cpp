@@ -1205,6 +1205,39 @@ void TestParentedCameraPan() {
           "crossing both viewport edges recenters before computing the parented pan delta");
 }
 
+int ExchangeCursorDisplayCount(int target) {
+    int count = ShowCursor(TRUE);
+    const int previous = count - 1;
+    while (count > target)
+        count = ShowCursor(FALSE);
+    while (count < target)
+        count = ShowCursor(TRUE);
+    return previous;
+}
+
+void TestBoneHandleRelease() {
+    Fixture f;
+    auto& app = *f.app;
+    using Drag = mds::ViewportDragMode;
+    app.ViewportInputActive() = 1;
+    app.LeftMouseButtonState() = 2;
+    for (Drag mode : {Drag::ViewAxisRotateX, Drag::ViewAxisRotateY, Drag::ViewAxisRotateZ,
+                      Drag::BoneMoveHorizontal, Drag::BoneMoveVertical, Drag::BoneMoveScreenPlane}) {
+        for (int start : {-2, 0}) {
+            app.InteractionDragMode() = mode;
+            app.EditMode() = mds::ViewportEditMode::ToolDrag;
+            cursorWindow = nullptr;
+            const int previous = ExchangeCursorDisplayCount(start);
+            mds::ConsumeFrameInput(&app);
+            const int result = ExchangeCursorDisplayCount(previous);
+            Check(result == (start == -2 ? 0 : 1),
+                  "bone handle release restores the cursor display count");
+            Check(cursorWindow == nullptr && app.InteractionDragMode() == Drag::None,
+                  "bone handle release ends the drag at the current cursor position");
+        }
+    }
+}
+
 void TestCameraToolRelease() {
     Fixture f;
     auto& app = *f.app;
@@ -1749,6 +1782,7 @@ int main() {
     TestViewportBackgroundPan();
     TestFreeCameraPan();
     TestParentedCameraPan();
+    TestBoneHandleRelease();
     TestCameraToolRelease();
     TestMainWindowCameraWheel();
     TestSeparateWindowWheel();

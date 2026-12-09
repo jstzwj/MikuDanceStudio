@@ -313,7 +313,11 @@ void HideViewportCursor() {
     while (ShowCursor(FALSE) >= 0) {}
 }
 
-void RestoreViewportToolCursor(MMDApp* app, ViewportToolAction operation, int clientWidth) {
+void ShowViewportCursor() {
+    while (ShowCursor(TRUE) < 0) {}
+}
+
+void RestoreViewportToolCursorPosition(MMDApp* app, ViewportToolAction operation, int clientWidth) {
     const RECT view = app->ViewportRect();
     POINT point{};
     if (operation == ViewportToolAction::CameraZoom ||
@@ -347,7 +351,6 @@ void RestoreViewportToolCursor(MMDApp* app, ViewportToolAction operation, int cl
     app->PreviousMouseX() = app->MouseX();
     app->PreviousMouseY() = app->MouseY();
     app->ViewToolDragOperation() = ViewportToolAction::None;
-    while (ShowCursor(TRUE) < 0) {}
 }
 
 mdl::ModelRecord* ActiveBoneModel(MMDApp* app) {
@@ -472,7 +475,8 @@ void EndViewportToolDrag(MMDApp* app, int clientWidth) {
     const ViewportDragMode mode = app->InteractionDragMode();
     if (viewOperation == ViewportToolAction::CameraZoom ||
         viewOperation == ViewportToolAction::CameraPan) {
-        RestoreViewportToolCursor(app, viewOperation, clientWidth);
+        RestoreViewportToolCursorPosition(app, viewOperation, clientWidth);
+        ShowViewportCursor();
     } else if (mode != ViewportDragMode::None) {
         if (mode >= ViewportDragMode::ViewAxisRotateX &&
             mode <= ViewportDragMode::ViewAxisRotateZ)
@@ -480,11 +484,12 @@ void EndViewportToolDrag(MMDApp* app, int clientWidth) {
         else if (mode >= ViewportDragMode::BoneMoveHorizontal &&
                  mode <= ViewportDragMode::BoneMoveScreenPlane)
             app->EditMode() = ViewportEditMode::Move;
+        app->InteractionDragMode() = ViewportDragMode::None;
         if (viewOperation >= ViewportToolAction::TransformAxisX &&
             viewOperation <= ViewportToolAction::AngleAdjustZ) {
-            RestoreViewportToolCursor(app, viewOperation, clientWidth);
+            RestoreViewportToolCursorPosition(app, viewOperation, clientWidth);
         }
-        app->InteractionDragMode() = ViewportDragMode::None;
+        ShowViewportCursor();
         app->state.a06B5 = 0;
     } else if (app->BoneBoxSelectionActive() != 0) {
         app->BoneBoxSelectionActive() = 0;
