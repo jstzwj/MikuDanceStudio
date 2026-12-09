@@ -161,6 +161,7 @@ struct Fixture {
 namespace mikudancestudio {
 INT_PTR CALLBACK PhysicsModelDlgProc(HWND, UINT, WPARAM, LPARAM);
 LRESULT CALLBACK PhysicsEditSubclassProc(HWND, UINT, WPARAM, LPARAM);
+LRESULT CALLBACK EditSubclassProc(HWND, UINT, WPARAM, LPARAM);
 
 // Exercise the real edit/selection/undo code without requiring a D3D device.
 void PanelPaint(MMDApp*) {
@@ -505,14 +506,14 @@ void TestMorphRows() {
         Add(combo, "other");
         Add(combo, lane % 2 == 0 ? morph.name : morph.nameEn);
         Child(f.window, sliders[lane], TRACKBAR_CLASSA);
-        Child(f.window, edits[lane]);
+        HWND edit = Child(f.window, edits[lane]);
+        constexpr int positionAt029 = sizeof(void*) == 8 ? 29 : 28;
         const auto selectFromCombo = [&](int item) {
             Pick(f.window, combos[lane], item);
             mds::CommandDispatch(combo, MAKEWPARAM(combos[lane], CBN_SELCHANGE));
         };
         const auto weightShown = [&] {
-            constexpr int position = sizeof(void*) == 8 ? 29 : 28;
-            return SendDlgItemMessageA(f.window, sliders[lane], TBM_GETPOS, 0, 0) == position &&
+            return SendDlgItemMessageA(f.window, sliders[lane], TBM_GETPOS, 0, 0) == positionAt029 &&
                    TextIs(f.window, edits[lane], "0.2900");
         };
         selectFromCombo(0);
@@ -531,6 +532,16 @@ void TestMorphRows() {
                   SendDlgItemMessageA(f.window, combos[lane], CB_GETCURSEL, 0, 0) == 1 &&
                   weightShown(),
               "ordinary morph row selects its panel and synchronizes JP/EN combo, slider and edit");
+
+        const auto enterWeight = [&](const char* text, float weight, int position) {
+            SetWindowTextA(edit, text);
+            mds::EditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
+            Check(morph.value == weight &&
+                      SendDlgItemMessageA(f.window, sliders[lane], TBM_GETPOS, 0, 0) == position,
+                  "pressing Enter stores the typed morph weight and updates its slider");
+        };
+        enterWeight("0.01", 0.01f, sizeof(void*) == 8 ? 1 : 0);
+        enterWeight("0.29", 0.29f, positionAt029);
     }
     f.model->boneListRowRecord[0] = -999;
     f.Click(30, 170);

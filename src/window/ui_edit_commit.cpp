@@ -64,6 +64,7 @@
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "morph_slider.hpp"
 
 namespace mikudancestudio {
 
@@ -421,13 +422,13 @@ void CommitEditControl(MMDApp* app, HWND edit) {
         if (morphEdit != 0) {
             char text[256];
             GetWindowTextA(edit, text, 8);
-            const double v = atof(text);
+            const float weight = static_cast<float>(std::atof(text));
             mdl::ModelRecord* model = SlotModel(app);
             const int selector = model->selectedMorphs[(morphEdit - panel::kMorphEdit0) / 5];
             if (model->morphs != nullptr && selector >= 0)
-                model->morphs[selector].value = static_cast<float>(v);
-            SendMessageA(GetDlgItem(main, morphEdit - 1), TBM_SETPOS, 1,
-                         static_cast<LPARAM>(static_cast<int>(v * 100.0)));
+                model->morphs[selector].value = weight;
+            SendMessageA(GetDlgItem(main, morphEdit - 1), TBM_SETPOS, TRUE,
+                         MorphSliderPosition(weight));
             CommitEditControlTail(app, edit);
             return;
         }
