@@ -168,6 +168,65 @@ void DeleteUnusedFrames(Fixture& f) {
           "model mode deletes the redundant frame and reports the count");
 }
 
+void DeleteMorphPanelFrames(Fixture& f) {
+    auto& app = *f.app;
+    const auto path = f.directory / L"expressions.pmx";
+    WriteComplexModel(path);
+    auto& model = f.LoadModelFile(path, 2, 3);
+    app.SetSelectedModelSlot(2);
+    app.CameraMode() = 0;
+    RebuildTimelineTrackPanel(&app);
+
+    const struct {
+        mdl::MorphPanel panel;
+        int command;
+    } cases[] = {
+        {mdl::MorphPanel::mouth, MDS_CMD_DELETE_MOUTH_FRAMES},
+        {mdl::MorphPanel::eyebrow, MDS_CMD_DELETE_EYEBROW_FRAMES},
+        {mdl::MorphPanel::eye, MDS_CMD_DELETE_EYE_FRAMES},
+    };
+    Check(model.morphCount == std::size(cases), "one PMX morph for each facial panel");
+    auto* keys = model.morphKeys;
+    for (unsigned morph = 0; morph < model.morphCount; ++morph) {
+        model.morphs[morph].panel = cases[morph].panel;
+        model.morphs[morph].value = 0.75f;
+        for (int frame : {0, 12, 24})
+            RegisterMorphKeyCurrent(&model, morph, frame);
+    }
+
+    for (unsigned morph = 0; morph < model.morphCount; ++morph) {
+        const auto middle = keys[morph].next;
+        const auto last = keys[middle].next;
+        Check(keys[middle].frame == 12 && keys[last].frame == 24, "two registered morph keys");
+        for (auto slot : {morph, middle, last})
+            keys[slot].reserved[0] = 0xa5;
+
+        reply = {IDOK};
+        CommandDispatch(nullptr, cases[morph].command);
+        Check(reply.visits == 1, "confirm deletion of the selected facial panel");
+        for (auto slot : {morph, middle, last}) {
+            const auto& key = keys[slot];
+            Check(!key.frame && !key.previous && !key.next && !key.allocated &&
+                      key.value == 0.0f && key.reserved[0] == 0xa5,
+                  "clear the whole target chain including the last key, preserving padding");
+        }
+        for (unsigned other = 0; other < model.morphCount; ++other) {
+            if (other == morph)
+                continue;
+            const auto& first = keys[keys[other].next];
+            Check(first.frame == 12 && keys[first.next].frame == 24,
+                  "preserve both keys on the other facial panels");
+        }
+
+        RegisterMorphKeyCurrent(&model, morph, 12);
+        RegisterMorphKeyCurrent(&model, morph, 24);
+        Check(keys[morph].next == middle && keys[middle].next == last &&
+                  keys[middle].previous == morph && keys[last].previous == middle &&
+                  keys[last].frame == 24 && !keys[last].next,
+              "registration reuses both released slots and rebuilds the chain");
+    }
+}
+
 void DeleteLightKeys(Fixture& f) {
     auto& app = *f.app;
     app.CameraMode() = 1;
@@ -401,6 +460,7 @@ int wmain(int argc, wchar_t** argv) {
             DeleteSelfShadowKeys(f);
             DeleteLightKeys(f);
             DeleteUnusedFrames(f);
+            DeleteMorphPanelFrames(f);
             FullKeyTracks(f.window);
         }
         Fixture f(true);

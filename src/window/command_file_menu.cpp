@@ -62,13 +62,13 @@
 //   225 (0xE1, 0x488DDE)  frame-shift dialog (sub_40F0B0,
 //                         tpl 0x28F/0x267): drop chain frames while
 //                         (frame0 + app+0xA08F4) <= 0
-//   226 (0xE2, 0x488BD4)  delete lip frames: confirm + PurgeMorphFrames(3)
+//   226 (0xE2, 0x488BD4)  delete all mouth frames after confirmation
 //   227 (0xE3, 0x48944B)  randomly register blinking: find "まばたき" morph
 //                         (9-byte name), blink dialog (sub_40F1E0,
 //                         tpl 0x290/0x269), rand()-driven keyframes at
 //                         frame/+2/+3/+6 via RegisterMorphKeyCurrent
-//   228 (0xE4, 0x4890A7)  delete eyes frames: confirm + PurgeMorphFrames(2)
-//   231 (0xE7, 0x489279)  delete eyebrow frames: confirm + PurgeMorphFrames(1)
+//   228 (0xE4, 0x4890A7)  delete all eye frames after confirmation
+//   231 (0xE7, 0x489279)  delete all eyebrow frames after confirmation
 //   232 (0xE8, 0x487266)  load background picture (multi-format filter,
 //                         defext "bmp", DirBg/"UserFile\BackGround"),
 //                         LoadBackgroundPicture + dirty
@@ -369,44 +369,22 @@ void FramePurgeTail(MMDApp* app) {
     app->SceneModified() = 1;
 }
 
-// 0xE2/0xE4/0xE7 morph-frame purge (0x488C4C / 0x48911F / 0x4892F1): for
-// every morph of the active model whose type byte (morph table +0x58)
-// equals `type`, clear the frame record of the morph itself and of every
-// chain successor that still has a successor (the chain tail survives -
-// original quirk).  The frame records live at model+0x26E4 (0x14 stride);
-// +8 is the chain successor index, +4/+0/+0xC/+0x10 the cleared fields.
-void PurgeMorphFrames(MMDApp* app, std::uint8_t type) {
-    mdl::ModelRecord* model = ActiveModel(app);
-    const std::int32_t morphCount = static_cast<std::int32_t>(model->morphCount);
-    for (std::uint16_t m = 0; static_cast<std::int32_t>(m) < morphCount; ++m) {
-        model = ActiveModel(app);
-        const mdl::MorphRecord* const morphs = model->morphs;
-        if (morphs[m].type != type) {
+static void PurgeMorphFrames(mdl::ModelRecord& model, mdl::MorphPanel panel) {
+    const auto morphCount = static_cast<std::int32_t>(model.morphCount);
+    for (std::uint16_t morph = 0; morph < morphCount; ++morph) {
+        if (model.morphs[morph].panel != panel)
             continue;
-        }
-        mdl::MorphKey* frames = model->morphKeys;
-        std::int32_t cur = m; // chain cursor, starts at the morph itself
-        if (frames[m].next != 0) {
-            for (;;) {
-                frames[cur].frame = 0;
-                frames[cur].previous = 0;
-                frames[cur].allocated = 0;
-                frames[cur].value = 0.0f;
-                const std::int32_t next = static_cast<std::int32_t>(frames[cur].next);
-                frames[m].next = 0;
-                cur = next;
-                model = ActiveModel(app); // original re-derives per step
-                frames = model->morphKeys;
-                if (frames[cur].next == 0) {
-                    break;
-                }
-            }
-        }
-        // the morph's own record is cleared again (loc_488D12 pattern)
-        frames[m].frame = 0;
-        frames[m].previous = 0;
-        frames[m].allocated = 0;
-        frames[m].value = 0.0f;
+
+        std::uint32_t slot = morph;
+        do {
+            auto& key = model.morphKeys[slot];
+            slot = key.next;
+            key.frame = 0;
+            key.previous = 0;
+            key.next = 0;
+            key.value = 0.0f;
+            key.allocated = 0;
+        } while (slot != 0);
     }
 }
 
@@ -1324,7 +1302,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // ------------------------------------------------------------------
     // 226 (0x00488BD4): delete all lip frames.  Confirmation MessageBox
     // (EN "Trying to delete all lip frame...", JP) with MB_OKCANCEL +
-    // MB_TOPMOST, then PurgeMorphFrames(app, 3) and the shared purge tail.
+    // MB_TOPMOST, then clear the mouth panel and refresh the timeline.
     // ------------------------------------------------------------------
     case MDS_CMD_DELETE_MOUTH_FRAMES: {
         if (app->CameraMode() != 0) { // 0x2F8
@@ -1341,7 +1319,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (r != IDOK) {
             break;
         }
-        PurgeMorphFrames(app, 3);
+        PurgeMorphFrames(*ActiveModel(app), mdl::MorphPanel::mouth);
         FramePurgeTail(app);
         break;
     }
@@ -1441,7 +1419,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     // ------------------------------------------------------------------
-    // 228 (0x004890A7): delete all eyes frames - PurgeMorphFrames(app, 2).
+    // 228 (0x004890A7): delete all eye frames.
     // ------------------------------------------------------------------
     case MDS_CMD_DELETE_EYE_FRAMES: {
         if (app->CameraMode() != 0) { // 0x2F8
@@ -1457,7 +1435,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (r != IDOK) {
             break;
         }
-        PurgeMorphFrames(app, 2);
+        PurgeMorphFrames(*ActiveModel(app), mdl::MorphPanel::eye);
         FramePurgeTail(app);
         break;
     }
@@ -1739,8 +1717,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     // ------------------------------------------------------------------
-    // 231 (0x00489279): delete all eyebrow frames -
-    // PurgeMorphFrames(app, 1).
+    // 231 (0x00489279): delete all eyebrow frames.
     // ------------------------------------------------------------------
     case MDS_CMD_DELETE_EYEBROW_FRAMES: {
         if (app->CameraMode() != 0) { // 0x2F8
@@ -1756,7 +1733,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (r != IDOK) {
             break;
         }
-        PurgeMorphFrames(app, 1);
+        PurgeMorphFrames(*ActiveModel(app), mdl::MorphPanel::eyebrow);
         FramePurgeTail(app);
         break;
     }
