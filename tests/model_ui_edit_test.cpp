@@ -544,6 +544,7 @@ void TestMorphCategoryArrows() {
         HWND combo = Child(f.window, combos[lane], "COMBOBOX", CBS_DROPDOWNLIST);
         Add(combo, "first");
         Add(combo, "last");
+        morphs[last[lane]].value = 0.29f;
         Child(f.window, sliders[lane], TRACKBAR_CLASSA);
         Child(f.window, edits[lane]);
         f.model->selectedMorphs[lane] = first[lane];
@@ -551,12 +552,18 @@ void TestMorphCategoryArrows() {
     }
     for (int lane = 0; lane < 4; ++lane) {
         const auto check = [&](int index, int cursor) {
+            constexpr int sliderAt029 = sizeof(void*) == 8 ? 29 : 28;
+            const int expectedPosition =
+                cursor == 1 ? sliderAt029 : static_cast<int>(morphs[index].value * 100);
             Check(f.model->selectedMorphs[lane] == index &&
                       SendDlgItemMessageA(f.window, combos[lane], CB_GETCURSEL, 0, 0) == cursor &&
                       SendDlgItemMessageA(f.window, sliders[lane], TBM_GETPOS, 0, 0) ==
-                          static_cast<int>(morphs[index].value * 100) &&
+                          expectedPosition &&
                       NumberNear(f.window, edits[lane], morphs[index].value),
                   "category arrows keep the model index, combo, slider and value synchronized");
+            if (cursor == 1)
+                Check(TextIs(f.window, edits[lane], "0.2900"),
+                      "show the original four-decimal weight");
             for (int other = 0; other < 4; ++other)
                 if (other != lane)
                     Check(f.model->selectedMorphs[other] == first[other],

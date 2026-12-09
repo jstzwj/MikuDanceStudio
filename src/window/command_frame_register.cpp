@@ -211,8 +211,7 @@ static mdl::ModelRecord* ActiveModel(MMDApp* app) {
 //   count = CB_GETCOUNT(combo); cur = CB_GETCURSEL(combo)
 //   prev: cur == 0 -> CB_SETCURSEL(count-1), else cur-1
 //   next: cur == count-1 -> CB_SETCURSEL(0), else cur+1
-//   v = selected morph's current value; update the slider and edit text
-//   (dbl_52B8E0 = 100.0); SetWindowTextA(text, "%5.4f").
+//   The slider shows the selected weight as a percentage.
 void SyncMorphRow(MMDApp* app, HWND hwnd, std::size_t lane, int comboId, int spinId, int textId,
                   bool next) {
     const LRESULT count = SendMessageA(GetDlgItem(hwnd, comboId), CB_GETCOUNT, 0, 0);
@@ -224,11 +223,15 @@ void SyncMorphRow(MMDApp* app, HWND hwnd, std::size_t lane, int comboId, int spi
     }
     const mdl::ModelRecord* model = ActiveModel(app);
     const std::int32_t idx = model->selectedMorphs[lane];
-    const float v = model->morphs[idx].value;
-    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(static_cast<std::int32_t>(v * 100.0)));
+    const float weight = model->morphs[idx].value;
+#if defined(_M_X64)
+    const int position = static_cast<int>(weight * 100.0f);
+#else
+    const int position = static_cast<int>(weight * 100.0);
+#endif
+    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, TRUE, position);
     char buf[0x100];
-    sprintf_s(buf, 0x100u, "%5.4f", static_cast<double>(v));
+    sprintf_s(buf, 0x100u, "%5.4f", static_cast<double>(weight));
     SetWindowTextA(GetDlgItem(hwnd, textId), buf);
 }
 
