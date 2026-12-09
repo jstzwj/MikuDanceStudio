@@ -124,32 +124,32 @@ void PrepareFrameTextOverlay(MMDApp* app) { // 0x423420
                  0.4375f, english ? 0.37304688f : 0.68554688f, 0.49804688f, 0xFFE0E0E0u,
                  0xFF0000FFu);
         }
-    }
 
-    // 0x423EC5..0x4249F7: playback frame, bar and HH:MM:SS cells.
-    if (app->PlaybackActive() != 0 && app->FrameStepPlayback() == 0) {
-        char frameText[256]{};
-        const int frame = static_cast<int>(30.0f * app->PlaybackCursorSeconds());
-        std::snprintf(frameText, sizeof(frameText), "%3d", frame);
-        float xOffset = 15.0f;
-        const float top = static_cast<float>(view.top - static_cast<int>(-5.0f * scale));
-        digits(frameText, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
-        xOffset += 4.0f;
-        float left = static_cast<float>(view.left + static_cast<int>(xOffset * scale));
-        pair(left, top, left + 200.0f * scale, top + 25.0f * scale, 0.3125f, 0.50390625f,
-             0.81054688f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
+        // 0x423EC5..0x4249F7: playback frame, bar and HH:MM:SS cells.
+        if (app->PlaybackActive() != 0 && app->FrameStepPlayback() == 0) {
+            char frameText[256]{};
+            const int frame = static_cast<int>(30.0f * app->PlaybackCursorSeconds());
+            std::snprintf(frameText, sizeof(frameText), "%3d", frame);
+            float xOffset = 15.0f;
+            const float top = static_cast<float>(view.top - static_cast<int>(-5.0f * scale));
+            digits(frameText, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
+            xOffset += 4.0f;
+            float left = static_cast<float>(view.left + static_cast<int>(xOffset * scale));
+            pair(left, top, left + 200.0f * scale, top + 25.0f * scale, 0.3125f, 0.50390625f,
+                 0.81054688f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
 
-        const float seconds = app->PlaybackCursorSeconds();
-        xOffset += 75.0f;
-        char timePart[256]{};
-        std::snprintf(timePart, sizeof(timePart), "%02d", static_cast<int>(seconds / 3600.0f));
-        digits(timePart, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
-        xOffset += 12.5f; // the colon itself is baked into the bar texture
-        std::snprintf(timePart, sizeof(timePart), "%02d", static_cast<int>(seconds / 60.0f));
-        digits(timePart, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
-        xOffset += 12.5f;
-        std::snprintf(timePart, sizeof(timePart), "%02d", static_cast<int>(seconds) % 60);
-        digits(timePart, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
+            const float seconds = app->PlaybackCursorSeconds();
+            xOffset += 75.0f;
+            char timePart[256]{};
+            std::snprintf(timePart, sizeof(timePart), "%02d", static_cast<int>(seconds / 3600.0f));
+            digits(timePart, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
+            xOffset += 12.5f; // the colon itself is baked into the bar texture
+            std::snprintf(timePart, sizeof(timePart), "%02d", static_cast<int>(seconds / 60.0f));
+            digits(timePart, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
+            xOffset += 12.5f;
+            std::snprintf(timePart, sizeof(timePart), "%02d", static_cast<int>(seconds) % 60);
+            digits(timePart, xOffset, top, 0.5f, 0.56054688f, 0xFF000000u, 0xFFFFFFFFu);
+        }
     }
 
     // 0x424A1F..0x424D8F: transient renderer-state indication. These

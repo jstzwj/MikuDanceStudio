@@ -2,7 +2,9 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/screen_vertex.hpp"
 #include "../src/app/pump_input.hpp"
+#include "scene_memory_device.hpp"
 
 #include <array>
 #include <cmath>
@@ -396,6 +398,34 @@ void TestUndoTiming() {
           "release ends movement without adding another undo record");
 }
 
+void TestPlaybackInformationDisplay() {
+    D3DVERTEXBUFFER_DESC desc{};
+    desc.Size = kTextOverlayVertexCapacity * sizeof(TexturedScreenVertex);
+    SceneMemoryBuffer<IDirect3DVertexBuffer9, D3DVERTEXBUFFER_DESC> vertices(desc);
+    Fixture f;
+    auto& app = *f.app;
+    app.OverlayVertices() = &vertices;
+    app.PlaybackActive() = 1;
+    app.FramesPerSecond() = 30;
+    app.PlaybackCursorSeconds() = 1.0f;
+    auto triangleCount = [&] {
+        PrepareFrameTextOverlay(&app);
+        return app.TextOverlayPrimitiveCount();
+    };
+
+    app.FpsOverlayEnabled() = 1;
+    Check(triangleCount() == 48, "information shows FPS, frame 30 and the playback clock");
+    app.FpsOverlayEnabled() = 0;
+    Check(triangleCount() == 0, "hiding information clears all playback text on the same frame");
+    app.state.autoRepeat = 1;
+    Check(triangleCount() == 4, "transient status remains visible with information hidden");
+    app.state.autoRepeat = 0;
+    app.FpsOverlayEnabled() = 1;
+    Check(triangleCount() == 48, "showing information restores the same playback text");
+    app.FrameStepPlayback() = 1;
+    Check(triangleCount() == 12, "frame-step playback shows only FPS");
+}
+
 void TestOperationAxis() {
     Fixture f;
     auto& b = f.bones[0];
@@ -449,6 +479,7 @@ int main() {
     TestViewportButtonHitBounds();
     TestBoneHandlePriority();
     TestUndoTiming();
+    TestPlaybackInformationDisplay();
     TestOperationAxis();
     return failures ? 1 : 0;
 }
