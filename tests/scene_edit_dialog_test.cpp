@@ -4,6 +4,8 @@
 
 #include <colordlg.h>
 #include <algorithm>
+#include <cstdlib>
+#include <utility>
 
 namespace mikudancestudio {
 void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
@@ -18,7 +20,7 @@ struct DialogReply {
     std::wstring caption;
     std::wstring message;
     int addColorClicks = 0;
-    const char* frameShift = nullptr;
+    std::vector<std::pair<int, const char*>> textFields;
 };
 DialogReply reply{IDCANCEL};
 
@@ -34,8 +36,8 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
         GetDlgItemTextW(dialog, 0xffff, message, static_cast<int>(std::size(message)));
         reply.caption = caption;
         reply.message = message;
-        if (reply.frameShift)
-            SetDlgItemTextA(dialog, panel::kShiftFramesEdit, reply.frameShift);
+        for (const auto& [control, value] : reply.textFields)
+            SetDlgItemTextA(dialog, control, value);
         for (int i = 0; i < reply.addColorClicks; ++i)
             PostMessageW(GetDlgItem(dialog, COLOR_ADD), BM_CLICK, 0, 0);
         const int fields[] = {panel::kNumInputPosXEdit, panel::kNumInputPosYEdit,
@@ -253,7 +255,7 @@ void ShiftMouthFrames(Fixture& f) {
     const auto last = keys[middle].next;
     const auto shift = [&](int button, const char* offset) {
         reply = {button};
-        reply.frameShift = offset;
+        reply.textFields = {{panel::kShiftFramesEdit, offset}};
         CommandDispatch(nullptr, MDS_CMD_SHIFT_MOUTH_FRAMES);
         Check(reply.visits == 1, "open the mouth frame shift dialog");
         const auto& eyeKey = keys[keys[eye].next];
@@ -275,6 +277,41 @@ void ShiftMouthFrames(Fixture& f) {
     shift(IDOK, "-13");
     Check(!keys[mouth].next && !keys[last].frame && !keys[last].allocated,
           "release the last mouth key when it moves before frame zero");
+}
+
+void RegisterRandomBlinks(Fixture& f) {
+    auto& app = *f.app;
+    auto& model = f.LoadModel(4, 5);
+    app.SetSelectedModelSlot(4);
+    app.CameraMode() = 0;
+    constexpr int blink = 1;
+    strcpy_s(model.morphs[blink].name, "\x82\xdc\x82\xce\x82\xbd\x82\xab"); // まばたき
+
+    const struct {
+        unsigned seed;
+        unsigned firstFrame;
+    } cases[] = {
+        {23983, 7},   // first rand() is 12821, giving an interval of 89
+        {13949, 90},  // first rand() is 12822, giving an interval of 90
+        {30091, 230}, // first rand() is 32767
+    };
+    unsigned slot = blink;
+    for (const auto& sample : cases) {
+        app.state.blinkPhase = 0;
+        reply = {IDOK};
+        reply.textFields = {{panel::kBlinkStartEdit, "0"}, {panel::kBlinkEndEdit, "1"}};
+        std::srand(sample.seed);
+        CommandDispatch(nullptr, MDS_CMD_REGISTER_BLINKING);
+        Check(reply.visits == 2, "confirm the blink range and dismiss the result");
+        for (unsigned offset : {0u, 2u, 3u, 6u}) {
+            slot = model.morphKeys[slot].next;
+            const auto& key = model.morphKeys[slot];
+            Check(slot && key.frame == sample.firstFrame + offset &&
+                      key.value == (offset == 2 || offset == 3 ? 1.0f : 0.0f),
+                  "register the four blink weights at the native frame interval");
+        }
+        Check(!model.morphKeys[slot].next, "register one blink for the one-frame range");
+    }
 }
 
 void DeleteLightKeys(Fixture& f) {
@@ -512,6 +549,7 @@ int wmain(int argc, wchar_t** argv) {
             DeleteUnusedFrames(f);
             DeleteMorphPanelFrames(f);
             ShiftMouthFrames(f);
+            RegisterRandomBlinks(f);
             FullKeyTracks(f.window);
         }
         Fixture f(true);
