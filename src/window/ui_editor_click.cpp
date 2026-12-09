@@ -51,6 +51,7 @@
 #include <new>
 
 #include "timeline_selection.hpp"
+#include "morph_slider.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -553,13 +554,10 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd, std::int32_t
                             SendMessageA(hCombo, CB_SETCURSEL, i2, 0);
                         }
                     }
-                    // Morph value spin/text sync (0x446FB4-0x447027):
-                    // spin gets (int)(value*100.0), text gets "%5.4f"
-                    const float v = m->morphs[m->selectedMorphs[panelIndex]].value;
-                    SendMessageA(hSpin, TBM_SETPOS, 1,
-                                 static_cast<LPARAM>(static_cast<std::int32_t>(v * 100.0)));
+                    const float weight = m->morphs[m->selectedMorphs[panelIndex]].value;
+                    SendMessageA(hSpin, TBM_SETPOS, TRUE, MorphSliderPosition(weight));
                     char valBuf[0x64];
-                    sprintf_s(valBuf, 0x64u, "%5.4f", static_cast<double>(v));
+                    sprintf_s(valBuf, 0x64u, "%5.4f", static_cast<double>(weight));
                     SetWindowTextA(hText, valBuf);
                 }
             }

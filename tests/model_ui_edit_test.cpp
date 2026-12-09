@@ -481,33 +481,55 @@ void TestTimelineUndo() {
 
 void TestMorphRows() {
     Fixture f;
+    f.model->physicsMode = 2;
+    f.model->morphCount = static_cast<std::uint32_t>(f.morphs.size());
     f.model->facialFrameCount = 4;
+    strcpy_s(f.morphs[0].name, "other");
     const int combos[] = {mds::panel::kMorphCombo0, mds::panel::kMorphCombo1,
                           mds::panel::kMorphCombo2, mds::panel::kMorphCombo3};
     const int sliders[] = {mds::panel::kMorphSlider0, mds::panel::kMorphSlider1,
                            mds::panel::kMorphSlider2, mds::panel::kMorphSlider3};
     const int edits[] = {mds::panel::kMorphEdit0, mds::panel::kMorphEdit1, mds::panel::kMorphEdit2,
                          mds::panel::kMorphEdit3};
+    const int next[] = {mds::panel::kMorphNextButton0, mds::panel::kMorphNextButton1,
+                        mds::panel::kMorphNextButton2, mds::panel::kMorphNextButton3};
     for (int lane = 0; lane < 4; ++lane) {
         auto& morph = f.morphs[lane + 1];
         morph.panel = static_cast<mdl::MorphPanel>(lane + 1);
-        strcpy_s(morph.name, "jp");
-        strcpy_s(morph.nameEn, "english");
-        morph.value = 0.25f;
+        f.morphs[0].panel = morph.panel;
+        sprintf_s(morph.name, "jp%d", lane);
+        sprintf_s(morph.nameEn, "english%d", lane);
+        morph.value = 0.29f;
         f.faces[lane].targetIndex = lane + 1;
         HWND combo = Child(f.window, combos[lane], "COMBOBOX", CBS_DROPDOWNLIST);
         Add(combo, "other");
-        Add(combo, lane % 2 == 0 ? "jp" : "english");
+        Add(combo, lane % 2 == 0 ? morph.name : morph.nameEn);
         Child(f.window, sliders[lane], TRACKBAR_CLASSA);
         Child(f.window, edits[lane]);
+        const auto selectFromCombo = [&](int item) {
+            Pick(f.window, combos[lane], item);
+            mds::CommandDispatch(combo, MAKEWPARAM(combos[lane], CBN_SELCHANGE));
+        };
+        const auto weightShown = [&] {
+            constexpr int position = sizeof(void*) == 8 ? 29 : 28;
+            return SendDlgItemMessageA(f.window, sliders[lane], TBM_GETPOS, 0, 0) == position &&
+                   TextIs(f.window, edits[lane], "0.2900");
+        };
+        selectFromCombo(0);
+        mds::CommandDispatch(nullptr, MAKEWPARAM(next[lane], BN_CLICKED));
+        Check(weightShown(), "the category arrow shows the selected weight");
+        selectFromCombo(0);
+        selectFromCombo(1);
+        Check(f.model->selectedMorphs[lane] == lane + 1 && f.faces[lane].selected && weightShown(),
+              "selecting the same morph by name shows the same weight and selects its timeline row");
+        selectFromCombo(0);
         f.selected[0] = 1;
         f.model->boneListRowRecord[0] = -2 - lane;
         f.Click(30, 170);
         Check(f.faces[lane].selected == 1 && f.model->selectedMorphs[lane] == lane + 1 &&
                   f.selected[0] == 0 && f.edited[0] == 2 && f.model->UndoCursor() == 29 &&
                   SendDlgItemMessageA(f.window, combos[lane], CB_GETCURSEL, 0, 0) == 1 &&
-                  SendDlgItemMessageA(f.window, sliders[lane], TBM_GETPOS, 0, 0) == 25 &&
-                  TextIs(f.window, edits[lane], "0.2500"),
+                  weightShown(),
               "ordinary morph row selects its panel and synchronizes JP/EN combo, slider and edit");
     }
     f.model->boneListRowRecord[0] = -999;
