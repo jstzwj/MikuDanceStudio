@@ -12,6 +12,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/screen_vertex.hpp"
 #include "vb_dump.hpp"
 
 namespace mikudancestudio {
@@ -24,12 +25,6 @@ struct TextVertex {
     float u, v;
 };
 static_assert(sizeof(TextVertex) == 28);
-
-struct LineVertex {
-    float x, y, z, rhw;
-    D3DCOLOR color;
-};
-static_assert(sizeof(LineVertex) == 20);
 
 void PutQuad(TextVertex*& out, float left, float top, float right, float bottom, float u0, float v0,
              float u1, float v1, D3DCOLOR color) {
@@ -191,8 +186,8 @@ void PrepareFrameLineOverlay(MMDApp* app) { // 0x4757C3..0x4759D8
     if (vb == nullptr)
         return;
 
-    LineVertex* out = nullptr;
-    if (FAILED(vb->Lock(0, 8 * sizeof(LineVertex), reinterpret_cast<void**>(&out), 0)) ||
+    ColoredScreenVertex* out = nullptr;
+    if (FAILED(vb->Lock(0, 8 * sizeof(ColoredScreenVertex), reinterpret_cast<void**>(&out), 0)) ||
         out == nullptr)
         return;
 
@@ -200,11 +195,12 @@ void PrepareFrameLineOverlay(MMDApp* app) { // 0x4757C3..0x4759D8
     const float right = static_cast<float>(std::max(app->BoneBoxStartX(), app->MouseX()));
     const float top = static_cast<float>(std::min(app->BoneBoxStartY(), app->MouseY()));
     const float bottom = static_cast<float>(std::max(app->BoneBoxStartY(), app->MouseY()));
-    const LineVertex vertices[8] = {
-        {left, top, 0.0f, 1.0f, 0xFFFFFFFFu},     {left, bottom, 0.0f, 1.0f, 0xFFFFFFFFu},
-        {left, bottom, 0.0f, 1.0f, 0xFFFFFFFFu},  {right, bottom, 0.0f, 1.0f, 0xFFFFFFFFu},
-        {right, bottom, 0.0f, 1.0f, 0xFFFFFFFFu}, {right, top, 0.0f, 1.0f, 0xFFFFFFFFu},
-        {right, top, 0.0f, 1.0f, 0xFFFFFFFFu},    {left, top, 0.0f, 1.0f, 0xFFFFFFFFu},
+    constexpr D3DCOLOR borderColor = D3DCOLOR_XRGB(0, 0, 255);
+    const ColoredScreenVertex vertices[8] = {
+        {left, top, 0.0f, 1.0f, borderColor},     {left, bottom, 0.0f, 1.0f, borderColor},
+        {left, bottom, 0.0f, 1.0f, borderColor},  {right, bottom, 0.0f, 1.0f, borderColor},
+        {right, bottom, 0.0f, 1.0f, borderColor}, {right, top, 0.0f, 1.0f, borderColor},
+        {right, top, 0.0f, 1.0f, borderColor},    {left, top, 0.0f, 1.0f, borderColor},
     };
     std::copy(std::begin(vertices), std::end(vertices), out);
     app->LineOverlayPrimitiveCount() = 4;

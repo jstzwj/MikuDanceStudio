@@ -2,6 +2,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/screen_vertex.hpp"
 #include "../src/render/model_materials.hpp"
 #include "d3d9_device_fixture.hpp"
 
@@ -264,6 +265,35 @@ int main() {
     app->CaptureSystemSurface()->Release();
     app->ReleaseCaptureReadbackPixels();
     renderer->device = device.p;
+
+    Com<IDirect3DVertexBuffer9> selectionLines;
+    std::array<ColoredScreenVertex, 8> border{};
+    REQUIRE(device->CreateVertexBuffer(sizeof(border), 0, kColoredScreenVertexFvf,
+                                       D3DPOOL_MANAGED, &selectionLines.p, nullptr));
+    renderer->lineVertexBuffer = selectionLines.p;
+    app->ViewportInputActive() = 1;
+    app->LeftMouseButtonState() = 3;
+    app->BoneBoxSelectionActive() = 1;
+    app->BoneBoxStartX() = 48;
+    app->BoneBoxStartY() = 40;
+    app->MouseX() = 12;
+    app->MouseY() = 16;
+    PrepareFrameLineOverlay(app.get());
+    if (app->LineOverlayPrimitiveCount() != 4) {
+        std::fprintf(stderr, "expected four edges in the bone selection rectangle\n");
+        return 1;
+    }
+    REQUIRE(selectionLines->Lock(0, sizeof(border), &data, D3DLOCK_READONLY));
+    std::memcpy(border.data(), data, sizeof(border));
+    REQUIRE(selectionLines->Unlock());
+    for (const auto& vertex : border) {
+        if (vertex.color != 0xFF0000FFu) {
+            std::fprintf(stderr, "bone selection border at (%.0f, %.0f): %08lX, expected FF0000FF\n",
+                         vertex.x, vertex.y, vertex.color);
+            ++failures;
+        }
+    }
+    renderer->lineVertexBuffer = nullptr;
     g_Block = nullptr;
     return failures ? 1 : 0;
 }
