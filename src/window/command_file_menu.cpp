@@ -1331,9 +1331,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (r == IDCANCEL) { // IDCANCEL
             break;
         }
-        std::int32_t frame = app->BlinkStartFrame();
+        auto frame = static_cast<std::uint32_t>(app->BlinkStartFrame());
         std::int32_t count = 0;
-        while (frame < app->BlinkEndFrame()) {
+        while (frame < static_cast<std::uint32_t>(app->BlinkEndFrame())) {
             const int interval = std::rand() * 230 / RAND_MAX;
             const std::int8_t phase = static_cast<std::int8_t>(app->state.blinkPhase);
             bool registerKeys = false;
@@ -1363,9 +1363,8 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             }
         }
         model = ActiveModel(app);
-        const std::int32_t frameCount = static_cast<std::int32_t>(model->maxFrame);
-        if (app->state.lastRegisteredFrame < frameCount) {
-            app->state.lastRegisteredFrame = frameCount;
+        if (app->LastRegisteredFrame() < model->maxFrame) {
+            app->LastRegisteredFrame() = model->maxFrame;
         }
         app->state.enterKeyState = 1;
         char text[0x100];

@@ -284,8 +284,23 @@ void RegisterRandomBlinks(Fixture& f) {
     auto& model = f.LoadModel(4, 5);
     app.SetSelectedModelSlot(4);
     app.CameraMode() = 0;
+    app.EnglishUI() = 1;
     constexpr int blink = 1;
     strcpy_s(model.morphs[blink].name, "\x82\xdc\x82\xce\x82\xbd\x82\xab"); // まばたき
+
+    const auto registerBlinks = [&](const char* start, const char* end, unsigned seed) {
+        app.state.blinkPhase = 0;
+        reply = {IDOK};
+        reply.textFields = {{panel::kBlinkStartEdit, start}, {panel::kBlinkEndEdit, end}};
+        std::srand(seed);
+        CommandDispatch(nullptr, MDS_CMD_REGISTER_BLINKING);
+        Check(reply.visits == 2, "confirm the blink range and dismiss the result");
+    };
+    for (const char* start : {"1", "-1"}) {
+        registerBlinks(start, "1", 13949);
+        Check(reply.message == L"0 blinking is registerd" && !model.morphKeys[blink].next,
+              "an empty unsigned frame range reports zero blinks and leaves the track empty");
+    }
 
     const struct {
         unsigned seed;
@@ -297,12 +312,7 @@ void RegisterRandomBlinks(Fixture& f) {
     };
     unsigned slot = blink;
     for (const auto& sample : cases) {
-        app.state.blinkPhase = 0;
-        reply = {IDOK};
-        reply.textFields = {{panel::kBlinkStartEdit, "0"}, {panel::kBlinkEndEdit, "1"}};
-        std::srand(sample.seed);
-        CommandDispatch(nullptr, MDS_CMD_REGISTER_BLINKING);
-        Check(reply.visits == 2, "confirm the blink range and dismiss the result");
+        registerBlinks("0", "1", sample.seed);
         for (unsigned offset : {0u, 2u, 3u, 6u}) {
             slot = model.morphKeys[slot].next;
             const auto& key = model.morphKeys[slot];
@@ -312,6 +322,18 @@ void RegisterRandomBlinks(Fixture& f) {
         }
         Check(!model.morphKeys[slot].next, "register one blink for the one-frame range");
     }
+
+    registerBlinks("2147483642", "-2147483646", 23983);
+    Check(reply.message == L"2 blinking is registerd", "continue across the signed frame limit");
+    for (unsigned firstFrame : {2147483649u, 2147483761u}) {
+        for (unsigned offset : {0u, 2u, 3u, 6u}) {
+            slot = model.morphKeys[slot].next;
+            Check(slot && model.morphKeys[slot].frame == firstFrame + offset,
+                  "keep all four frame numbers of each blink above the signed limit");
+        }
+    }
+    Check(!model.morphKeys[slot].next && app.LastRegisteredFrame() == model.morphKeys[slot].frame,
+          "finish the last blink and update the timeline end");
 }
 
 void DeleteLightKeys(Fixture& f) {
