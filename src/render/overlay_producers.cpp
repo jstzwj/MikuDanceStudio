@@ -152,20 +152,18 @@ void PrepareFrameTextOverlay(MMDApp* app) { // 0x423420
         }
     }
 
-    // 0x424A1F..0x424D8F: transient renderer-state indication. These
-    // overlays are deliberately unscaled and use alpha-byte color patterns.
-    const std::uint8_t status = app->state.autoRepeat;
-    if (status > 0 && status < 4) {
+    const std::uint8_t captureStage = app->KinectCaptureStage();
+    if (captureStage > 0 && captureStage < 4) {
         const float left = static_cast<float>(view.right) - 160.0f;
         const float top = static_cast<float>(view.top) + 30.0f;
-        const float u0 = static_cast<float>(16 * (4 - status)) / 512.0f;
+        const float u0 = static_cast<float>(16 * (4 - captureStage)) / 512.0f;
         pair(left, top, left + 40.0f, top + 60.0f, u0, 96.0f / 512.0f, u0 + 15.0f / 512.0f,
              127.0f / 512.0f, 0xBB000000u, 0xBBFFFFFFu);
-    } else if (status == 4) {
+    } else if (captureStage == 4) {
         const float left = static_cast<float>(view.right) - 200.0f;
         const float top = static_cast<float>(view.top) + 120.0f;
         append(left, top, left + 120.0f, top + 20.0f, 176.0f / 512.0f, 130.0f / 512.0f,
-               319.0f / 512.0f, 159.0f / 512.0f, 0xFFFFFFFFu);
+               319.0f / 512.0f, 159.0f / 512.0f, 0xFFFF0000u);
     }
 
     DumpVertexBatch("text", begin, app->TextOverlayPrimitiveCount(), 84);

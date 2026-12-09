@@ -398,7 +398,7 @@ void TestUndoTiming() {
           "release ends movement without adding another undo record");
 }
 
-void TestPlaybackInformationDisplay() {
+void TestViewportTextOverlay() {
     D3DVERTEXBUFFER_DESC desc{};
     desc.Size = kTextOverlayVertexCapacity * sizeof(TexturedScreenVertex);
     SceneMemoryBuffer<IDirect3DVertexBuffer9, D3DVERTEXBUFFER_DESC> vertices(desc);
@@ -417,9 +417,21 @@ void TestPlaybackInformationDisplay() {
     Check(triangleCount() == 48, "information shows FPS, frame 30 and the playback clock");
     app.FpsOverlayEnabled() = 0;
     Check(triangleCount() == 0, "hiding information clears all playback text on the same frame");
-    app.state.autoRepeat = 1;
-    Check(triangleCount() == 4, "transient status remains visible with information hidden");
-    app.state.autoRepeat = 0;
+    app.KinectCaptureStage() = 3;
+    Check(triangleCount() == 4, "the final Kinect countdown digit is visible with information hidden");
+    app.KinectCaptureStage() = 4;
+    Check(triangleCount() == 2, "Kinect recording replaces the countdown with one quad");
+    std::array<TexturedScreenVertex, 6> recordingQuad{};
+    void* data = nullptr;
+    if (SUCCEEDED(vertices.Lock(0, sizeof(recordingQuad), &data, D3DLOCK_READONLY))) {
+        std::memcpy(recordingQuad.data(), data, sizeof(recordingQuad));
+        vertices.Unlock();
+        for (const auto& vertex : recordingQuad)
+            Check(vertex.color == 0xFFFF0000u, "Kinect recording indicator is opaque red");
+    } else {
+        Check(false, "read Kinect recording indicator vertices");
+    }
+    app.KinectCaptureStage() = 0;
     app.FpsOverlayEnabled() = 1;
     Check(triangleCount() == 48, "showing information restores the same playback text");
     app.FrameStepPlayback() = 1;
@@ -479,7 +491,7 @@ int main() {
     TestViewportButtonHitBounds();
     TestBoneHandlePriority();
     TestUndoTiming();
-    TestPlaybackInformationDisplay();
+    TestViewportTextOverlay();
     TestOperationAxis();
     return failures ? 1 : 0;
 }
