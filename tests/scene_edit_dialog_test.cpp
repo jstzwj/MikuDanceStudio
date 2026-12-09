@@ -137,6 +137,37 @@ void BoneInput(Fixture& f) {
           "cancel keeps bone pose and undo cursor");
 }
 
+void DeleteUnusedFrames(Fixture& f) {
+    auto& app = *f.app;
+    auto& model = f.LoadModel(1, 2);
+    app.SetSelectedModelSlot(1);
+    RegisterMorphKeyCurrent(&model, 1, 12);
+    RegisterMorphKeyCurrent(&model, 1, 24);
+    const auto& head = model.morphKeys[1];
+
+    app.CameraMode() = 1;
+    app.LetterKeyState(LetterKey::D) = 0;
+    app.state.enterKeyState = 0;
+    app.SceneModified() = 0;
+    reply = {IDOK};
+    CommandDispatch(nullptr, MDS_CMD_DELETE_UNUSED_FRAMES);
+    Check(app.LetterKeyState(LetterKey::D) == 1, "delete unused frames sets D in camera mode");
+    Check(!app.state.enterKeyState && !app.SceneModified() && !reply.visits &&
+              model.morphKeys[head.next].frame == 12,
+          "camera mode leaves the redundant frame in place without opening a dialog");
+
+    app.CameraMode() = 0;
+    app.LetterKeyState(LetterKey::D) = 0;
+    app.EnglishUI() = 1;
+    RebuildTimelineTrackPanel(&app);
+    CommandDispatch(nullptr, MDS_CMD_DELETE_UNUSED_FRAMES);
+    Check(app.LetterKeyState(LetterKey::D) == 1 && app.state.enterKeyState && app.SceneModified(),
+          "delete unused frames sets D, Enter and the modified flag in model mode");
+    Check(model.morphKeys[head.next].frame == 24 && reply.visits == 1 &&
+              reply.message == L"1 point was deleted.",
+          "model mode deletes the redundant frame and reports the count");
+}
+
 void DeleteLightKeys(Fixture& f) {
     auto& app = *f.app;
     app.CameraMode() = 1;
@@ -369,6 +400,7 @@ int wmain(int argc, wchar_t** argv) {
             BoneInput(f);
             DeleteSelfShadowKeys(f);
             DeleteLightKeys(f);
+            DeleteUnusedFrames(f);
             FullKeyTracks(f.window);
         }
         Fixture f(true);

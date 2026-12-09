@@ -1121,10 +1121,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     // reports the count.
     // ------------------------------------------------------------------
     case MDS_CMD_DELETE_UNUSED_FRAMES: {
-        if (app->CameraMode() != 0) { // 0x2F8
-            break;
-        }
         app->LetterKeyState(LetterKey::D) = 1;
+        if (app->CameraMode() != 0)
+            break;
         const std::int32_t deleted = mdl::MarkRedundantModelKeys(*ActiveModel(app));
 
         // ---- purge marked frames and report --------------------------
