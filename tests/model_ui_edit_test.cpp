@@ -549,6 +549,40 @@ void TestMorphRows() {
           "empty row sentinel clears selection without selecting morph 998");
 }
 
+void TestMorphSlidersOnFrameStep() {
+    Fixture f;
+    const int sliders[] = {mds::panel::kMorphSlider0, mds::panel::kMorphSlider1,
+                           mds::panel::kMorphSlider2, mds::panel::kMorphSlider3};
+    const int edits[] = {mds::panel::kMorphEdit0, mds::panel::kMorphEdit1,
+                         mds::panel::kMorphEdit2, mds::panel::kMorphEdit3};
+    f.model->boneCount = 0;
+    f.model->morphCount = static_cast<std::uint32_t>(f.morphs.size());
+    for (int lane = 0; lane < 4; ++lane) {
+        Child(f.window, sliders[lane], TRACKBAR_CLASSA);
+        Child(f.window, edits[lane]);
+        const int index = lane + 1;
+        f.model->selectedMorphs[lane] = index;
+        auto& first = f.morphKeys[index];
+        first.next = f.model->morphCount + lane;
+        first.value = 0.29f;
+        auto& second = f.morphKeys[first.next];
+        second.frame = 1;
+        second.previous = index;
+        second.value = first.value;
+    }
+
+    constexpr int position = sizeof(void*) == 8 ? 29 : 28;
+    for (bool forward : {true, false}) {
+        mds::StepFrame(f.app.get(), forward);
+        Check(f.app->CurrentFrame() == (forward ? 1 : 0), "step between adjacent morph keys");
+        for (int lane = 0; lane < 4; ++lane) {
+            Check(SendDlgItemMessageA(f.window, sliders[lane], TBM_GETPOS, 0, 0) == position &&
+                      TextIs(f.window, edits[lane], "0.2900"),
+                  "frame stepping displays the native slider position for the keyed morph weight");
+        }
+    }
+}
+
 void TestMorphCategoryArrows() {
     Fixture f;
     // Interleave categories so combo order differs from the model's morph index.
@@ -1812,6 +1846,7 @@ int main() {
     TestModelSwitchBoundary();
     TestTimelineUndo();
     TestMorphRows();
+    TestMorphSlidersOnFrameStep();
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
     TestViewPresetButtons();
