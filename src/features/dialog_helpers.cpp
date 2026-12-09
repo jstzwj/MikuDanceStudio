@@ -234,12 +234,9 @@ char ModelStandardPoseSetup(mdl::ModelRecord* model, bool recordEnable,
     char wasRecording = 0;
     if (model->poseTraceRecording == 0 && recordEnable) { // 0x4B577A
         model->poseTraceRecording = 1;
-        if (model->poseTraceBuffer != nullptr) {
-            ::operator delete(model->poseTraceBuffer); // 0x4B5795
-            model->poseTraceBuffer = nullptr;
-        }
-        model->poseTraceBuffer = static_cast<mdl::PoseTraceSample*>(
-            ::operator new(mdl::kPoseTraceCapacity * sizeof(mdl::PoseTraceSample))); // 0x4B57B0
+        delete[] model->poseTraceBuffer;
+        model->poseTraceBuffer = nullptr;
+        model->poseTraceBuffer = new mdl::PoseTraceSample[mdl::kPoseTraceCapacity];
         model->poseTraceSampleCount = 0;
     }
     if (!recordEnable) { // 0x4B57BE

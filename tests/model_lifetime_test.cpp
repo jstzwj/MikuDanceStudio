@@ -49,9 +49,9 @@ int main() {
     ModelInitDefaults(storage);
     auto& model = *storage;
     // The native destructor leaves pose-trace storage and scalar state intact.
-    auto* trace = Allocate<mdl::PoseTraceSample>();
-    model.poseTraceBuffer = trace;
     model.poseTraceSampleCount = 7;
+    auto* trace = new mdl::PoseTraceSample[model.poseTraceSampleCount];
+    model.poseTraceBuffer = trace;
     model.poseTraceRecording = 1;
     model.materials = static_cast<mdl::ModelMaterialRecord*>(
         ::operator new(sizeof(mdl::ModelMaterialRecord) * 2));
@@ -91,7 +91,7 @@ int main() {
     for (const auto& ring : model.undoRings)
         for (const auto& undo : ring.slots)
             released &= undo.bonePose == nullptr && undo.keySnapshots == nullptr;
-    ::operator delete(trace);
+    delete[] trace;
     ::operator delete(storage);
     return released ? 0 : 1;
 }

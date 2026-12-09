@@ -234,16 +234,14 @@ bool RegisterKinectPoseCapture(mdl::ModelRecord* m, std::uint32_t frame) {
     for (int i = 0; i < static_cast<int>(mdl::kDisplayKeyCapacity); ++i)
         masterKeys[i].allocated = 0;
 
-    const auto cleanup = [&]() { // 0x4A60BF
-        if (m->poseTraceBuffer != nullptr) {
-            ::operator delete(m->poseTraceBuffer);
-            m->poseTraceBuffer = nullptr;
-        }
-        m->poseTraceSampleCount = 0;
+    const auto clearSamples = [&model] {
+        delete[] model.poseTraceBuffer;
+        model.poseTraceBuffer = nullptr;
+        model.poseTraceSampleCount = 0;
     };
 
     if (model.poseTraceSampleCount == 0) { // 0x4A56FC
-        cleanup();
+        clearSamples();
         return true;
     }
 
@@ -417,7 +415,7 @@ bool RegisterKinectPoseCapture(mdl::ModelRecord* m, std::uint32_t frame) {
                 return false;
         }
     }
-    cleanup(); // 0x4A60BF
+    clearSamples();
     return true;
 }
 

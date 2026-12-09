@@ -55,10 +55,10 @@ struct Fixture {
     ~Fixture() {
         ModelDispose(model.get());
         // The native destructor leaves this allocation to the capture lifecycle.
-        ::operator delete(model->poseTraceBuffer);
+        delete[] model->poseTraceBuffer;
     }
     void Trace(unsigned n = 2) {
-        model->poseTraceBuffer = Allocate<mdl::PoseTraceSample>(n);
+        model->poseTraceBuffer = new mdl::PoseTraceSample[n]{};
         model->poseTraceSampleCount = n;
         for (unsigned i = 0; i < n; ++i) {
             auto& sample = model->poseTraceBuffer[i];
@@ -141,6 +141,17 @@ void Registration() {
     }
 }
 
+void EmptyRegistration() {
+    Fixture f;
+    auto& model = *f.model;
+    model.poseTraceBuffer = new mdl::PoseTraceSample[1];
+    const int undoCursor = model.UndoCursor();
+    Check(RegisterKinectPoseCapture(&model, 10), "empty capture registration succeeds");
+    Check(model.poseTraceBuffer == nullptr && model.poseTraceSampleCount == 0 &&
+              model.UndoCursor() == undoCursor,
+          "empty registration releases the sample buffer without creating an undo record");
+}
+
 void RecordingAndLifetime() {
     Fixture f;
     auto& m = *f.model;
@@ -169,8 +180,10 @@ void RecordingAndLifetime() {
           "tracking reset retains trace ownership and count, matching MMD");
     Check(m.skeletonHistory.joints[0].samples[0][1] == mdl::kInvalidJointY,
           "tracking reset initializes missing history samples");
-    // The final sample fits exactly; the pump disables recording before the next append.
     ModelStandardPoseSetup(&m, true, 1, 0);
+    Check(m.poseTraceRecording && m.poseTraceSampleCount == 1,
+          "restarting capture begins a new sample sequence");
+    // The final sample fits exactly; the pump disables recording before the next append.
     m.poseTraceSampleCount = mdl::kPoseTraceCapacity - 1;
     ModelStandardPoseSetup(&m, true, 1, 0);
     Check(m.poseTraceSampleCount == mdl::kPoseTraceCapacity, "last trace sample fits capacity");
@@ -197,6 +210,7 @@ void ExhaustedKeys() {
     Fixture f;
     f.Trace(1);
     auto& model = *f.model;
+    const auto* samples = model.poseTraceBuffer;
     for (std::size_t i = model.boneCount; i < mdl::kBoneKeyCapacity; ++i)
         model.boneKeys[i].frame = 7;
     const HHOOK hook = SetWindowsHookExW(WH_CBT, CloseOverflow, nullptr, GetCurrentThreadId());
@@ -205,7 +219,8 @@ void ExhaustedKeys() {
         return;
     }
     Check(!RegisterKinectPoseCapture(&model, 10), "exhausted keys return failure");
-    Check(model.poseTraceBuffer && model.poseTraceSampleCount == 1,
+    Check(model.poseTraceBuffer == samples && model.poseTraceSampleCount == 1 &&
+              samples[0].center[0] == 10,
           "exhaustion preserves captured samples, matching the reference");
     UnhookWindowsHookEx(hook);
 }
@@ -287,6 +302,7 @@ void DriverGates() {
 }
 int main() {
     Registration();
+    EmptyRegistration();
     RecordingAndLifetime();
     ExhaustedKeys();
     DriverGates();
