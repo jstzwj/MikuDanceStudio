@@ -109,7 +109,7 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
     const float viewScale = renderer ? renderer->viewScale : 1.0f;
     const bool playing = app->PlaybackActive() != 0;
 
-    if (operation == ViewportToolAction::None && !playing) {
+    if (!playing) {
         const float scale = viewScale > 0.0f ? viewScale : 1.0f;
         int column = -1;
         if (InsideButtonSpan(x, view.right, 127, 35, scale))
@@ -142,7 +142,7 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
             }
         }
 
-        if (operation == ViewportToolAction::None && app->EditMode() == ViewportEditMode::Rotate) {
+        if (app->EditMode() == ViewportEditMode::Rotate) {
             const int cx = app->ViewportToolCenterX();
             const int cy = app->ViewportToolCenterY();
             const int px = x - cx;
@@ -160,13 +160,12 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
                 if (radius2 > 1225 && radius2 < 2025)
                     operation = ViewportToolAction::BoneRotateRing;
             }
-        } else if (operation == ViewportToolAction::None &&
-                   app->EditMode() == ViewportEditMode::Move) {
+        } else if (app->EditMode() == ViewportEditMode::Move) {
             const int px = x - app->ViewportToolCenterX();
             const int py = y - app->ViewportToolCenterY();
             if (px > 41 && px < 61 && py > -8 && py < 8)
                 operation = ViewportToolAction::BoneMoveHorizontalHandle;
-            else if (px > -13 && px < 8 && py > -61 && py < -42)
+            else if (px > -8 && px < 8 && py > -61 && py < -42)
                 operation = ViewportToolAction::BoneMoveVerticalHandle;
             else if (px > -13 && px < 11 && py > -16 && py < 8)
                 operation = ViewportToolAction::BoneMovePlaneHandle;

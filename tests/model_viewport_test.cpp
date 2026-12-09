@@ -317,6 +317,58 @@ void TestViewportButtonHitBounds() {
     Check(f.app->state.coordinateSystem == 1, "pressing the right side cycles the coordinate system");
 }
 
+void TestBoneHandlePriority() {
+    Fixture f;
+    f.app->ViewportInputActive() = 1;
+    f.app->ViewportRect() = {0, 0, 800, 600};
+    f.renderer->viewScale = 1.0f;
+    constexpr POINT button{690, 535};
+    using Edit = ViewportEditMode;
+    using Action = ViewportToolAction;
+    using Drag = ViewportDragMode;
+    struct Handle {
+        Edit mode;
+        POINT offset;
+        Action action;
+        Drag drag;
+    };
+    const Handle handles[] = {
+        {Edit::Move, {50, 0}, Action::BoneMoveHorizontalHandle, Drag::BoneMoveHorizontal},
+        {Edit::Move, {-7, -50}, Action::BoneMoveVerticalHandle, Drag::BoneMoveVertical},
+        {Edit::Move, {0, 0}, Action::BoneMovePlaneHandle, Drag::BoneMoveScreenPlane},
+        {Edit::Rotate, {20, 0}, Action::BoneRotateHorizontal, Drag::ViewAxisRotateX},
+        {Edit::Rotate, {0, 20}, Action::BoneRotateVertical, Drag::ViewAxisRotateY},
+        {Edit::Rotate, {40, 0}, Action::BoneRotateRing, Drag::ViewAxisRotateZ},
+    };
+    for (const auto& handle : handles) {
+        f.app->EditMode() = handle.mode;
+        f.app->MouseX() = button.x;
+        f.app->MouseY() = button.y;
+        f.app->ViewportToolCenterX() = button.x - handle.offset.x;
+        f.app->ViewportToolCenterY() = button.y - handle.offset.y;
+        f.app->LeftMouseButtonState() = 0;
+        ConsumeFrameInput(f.app.get());
+        Check(f.app->ViewportToolOperation() == handle.action,
+              "hover selects the bone handle over the axis button");
+        f.app->LeftMouseButtonState() = 1;
+        ConsumeFrameInput(f.app.get());
+        Check(f.app->InteractionDragMode() == handle.drag,
+              "press starts the overlapping bone handle's drag");
+        f.app->LeftMouseButtonState() = 2;
+        ConsumeFrameInput(f.app.get());
+    }
+
+    f.app->EditMode() = Edit::Move;
+    f.app->LeftMouseButtonState() = 0;
+    f.app->MouseX() = button.x;
+    f.app->MouseY() = button.y;
+    f.app->ViewportToolCenterX() = button.x + 8;
+    f.app->ViewportToolCenterY() = button.y + 50;
+    ConsumeFrameInput(f.app.get());
+    Check(f.app->ViewportToolOperation() == Action::TransformAxisX,
+          "the axis button owns the pixel on the vertical handle's left edge");
+}
+
 void TestUndoTiming() {
     Fixture f;
     f.app->ViewportInputActive() = 1;
@@ -395,6 +447,7 @@ int main() {
     TestScreenMovement();
     TestLocalAxes();
     TestViewportButtonHitBounds();
+    TestBoneHandlePriority();
     TestUndoTiming();
     TestOperationAxis();
     return failures ? 1 : 0;
