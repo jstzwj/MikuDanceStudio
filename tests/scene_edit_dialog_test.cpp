@@ -18,6 +18,7 @@ struct DialogReply {
     std::wstring caption;
     std::wstring message;
     int addColorClicks = 0;
+    const char* frameShift = nullptr;
 };
 DialogReply reply{IDCANCEL};
 
@@ -33,6 +34,8 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
         GetDlgItemTextW(dialog, 0xffff, message, static_cast<int>(std::size(message)));
         reply.caption = caption;
         reply.message = message;
+        if (reply.frameShift)
+            SetDlgItemTextA(dialog, panel::kShiftFramesEdit, reply.frameShift);
         for (int i = 0; i < reply.addColorClicks; ++i)
             PostMessageW(GetDlgItem(dialog, COLOR_ADD), BM_CLICK, 0, 0);
         const int fields[] = {panel::kNumInputPosXEdit, panel::kNumInputPosYEdit,
@@ -225,6 +228,53 @@ void DeleteMorphPanelFrames(Fixture& f) {
                   keys[last].frame == 24 && !keys[last].next,
               "registration reuses both released slots and rebuilds the chain");
     }
+}
+
+void ShiftMouthFrames(Fixture& f) {
+    auto& app = *f.app;
+    const auto path = f.directory / L"lip-sync.pmx";
+    WriteComplexModel(path, false, true, 3);
+    auto& model = f.LoadModelFile(path, 3, 4);
+    app.SetSelectedModelSlot(3);
+    app.CameraMode() = 0;
+    constexpr int mouth = 0, eye = 3;
+    Check(model.morphs[mouth].type == 1 && model.morphs[eye].type == 3,
+          "PMX vertex and UV morphs for the lip-sync command");
+    model.morphs[mouth].panel = mdl::MorphPanel::mouth;
+    model.morphs[eye].panel = mdl::MorphPanel::eye;
+    RebuildTimelineTrackPanel(&app);
+    for (int morph : {mouth, eye}) {
+        model.morphs[morph].value = 0.75f;
+        for (int frame : {0, 12, 24})
+            RegisterMorphKeyCurrent(&model, morph, frame);
+    }
+    auto* keys = model.morphKeys;
+    const auto middle = keys[mouth].next;
+    const auto last = keys[middle].next;
+    const auto shift = [&](int button, const char* offset) {
+        reply = {button};
+        reply.frameShift = offset;
+        CommandDispatch(nullptr, MDS_CMD_SHIFT_MOUTH_FRAMES);
+        Check(reply.visits == 1, "open the mouth frame shift dialog");
+        const auto& eyeKey = keys[keys[eye].next];
+        Check(eyeKey.frame == 12 && keys[eyeKey.next].frame == 24,
+              "leave the eye-panel UV keys at their original frames");
+        Check(keys[mouth].frame == 0 && keys[mouth].value == 0.75f,
+              "preserve the original frame-zero mouth pose");
+    };
+
+    shift(IDCANCEL, "5");
+    Check(keys[middle].frame == 12 && keys[last].frame == 24, "cancel keeps the mouth frames");
+    shift(IDOK, "5");
+    Check(keys[middle].frame == 17 && keys[last].frame == 29, "shift both vertex mouth keys");
+    shift(IDOK, "-17");
+    Check(keys[mouth].next == last && keys[last].frame == 12 && !keys[middle].allocated &&
+              !keys[middle].frame && !keys[middle].next && keys[middle].value == 0.0f,
+          "drop the key shifted onto frame zero and retain its shifted successor");
+    Check(keys[last].previous == middle, "the native shift keeps the surviving key's previous link");
+    shift(IDOK, "-13");
+    Check(!keys[mouth].next && !keys[last].frame && !keys[last].allocated,
+          "release the last mouth key when it moves before frame zero");
 }
 
 void DeleteLightKeys(Fixture& f) {
@@ -461,6 +511,7 @@ int wmain(int argc, wchar_t** argv) {
             DeleteLightKeys(f);
             DeleteUnusedFrames(f);
             DeleteMorphPanelFrames(f);
+            ShiftMouthFrames(f);
             FullKeyTracks(f.window);
         }
         Fixture f(true);

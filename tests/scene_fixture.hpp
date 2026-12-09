@@ -156,7 +156,7 @@ void WriteModel(const std::filesystem::path& path, const char* childBoneName = "
 // Independent PMX 2.0 fixture: a bent two-link leg, an IK controller,
 // fixed/local axes, append rotation/translation, and a group morph.
 void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = false,
-                       bool renderFeatures = false) {
+                       bool renderFeatures = false, unsigned uvMorphType = 4) {
     Bytes b;
     const auto text = [&](const wchar_t* value) {
         b.U(static_cast<unsigned>(wcslen(value) * 2));
@@ -261,13 +261,13 @@ void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = fal
             b.U(0, 1);
         }
     }
-    b.U(renderFeatures ? 4 : 3); // vertex, bone, group and optional extra UV morph
+    b.U(renderFeatures ? 4 : 3); // vertex, bone, group and optional UV morph
     for (int i = 0; i < (renderFeatures ? 4 : 3); ++i) {
         const wchar_t* name = i == 0 ? L"vertex" : (i == 1 ? L"bone" : L"group");
         text(name);
         text(name);
         b.U(4, 1);
-        b.U(i == 3 ? 4 : i == 0 ? 1 : (i == 1 ? 2 : 0), 1);
+        b.U(i == 3 ? uvMorphType : i == 0 ? 1 : (i == 1 ? 2 : 0), 1);
         b.U(i == 2 ? 2 : 1);
         if (i == 0) {
             b.U(1, 1);

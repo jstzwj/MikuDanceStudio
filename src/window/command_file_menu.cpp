@@ -369,6 +369,36 @@ void FramePurgeTail(MMDApp* app) {
     app->SceneModified() = 1;
 }
 
+static void ClearMorphKey(mdl::MorphKey& key) {
+    key.frame = 0;
+    key.previous = 0;
+    key.next = 0;
+    key.value = 0.0f;
+    key.allocated = 0;
+}
+
+static void ShiftMouthFrames(mdl::ModelRecord& model, std::int32_t offset) {
+    const auto morphCount = static_cast<std::int32_t>(model.morphCount);
+    for (std::uint16_t morph = 0; morph < morphCount; ++morph) {
+        if (model.morphs[morph].panel != mdl::MorphPanel::mouth)
+            continue;
+
+        auto& head = model.morphKeys[morph];
+        auto next = head.next;
+        while (next != 0) {
+            auto& key = model.morphKeys[next];
+            next = key.next;
+            if (&key == &head)
+                continue;
+            key.frame += static_cast<std::uint32_t>(offset);
+            if (static_cast<std::int32_t>(key.frame) <= 0) {
+                head.next = next;
+                ClearMorphKey(key);
+            }
+        }
+    }
+}
+
 static void PurgeMorphFrames(mdl::ModelRecord& model, mdl::MorphPanel panel) {
     const auto morphCount = static_cast<std::int32_t>(model.morphCount);
     for (std::uint16_t morph = 0; morph < morphCount; ++morph) {
@@ -379,11 +409,7 @@ static void PurgeMorphFrames(mdl::ModelRecord& model, mdl::MorphPanel panel) {
         do {
             auto& key = model.morphKeys[slot];
             slot = key.next;
-            key.frame = 0;
-            key.previous = 0;
-            key.next = 0;
-            key.value = 0.0f;
-            key.allocated = 0;
+            ClearMorphKey(key);
         } while (slot != 0);
     }
 }
@@ -1215,13 +1241,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     // ------------------------------------------------------------------
-    // 225 (0x00488DDE): morph-frame cleanup.  DialogBoxParamA (sub_40F0B0,
-    // tpl 0x28F EN / 0x267 JP) lets the user type a frame shift
-    // (app+0xA08F4).  On OK every type-3 (lip) morph's frame chain is
-    // walked: the first frame of the chain is the morph's own record, then
-    // each successor; a frame is dropped (relinked out of the chain and its
-    // record zeroed) while (frame0 + shift) <= 0, and the walk stops once
-    // the shifted value turns positive; the chain tail ends the walk.
+    // 225 (0x00488DDE): shift mouth frames.
     // ------------------------------------------------------------------
     case MDS_CMD_SHIFT_MOUTH_FRAMES: {
         if (app->CameraMode() != 0) { // 0x2F8
@@ -1236,65 +1256,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (r == IDCANCEL) { // IDCANCEL
             break;
         }
-        mdl::ModelRecord* model = ActiveModel(app);
-        const std::int32_t morphCount = static_cast<std::int32_t>(model->morphCount);
-        for (std::uint16_t m = 0; static_cast<std::int32_t>(m) < morphCount; ++m) {
-            model = ActiveModel(app);
-            const mdl::MorphRecord* const morphs = model->morphs;
-            if (morphs[m].type != 3) {
-                continue;
-            }
-            mdl::MorphKey* frames = model->morphKeys;
-            std::int32_t cur = frames[m].next; // chain head
-            if (cur == 0) {
-                continue;
-            }
-            for (;;) {
-                model = ActiveModel(app);
-                frames = model->morphKeys;
-                const std::int32_t next = frames[cur].next;
-                if (next != 0) {
-                    if (cur == m) { // self-loop edge (original 0x488F61)
-                        cur = next;
-                        continue;
-                    }
-                    std::int32_t v =
-                        static_cast<std::int32_t>(frames[cur].frame) + app->MorphFrameShift();
-                    frames[cur].frame = v;
-                    if (v > 0) {
-                        cur = frames[cur].next;
-                        continue; // stop dropping, keep walking
-                    }
-                    // drop cur: relink m's chain past it, zero its record
-                    const std::int32_t oldNext = frames[cur].next;
-                    frames[m].next = oldNext;
-                    frames[cur].frame = 0;
-                    frames[cur].next = 0;
-                    frames[cur].previous = 0;
-                    frames[cur].allocated = 0;
-                    frames[cur].value = 0.0f;
-                    cur = oldNext;
-                    continue;
-                }
-                // chain tail reached
-                if (cur == m) {
-                    break;
-                }
-                std::int32_t v =
-                    static_cast<std::int32_t>(frames[cur].frame) + app->MorphFrameShift();
-                frames[cur].frame = v;
-                if (v > 0) {
-                    break;
-                }
-                frames[m].next = frames[cur].next;
-                frames[cur].frame = 0;
-                frames[cur].next = 0;
-                frames[cur].previous = 0;
-                frames[cur].allocated = 0;
-                frames[cur].value = 0.0f;
-                break;
-            }
-        }
+        ShiftMouthFrames(*ActiveModel(app), app->MorphFrameShift());
         FramePurgeTail(app);
         break;
     }
