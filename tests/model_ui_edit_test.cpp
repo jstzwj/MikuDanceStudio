@@ -762,6 +762,42 @@ void TestLightDirectionEdits() {
     }
 }
 
+void TestGravityNoiseOnFrameStep() {
+    Fixture f;
+    mdl::GravityKey keys[3]{};
+    keys[0].next = 1;
+    keys[1].frame = 2;
+    keys[1].next = 2;
+    keys[1].noiseEnabled = 0x80;
+    keys[2].frame = 4;
+    keys[2].previous = 1;
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = f.app->GravitySettingDialog() = Child(f.window, 0, "STATIC");
+    Child(dialog, mds::panel::kGravityNoiseCheckbox, "BUTTON", BS_AUTOCHECKBOX);
+    HWND amount = Child(dialog, mds::panel::kGravityNoiseEdit);
+
+    const unsigned char guard[] = {0x12, 0x34, 0x56};
+    for (bool forward : {true, false}) {
+        for (int step = 1; step <= 5; ++step) {
+            const int frame = forward ? step : 5 - step;
+            const bool enabled = frame >= 2 && frame < 4;
+            std::memcpy(f.app->state.pad368.b, guard, sizeof guard);
+            mds::StepFrame(f.app.get(), forward);
+            Check(f.app->GravityNoiseEnabled() == (enabled ? 0x80 : 0),
+                  "stepping applies the noise flag byte from the most recent gravity key");
+            Check(std::memcmp(f.app->state.pad368.b, guard, sizeof guard) == 0,
+                  "applying a gravity key writes only the noise flag byte");
+            Check(IsDlgButtonChecked(dialog, mds::panel::kGravityNoiseCheckbox) ==
+                      (enabled ? BST_CHECKED : BST_UNCHECKED),
+                  "the gravity noise checkbox follows the effective key");
+            Check((IsWindowEnabled(amount) != FALSE) == enabled,
+                  "the gravity noise amount is editable while noise is on");
+        }
+    }
+}
+
 void TestLightKeyInterpolation() {
     Fixture f;
     struct LightDevice : SnapshotDeviceFixture {
@@ -1975,6 +2011,7 @@ int main() {
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
     TestLightDirectionEdits();
+    TestGravityNoiseOnFrameStep();
     TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();

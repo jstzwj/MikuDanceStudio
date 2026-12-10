@@ -6,7 +6,7 @@
 // ApplyGravityTrack (called after VMD load, frame seek, physics-dialog edits and
 // PMM load): walks the physical-gravity track at app+0x380 (36B records
 // {+0 frame, +4 prev, +8 next, +0xC gravity magnitude, +0x10/+0x14/+0x18
-// gravity dir xyz, +0x1C iterations, +0x20 mode dword}) to the frame at
+// gravity dir xyz, +0x1C iterations, +0x20 noise flag byte}) to the frame at
 // app+0x980 and writes app+0xA0CD4/9EDC8/9EDC4/9EDB8/9EDBC/9EDC0.  Exact
 // hit / dead end copy the record; between keys the five values lerp with
 // the unsigned 2^32 wrap correction (0x52B9F0 = 4294967296.0f) and the
@@ -32,7 +32,6 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -44,9 +43,7 @@ constexpr float kWrap2p32 = 4294967296.0f; // 0x52B9F0
 
 // applies the record fields of the gravity track into the live cluster
 void ApplyGravityRecord(MMDApp* app, const mdl::GravityKey& key) {
-    std::uint32_t noiseModeWord;
-    std::memcpy(&noiseModeWord, &key.noiseEnabled, sizeof noiseModeWord);
-    app->GravityNoiseModeWord() = noiseModeWord;
+    app->GravityNoiseEnabled() = key.noiseEnabled;
     app->state.gravityNoise = static_cast<std::uint32_t>(key.noise);
     app->state.gravityMagnitude = key.acceleration;
     app->state.gravityX = key.direction[0];
@@ -117,6 +114,7 @@ void ApplyGravityTrack(MMDApp* app) { // VA 0x00412330
 
     // between keys: lerp against the previous record (0x412860..0x4128E0)
     const mdl::GravityKey& prev = track[rec.previous];
+    app->GravityNoiseEnabled() = prev.noiseEnabled;
     float num = static_cast<float>(static_cast<std::int32_t>(frame - recFrame(rec.previous)));
     if (num < 0)
         num += kWrap2p32;
@@ -133,9 +131,6 @@ void ApplyGravityTrack(MMDApp* app) { // VA 0x00412330
     app->state.gravityX = (rec.direction[0] - prev.direction[0]) * t + prev.direction[0];
     app->state.gravityY = (rec.direction[1] - prev.direction[1]) * t + prev.direction[1];
     app->state.gravityZ = (rec.direction[2] - prev.direction[2]) * t + prev.direction[2];
-    std::uint32_t noiseModeWord;
-    std::memcpy(&noiseModeWord, &rec.noiseEnabled, sizeof noiseModeWord);
-    app->GravityNoiseModeWord() = noiseModeWord;
     RefreshPhysicsDialog(app);
 }
 

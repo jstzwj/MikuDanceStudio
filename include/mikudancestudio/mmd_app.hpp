@@ -534,12 +534,6 @@ public:
         // 200 tree/header flags plus the joint view's four extra rows.
         return m_runtime.selection.panelRowFlags;
     }
-    std::uint32_t& GravityNoiseModeWord() {
-        // Dword view at +0xA0CD4: byte 0 is the promoted gravityNoiseEnabled noise-mode
-        // flag; the upper three bytes land in pad368 on both architectures
-        // (the original writes all four bytes from the gravity record).
-        return *reinterpret_cast<std::uint32_t*>(&state.gravityNoiseEnabled);
-    }
     std::uint8_t& RecordedFrameCountByte1() {
         // Byte view of recordedFrameCount+1: the original seeks poke this byte while
         // the recording catch-up reads the surrounding dword as a counter.
