@@ -4,6 +4,10 @@
 
 namespace mikudancestudio {
 
+#if defined(_M_IX86)
+// Built with x87 so the multiply and add use the calling thread's precision.
+float InterpolateKeyValue(float start, float end, float amount);
+#else
 inline float InterpolateKeyValue(float start, float end, float amount) {
     const float delta = end - start;
 #if defined(_M_X64)
@@ -13,6 +17,7 @@ inline float InterpolateKeyValue(float start, float end, float amount) {
     return static_cast<float>(static_cast<double>(delta) * amount + start);
 #endif
 }
+#endif
 
 inline void InterpolateLightKeys(const mdl::LightKey& left, const mdl::LightKey& right,
                                  float amount, float* direction, float* color) {

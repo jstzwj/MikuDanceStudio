@@ -853,6 +853,52 @@ void TestGravityNoiseAmountOnFrameStep() {
 #endif
 }
 
+void TestGravityKeyInterpolationOnFrameStep() {
+    Fixture f;
+    mdl::GravityKey keys[] = {
+        {0, 0, 1, 9.8f, {1.0f, -1.0f, 0.2f}},
+        {3, 0, 0, 0.1f, {0.1f, -0.1f, -0.1f}},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = f.app->GravitySettingDialog() = Child(f.window, 0, "STATIC");
+    HWND slider = Child(dialog, mds::panel::kGravityDirXSlider, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(-100, 100));
+
+    struct Sample {
+        std::uint32_t magnitude, direction[3];
+        int sliderX;
+    };
+    const auto check = [&](const Sample& expected) {
+        for (bool forward : {true, false}) {
+            f.app->CurrentFrame() = forward ? 1 : 3;
+            mds::StepFrame(f.app.get(), forward);
+            Check(std::memcmp(&f.app->GravityMagnitude(), &expected.magnitude, sizeof(float)) == 0,
+                  "stepping to frame 2 gives the native gravity magnitude");
+            Check(std::memcmp(f.app->GravityDirection(), expected.direction,
+                              sizeof expected.direction) == 0,
+                  "stepping to frame 2 gives the native XYZ gravity direction");
+            Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == expected.sliderX,
+                  "the gravity X slider shows the interpolated direction");
+        }
+    };
+    constexpr Sample single = {0x40555556, {0x3ecccccc, 0xbecccccc, 0xb2800000}, 39};
+#if defined(_M_IX86)
+    constexpr Sample extended = {0x40555556, {0x3ecccccd, 0xbecccccd, 0xb23bbbbc}, 40};
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_24, _MCW_PC);
+    check(single);
+    for (unsigned precision : {_PC_53, _PC_64}) {
+        _controlfp(precision, _MCW_PC);
+        check(extended);
+    }
+    _controlfp(saved, _MCW_PC);
+#else
+    check(single);
+#endif
+}
+
 void TestLightKeyInterpolation() {
     Fixture f;
     struct LightDevice : SnapshotDeviceFixture {
@@ -2068,6 +2114,7 @@ int main() {
     TestLightDirectionEdits();
     TestGravityNoiseOnFrameStep();
     TestGravityNoiseAmountOnFrameStep();
+    TestGravityKeyInterpolationOnFrameStep();
     TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();

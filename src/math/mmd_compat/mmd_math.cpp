@@ -9,9 +9,15 @@
 
 #if defined(_MSC_VER) && defined(_M_IX86) && !defined(BT_USE_DOUBLE_PRECISION)
 
+#include "../../app/timeline_interpolation.hpp"
 #include <cmath>
 #pragma float_control(precise, on)
 #include <xmmintrin.h>
+
+float mikudancestudio::InterpolateKeyValue(float start, float end, float amount) {
+    const float delta = end - start;
+    return static_cast<float>(static_cast<double>(delta) * amount + start);
+}
 
 namespace mikudancestudio::mmd_math {
 namespace {

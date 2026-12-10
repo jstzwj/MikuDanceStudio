@@ -37,6 +37,7 @@
 #include "mikudancestudio/mmd_math.hpp"
 #endif
 #include "mikudancestudio/panel_controls.hpp"
+#include "../app/timeline_interpolation.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -127,10 +128,10 @@ void ApplyGravityTrack(MMDApp* app) { // VA 0x00412330
     const int offset = static_cast<int>(static_cast<float>(delta) * t);
 #endif
     app->state.gravityNoise = static_cast<std::uint32_t>(prev.noise) + offset;
-    app->state.gravityMagnitude = (rec.acceleration - prev.acceleration) * t + prev.acceleration;
-    app->state.gravityX = (rec.direction[0] - prev.direction[0]) * t + prev.direction[0];
-    app->state.gravityY = (rec.direction[1] - prev.direction[1]) * t + prev.direction[1];
-    app->state.gravityZ = (rec.direction[2] - prev.direction[2]) * t + prev.direction[2];
+    app->state.gravityMagnitude = InterpolateKeyValue(prev.acceleration, rec.acceleration, t);
+    app->state.gravityX = InterpolateKeyValue(prev.direction[0], rec.direction[0], t);
+    app->state.gravityY = InterpolateKeyValue(prev.direction[1], rec.direction[1], t);
+    app->state.gravityZ = InterpolateKeyValue(prev.direction[2], rec.direction[2], t);
     RefreshPhysicsDialog(app);
 }
 
