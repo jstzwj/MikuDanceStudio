@@ -51,7 +51,7 @@
 #include <new>
 
 #include "timeline_selection.hpp"
-#include "morph_slider.hpp"
+#include "slider_position.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -555,7 +555,7 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd, std::int32_t
                         }
                     }
                     const float weight = m->morphs[m->selectedMorphs[panelIndex]].value;
-                    SendMessageA(hSpin, TBM_SETPOS, TRUE, MorphSliderPosition(weight));
+                    SendMessageA(hSpin, TBM_SETPOS, TRUE, SliderPositionInHundredths(weight));
                     char valBuf[0x64];
                     sprintf_s(valBuf, 0x64u, "%5.4f", static_cast<double>(weight));
                     SetWindowTextA(hText, valBuf);

@@ -64,7 +64,7 @@
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/panel_controls.hpp"
-#include "morph_slider.hpp"
+#include "slider_position.hpp"
 
 namespace mikudancestudio {
 
@@ -304,18 +304,15 @@ void CommitEditControl(MMDApp* app, HWND edit) {
         CommitEditControlTail(app, edit);
         return;
     }
-    if (edit == GetDlgItem(main, panel::kLightDirEditX) || // light direction XYZ
-        edit == GetDlgItem(main, panel::kLightDirEditY) ||
-        edit == GetDlgItem(main, panel::kLightDirEditZ)) {
-        char text[256];
-        GetWindowTextA(edit, text, 8);
-        const double v = atof(text);
-        const int id = edit == GetDlgItem(main, panel::kLightDirEditX)   ? panel::kLightDirEditX
-                       : edit == GetDlgItem(main, panel::kLightDirEditY) ? panel::kLightDirEditY
-                                                                         : panel::kLightDirEditZ;
-        s.LightDirection()[id - panel::kLightDirEditX] = static_cast<float>(v);
-        SendMessageA(GetDlgItem(main, panel::kLightDirSliderX + (id - panel::kLightDirEditX)),
-                     TBM_SETPOS, 1, static_cast<LPARAM>(static_cast<int>(v * 100.0)));
+    for (int axis = 0; axis < 3; ++axis) {
+        if (edit != GetDlgItem(main, panel::kLightDirEditX + axis))
+            continue;
+        char text[8];
+        GetWindowTextA(edit, text, sizeof text);
+        const float direction = static_cast<float>(std::atof(text));
+        s.LightDirection()[axis] = direction;
+        SendMessageA(GetDlgItem(main, panel::kLightDirSliderX + axis), TBM_SETPOS, TRUE,
+                     SliderPositionInHundredths(direction));
         SelectTimelineTrack(GlobalTimelineTrack::Light);
         CommitEditControlTail(app, edit);
         return;
@@ -428,7 +425,7 @@ void CommitEditControl(MMDApp* app, HWND edit) {
             if (model->morphs != nullptr && selector >= 0)
                 model->morphs[selector].value = weight;
             SendMessageA(GetDlgItem(main, morphEdit - 1), TBM_SETPOS, TRUE,
-                         MorphSliderPosition(weight));
+                         SliderPositionInHundredths(weight));
             CommitEditControlTail(app, edit);
             return;
         }

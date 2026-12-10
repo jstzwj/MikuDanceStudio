@@ -732,6 +732,35 @@ void TestNumericCommitAndReadout() {
           "camera readouts retain each architecture's original rounding stages");
 }
 
+void TestLightDirectionEdits() {
+    Fixture f;
+    constexpr int positionAt029 = sizeof(void*) == 8 ? 29 : 28;
+    struct Input {
+        const char* text;
+        float direction;
+        int position;
+    };
+    const Input inputs[] = {
+        {"0.29", 0.29f, positionAt029},
+        {"-0.29", -0.29f, -positionAt029},
+        {"0.01", 0.01f, sizeof(void*) == 8 ? 1 : 0},
+        {"-0.299", -0.299f, -29},
+    };
+    for (int axis = 0; axis < 3; ++axis) {
+        HWND edit = Child(f.window, mds::panel::kLightDirEditX + axis);
+        HWND slider = Child(f.window, mds::panel::kLightDirSliderX + axis, TRACKBAR_CLASSA);
+        SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(-100, 100));
+        for (const Input& input : inputs) {
+            SetWindowTextA(edit, input.text);
+            mds::EditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
+            Check(f.app->LightDirection()[axis] == input.direction,
+                  "Enter stores the typed light direction on the selected axis");
+            Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == input.position,
+                  "the light direction slider truncates at the native precision");
+        }
+    }
+}
+
 void TestViewPresetButtons() {
     Fixture f;
     auto& app = *f.app;
@@ -1849,6 +1878,7 @@ int main() {
     TestMorphSlidersOnFrameStep();
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
+    TestLightDirectionEdits();
     TestViewPresetButtons();
     TestNumpadViewPresets();
     TestViewportDragFollow();

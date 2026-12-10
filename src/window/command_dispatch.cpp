@@ -43,7 +43,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
-#include "morph_slider.hpp"
+#include "slider_position.hpp"
 
 namespace mikudancestudio {
 
@@ -116,7 +116,7 @@ void MorphRowSelect(MMDApp* app, HWND hwnd, HWND combo, std::size_t lane, int sp
     }
     app->SelectedModel()->selectedMorphs[lane] = index;
     const float weight = record->morphs[index].value;
-    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, TRUE, MorphSliderPosition(weight));
+    SendMessageA(GetDlgItem(hwnd, spinId), TBM_SETPOS, TRUE, SliderPositionInHundredths(weight));
     sprintf_s(text, 0x100u, "%5.4f", static_cast<double>(weight));
     SetWindowTextA(GetDlgItem(hwnd, textId), text);
     // display-frame row sweep (0x48ec01..0x48ec41)

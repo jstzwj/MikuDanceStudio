@@ -23,7 +23,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
-#include "../window/morph_slider.hpp"
+#include "../window/slider_position.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -689,7 +689,7 @@ void SyncModelEditControls(mdl::ModelRecord* model) {
             continue;
         const float value = morphs[static_cast<std::size_t>(index)].value;
         SendMessageA(GetDlgItem(hwnd, kSliderIds[lane]), TBM_SETPOS, TRUE,
-                     MorphSliderPosition(value));
+                     SliderPositionInHundredths(value));
         sprintf_s(text, sizeof(text), "%5.4f", static_cast<double>(value));
         SetWindowTextA(GetDlgItem(hwnd, kEditIds[lane]), text);
     }
