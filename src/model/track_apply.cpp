@@ -8,9 +8,8 @@
 // {+0 frame, +4 prev, +8 next, +0xC gravity magnitude, +0x10/+0x14/+0x18
 // gravity dir xyz, +0x1C iterations, +0x20 noise flag byte}) to the frame at
 // app+0x980 and writes app+0xA0CD4/9EDC8/9EDC4/9EDB8/9EDBC/9EDC0.  Exact
-// hit / dead end copy the record; between keys the five values lerp with
-// the unsigned 2^32 wrap correction (0x52B9F0 = 4294967296.0f) and the
-// iteration count rounds (int)(t * delta) + prev.  When the physics dialog
+// hit / dead end copy the record; between keys the five values lerp and the
+// noise offset is truncated before adding the previous amount. When the physics dialog
 // is open the controls refresh: "%3.2f" texts 709..712 (0x2C5..0x2C8),
 // "%d" text 713 (0x2C9), trackbars 637..639 (0x27D..0x27F) at
 // (int)(g * 100.0), check 731 (0x2DB) mirrors app+0xA0CD4, and control
@@ -34,12 +33,13 @@
 #include <cstdio>
 
 #include "mikudancestudio/mmd_app.hpp"
+#if defined(_M_IX86)
+#include "mikudancestudio/mmd_math.hpp"
+#endif
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
 namespace {
-
-constexpr float kWrap2p32 = 4294967296.0f; // 0x52B9F0
 
 // applies the record fields of the gravity track into the live cluster
 void ApplyGravityRecord(MMDApp* app, const mdl::GravityKey& key) {
@@ -115,18 +115,18 @@ void ApplyGravityTrack(MMDApp* app) { // VA 0x00412330
     // between keys: lerp against the previous record (0x412860..0x4128E0)
     const mdl::GravityKey& prev = track[rec.previous];
     app->GravityNoiseEnabled() = prev.noiseEnabled;
-    float num = static_cast<float>(static_cast<std::int32_t>(frame - recFrame(rec.previous)));
-    if (num < 0)
-        num += kWrap2p32;
-    float den =
-        static_cast<float>(static_cast<std::int32_t>(recFrame(idx) - recFrame(rec.previous)));
-    if (den < 0)
-        den += kWrap2p32;
-    const float t = num / den;
-
-    const int dIter = rec.noise - prev.noise;
-    app->state.gravityNoise =
-        static_cast<std::uint32_t>(static_cast<int>(t * static_cast<float>(dIter)) + prev.noise);
+    const std::uint32_t elapsed = frame - prev.frame;
+    const std::uint32_t duration = rec.frame - prev.frame;
+    const auto delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(rec.noise) -
+                                                 static_cast<std::uint32_t>(prev.noise));
+#if defined(_M_IX86)
+    const float t = mmd_math::keyframeFraction(elapsed, duration);
+    const int offset = mmd_math::gravityNoiseOffset(delta, t);
+#else
+    const float t = static_cast<float>(elapsed) / static_cast<float>(duration);
+    const int offset = static_cast<int>(static_cast<float>(delta) * t);
+#endif
+    app->state.gravityNoise = static_cast<std::uint32_t>(prev.noise) + offset;
     app->state.gravityMagnitude = (rec.acceleration - prev.acceleration) * t + prev.acceleration;
     app->state.gravityX = (rec.direction[0] - prev.direction[0]) * t + prev.direction[0];
     app->state.gravityY = (rec.direction[1] - prev.direction[1]) * t + prev.direction[1];

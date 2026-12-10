@@ -16,6 +16,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#if defined(_M_IX86)
+#include <float.h>
+#endif
 #include <memory>
 #include <vector>
 
@@ -796,6 +799,58 @@ void TestGravityNoiseOnFrameStep() {
                   "the gravity noise amount is editable while noise is on");
         }
     }
+}
+
+void TestGravityNoiseAmountOnFrameStep() {
+    Fixture f;
+    mdl::GravityKey keys[2]{};
+    keys[0].next = 1;
+    keys[0].noiseEnabled = keys[1].noiseEnabled = 1;
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = f.app->GravitySettingDialog() = Child(f.window, 0, "STATIC");
+    Child(dialog, mds::panel::kGravityNoiseEdit);
+
+    const auto checkStep = [&](int frame, bool forward, int expected) {
+        f.app->CurrentFrame() = forward ? frame - 1 : frame + 1;
+        mds::StepFrame(f.app.get(), forward);
+        Check(f.app->GravityNoise() == expected, "frame stepping applies the native noise amount");
+        BOOL valid = FALSE;
+        const UINT shown = GetDlgItemInt(dialog, mds::panel::kGravityNoiseEdit, &valid, TRUE);
+        Check(valid && static_cast<int>(shown) == expected,
+              "the gravity dialog shows the effective noise amount");
+    };
+    const auto checkAmounts = [&](int ascending, int descending, int midpoint, int wideDelta) {
+        keys[1].frame = 10;
+        keys[0].noise = 0;
+        keys[1].noise = 10;
+        checkStep(7, true, ascending);
+        checkStep(10, true, 10);
+        keys[0].noise = 10;
+        keys[1].noise = 0;
+        checkStep(7, false, descending);
+        checkStep(11, false, 0);
+        keys[1].frame = (1u << 24) + 1;
+        keys[0].noise = 0;
+        keys[1].noise = 2;
+        checkStep(1 << 23, true, midpoint);
+        keys[1].frame = 2;
+        keys[1].noise = (1 << 24) + 3;
+        checkStep(1, true, wideDelta);
+    };
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_24, _MCW_PC);
+    checkAmounts(7, 3, 0, 8388610);
+    _controlfp(_PC_53, _MCW_PC);
+    checkAmounts(6, 4, 0, 8388609);
+    _controlfp(_PC_64, _MCW_PC);
+    checkAmounts(6, 4, 0, 8388609);
+    _controlfp(saved, _MCW_PC);
+#else
+    checkAmounts(7, 3, 1, 8388610);
+#endif
 }
 
 void TestLightKeyInterpolation() {
@@ -2012,6 +2067,7 @@ int main() {
     TestNumericCommitAndReadout();
     TestLightDirectionEdits();
     TestGravityNoiseOnFrameStep();
+    TestGravityNoiseAmountOnFrameStep();
     TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();

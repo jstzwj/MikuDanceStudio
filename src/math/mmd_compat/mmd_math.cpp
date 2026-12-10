@@ -348,6 +348,14 @@ void integrateRotation(const float* angularVelocity, float timeStep, float* axis
 }
 
 #pragma float_control(pop)
+float keyframeFraction(unsigned elapsed, unsigned duration) {
+    return static_cast<float>(static_cast<double>(elapsed) / duration);
+}
+
+int gravityNoiseOffset(int delta, float fraction) {
+    return static_cast<int>(static_cast<double>(delta) * fraction);
+}
+
 void gravityNoise(int rStrength, int rX, int rY, int rZ, int noise, float magnitude,
                   const float* direction, float* gravity) {
     volatile float strength =
