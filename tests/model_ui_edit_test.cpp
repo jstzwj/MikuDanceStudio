@@ -761,6 +761,57 @@ void TestLightDirectionEdits() {
     }
 }
 
+void TestLightKeyInterpolation() {
+    Fixture f;
+    mdl::LightKey keys[] = {
+        {0, 0, 1, {-1.0f, 1.0f, -0.5f}, {0.75f, 0.5f, 0.875f}},
+        {10, 0, 0, {1.0f, -1.0f, 0.5f}, {0.0f, 0.125f, 0.0f}},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->LightKeys() = keys;
+    HWND slider = Child(f.window, mds::panel::kLightDirSliderX, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(-100, 100));
+    const auto stepTo = [&](int frame) {
+        f.app->CurrentFrame() = frame + 1;
+        mds::StepFrame(f.app.get(), false);
+    };
+
+    if constexpr (sizeof(void*) == 8) {
+        struct Sample {
+            int frame, sliderX;
+            std::uint32_t direction[3], color[3];
+        };
+        // IEEE-754 results from the x64 divide, subtract, multiply and add.
+        const Sample samples[] = {
+            {3, -39, {0xbecccccc, 0x3ecccccc, 0xbe4ccccc}, {0x3f066666, 0x3ec66666, 0x3f1ccccc}},
+            {7, 39, {0x3ecccccc, 0xbecccccc, 0x3e4ccccc}, {0x3e666668, 0x3e733334, 0x3e866666}},
+        };
+        for (const Sample& sample : samples) {
+            stepTo(sample.frame);
+            Check(std::memcmp(f.app->LightDirection(), sample.direction, sizeof sample.direction) == 0,
+                  "all three light directions use the x64 interpolation precision");
+            Check(std::memcmp(f.app->LightColor(), sample.color, sizeof sample.color) == 0,
+                  "all three light colors use the x64 interpolation precision");
+            Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == sample.sliderX,
+                  "frame stepping shows the interpolated light direction on the slider");
+        }
+    }
+    for (int frame : {0, 10, 11}) {
+        stepTo(frame);
+        const auto& key = keys[frame == 0 ? 0 : 1];
+        Check(std::memcmp(f.app->LightDirection(), key.direction, sizeof key.direction) == 0 &&
+                  std::memcmp(f.app->LightColor(), key.color, sizeof key.color) == 0,
+              "on a light key or past the last key the six stored components are copied exactly");
+    }
+    if constexpr (sizeof(void*) == 8) {
+        keys[1].frame = (1u << 24) + 1;
+        stepTo(1 << 23);
+        Check(f.app->LightDirection()[0] == 0.0f,
+              "the x64 frame interval rounds to float before division");
+    }
+}
+
 void TestViewPresetButtons() {
     Fixture f;
     auto& app = *f.app;
@@ -1879,6 +1930,7 @@ int main() {
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();
     TestLightDirectionEdits();
+    TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();
     TestViewportDragFollow();

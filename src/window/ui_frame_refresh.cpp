@@ -85,19 +85,11 @@ void FormatLegacyOneDecimal(char* text, std::size_t size, float value) {
     sprintf_s(text, size, "%+3.1f", rounded);
 }
 
-std::uint32_t FindKeyAtOrAfter(const std::uint32_t* keys, std::uint32_t strideDwords,
-                               std::uint32_t frame) {
+template <typename Key>
+std::uint32_t FindKeyAtOrAfter(const Key* keys, std::uint32_t frame) {
     std::uint32_t index = 0;
-    if (keys[0] < frame) {
-        for (;;) {
-            const std::uint32_t next = keys[index * strideDwords + 2];
-            if (next == 0)
-                break;
-            index = next;
-            if (keys[index * strideDwords] >= frame)
-                break;
-        }
-    }
+    while (keys[index].frame < frame && keys[index].next != 0)
+        index = keys[index].next;
     return index;
 }
 
@@ -112,39 +104,33 @@ void TraceSceneLightState(MMDApp* app, const char* stage) {
 void RefreshLightPanel(MMDApp* app) {
     if (app == nullptr)
         return;
-    std::uint32_t* keys = reinterpret_cast<std::uint32_t*>(app->LightKeys());
+    const mdl::LightKey* keys = app->LightKeys();
     if (keys == nullptr)
         return;
 
     const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t index = FindKeyAtOrAfter(keys, 10, frame);
-    const std::uint32_t* rightRecord = keys + index * 10;
-    float* right = reinterpret_cast<float*>(keys + index * 10);
+    const mdl::LightKey& right = keys[FindKeyAtOrAfter(keys, frame)];
 
     float direction[3];
     float color[3];
-    // When the walk reaches the end of the chain, the original copies the
-    // terminal key verbatim.  Interpolating it against its own prev index
-    // produces a zero denominator (and poisoned the light register payload
-    // with NaNs in the previous approximation).
-    if (rightRecord[0] <= frame) {
-        direction[0] = right[3];
-        direction[1] = right[4];
-        direction[2] = right[5];
-        color[0] = right[6];
-        color[1] = right[7];
-        color[2] = right[8];
+    if (right.frame <= frame) {
+        std::memcpy(direction, right.direction, sizeof direction);
+        std::memcpy(color, right.color, sizeof color);
     } else {
-        const std::uint32_t previous = keys[index * 10 + 1];
-        const std::uint32_t* leftRecord = keys + previous * 10;
-        float* left = reinterpret_cast<float*>(keys + previous * 10);
-        const double amount = static_cast<double>(frame - leftRecord[0]) /
-                              static_cast<double>(rightRecord[0] - leftRecord[0]);
+        const mdl::LightKey& left = keys[right.previous];
+#if defined(_M_X64)
+        const float amount = static_cast<float>(frame - left.frame) /
+                             static_cast<float>(right.frame - left.frame);
+#else
+        const double amount = static_cast<double>(frame - left.frame) /
+                              static_cast<double>(right.frame - left.frame);
+#endif
+        const auto interpolate = [amount](float start, float end) {
+            return static_cast<float>((end - start) * amount + start);
+        };
         for (int lane = 0; lane < 3; ++lane) {
-            direction[lane] =
-                static_cast<float>((right[3 + lane] - left[3 + lane]) * amount + left[3 + lane]);
-            color[lane] =
-                static_cast<float>((right[6 + lane] - left[6 + lane]) * amount + left[6 + lane]);
+            direction[lane] = interpolate(left.direction[lane], right.direction[lane]);
+            color[lane] = interpolate(left.color[lane], right.color[lane]);
         }
     }
 
@@ -186,7 +172,7 @@ void RefreshSelfShadowPanel(MMDApp* app) {
         return;
 
     const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t index = FindKeyAtOrAfter(keys, 6, frame);
+    const std::uint32_t index = FindKeyAtOrAfter(app->ShadowKeys(), frame);
     const std::uint32_t* record = keys + index * 6;
     if (record[0] != frame)
         record = keys + record[1] * 6;
@@ -316,7 +302,7 @@ void RegisterSelfShadowState(MMDApp* app, int frameValue) {
     if (keys == nullptr)
         return;
     const std::uint32_t frame = static_cast<std::uint32_t>(frameValue);
-    const std::uint32_t current = FindKeyAtOrAfter(keys, 6, frame);
+    const std::uint32_t current = FindKeyAtOrAfter(app->ShadowKeys(), frame);
     std::uint32_t* currentRecord = keys + current * 6;
 
     if (currentRecord[0] == frame) {
