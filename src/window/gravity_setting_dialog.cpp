@@ -17,6 +17,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "btBulletDynamicsCommon.h"
 #include "dialog_scaffold.hpp"
+#include "slider_position.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -36,19 +37,22 @@ void InitGravityDialog(HWND hDlg) { // VA 0x00423160
     char buf[0x100];
     sprintf_s(buf, 0x100, "%3.2f", static_cast<double>(app->state.gravityMagnitude));
     SetWindowTextA(GetDlgItem(hDlg, panel::kGravityAccelEdit), buf);
-    const float direction[3] = {app->state.gravityX, app->state.gravityY, app->state.gravityZ};
+    const float* const direction[3] = {&app->state.gravityX, &app->state.gravityY,
+                                       &app->state.gravityZ};
     static const int kDirectionEdits[3] = {panel::kGravityDirXEdit, panel::kGravityDirYEdit,
                                            panel::kGravityDirZEdit};
     static const int kDirectionTracks[3] = {panel::kGravityDirXSlider, panel::kGravityDirYSlider,
                                             panel::kGravityDirZSlider};
     for (int axis = 0; axis < 3; ++axis) {
-        sprintf_s(buf, 0x100, "%3.2f", static_cast<double>(direction[axis]));
+        sprintf_s(buf, 0x100, "%3.2f", static_cast<double>(*direction[axis]));
         SetWindowTextA(GetDlgItem(hDlg, kDirectionEdits[axis]), buf);
-        SendMessageA(GetDlgItem(hDlg, kDirectionTracks[axis]), TBM_SETRANGEMIN, 0, -100);
-        SendMessageA(GetDlgItem(hDlg, kDirectionTracks[axis]), TBM_SETRANGEMAX, 0, 100);
-        SendMessageA(GetDlgItem(hDlg, kDirectionTracks[axis]), TBM_SETTICFREQ, 0x3E8, 0);
-        SendMessageA(GetDlgItem(hDlg, kDirectionTracks[axis]), TBM_SETPOS, 1,
-                     static_cast<int>(static_cast<double>(direction[axis]) * 100.0));
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+        HWND slider = GetDlgItem(hDlg, kDirectionTracks[axis]);
+        SendMessageA(slider, TBM_SETRANGEMIN, 0, -100);
+        SendMessageA(slider, TBM_SETRANGEMAX, 0, 100);
+        SendMessageA(slider, TBM_SETTICFREQ, 1000, 0);
+        SendMessageA(slider, TBM_SETPOS, TRUE, SliderPositionInHundredths(*direction[axis]));
     }
     sprintf_s(buf, 0x100, "%d", app->state.gravityNoise);
     SetWindowTextA(GetDlgItem(hDlg, panel::kGravityNoiseEdit), buf);
