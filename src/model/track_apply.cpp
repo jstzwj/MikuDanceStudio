@@ -12,7 +12,7 @@
 // noise offset is truncated before adding the previous amount. When the physics dialog
 // is open the controls refresh: "%3.2f" texts 709..712 (0x2C5..0x2C8),
 // "%d" text 713 (0x2C9), trackbars 637..639 (0x27D..0x27F) at
-// (int)(g * 100.0), check 731 (0x2DB) mirrors app+0xA0CD4, and control
+// hundredths of the direction, check 731 (0x2DB) mirrors app+0xA0CD4, and control
 // 713 is enabled iff app+0xA0CD4 != 0.
 //
 // ApplyAccessoryTrack (per accessory slot idx): walks the 60B records of the track
@@ -38,6 +38,7 @@
 #endif
 #include "mikudancestudio/panel_controls.hpp"
 #include "../app/timeline_interpolation.hpp"
+#include "../window/slider_position.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -67,12 +68,12 @@ void RefreshPhysicsDialog(MMDApp* app) {
     SetWindowTextA(GetDlgItem(dlg, panel::kGravityDirYEdit), text);
     sprintf_s(text, 0x32, "%3.2f", app->state.gravityZ);
     SetWindowTextA(GetDlgItem(dlg, panel::kGravityDirZEdit), text);
-    SendMessageA(GetDlgItem(dlg, panel::kGravityDirXSlider), TBM_SETPOS, 1, // 0x4124E0..
-                 static_cast<LPARAM>(static_cast<int>(app->state.gravityX * 100.0)));
-    SendMessageA(GetDlgItem(dlg, panel::kGravityDirYSlider), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(static_cast<int>(app->state.gravityY * 100.0)));
-    SendMessageA(GetDlgItem(dlg, panel::kGravityDirZSlider), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(static_cast<int>(app->state.gravityZ * 100.0)));
+    SendMessageA(GetDlgItem(dlg, panel::kGravityDirXSlider), TBM_SETPOS, TRUE,
+                 SliderPositionInHundredths(app->state.gravityX));
+    SendMessageA(GetDlgItem(dlg, panel::kGravityDirYSlider), TBM_SETPOS, TRUE,
+                 SliderPositionInHundredths(app->state.gravityY));
+    SendMessageA(GetDlgItem(dlg, panel::kGravityDirZSlider), TBM_SETPOS, TRUE,
+                 SliderPositionInHundredths(app->state.gravityZ));
     sprintf_s(text, 0x32, "%d", static_cast<int>(app->state.gravityNoise));
     SetWindowTextA(GetDlgItem(dlg, panel::kGravityNoiseEdit), text); // 0x52B9F4
     const BOOL mode = app->state.gravityNoiseEnabled != 0;

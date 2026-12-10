@@ -899,6 +899,46 @@ void TestGravityKeyInterpolationOnFrameStep() {
 #endif
 }
 
+void TestGravityDirectionSlidersOnFrameStep() {
+    Fixture f;
+    mdl::GravityKey keys[] = {
+        {0, 0, 1, 0, {}},
+        {4, 0, 0, 0, {0.58f, -0.58f, 0.02f}},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->GravityKeys() = keys;
+    HWND dialog = f.app->GravitySettingDialog() = Child(f.window, 0, "STATIC");
+    HWND sliders[3];
+    for (int axis = 0; axis < 3; ++axis) {
+        sliders[axis] = Child(dialog, mds::panel::kGravityDirXSlider + axis, TRACKBAR_CLASSA);
+        SendMessageA(sliders[axis], TBM_SETRANGE, FALSE, MAKELPARAM(-100, 100));
+    }
+
+    const auto stepTo = [&](int frame, std::array<int, 3> expected) {
+        f.app->CurrentFrame() = frame - 1;
+        for (HWND slider : sliders)
+            SendMessageA(slider, TBM_SETPOS, TRUE, 100);
+        mds::StepFrame(f.app.get(), true);
+        for (int axis = 0; axis < 3; ++axis)
+            Check(SendMessageA(sliders[axis], TBM_GETPOS, 0, 0) == expected[axis],
+                  "frame stepping converts each gravity direction to its native slider position");
+    };
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_53, _MCW_PC);
+    stepTo(2, {28, -28, 0});
+    stepTo(4, {57, -57, 1});
+    stepTo(5, {57, -57, 1});
+    _controlfp(saved, _MCW_PC);
+#else
+    stepTo(2, {29, -29, 1});
+    stepTo(4, {58, -58, 2});
+    stepTo(5, {58, -58, 2});
+#endif
+    stepTo(3, {43, -43, 1});
+}
+
 void TestLightKeyInterpolation() {
     Fixture f;
     struct LightDevice : SnapshotDeviceFixture {
@@ -2115,6 +2155,7 @@ int main() {
     TestGravityNoiseOnFrameStep();
     TestGravityNoiseAmountOnFrameStep();
     TestGravityKeyInterpolationOnFrameStep();
+    TestGravityDirectionSlidersOnFrameStep();
     TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();
