@@ -7,6 +7,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../src/app/pump_input.hpp"
+#include "d3d9_device_fixture.hpp"
 
 #include <commctrl.h>
 #include <array>
@@ -763,6 +764,14 @@ void TestLightDirectionEdits() {
 
 void TestLightKeyInterpolation() {
     Fixture f;
+    struct LightDevice : SnapshotDeviceFixture {
+        LightDevice() : SnapshotDeviceFixture(nullptr) {}
+        D3DLIGHT9 light{};
+        HRESULT STDMETHODCALLTYPE SetLight(DWORD, const D3DLIGHT9* value) override {
+            light = *value;
+            return S_OK;
+        }
+    } device;
     mdl::LightKey keys[] = {
         {0, 0, 1, {-1.0f, 1.0f, 0.1f}, {0.75f, 0.5f, 0.875f}},
         {10, 0, 0, {1.0f, -1.0f, -0.2f}, {0.0f, 0.125f, 0.0f}},
@@ -775,6 +784,15 @@ void TestLightKeyInterpolation() {
     const auto stepTo = [&](int frame) {
         f.app->CurrentFrame() = frame + 1;
         mds::StepFrame(f.app.get(), false);
+    };
+    const auto playAt = [&](float seconds) {
+        device.light = {};
+        f.app->PlaybackCursorSeconds() = seconds;
+        f.app->LightTrackCursor() = 0;
+        f.app->LightTrackActive() = 1;
+        f.renderer->device = &device;
+        mds::PlaybackPoseAdvance(f.app.get(), 0);
+        f.renderer->device = nullptr;
     };
 
     struct Sample {
@@ -798,6 +816,11 @@ void TestLightKeyInterpolation() {
               "all three light colors use the native interpolation precision");
         Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == sample.sliderX,
               "frame stepping shows the interpolated light direction on the slider");
+        playAt(sample.frame / 30.0f);
+        Check(std::memcmp(&device.light.Direction, sample.direction, sizeof sample.direction) == 0,
+              "playback sends the native XYZ interpolation to the device");
+        Check(std::memcmp(&device.light.Ambient.r, sample.color, sizeof sample.color) == 0,
+              "playback sends the native RGB interpolation to the device");
     }
     for (int frame : {0, 10, 11}) {
         stepTo(frame);
@@ -805,12 +828,33 @@ void TestLightKeyInterpolation() {
         Check(std::memcmp(f.app->LightDirection(), key.direction, sizeof key.direction) == 0 &&
                   std::memcmp(f.app->LightColor(), key.color, sizeof key.color) == 0,
               "on a light key or past the last key the six stored components are copied exactly");
+        playAt(frame / 30.0f);
+        Check(std::memcmp(&device.light.Direction, key.direction, sizeof key.direction) == 0 &&
+                  std::memcmp(&device.light.Ambient.r, key.color, sizeof key.color) == 0,
+              "playback copies the exact and terminal light keys to the device");
     }
     keys[1].frame = (1u << 24) + 1;
     stepTo(1 << 23);
     constexpr float midpointX = sizeof(void*) == 8 ? 0.0f : -0x1p-24f;
     Check(f.app->LightDirection()[0] == midpointX,
           "large frame intervals use the native precision for division");
+
+    keys[0].direction[0] = 0.0f;
+    playAt(0.5f);
+    constexpr float longIntervalX = sizeof(void*) == 8 ? 0x1.ep-21f : 0x1.dffffep-21f;
+    Check(device.light.Direction.x == longIntervalX, "playback uses the full light key interval");
+    keys[1].frame = 30;
+    keys[0].color[0] = 0.1f;
+    keys[1].color[0] = 0.3f;
+    playAt(0.5f);
+    Check(device.light.Direction.z == -0x1.99999cp-5f,
+          "playback rounds the Z delta before interpolating the midpoint");
+    Check(device.light.Ambient.r == 0x1.99999cp-3f,
+          "playback rounds the red delta before interpolating the midpoint");
+    keys[1].frame = 10;
+    playAt(0.07775f);
+    Check(device.light.Direction.x == 0x1.ddcc64p-3f,
+          "playback rounds the cursor at the half-thousandth frame boundary");
 }
 
 void TestViewPresetButtons() {

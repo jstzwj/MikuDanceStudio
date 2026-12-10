@@ -27,6 +27,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../app/light_interpolation.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -121,22 +122,11 @@ void RefreshLightPanel(MMDApp* app) {
 #if defined(_M_X64)
         const float amount = static_cast<float>(frame - left.frame) /
                              static_cast<float>(right.frame - left.frame);
-        const auto interpolate = [amount](float start, float end) {
-            return (end - start) * amount + start;
-        };
 #else
-        // x87 rounds the fraction and delta to float before the multiply and add.
         const float amount = static_cast<float>(static_cast<double>(frame - left.frame) /
                                                 (right.frame - left.frame));
-        const auto interpolate = [amount](float start, float end) {
-            const float delta = end - start;
-            return static_cast<float>(static_cast<double>(delta) * amount + start);
-        };
 #endif
-        for (int lane = 0; lane < 3; ++lane) {
-            direction[lane] = interpolate(left.direction[lane], right.direction[lane]);
-            color[lane] = interpolate(left.color[lane], right.color[lane]);
-        }
+        InterpolateLightKeys(left, right, amount, direction, color);
     }
 
     std::memcpy(app->LightDirection(), direction, sizeof(direction));

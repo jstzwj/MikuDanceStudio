@@ -11,7 +11,7 @@
 //      interpolator (ported in model_keyframe_advance.cpp).
 //   2. advance != 0 -> stop here (0x4175DB skips everything below; the
 //      globals are rebuilt once by the final settle call).
-//   3. frame rounding (0x4175ED): f = cursor*30 (x64 float; x86 double); if
+//   3. frame rounding (0x4175ED): f = cursor*30; if
 //      f*1000 - (int)(f*1000) >= 0.5 -> f = ((int)(f*1000)+1)/1000.
 //   4. FOUR global keyframe tracks, all keyed on (0x2F8 || 0x9ED98) plus a
 //      per-track active byte.  The key lists are the arrays allocated by
@@ -69,6 +69,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "light_interpolation.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -303,12 +304,13 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
             frame = static_cast<float>(static_cast<int>(scaled) + 1) / 1000.0f;
     }
 #else
-    double frame = static_cast<double>(s.PlaybackCursorSeconds() * 30.0f);
-    {
-        const double scaled = frame * 1000.0;
-        if (scaled - static_cast<double>(static_cast<int>(scaled)) >= 0.5)
-            frame = static_cast<double>(static_cast<int>(scaled) + 1) / 1000.0;
-    }
+    // x87 writes the frame and its thousandths to float before testing the remainder.
+    const float cursorFrame = static_cast<float>(s.PlaybackCursorSeconds() * 30.0);
+    const float scaled = static_cast<float>(static_cast<double>(cursorFrame) * 1000.0);
+    const auto whole = static_cast<std::int32_t>(static_cast<std::int64_t>(scaled));
+    double frame = cursorFrame;
+    if (static_cast<double>(scaled) - whole >= 0.5)
+        frame = static_cast<float>((static_cast<double>(whole) + 1.0) / 1000.0);
 #endif
 
     const bool editGate = s.CameraMode() != 0 || s.state.followCameraEnabled != 0;
@@ -426,20 +428,13 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
             } else {
                 const mdl::LightKey& previous = keys[current.previous];
                 const std::uint32_t framePrev = previous.frame;
-                // Single-precision fraction, x64 0x7FF7CB48A126..0x7FF7CB48A14D
-                // (cvtsi2ss/subss/divss); the lerps below are mulss/addss.
+#if defined(_M_X64)
                 const float t = (static_cast<float>(frame) - static_cast<float>(framePrev)) /
                                 static_cast<float>(frameCur - framePrev);
-                for (int c = 0; c < 3; ++c) { // 0x417CC0..F2
-                    const float curV = current.direction[c];
-                    const float prevV = previous.direction[c];
-                    s.LightDirection()[c] = t * (curV - prevV) + prevV;
-                }
-                for (int c = 0; c < 3; ++c) { // 0x417D2F..5F
-                    const float curV = current.color[c];
-                    const float prevV = previous.color[c];
-                    s.LightColor()[c] = t * (curV - prevV) + prevV;
-                }
+#else
+                const float t = static_cast<float>((frame - framePrev) / (frameCur - framePrev));
+#endif
+                InterpolateLightKeys(previous, current, t, s.LightDirection(), s.LightColor());
                 // mirrors + SetLight (0x417CFE..0x417DB3)
                 s.ApplyTimelineLightState();
                 D3DRenderer* wrapper = s.Renderer();
