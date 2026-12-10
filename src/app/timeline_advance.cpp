@@ -69,7 +69,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "light_interpolation.hpp"
+#include "timeline_interpolation.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -314,6 +314,9 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
 #endif
 
     const bool editGate = s.CameraMode() != 0 || s.state.followCameraEnabled != 0;
+    const auto keyFraction = [frame](std::uint32_t first, std::uint32_t last) {
+        return static_cast<float>((frame - first) / (last - first));
+    };
 
     // ---- 4A. camera track (0x417656..0x417A48) ----------------------------
     if (editGate && s.CameraTrackActive() != 0) {
@@ -427,13 +430,7 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
                 CopyLightKey(app, current, true); // 0x417BC5
             } else {
                 const mdl::LightKey& previous = keys[current.previous];
-                const std::uint32_t framePrev = previous.frame;
-#if defined(_M_X64)
-                const float t = (static_cast<float>(frame) - static_cast<float>(framePrev)) /
-                                static_cast<float>(frameCur - framePrev);
-#else
-                const float t = static_cast<float>((frame - framePrev) / (frameCur - framePrev));
-#endif
+                const float t = keyFraction(previous.frame, frameCur);
                 InterpolateLightKeys(previous, current, t, s.LightDirection(), s.LightColor());
                 // mirrors + SetLight (0x417CFE..0x417DB3)
                 s.ApplyTimelineLightState();
@@ -504,10 +501,7 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
                 std::memcpy(s.GravityDirection(), current.direction, sizeof(current.direction));
             } else {
                 const mdl::GravityKey& previous = keys[current.previous];
-                const std::uint32_t framePrev = previous.frame;
-                // Single-precision fraction, x64 0x7FF7CB48A4A9..0x7FF7CB48A4C9.
-                const float t = (static_cast<float>(frame) - static_cast<float>(framePrev)) /
-                                static_cast<float>(frameCur - framePrev);
+                const float t = keyFraction(previous.frame, frameCur);
                 s.GravityNoiseEnabled() = previous.noiseEnabled;
                 // Noise iteration count (x64 0x7FF7CB48A4CD..0x7FF7CB48A4E4):
                 // cvtdq2ps turns (cur - prev) into a FLOAT, mulss applies t,
@@ -519,11 +513,10 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
                     previous.noise +
                     static_cast<int>(static_cast<float>(current.noise - previous.noise) * t);
                 s.GravityMagnitude() =
-                    (current.acceleration - previous.acceleration) * t + previous.acceleration;
+                    InterpolateKeyValue(previous.acceleration, current.acceleration, t);
                 for (int axis = 0; axis < 3; ++axis) {
                     s.GravityDirection()[axis] =
-                        (current.direction[axis] - previous.direction[axis]) * t +
-                        previous.direction[axis];
+                        InterpolateKeyValue(previous.direction[axis], current.direction[axis], t);
                 }
             }
         }

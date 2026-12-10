@@ -96,6 +96,59 @@ bool CheckPlayback() {
                  "exhausted playback tracks retain their terminal values");
 }
 
+bool CheckGravityPlayback() {
+    auto app = std::make_unique<MMDApp>();
+    mdl::GravityKey keys[] = {
+        {0, 0, 1, 0.1f, {0.875f, -0.1f, 0.1f}, 2, 1},
+        {30, 0, 0, 0.3f, {0.0f, 0.2f, -0.2f}, 8, 0},
+    };
+    app->CameraMode() = 1;
+    app->GravityKeys() = keys;
+    app->GravityTrackActive() = 1;
+    const auto playAt = [&](float seconds) {
+        app->PlaybackCursorSeconds() = seconds;
+        PlaybackPoseAdvance(app.get(), 0);
+    };
+    struct Sample {
+        float seconds;
+        std::uint32_t magnitude, direction[3];
+    };
+    const Sample samples[] = {
+#if defined(_M_X64)
+        {0.3f, 0x3e23d70b, {0x3f1ccccc, 0xbc23d708, 0x3c23d708}},
+#else
+        {0.3f, 0x3e23d70b, {0x3f1ccccd, 0xbc23d704, 0x3c23d704}},
+#endif
+        {0.5f, 0x3e4cccce, {0x3ee00000, 0x3d4cccce, 0xbd4cccce}},
+    };
+    bool ok = true;
+    for (const Sample& sample : samples) {
+        playAt(sample.seconds);
+        ok &= Check(std::memcmp(&app->GravityMagnitude(), &sample.magnitude, sizeof(float)) == 0,
+                    "playback interpolates gravity strength at native precision");
+        ok &= Check(std::memcmp(app->GravityDirection(), sample.direction,
+                                sizeof sample.direction) == 0,
+                    "playback interpolates all three gravity directions at native precision");
+    }
+    for (float seconds : {1.0f, 1.5f}) {
+        playAt(seconds);
+        ok &= Check(app->GravityMagnitude() == keys[1].acceleration &&
+                        std::memcmp(app->GravityDirection(), keys[1].direction,
+                                    sizeof keys[1].direction) == 0,
+                    "playback copies the gravity key on and beyond the last frame");
+    }
+
+    keys[1].frame = (1u << 24) + 1;
+    keys[0].acceleration = 0.0f;
+    keys[1].acceleration = 1.0f;
+    app->GravityTrackCursor() = 0;
+    app->GravityTrackActive() = 1;
+    playAt(0.5f);
+    constexpr float longInterval = sizeof(void*) == 8 ? 0x1.ep-21f : 0x1.dffffep-21f;
+    ok &= Check(app->GravityMagnitude() == longInterval, "playback uses the full gravity key interval");
+    return ok;
+}
+
 bool CheckCursorRounding() {
     auto model = std::make_unique<mdl::ModelRecord>();
     mdl::DisplayKey display{};
@@ -362,9 +415,9 @@ bool CheckPhysicsMenuModes() {
 } // namespace
 
 int main() {
-    return CheckPlayback() && CheckCursorRounding() && CheckMorphAndPoseSources() &&
-                   CheckBoneMorphComposition() && CheckRigidSynchronization() &&
-                   CheckRigidCreation() && CheckPhysicsMenuModes()
+    return CheckPlayback() && CheckGravityPlayback() && CheckCursorRounding() &&
+                   CheckMorphAndPoseSources() && CheckBoneMorphComposition() &&
+                   CheckRigidSynchronization() && CheckRigidCreation() && CheckPhysicsMenuModes()
                ? 0
                : 1;
 }

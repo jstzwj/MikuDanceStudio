@@ -27,7 +27,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/panel_controls.hpp"
-#include "../app/light_interpolation.hpp"
+#include "../app/timeline_interpolation.hpp"
 
 namespace mikudancestudio {
 namespace {
