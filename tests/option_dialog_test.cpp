@@ -11,6 +11,9 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#if defined(_M_IX86)
+#include <float.h>
+#endif
 #include <memory>
 
 namespace mds = mikudancestudio;
@@ -154,16 +157,44 @@ void TestGravity() {
             SetWindowLongPtrA(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(originalProc));
         return;
     }
+    struct Input {
+        const char* text;
+        float direction;
+        int position;
+    };
+    const Input inputs[] = {
+        {"0.29", 0.29f, sizeof(void*) == 8 ? 29 : 28},
+        {"-0.29", -0.29f, sizeof(void*) == 8 ? -29 : -28},
+        {"0.01", 0.01f, sizeof(void*) == 8 ? 1 : 0},
+        {"-0.299", -0.299f, -29},
+    };
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_53, _MCW_PC);
+#endif
+    float* directions[] = {&app->state.gravityX, &app->state.gravityY, &app->state.gravityZ};
     for (int axis = 0; axis < 3; ++axis) {
-        for (HWND slider : sliders)
-            SendMessageA(slider, TBM_SETPOS, TRUE, 0);
-        SetWindowTextA(edits[axis + 1], "0.25");
-        SendMessageA(edits[axis + 1], WM_KEYDOWN, VK_RETURN, 0);
-        for (int other = 0; other < 3; ++other)
-            Check(SendMessageA(sliders[other], TBM_GETPOS, 0, 0) == (axis == other ? 25 : 0),
-                  "Enter updates only the matching X/Y/Z slider (637/638/639)");
-        const float values[3] = {app->state.gravityX, app->state.gravityY, app->state.gravityZ};
-        Check(values[axis] == 0.25f, "Enter applies the matching gravity direction channel");
+        HWND edit = edits[axis + 1];
+        for (const Input& input : inputs) {
+            SetWindowTextA(edit, input.text);
+            for (bool enter : {false, true}) {
+                for (HWND slider : sliders)
+                    SendMessageA(slider, TBM_SETPOS, TRUE, 75);
+                *directions[axis] = 0.75f;
+                if (enter)
+                    SendMessageA(edit, WM_KEYDOWN, VK_RETURN, 0);
+                else
+                    mds::GravitySettingDlgProc(dialog.handle, WM_COMMAND,
+                                               MAKEWPARAM(GetDlgCtrlID(edit), EN_UPDATE),
+                                               reinterpret_cast<LPARAM>(edit));
+                for (int other = 0; other < 3; ++other)
+                    Check(SendMessageA(sliders[other], TBM_GETPOS, 0, 0) ==
+                              (other == axis ? input.position : 75),
+                          enter ? "Enter sets the matching gravity slider to its native position"
+                                : "EN_UPDATE sets the matching gravity slider to its native position");
+                Check(*directions[axis] == input.direction, "Gravity retains the typed direction");
+            }
+        }
         SendMessageA(sliders[axis], TBM_SETPOS, TRUE, -50);
         mds::GravitySettingDlgProc(dialog.handle, WM_HSCROLL, TB_THUMBPOSITION,
                                    reinterpret_cast<LPARAM>(sliders[axis]));
@@ -171,6 +202,9 @@ void TestGravity() {
         GetWindowTextA(edits[axis + 1], text, sizeof text);
         Check(std::strcmp(text, "-0.50") == 0, "Slider echoes its direction value into the edit");
     }
+#if defined(_M_IX86)
+    _controlfp(saved, _MCW_PC);
+#endif
 }
 }
 
