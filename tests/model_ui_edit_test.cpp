@@ -949,6 +949,46 @@ void TestGravityDirectionSliders() {
 #endif
 }
 
+void TestSelfShadowOnFrameStep() {
+    Fixture f;
+    mdl::SelfShadowKey keys[] = {
+        {0, 0, 1, 1, {}, 0.07f},
+        {10, 0, 0, 2, {}, 0.03f},
+    };
+    f.app->ModelSlot(f.app->SelectedModelSlot()) = nullptr;
+    f.app->CameraMode() = 1;
+    f.app->ShadowKeys() = keys;
+    HWND slider = Child(f.window, mds::panel::kSelfShadowRangeSlider, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(0, 9999));
+    Child(f.window, mds::panel::kSelfShadowRangeEdit);
+    for (int id : {mds::panel::kEditOffCheckbox, mds::panel::kEditMode1Checkbox,
+                   mds::panel::kEditMode2Checkbox})
+        Child(f.window, id, "BUTTON", BS_RADIOBUTTON);
+
+    const auto step = [&](bool forward, const mdl::SelfShadowKey& expected, int range) {
+        mds::StepFrame(f.app.get(), forward);
+        Check(f.app->SelfShadowMode() == expected.mode &&
+                  f.app->ShadowDistance() == expected.distance,
+              "frame stepping applies the most recent self-shadow mode and distance");
+        for (int mode = 0; mode <= 2; ++mode)
+            Check(IsDlgButtonChecked(f.window, mds::panel::kEditOffCheckbox + mode) ==
+                      (mode == expected.mode ? BST_CHECKED : BST_UNCHECKED),
+                  "the self-shadow buttons show the active mode");
+        Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == range &&
+                  GetDlgItemInt(f.window, mds::panel::kSelfShadowRangeEdit, nullptr, FALSE) ==
+                      static_cast<UINT>(range),
+              "the self-shadow slider and edit show the active range");
+    };
+    f.app->CurrentFrame() = 8;
+    step(true, keys[0], 3000);
+    step(true, keys[1], 7000);
+    step(true, keys[1], 7000);
+    step(false, keys[1], 7000);
+    step(false, keys[0], 3000);
+    f.app->CurrentFrame() = 100;
+    step(false, keys[1], 7000);
+}
+
 void TestLightKeyInterpolation() {
     Fixture f;
     struct LightDevice : SnapshotDeviceFixture {
@@ -2166,6 +2206,7 @@ int main() {
     TestGravityNoiseAmountOnFrameStep();
     TestGravityKeyInterpolationOnFrameStep();
     TestGravityDirectionSliders();
+    TestSelfShadowOnFrameStep();
     TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();

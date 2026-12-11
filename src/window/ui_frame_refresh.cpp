@@ -162,19 +162,18 @@ void RefreshLightPanel(MMDApp* app) {
 void RefreshSelfShadowPanel(MMDApp* app) {
     if (app == nullptr)
         return;
-    std::uint32_t* keys = reinterpret_cast<std::uint32_t*>(app->ShadowKeys());
+    const mdl::SelfShadowKey* keys = app->ShadowKeys();
     if (keys == nullptr)
         return;
 
     const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t index = FindKeyAtOrAfter(app->ShadowKeys(), frame);
-    const std::uint32_t* record = keys + index * 6;
-    if (record[0] != frame)
-        record = keys + record[1] * 6;
+    std::uint32_t index = FindKeyAtOrAfter(keys, frame);
+    if (keys[index].frame > frame)
+        index = keys[index].previous;
 
-    app->SelfShadowMode() =
-        static_cast<std::int8_t>(reinterpret_cast<const std::uint8_t*>(record)[12]);
-    app->state.selfShadowDistance = *reinterpret_cast<const float*>(record + 4);
+    const mdl::SelfShadowKey& key = keys[index];
+    app->SelfShadowMode() = static_cast<std::int8_t>(key.mode);
+    app->state.selfShadowDistance = key.distance;
 
     const double rawRange = 10000.0 - static_cast<double>(app->state.selfShadowDistance) * 100000.0;
     int range = static_cast<int>(rawRange);
