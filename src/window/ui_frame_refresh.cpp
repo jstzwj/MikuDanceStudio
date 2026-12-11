@@ -158,6 +158,23 @@ void RefreshLightPanel(MMDApp* app) {
     }
 }
 
+void SetSelfShadowDistanceControls(HWND window, float distance) {
+#if defined(_M_X64)
+    const float rawRange = 10000.0f - distance * 100000.0f;
+#else
+    const double rawRange = 10000.0 - distance * 100000.0;
+#endif
+    int range = static_cast<int>(rawRange);
+    const float displayRange = static_cast<float>(rawRange);
+    if (displayRange - static_cast<decltype(rawRange)>(range) >= 0.5f)
+        ++range;
+
+    SendMessageA(GetDlgItem(window, panel::kSelfShadowRangeSlider), TBM_SETPOS, TRUE, range);
+    char text[0x34];
+    sprintf_s(text, sizeof(text), "%d", range);
+    SetWindowTextA(GetDlgItem(window, panel::kSelfShadowRangeEdit), text);
+}
+
 // VA 0x00411B90
 void RefreshSelfShadowPanel(MMDApp* app) {
     if (app == nullptr)
@@ -175,21 +192,8 @@ void RefreshSelfShadowPanel(MMDApp* app) {
     app->SelfShadowMode() = static_cast<std::int8_t>(key.mode);
     app->state.selfShadowDistance = key.distance;
 
-#if defined(_M_X64)
-    const float rawRange = 10000.0f - key.distance * 100000.0f;
-#else
-    const double rawRange = 10000.0 - key.distance * 100000.0;
-#endif
-    int range = static_cast<int>(rawRange);
-    const float displayRange = static_cast<float>(rawRange);
-    if (displayRange - static_cast<decltype(rawRange)>(range) >= 0.5f)
-        ++range;
-
     const HWND main = app->state.hwnd;
-    SendMessageA(GetDlgItem(main, panel::kSelfShadowRangeSlider), TBM_SETPOS, TRUE, range);
-    char text[0x34];
-    sprintf_s(text, sizeof(text), "%d", range);
-    SetWindowTextA(GetDlgItem(main, panel::kSelfShadowRangeEdit), text);
+    SetSelfShadowDistanceControls(main, key.distance);
 
     const int mode = app->SelfShadowMode();
     SendMessageA(GetDlgItem(main, panel::kEditOffCheckbox), BM_SETCHECK,

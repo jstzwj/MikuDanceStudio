@@ -427,6 +427,7 @@ void RestoreLoadedAccessorySelection(MMDApp& app);
 // (VA 0x004337A0 - superseded by LoadBackgroundPicture below;
 //  the stub decl had zero callers and was removed.)
 void RefreshSelfShadowPanel(MMDApp* app); // VA 0x00411B90
+void SetSelfShadowDistanceControls(HWND window, float distance);
 void RefreshLightPanel(MMDApp* app);      // VA 0x00411070
 void TraceSceneLightState(MMDApp* app, const char* stage);
 void RelayoutSidebarControls(MMDApp* app);                        // VA 0x00442EB0

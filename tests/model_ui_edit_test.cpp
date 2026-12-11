@@ -993,6 +993,16 @@ void TestSelfShadowOnFrameStep() {
     _controlfp(_PC_53, _MCW_PC);
 #endif
     constexpr float halfway = 0.050005f;
+    const auto setDistance = [&](float distance, int position, const char* text) {
+        mds::SetSelfShadowDistanceControls(f.window, distance);
+        Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == position,
+              "self-shadow distance sets the initial slider position");
+        Check(TextIs(f.window, mds::panel::kSelfShadowRangeEdit, text),
+              "self-shadow distance sets the initial edit text");
+    };
+    setDistance(0.01125f, 8875, "8875");
+    setDistance(halfway, 5000, "5000");
+    setDistance(std::nextafter(halfway, 1.0f), 4999, "4999");
     keys[0].distance = halfway;
     keys[1].distance = std::nextafter(halfway, 1.0f);
     f.app->CurrentFrame() = 8;

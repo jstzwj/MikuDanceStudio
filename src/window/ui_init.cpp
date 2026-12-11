@@ -699,11 +699,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
 
     // ---- 0x46AFD4..0x46B06E: self-shadow mode/range mirrors ---------------
     SendMessageA(GetDlgItem(hwnd, panel::kEditMode1Checkbox), BM_SETCHECK, BST_CHECKED, 0);
-    const double rangeValue = 10000.0 - static_cast<double>(s.state.selfShadowDistance) * 100000.0;
-    const int rangePos = static_cast<int>(rangeValue + 0.5);
-    setTrack(panel::kSelfShadowRangeSlider, rangePos);
-    sprintf_s(text, 0x100, "%d", rangePos);
-    SetWindowTextA(GetDlgItem(hwnd, panel::kSelfShadowRangeEdit), text);
+    SetSelfShadowDistanceControls(hwnd, s.ShadowDistance());
     return true;
 }
 
