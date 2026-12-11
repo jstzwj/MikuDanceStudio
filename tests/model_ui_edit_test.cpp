@@ -987,6 +987,19 @@ void TestSelfShadowOnFrameStep() {
     step(false, keys[0], 3000);
     f.app->CurrentFrame() = 100;
     step(false, keys[1], 7000);
+
+#if defined(_M_X64)
+    constexpr float halfway = 0.050005f;
+    keys[0].distance = halfway;
+    keys[1].distance = std::nextafter(halfway, 1.0f);
+    f.app->CurrentFrame() = 8;
+    step(true, keys[0], 5000);
+    step(true, keys[1], 4999);
+    keys[1].distance = halfway;
+    step(true, keys[1], 5000);
+    keys[1].distance = std::nextafter(halfway, 0.0f);
+    step(false, keys[1], 5000);
+#endif
 }
 
 void TestLightKeyInterpolation() {

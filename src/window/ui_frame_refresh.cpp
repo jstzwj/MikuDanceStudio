@@ -175,9 +175,13 @@ void RefreshSelfShadowPanel(MMDApp* app) {
     app->SelfShadowMode() = static_cast<std::int8_t>(key.mode);
     app->state.selfShadowDistance = key.distance;
 
-    const double rawRange = 10000.0 - static_cast<double>(app->state.selfShadowDistance) * 100000.0;
+#if defined(_M_X64)
+    const float rawRange = 10000.0f - key.distance * 100000.0f;
+#else
+    const double rawRange = 10000.0 - key.distance * 100000.0;
+#endif
     int range = static_cast<int>(rawRange);
-    if (rawRange - static_cast<double>(range) >= 0.5)
+    if (rawRange - range >= 0.5f)
         ++range;
 
     const HWND main = app->state.hwnd;
