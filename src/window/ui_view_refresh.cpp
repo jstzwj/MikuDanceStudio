@@ -218,8 +218,7 @@ void PostViewRefresh(MMDApp* app) {
     SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutPosZEdit), text);
 
     d3dx::D3DXMATRIXF m; // 64 bytes @ ebp-148h; filled by the D3DX call
-    auto* d3dx = &d3dx::Get();
-    d3dx->matrixRotationQuaternion(&m, quat); // (x,y,z,w quaternion)
+    d3dx::Api::matrixRotationQuaternion(&m, quat); // (x,y,z,w quaternion)
 
     // Euler extraction: x86 stores each CRT result as float; x64 calls the
     // single-precision CRT. Keep those architecture-specific results.

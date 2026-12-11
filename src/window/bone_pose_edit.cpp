@@ -52,8 +52,7 @@ void ResetSelectedBonePose(MMDApp* app) {
         if (bone->parent == -1) {
             // ---- no parent: bake via own quaternion ----------------
             d3dx::D3DXMATRIXF mat{};
-            auto* d3dx = &d3dx::Get();
-            { d3dx->matrixRotationQuaternion(&mat, bone->rotQuat); }
+            { d3dx::Api::matrixRotationQuaternion(&mat, bone->rotQuat); }
             const ResetPositionScalar posX = bone->position[0];
             const ResetPositionScalar posY = bone->position[1];
             const ResetPositionScalar posZ = bone->position[2];

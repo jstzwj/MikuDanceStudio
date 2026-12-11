@@ -177,14 +177,13 @@ void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id) { // VA 0x004
                     radiansY = ResetRotationRadians(radiansY, false);
                     radiansZ = 0.0f;
                 }
-                auto& api = d3dx::Get();
                 d3dx::D3DXMATRIXF rz{}, rx{}, ry{}, rot{};
-                api.rotZ(&rz, radiansZ);
-                api.rotX(&rx, radiansX);
-                api.multiply(&rot, &rz, &rx);
-                api.rotY(&ry, radiansY);
-                api.multiply(&rot, &rot, &ry);
-                api.quatFromMatrix(model->boneTable[bone].rotQuat, &rot); // 0x462623
+                d3dx::Api::rotZ(&rz, radiansZ);
+                d3dx::Api::rotX(&rx, radiansX);
+                d3dx::Api::multiply(&rot, &rz, &rx);
+                d3dx::Api::rotY(&ry, radiansY);
+                d3dx::Api::multiply(&rot, &rot, &ry);
+                d3dx::Api::quatFromMatrix(model->boneTable[bone].rotQuat, &rot); // 0x462623
                 model->bonePhysicsState[bone] = 1;
             }
             PostViewRefresh(app); // 0x46252E

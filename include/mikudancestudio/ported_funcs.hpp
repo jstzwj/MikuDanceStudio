@@ -68,7 +68,7 @@ wchar_t* ExtractDirFromPath(wchar_t* destination, const wchar_t* fullPath);
 // ---- subsystem initialization ---------------------------------------------
 void RendererInit(D3DRenderer* renderer);             // VA 0x00406D40 (locale/font)
 void InitAudioContext(WaveAudioContext* audio);       // VA 0x004C2450
-void InitDShowRecorder(DShowRecorder* recorder);      // VA 0x00408EA0
+void TeardownDShowGraph(DShowRecorder* recorder);
 void InitAccessoryRecord(mdl::AccessoryRecord* accessory); // VA 0x004C4760
 bool InitAxisMesh(MMDApp* app);                       // VA 0x004C5150
 bool MakeLineGeometry(MMDApp* app);                   // VA 0x0040AF40 (was InitGridGeometry;

@@ -69,7 +69,6 @@
 namespace mikudancestudio {
 
 // Defined in src/app/shutdown_cleanup.cpp (drain + release run).
-void TeardownDShowGraph(DShowRecorder* rec);
 
 namespace {
 

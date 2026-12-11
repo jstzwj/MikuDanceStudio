@@ -77,11 +77,11 @@ const char kNameL2[] = "\x8D\xB6\x82\xD0\x82\xB6"; // 0x52B814 (7)
 const char kNameL3[] = "\x8D\xB6\x98\x72";         // 0x52B81C (5)
 
 float* Vec3Normalize(float v[3]) {
-    return d3dx::Get().vec3Normalize(v, v);
+    return d3dx::Api::vec3Normalize(v, v);
 }
 
 void QuatMultiply(float out[4], const float a[4], const float b[4]) {
-    d3dx::Get().quatMultiply(out, a, b);
+    d3dx::Api::quatMultiply(out, a, b);
 }
 
 mdl::ModelRecord* CurrentModel(MMDApp* app) {

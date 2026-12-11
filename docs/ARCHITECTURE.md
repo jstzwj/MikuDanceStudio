@@ -1,6 +1,6 @@
 # 架构与兼容边界
 
-MikuDanceStudio 使用 C++、Win32 和 DirectX 9，内置 Bullet 2.75 与 MME。行为目标及参考版本见 [x64 兼容性基准](X64_RECONSTRUCTION.md)，当前验证范围见 [移植状态](PORTING_STATUS.md)。
+MikuDanceStudio 使用 C++、Win32 和 DirectX 9，内置 Bullet 2.75。主程序默认直接使用 Direct3D 9，可用 `-DMIKUDANCESTUDIO_EMBED_MME=ON` 启用内建 MME。行为目标及参考版本见 [x64 兼容性基准](X64_RECONSTRUCTION.md)，当前验证范围见 [移植状态](PORTING_STATUS.md)。
 
 ## 模块
 
@@ -24,7 +24,7 @@ D3DX 的共享声明位于 `third_party/mmeffect/include/d3dx9.h`，宿主封装
 
 状态栏与面板背景分别由 `PaintViewportStatus`、`PaintTimelinePanelBackground` 绘制；PMM 迁移对话框由 `PmmMigrationDialogProc` 处理。显示组编辑器的 `SelectableBoneIndices` 保存骨骼索引；模型的 `englishUI` 是与界面本地化同步的语言标志，原名 `physicsFlags` 与其用途不符。
 
-`MMDApp` 在 x86/x64 上使用同一份 `AppRuntimeState`（[定义](../include/mikudancestudio/app_runtime_state.hpp)）。对话框句柄、完整宽度的回调、临时缓冲区、剪贴板、选区、矩阵和设备灯光均通过具名接口访问。`MMDAppState` 中对应的 `reserved*` 成员只保留旧布局的尺寸和偏移；`layout_pins.hpp` 防止意外改变兼容记录，不代表这些保留槽位仍是业务状态，也不构成全程序等价证明。PMM 继续按字段读写，不能整体序列化这两个对象。
+`MMDApp` 在 x86/x64 上使用同一份 `AppRuntimeState`（[定义](../include/mikudancestudio/app_runtime_state.hpp)）。对话框句柄、回调、剪贴板、选区、矩阵和设备灯光均通过具名接口访问。地面阴影对话框和渲染共用 `MMDAppState` 中原偏移上的阴影材质分量。`MMDAppState` 中对应的 `reserved*` 成员只保留旧布局的尺寸和偏移；`layout_pins.hpp` 防止意外改变兼容记录，不代表这些保留槽位仍是业务状态，也不构成全程序等价证明。PMM 继续按字段读写，不能整体序列化这两个对象。
 
 运行时状态的维护规则：
 

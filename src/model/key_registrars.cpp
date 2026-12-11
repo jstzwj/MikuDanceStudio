@@ -294,8 +294,7 @@ bool RegisterBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec, int
             boneAxis[0] = tail.position[0] - bone.position[0];
             boneAxis[1] = tail.position[1] - bone.position[1];
             boneAxis[2] = tail.position[2] - bone.position[2];
-            auto* d3 = &d3dx::Get();
-            d3->vec3Normalize(boneAxis, boneAxis);
+            d3dx::Api::vec3Normalize(boneAxis, boneAxis);
         }
         if (!mdl::ConstrainBoneRotationAxis(rec.rotation, boneAxis))
             return false;
@@ -400,17 +399,15 @@ bool RegisterMirroredBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& 
             boneAxis[0] = tail.position[0] - bone.position[0];
             boneAxis[1] = tail.position[1] - bone.position[1];
             boneAxis[2] = tail.position[2] - bone.position[2];
-            auto* d3 = &d3dx::Get();
-            if (d3->vec3Normalize != nullptr)
-                d3->vec3Normalize(boneAxis, boneAxis);
+            if (d3dx::Api::vec3Normalize != nullptr)
+                d3dx::Api::vec3Normalize(boneAxis, boneAxis);
         }
 
         float* const q = rec.rotation;
         float sourceAxis[3], angle;
-        auto* d3 = &d3dx::Get();
-        if (d3->quatToAxisAngle == nullptr)
+        if (d3dx::Api::quatToAxisAngle == nullptr)
             return false;
-        d3->quatToAxisAngle(q, sourceAxis, &angle);
+        d3dx::Api::quatToAxisAngle(q, sourceAxis, &angle);
         if (!_finite(q[3]))
             q[3] = 1.0f;
         float sinHalf;
@@ -434,8 +431,8 @@ bool RegisterMirroredBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& 
         q[0] = sinHalf * boneAxis[0];
         q[1] = -sinHalf * boneAxis[1];
         q[2] = -sinHalf * boneAxis[2];
-        if (d3->quatNormalize != nullptr)
-            d3->quatNormalize(q, q);
+        if (d3dx::Api::quatNormalize != nullptr)
+            d3dx::Api::quatNormalize(q, q);
     }
 
     int cur = boneIdx;

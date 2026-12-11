@@ -142,13 +142,12 @@ void ApplyNumpadModelPreset(MMDApp* app, const NumpadViewPreset& preset) {
 } // namespace
 
 void PanFreeCamera(MMDApp* app, int dx, int dy, float scale) {
-    auto& api = d3dx::Get();
     d3dx::D3DXMATRIXF pitch{}, yaw{}, roll{}, rotation{};
-    api.rotY(&yaw, app->CameraYaw());
-    api.rotX(&pitch, app->CameraPitch());
-    api.multiply(&rotation, &pitch, &yaw);
-    api.rotZ(&roll, -app->CameraRoll());
-    api.multiply(&rotation, &roll, &rotation);
+    d3dx::Api::rotY(&yaw, app->CameraYaw());
+    d3dx::Api::rotX(&pitch, app->CameraPitch());
+    d3dx::Api::multiply(&rotation, &pitch, &yaw);
+    d3dx::Api::rotZ(&roll, -app->CameraRoll());
+    d3dx::Api::multiply(&rotation, &roll, &rotation);
 
     const ViewportDragScalar horizontal = -dx;
     const ViewportDragScalar vertical = dy;

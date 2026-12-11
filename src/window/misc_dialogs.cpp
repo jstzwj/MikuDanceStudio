@@ -392,7 +392,6 @@ void ApplyBoneFrameScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E000
     if (model == nullptr)
         return;
 
-    d3dx::Api& api = d3dx::Get();
 
     float scale[6];
     float add[6];
@@ -426,7 +425,7 @@ void ApplyBoneFrameScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E000
             key.position[2] = static_cast<float>(scale[2] * key.position[2]) + add[2];
         if (scale[3] != 1.0f || scale[4] != 1.0f || scale[5] != 1.0f || add[3] != 0.0f ||
             add[4] != 0.0f || add[5] != 0.0f) {
-            api.matrixRotationQuaternion(&quatMatrix, key.rotation);
+            d3dx::Api::matrixRotationQuaternion(&quatMatrix, key.rotation);
             float zAngle = atan2f(quatMatrix.m[0][1], quatMatrix.m[1][1]);
             float xAngle = asinf(-quatMatrix.m[2][1]);
             float yAngle = atan2f(quatMatrix.m[2][0], quatMatrix.m[2][2]);
@@ -434,12 +433,12 @@ void ApplyBoneFrameScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E000
                 zAngle += quatMatrix.m[0][1] > 0.0f ? 3.141592f : -3.141592f;
                 yAngle += quatMatrix.m[2][0] > 0.0f ? 3.141592f : -3.141592f;
             }
-            api.rotZ(&rotation, zAngle * scale[5] + add[5]);
-            api.rotX(&axis, xAngle * scale[3] + add[3]);
-            api.multiply(&rotation, &rotation, &axis);
-            api.rotY(&axis, yAngle * scale[4] + add[4]);
-            api.multiply(&rotation, &rotation, &axis);
-            api.quatFromMatrix(key.rotation, &rotation);
+            d3dx::Api::rotZ(&rotation, zAngle * scale[5] + add[5]);
+            d3dx::Api::rotX(&axis, xAngle * scale[3] + add[3]);
+            d3dx::Api::multiply(&rotation, &rotation, &axis);
+            d3dx::Api::rotY(&axis, yAngle * scale[4] + add[4]);
+            d3dx::Api::multiply(&rotation, &rotation, &axis);
+            d3dx::Api::quatFromMatrix(key.rotation, &rotation);
         }
     }
     PanelPaint(app);        // 0x414610 (x64 sub_7FF7CB480EA0)

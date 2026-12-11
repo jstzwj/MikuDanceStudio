@@ -75,7 +75,8 @@
 namespace mikudancestudio {
 namespace {
 
-using d3dx::D3DXMATRIXF;
+using d3dx::LoadMatrix;
+using d3dx::StoreMatrix;
 
 #ifdef MIKUDANCESTUDIO_DIAG
 // ---- IK CCD probe under MIKUDANCESTUDIO_STATE_DUMP_DIR --------------------
@@ -202,36 +203,40 @@ bool IsKnee(const mdl::BoneRecord& bone) {
 
 // D3DX imports preserve the runtime's floating-point behavior.
 
-void MatRotQuat(D3DXMATRIXF* out, const float q[4]) {
-    d3dx::Get().matrixRotationQuaternion(out, q);
+void MatRotQuat(D3DXMATRIX* out, const float q[4]) {
+    const D3DXQUATERNION rotation{q[0], q[1], q[2], q[3]};
+    D3DXMatrixRotationQuaternion(out, &rotation);
+}
+
+void MatRotQuat(float out[16], const float q[4]) {
+    D3DXMATRIX rotation;
+    MatRotQuat(&rotation, q);
+    StoreMatrix(out, rotation);
 }
 
 void Vec3Norm(float out[3], const float in[3]) {
-    d3dx::Get().vec3Normalize(out, in);
+    d3dx::Api::vec3Normalize(out, in);
 }
 
 // D3DXQuaternionMultiply semantics: out = q2 * q1.
 void QuatMul(float out[4], const float q1[4], const float q2[4]) {
-    d3dx::Get().quatMultiply(out, q1, q2);
+    d3dx::Api::quatMultiply(out, q1, q2);
 }
 
-struct D3 {
-    d3dx::Api* api = &d3dx::Get();
+void MultiplyInto(float out[16], const D3DXMATRIX* left, const D3DXMATRIX* right) {
+    D3DXMATRIX product;
+    D3DXMatrixMultiply(&product, left, right);
+    StoreMatrix(out, product);
+}
 
-    void rotX(D3DXMATRIXF* o, float a) { api->rotX(o, a); }
-    void rotY(D3DXMATRIXF* o, float a) { api->rotY(o, a); }
-    void rotZ(D3DXMATRIXF* o, float a) { api->rotZ(o, a); }
-    void mul(D3DXMATRIXF* o, const D3DXMATRIXF* a, const D3DXMATRIXF* b) { api->multiply(o, a, b); }
-    void translation(D3DXMATRIXF* o, float x, float y, float z) {
-        std::memset(o, 0, sizeof(*o));
-        o->m[0][0] = o->m[1][1] = o->m[2][2] = 1.0f;
-        o->m[3][0] = x;
-        o->m[3][1] = y;
-        o->m[3][2] = z;
-        o->m[3][3] = 1.0f;
-    }
-    void quatFromMatrix(float out[4], const D3DXMATRIXF* m) { api->quatFromMatrix(out, m); }
-};
+void QuaternionFromMatrix(float out[4], const D3DXMATRIX* matrix) {
+    D3DXQUATERNION rotation;
+    D3DXQuaternionRotationMatrix(&rotation, matrix);
+    out[0] = rotation.x;
+    out[1] = rotation.y;
+    out[2] = rotation.z;
+    out[3] = rotation.w;
+}
 
 // ---- shared pieces --------------------------------------------------------
 
@@ -241,11 +246,9 @@ struct D3 {
 // divss sin/len - single precision end to end; kPiF is the float image
 // 0x4048F5C3 (dword_7FF7CB552B90).
 void InheritRotQuat(float q[4], const mdl::BoneRecord* bones, int srcIdx, float rate) {
-    D3 d3;
-    D3DXMATRIXF rot;
-    std::memcpy(&rot, bones[srcIdx].matLocal, sizeof(rot));
+    const D3DXMATRIX rot = LoadMatrix(bones[srcIdx].matLocal);
     float sq[4];
-    d3.quatFromMatrix(sq, &rot);
+    QuaternionFromMatrix(sq, &rot);
     if (sq[3] <= 1.0f) {
         if (sq[3] < -1.0f)
             sq[3] = -1.0f;
@@ -279,12 +282,10 @@ void InheritRotQuat(float q[4], const mdl::BoneRecord* bones, int srcIdx, float 
 }
 
 // world = local * parentWorld; matWorld is the parent rotation-only mirror.
-void WorldFromParent(mdl::BoneRecord& bone, const mdl::BoneRecord& parent, D3* d3) {
-    D3DXMATRIXF local, pw, t;
-    std::memcpy(&local, bone.matLocal, sizeof(local));
-    std::memcpy(&pw, parent.matInit, sizeof(pw));
-    d3->mul(reinterpret_cast<D3DXMATRIXF*>(bone.matInit), &local, &pw);
-    std::memcpy(&t, parent.matInit, sizeof(t));
+void WorldFromParent(mdl::BoneRecord& bone, const mdl::BoneRecord& parent) {
+    const D3DXMATRIX local = LoadMatrix(bone.matLocal);
+    D3DXMATRIX t = LoadMatrix(parent.matInit);
+    MultiplyInto(bone.matInit, &local, &t);
     t.m[3][0] = t.m[3][1] = t.m[3][2] = 0.0f;
     t.m[3][3] = 1.0f;
     std::memcpy(bone.matWorld, &t, sizeof(t));
@@ -387,7 +388,7 @@ bool CopyGate(const mdl::BoneRecord& bone, int physicsMode) {
 // set): inherit 0x100 from bone+488's +116, own quat +376, 0x200
 // translation inherit -> bone+116 = T(-rest308) * R * T(off364) *
 // T(rest308).
-void BoneTransform_PhysicsSweptLocals(D3& d3, mdl::BoneRecord* boneRecords, int boneCount,
+void BoneTransform_PhysicsSweptLocals(mdl::BoneRecord* boneRecords, int boneCount,
                                       unsigned char afterPhysics, int layer) {
     for (int i = 0; i < boneCount; ++i) {
         mdl::BoneRecord& bone = boneRecords[i];
@@ -399,25 +400,25 @@ void BoneTransform_PhysicsSweptLocals(D3& d3, mdl::BoneRecord* boneRecords, int 
                       bone.physicsQuat[3]};
         if (bone.flags & mdl::kBoneFlagRotInherit)
             InheritRotQuat(q, boneRecords, bone.tailIdx, bone.inheritRatio);
-        MatRotQuat(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), q);
+        MatRotQuat(bone.matLocal, q);
         if (bone.flags & mdl::kBoneFlagTransInherit) {
             mdl::BoneRecord& src = boneRecords[bone.tailIdx];
             const float r = bone.inheritRatio;
-            D3DXMATRIXF tmp, cur;
-            d3.translation(&tmp, src.physicsOffset[0] * r, src.physicsOffset[1] * r,
+            D3DXMATRIX tmp, cur;
+            D3DXMatrixTranslation(&tmp, src.physicsOffset[0] * r, src.physicsOffset[1] * r,
                            src.physicsOffset[2] * r);
             std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+            MultiplyInto(bone.matLocal, &cur, &tmp);
         }
-        D3DXMATRIXF tmp, cur;
-        d3.translation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
+        D3DXMATRIX tmp, cur;
+        D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
         std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.mul(&cur, &tmp, &cur);
-        d3.translation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+        D3DXMatrixMultiply(&cur, &tmp, &cur);
+        D3DXMatrixTranslation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
+        MultiplyInto(bone.matLocal, &cur, &tmp);
         std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.translation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+        D3DXMatrixTranslation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
+        MultiplyInto(bone.matLocal, &cur, &tmp);
     }
 }
 
@@ -425,7 +426,7 @@ void BoneTransform_PhysicsSweptLocals(D3& d3, mdl::BoneRecord* boneRecords, int 
 // +348..360, type 9 axis-angle from tail(+460) quat x rate(int)(+488)
 // /100, type 5 quat = parent(+488)quat * own, 0x100 inherit; after the
 // sandwich, 0x200 bones add the inherited translation to +364.
-void BoneTransform_StandardLocals(D3& d3, mdl::BoneRecord* boneRecords, int boneCount,
+void BoneTransform_StandardLocals(mdl::BoneRecord* boneRecords, int boneCount,
                                   unsigned char afterPhysics, int layer) {
     for (int i = 0; i < boneCount; ++i) {
         mdl::BoneRecord& bone = boneRecords[i];
@@ -480,7 +481,7 @@ void BoneTransform_StandardLocals(D3& d3, mdl::BoneRecord* boneRecords, int bone
         }
         if (bone.flags & mdl::kBoneFlagRotInherit)
             InheritRotQuat(q, boneRecords, bone.tailIdx, bone.inheritRatio);
-        MatRotQuat(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), q);
+        MatRotQuat(bone.matLocal, q);
         float inhX = 0.0f, inhY = 0.0f, inhZ = 0.0f;
         if (bone.flags & mdl::kBoneFlagTransInherit) {
             const mdl::BoneRecord& src = boneRecords[bone.tailIdx];
@@ -488,20 +489,20 @@ void BoneTransform_StandardLocals(D3& d3, mdl::BoneRecord* boneRecords, int bone
             inhX = src.physicsOffset[0] * r;
             inhY = src.physicsOffset[1] * r;
             inhZ = src.physicsOffset[2] * r;
-            D3DXMATRIXF tmp, cur;
-            d3.translation(&tmp, inhX, inhY, inhZ);
+            D3DXMATRIX tmp, cur;
+            D3DXMatrixTranslation(&tmp, inhX, inhY, inhZ);
             std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+            MultiplyInto(bone.matLocal, &cur, &tmp);
         }
-        D3DXMATRIXF tmp, cur;
-        d3.translation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
+        D3DXMATRIX tmp, cur;
+        D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
         std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.mul(&cur, &tmp, &cur);
-        d3.translation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+        D3DXMatrixMultiply(&cur, &tmp, &cur);
+        D3DXMatrixTranslation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
+        MultiplyInto(bone.matLocal, &cur, &tmp);
         std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.translation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+        D3DXMatrixTranslation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
+        MultiplyInto(bone.matLocal, &cur, &tmp);
         if (bone.flags & mdl::kBoneFlagTransInherit) { // 0x4944F0
             bone.physicsOffset[0] += inhX;
             bone.physicsOffset[1] += inhY;
@@ -515,7 +516,7 @@ void BoneTransform_StandardLocals(D3& d3, mdl::BoneRecord* boneRecords, int bone
 // bone+244; else +52 = +116 * parent(+48)+52; +180 = parent world
 // rotation-only mirror; root keeps +52 = +116 and +180 = identity.
 // +244 copy gate per CopyGate.
-void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount,
+void BoneTransform_WorldPass(mdl::BoneRecord* boneRecords, int boneCount,
                              mdl::BoneOrderEntry* extTable, mdl::ModelRecord* const* modelSlots,
                              unsigned char afterPhysics, int layer, int physicsMode) {
     for (int i = 0; i < boneCount; ++i) {
@@ -535,28 +536,28 @@ void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount
                 mdl::BoneRecord* bones2 = model2->boneTable;
                 const std::int32_t extBone = extTable[extIdx].linkedBone;
                 const mdl::BoneRecord& src = bones2[extBone];
-                D3DXMATRIXF ext, tmp, local;
+                D3DXMATRIX ext, tmp, local;
                 std::memcpy(&ext, src.matExtra, sizeof(ext));
-                d3.translation(&tmp, src.position[0], src.position[1], src.position[2]);
-                d3.mul(&ext, &tmp, &ext);
-                d3.translation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
-                d3.mul(&ext, &tmp, &ext);
+                D3DXMatrixTranslation(&tmp, src.position[0], src.position[1], src.position[2]);
+                D3DXMatrixMultiply(&ext, &tmp, &ext);
+                D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
+                D3DXMatrixMultiply(&ext, &tmp, &ext);
                 std::memcpy(&local, bone.matLocal, sizeof(local));
-                d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matInit), &local, &ext);
+                MultiplyInto(bone.matInit, &local, &ext);
                 ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
                 ext.m[3][3] = 1.0f;
                 std::memcpy(bone.matWorld, &ext, sizeof(ext));
                 handled = true;
             } else if (slot == -1) {
                 if (parent >= 0) {
-                    WorldFromParent(bone, boneRecords[parent], &d3);
+                    WorldFromParent(bone, boneRecords[parent]);
                     handled = true;
                 } else {
                     viaGlobalExt = true;
                 }
             }
         } else if (parent >= 0) {
-            WorldFromParent(bone, boneRecords[parent], &d3);
+            WorldFromParent(bone, boneRecords[parent]);
             handled = true;
         } else {
             viaGlobalExt = true;
@@ -570,12 +571,12 @@ void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount
                 const mdl::ModelRecord* model2 = modelSlots[extTable[0].linkedModel];
                 mdl::BoneRecord* bones2 = model2->boneTable;
                 const mdl::BoneRecord& src = bones2[extTable[0].linkedBone];
-                D3DXMATRIXF ext, tmp, local;
+                D3DXMATRIX ext, tmp, local;
                 std::memcpy(&ext, src.matExtra, sizeof(ext));
-                d3.translation(&tmp, src.position[0], src.position[1], src.position[2]);
-                d3.mul(&ext, &tmp, &ext);
+                D3DXMatrixTranslation(&tmp, src.position[0], src.position[1], src.position[2]);
+                D3DXMatrixMultiply(&ext, &tmp, &ext);
                 std::memcpy(&local, bone.matLocal, sizeof(local));
-                d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matInit), &local, &ext);
+                MultiplyInto(bone.matInit, &local, &ext);
                 ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
                 ext.m[3][3] = 1.0f;
                 std::memcpy(bone.matWorld, &ext, sizeof(ext));
@@ -584,7 +585,7 @@ void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount
         }
         if (!handled) { // 0x494999 root
             std::memcpy(bone.matInit, bone.matLocal, sizeof(bone.matInit));
-            D3DXMATRIXF id;
+            D3DXMATRIX id;
             std::memset(&id, 0, sizeof(id));
             id.m[0][0] = id.m[1][1] = id.m[2][2] = id.m[3][3] = 1.0f;
             std::memcpy(bone.matWorld, &id, sizeof(id));
@@ -599,7 +600,7 @@ void BoneTransform_WorldPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount
 // +20 angle}; PMX limit planes, PMD axis projection and the knee hinge
 // flip per the file header.  The floating-point sequence is ported
 // verbatim (x87 fidelity notes included) - do not reorder.
-void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* boneRecords,
+void BoneTransform_CcdIk(const mdl::ModelRecord* m, mdl::BoneRecord* boneRecords,
                          mdl::IkChain* iks, int ikCount, unsigned char afterPhysics, int layer,
                          int physicsMode, bool pmx2) {
     for (int ci = 0; ci < ikCount; ++ci) {
@@ -621,17 +622,17 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
             mdl::BoneRecord& root = ikRoot;
             float q[4] = {root.physicsQuat[0], root.physicsQuat[1], root.physicsQuat[2],
                           root.physicsQuat[3]};
-            MatRotQuat(reinterpret_cast<D3DXMATRIXF*>(root.matLocal), q);
-            D3DXMATRIXF tmp, cur;
-            d3.translation(&tmp, -root.position[0], -root.position[1], -root.position[2]);
+            MatRotQuat(root.matLocal, q);
+            D3DXMATRIX tmp, cur;
+            D3DXMatrixTranslation(&tmp, -root.position[0], -root.position[1], -root.position[2]);
             std::memcpy(&cur, root.matLocal, sizeof(cur));
-            d3.mul(&cur, &tmp, &cur);
-            d3.translation(&tmp, root.physicsOffset[0], root.physicsOffset[1],
+            D3DXMatrixMultiply(&cur, &tmp, &cur);
+            D3DXMatrixTranslation(&tmp, root.physicsOffset[0], root.physicsOffset[1],
                            root.physicsOffset[2]);
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(root.matLocal), &cur, &tmp);
+            MultiplyInto(root.matLocal, &cur, &tmp);
             std::memcpy(&cur, root.matLocal, sizeof(cur));
-            d3.translation(&tmp, root.position[0], root.position[1], root.position[2]);
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(root.matLocal), &cur, &tmp);
+            D3DXMatrixTranslation(&tmp, root.position[0], root.position[1], root.position[2]);
+            MultiplyInto(root.matLocal, &cur, &tmp);
         }
         const std::uint16_t* child = ik.links;
         const int loops = ik.iterations;
@@ -801,14 +802,14 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
                 }
                 float lq[4] = {link.rotQuat2[0], link.rotQuat2[1], link.rotQuat2[2],
                                link.rotQuat2[3]};
-                D3DXMATRIXF rotM;
+                D3DXMATRIX rotM;
                 MatRotQuat(&rotM, lq);
                 if (pmx2 && link.twistEnable != 0) {
                     // euler decomposition + limit clamp + rebuild
                     // (0x495921..0x496429; x64 0x7FF7CB4DC2D3..DC845: the
                     // off-axis angles come from atan2f(elem/c, elem/c))
                     float eX = 0.0f, eY = 0.0f, eZ = 0.0f;
-                    D3DXMATRIXF final;
+                    D3DXMATRIX final;
                     if (link.ikLimitMin[0] > -kHalfPi && link.ikLimitMax[0] < kHalfPi) {
                         float a = std::asin(-rotM.m[2][1]);
                         float c = std::cos(a);
@@ -822,12 +823,12 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
                         ClampEuler(eX, link.ikLimitMin[0], link.ikLimitMax[0], iter >= twist);
                         ClampEuler(eY, link.ikLimitMin[1], link.ikLimitMax[1], iter >= twist);
                         ClampEuler(eZ, link.ikLimitMin[2], link.ikLimitMax[2], iter >= twist);
-                        D3DXMATRIXF mx, my, mz, t1;
-                        d3.rotX(&mx, eX);
-                        d3.rotY(&my, eY);
-                        d3.rotZ(&mz, eZ);
-                        d3.mul(&t1, &mz, &mx);    // RotZ*RotX
-                        d3.mul(&final, &t1, &my); // RotZ*RotX*RotY
+                        D3DXMATRIX mx, my, mz, t1;
+                        D3DXMatrixRotationX(&mx, eX);
+                        D3DXMatrixRotationY(&my, eY);
+                        D3DXMatrixRotationZ(&mz, eZ);
+                        D3DXMatrixMultiply(&t1, &mz, &mx);    // RotZ*RotX
+                        D3DXMatrixMultiply(&final, &t1, &my); // RotZ*RotX*RotY
                     } else if (link.ikLimitMin[1] > -kHalfPi && link.ikLimitMax[1] < kHalfPi) {
                         float a = std::asin(-rotM.m[0][2]);
                         float c = std::cos(a);
@@ -841,12 +842,12 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
                         ClampEuler(eX, link.ikLimitMin[0], link.ikLimitMax[0], iter >= twist);
                         ClampEuler(eY, link.ikLimitMin[1], link.ikLimitMax[1], iter >= twist);
                         ClampEuler(eZ, link.ikLimitMin[2], link.ikLimitMax[2], iter >= twist);
-                        D3DXMATRIXF mx, my, mz, t1;
-                        d3.rotX(&mx, eX);
-                        d3.rotY(&my, eY);
-                        d3.rotZ(&mz, eZ);
-                        d3.mul(&t1, &mx, &my);    // RotX*RotY
-                        d3.mul(&final, &t1, &mz); // RotX*RotY*RotZ
+                        D3DXMATRIX mx, my, mz, t1;
+                        D3DXMatrixRotationX(&mx, eX);
+                        D3DXMatrixRotationY(&my, eY);
+                        D3DXMatrixRotationZ(&mz, eZ);
+                        D3DXMatrixMultiply(&t1, &mx, &my);    // RotX*RotY
+                        D3DXMatrixMultiply(&final, &t1, &mz); // RotX*RotY*RotZ
                     } else {
                         // Z-primacy: eZ from m10, eX from m12, eY from m20
                         float a = std::asin(-rotM.m[1][0]);
@@ -861,16 +862,16 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
                         ClampEuler(eX, link.ikLimitMin[0], link.ikLimitMax[0], iter >= twist);
                         ClampEuler(eY, link.ikLimitMin[1], link.ikLimitMax[1], iter >= twist);
                         ClampEuler(eZ, link.ikLimitMin[2], link.ikLimitMax[2], iter >= twist);
-                        D3DXMATRIXF mx, my, mz, t1;
-                        d3.rotX(&mx, eX);
-                        d3.rotY(&my, eY);
-                        d3.rotZ(&mz, eZ);
-                        d3.mul(&t1, &my, &mz);    // RotY*RotZ
-                        d3.mul(&final, &t1, &mx); // RotY*RotZ*RotX
+                        D3DXMATRIX mx, my, mz, t1;
+                        D3DXMatrixRotationX(&mx, eX);
+                        D3DXMatrixRotationY(&my, eY);
+                        D3DXMatrixRotationZ(&mz, eZ);
+                        D3DXMatrixMultiply(&t1, &my, &mz);    // RotY*RotZ
+                        D3DXMatrixMultiply(&final, &t1, &mx); // RotY*RotZ*RotX
                     }
                     rotM = final;
                     float nq[4];
-                    d3.quatFromMatrix(nq, &rotM);
+                    QuaternionFromMatrix(nq, &rotM);
                     link.rotQuat2[0] = nq[0];
                     link.rotQuat2[1] = nq[1];
                     link.rotQuat2[2] = nq[2];
@@ -885,16 +886,16 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
                 // local matrix + sandwich (0x496510..0x496601)
                 std::memcpy(link.matLocal, &rotM, sizeof(rotM));
                 {
-                    D3DXMATRIXF tmp, cur;
-                    d3.translation(&tmp, -link.position[0], -link.position[1], -link.position[2]);
+                    D3DXMATRIX tmp, cur;
+                    D3DXMatrixTranslation(&tmp, -link.position[0], -link.position[1], -link.position[2]);
                     std::memcpy(&cur, link.matLocal, sizeof(cur));
-                    d3.mul(&cur, &tmp, &cur);
-                    d3.translation(&tmp, link.physicsOffset[0], link.physicsOffset[1],
+                    D3DXMatrixMultiply(&cur, &tmp, &cur);
+                    D3DXMatrixTranslation(&tmp, link.physicsOffset[0], link.physicsOffset[1],
                                    link.physicsOffset[2]);
-                    d3.mul(reinterpret_cast<D3DXMATRIXF*>(link.matLocal), &cur, &tmp);
+                    MultiplyInto(link.matLocal, &cur, &tmp);
                     std::memcpy(&cur, link.matLocal, sizeof(cur));
-                    d3.translation(&tmp, link.position[0], link.position[1], link.position[2]);
-                    d3.mul(reinterpret_cast<D3DXMATRIXF*>(link.matLocal), &cur, &tmp);
+                    D3DXMatrixTranslation(&tmp, link.position[0], link.position[1], link.position[2]);
+                    MultiplyInto(link.matLocal, &cur, &tmp);
                 }
                 // upward world recompute li..0 (0x496620); the +52 gate
                 // uses the a5==3 form, the +244 copy the LABEL_83 form
@@ -903,7 +904,7 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
                     const bool j3 = (physicsMode == 3);
                     if ((linkedBone.hasRigidBody & (linkedBone.physicsDisabled == 0 ? 1 : 0) &
                          (j3 ? 1 : 0)) == 0) {
-                        WorldFromParent(linkedBone, boneRecords[linkedBone.parent], &d3);
+                        WorldFromParent(linkedBone, boneRecords[linkedBone.parent]);
                         if (((physicsMode == 1 ||
                               (physicsMode >= 2 && linkedBone.physicsDisabled == 0)) &
                              linkedBone.hasRigidBody) == 0)
@@ -914,7 +915,7 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
                 // chain root world recompute (0x496748)
                 {
                     mdl::BoneRecord& root = ikRoot;
-                    WorldFromParent(root, boneRecords[root.parent], &d3);
+                    WorldFromParent(root, boneRecords[root.parent]);
                     if (((physicsMode == 1 || (physicsMode >= 2 && root.physicsDisabled == 0)) &
                          root.hasRigidBody) == 0)
                         std::memcpy(root.matExtra, root.matInit, sizeof(root.matExtra));
@@ -930,7 +931,7 @@ void BoneTransform_CcdIk(D3& d3, const mdl::ModelRecord* m, mdl::BoneRecord* bon
 // phase E (0x496881): post-IK pass for +596 bones (type != 4): type 9/5
 // take the source quat from tail(+460)/parent(+488) using +348 when
 // that source bone is type 4 (IK-touched), rebuild +116 and world +52.
-void BoneTransform_PostIkPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCount,
+void BoneTransform_PostIkPass(mdl::BoneRecord* boneRecords, int boneCount,
                               unsigned char afterPhysics, int layer, int physicsMode) {
     for (int i = 0; i < boneCount; ++i) {
         mdl::BoneRecord& bone = boneRecords[i];
@@ -982,7 +983,7 @@ void BoneTransform_PostIkPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCoun
         }
         if (bone.flags & mdl::kBoneFlagRotInherit)
             InheritRotQuat(q, boneRecords, bone.tailIdx, bone.inheritRatio);
-        MatRotQuat(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), q);
+        MatRotQuat(bone.matLocal, q);
         float inhX = 0.0f, inhY = 0.0f, inhZ = 0.0f;
         if (bone.flags & mdl::kBoneFlagTransInherit) {
             const mdl::BoneRecord& src = boneRecords[bone.tailIdx];
@@ -990,26 +991,26 @@ void BoneTransform_PostIkPass(D3& d3, mdl::BoneRecord* boneRecords, int boneCoun
             inhX = src.physicsOffset[0] * r;
             inhY = src.physicsOffset[1] * r;
             inhZ = src.physicsOffset[2] * r;
-            D3DXMATRIXF tmp, cur;
-            d3.translation(&tmp, inhX, inhY, inhZ);
+            D3DXMATRIX tmp, cur;
+            D3DXMatrixTranslation(&tmp, inhX, inhY, inhZ);
             std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+            MultiplyInto(bone.matLocal, &cur, &tmp);
         }
-        D3DXMATRIXF tmp, cur;
-        d3.translation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
+        D3DXMATRIX tmp, cur;
+        D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
         std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.mul(&cur, &tmp, &cur);
-        d3.translation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+        D3DXMatrixMultiply(&cur, &tmp, &cur);
+        D3DXMatrixTranslation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
+        MultiplyInto(bone.matLocal, &cur, &tmp);
         std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        d3.translation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
-        d3.mul(reinterpret_cast<D3DXMATRIXF*>(bone.matLocal), &cur, &tmp);
+        D3DXMatrixTranslation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
+        MultiplyInto(bone.matLocal, &cur, &tmp);
         if (bone.flags & mdl::kBoneFlagTransInherit) {
             bone.physicsOffset[0] += inhX;
             bone.physicsOffset[1] += inhY;
             bone.physicsOffset[2] += inhZ;
         }
-        WorldFromParent(bone, boneRecords[bone.parent], &d3);
+        WorldFromParent(bone, boneRecords[bone.parent]);
         if (CopyGate(bone, physicsMode)) // 0x49706F
             std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
     }
@@ -1027,7 +1028,6 @@ void ArmBoneTransformIkProbe() {
 void BoneFrameTransform(mdl::ModelRecord* m, unsigned char afterPhysics, int layer,
                         mdl::ModelRecord* const* modelSlots,
                         int physicsMode) { // 0x493A60
-    D3 d3;
     mdl::ModelRecord& model = *m;
     const int boneCount = static_cast<int>(model.boneCount);
     mdl::BoneRecord* boneRecords = model.boneTable;
@@ -1037,15 +1037,15 @@ void BoneFrameTransform(mdl::ModelRecord* m, unsigned char afterPhysics, int lay
     mdl::BoneOrderEntry* extTable = m->boneOrderTable;
 
     // five sequential passes at the original phase boundaries (header)
-    BoneTransform_PhysicsSweptLocals(d3, boneRecords, boneCount, afterPhysics,
+    BoneTransform_PhysicsSweptLocals(boneRecords, boneCount, afterPhysics,
                                      layer); // A 0x493A85
-    BoneTransform_StandardLocals(d3, boneRecords, boneCount, afterPhysics,
+    BoneTransform_StandardLocals(boneRecords, boneCount, afterPhysics,
                                  layer); // B 0x493E71
-    BoneTransform_WorldPass(d3, boneRecords, boneCount, extTable, modelSlots, afterPhysics, layer,
+    BoneTransform_WorldPass(boneRecords, boneCount, extTable, modelSlots, afterPhysics, layer,
                             physicsMode); // C 0x49455F
-    BoneTransform_CcdIk(d3, m, boneRecords, iks, ikCount, afterPhysics, layer, physicsMode,
+    BoneTransform_CcdIk(m, boneRecords, iks, ikCount, afterPhysics, layer, physicsMode,
                         pmx2); // D 0x494A56
-    BoneTransform_PostIkPass(d3, boneRecords, boneCount, afterPhysics, layer,
+    BoneTransform_PostIkPass(boneRecords, boneCount, afterPhysics, layer,
                              physicsMode); // E 0x496881
 }
 

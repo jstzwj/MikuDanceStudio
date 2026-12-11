@@ -150,7 +150,6 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     if (r == nullptr)
         return false;
     // The required D3DX import is resolved by Windows before WinMain.
-    auto* d3dx = &d3dx::Get();
     constexpr bool haveD3dx = true;
 
     r->hwnd = hwnd;
@@ -263,7 +262,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
         r->renderTargetWidth = rtW;
         r->renderTargetHeight = rtH;
 
-        if (d3dx->createTexture(device, rtW, rtH, 1, D3DUSAGE_RENDERTARGET /*1*/,
+        if (d3dx::Api::createTexture(device, rtW, rtH, 1, D3DUSAGE_RENDERTARGET /*1*/,
                                 static_cast<D3DFORMAT>(114) /*R32F*/, D3DPOOL_DEFAULT /*0*/,
                                 &r->hdrTexture) != D3D_OK) {
             r->postProcessEnabled = 0;
@@ -273,7 +272,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
             DWORD size = SizeofResource(nullptr, res);
             HGLOBAL glob = LoadResource(hModule, res);
             void* data = LockResource(glob);
-            d3dx->fromMemEx(device, data, size, UINT(-1), UINT(-1), 1, 0, D3DFMT_UNKNOWN,
+            d3dx::Api::fromMemEx(device, data, size, UINT(-1), UINT(-1), 1, 0, D3DFMT_UNKNOWN,
                             D3DPOOL_MANAGED, DWORD(-1), DWORD(-1), 0, nullptr, nullptr,
                             &r->spriteTexture);
             IDirect3DSurface9** spriteSurf = &r->shadowSurface;
@@ -297,12 +296,12 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
                 HRESULT effectResult;
                 if (vsMajor >= 3 && psMajor >= 3) {
                     effectResult =
-                        d3dx->createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(118), nullptr,
+                        d3dx::Api::createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(118), nullptr,
                                                    nullptr, 0, nullptr, effect, nullptr);
                     r->shaderModel3 = 1; // SM3
                 } else {
                     effectResult =
-                        d3dx->createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(117), nullptr,
+                        d3dx::Api::createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(117), nullptr,
                                                    nullptr, 0, nullptr, effect, nullptr);
                     // Level-0 format of the HDR texture decides the integer
                     // the effect receives under the name "SKII1": 114 ==
@@ -344,7 +343,7 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     r->aspectRatio = aspect;
     if (haveD3dx) {
         d3dx::D3DXMATRIXF proj;
-        d3dx->perspectiveFovLH(&proj, 0.7853981852531433f /*PI/4, 0x529698*/, aspect, 1.0f,
+        d3dx::Api::perspectiveFovLH(&proj, 0.7853981852531433f /*PI/4, 0x529698*/, aspect, 1.0f,
                                10000.0f /*0x529618*/);
         device->SetTransform(D3DTS_PROJECTION /*3*/, reinterpret_cast<const D3DMATRIX*>(&proj));
     }

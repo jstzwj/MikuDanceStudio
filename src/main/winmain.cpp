@@ -5,8 +5,7 @@
 //   1. operator new(0xA4530) -> ctor (0x42AE60) -> Block (0x54593C)
 //      -> memset 0 -> InitDefaults (0x40A730)
 //   2. command line -> ConvertAnsiToWide (0x407A70) into wchar_t[256]
-//      @ this+0xA0900;  empty command line -> swprintf_s(buf, 0x100, L"%s%s")
-//      with ZERO varargs (faithful to the original call site).
+//      @ this+0xA0900. Clear the path when the command line is empty.
 //   3. InitMainWindowAndD3D (0x47A5B0);  failure -> return 0.
 //   4. FPS-capped PeekMessage loop; idle branch computes the frame delta
 //      from timeGetTime() and calls the frame driver (0x46B090).
@@ -16,26 +15,28 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <timeapi.h> // timeGetTime (excluded by WIN32_LEAN_AND_MEAN)
-#include <new>
 
 #include <cstdint>
 #include <cwchar>
 #include <cstdio>
 
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#ifdef MIKUDANCESTUDIO_MME_EMBEDDED
 #include "mme_host_api.h"
+#endif
 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nShowCmd) {
     using namespace mikudancestudio;
 
     (void)hPrevInstance;
 
+#ifdef MIKUDANCESTUDIO_MME_EMBEDDED
     struct EffectRuntime {
         explicit EffectRuntime(HINSTANCE instance) { MmeHostInitializeRuntime(instance); }
         ~EffectRuntime() { MmeHostShutdownRuntime(); }
     } effectRuntime(hInstance);
+#endif
 
     // operator new(0xA4530), then ctor 0x42AE60 and the global Block
     // assignment.  The x64 original calls THROWING operator new
@@ -52,13 +53,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
                           lpCmdLine, converted, 0x100); // 0x407A70
         wcscpy_s(app->EnvFileName(), 0x100, converted);
     } else {
-        // Original pushes only Format/BufferCount/Buffer - no varargs
-        // (verified in disassembly at 0x4C44CA..0x4C44DA).  VC9 read two
-        // garbage stack "pointers" and produced a junk path that the load
-        // step then failed to open.  Deterministic equivalent: two empty
-        // strings, so the buffer ends up empty and the load fails the same
-        // way without relying on undefined behaviour of the modern CRT.
-        swprintf_s(app->EnvFileName(), 0x100, g_SourceFormat, L"", L"");
+        app->EnvFileName()[0] = L'\0';
     }
 
     if (!InitMainWindowAndD3D(g_Block, hInstance, nShowCmd)) // 0x47A5B0

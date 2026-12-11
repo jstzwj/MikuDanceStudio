@@ -55,11 +55,11 @@ namespace mikudancestudio {
 namespace {
 
 void QuatFromMatrix(float out[4], const float m16[16]) {
-    d3dx::Get().quatFromMatrix(out, reinterpret_cast<const d3dx::D3DXMATRIXF*>(m16));
+    d3dx::Api::quatFromMatrix(out, reinterpret_cast<const d3dx::D3DXMATRIXF*>(m16));
 }
 
 void QuatMultiply(float out[4], const float a[4], const float b[4]) {
-    d3dx::Get().quatMultiply(out, a, b);
+    d3dx::Api::quatMultiply(out, a, b);
 }
 
 #if defined(_M_IX86)

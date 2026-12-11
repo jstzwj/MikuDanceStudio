@@ -96,14 +96,13 @@ mdl::AccessoryRecord* SelectedAccessory(MMDApp* app) {
 void ComposeEulerToBone(MMDApp* app, mdl::ModelRecord* model, int sel) {
     d3dx::D3DXMATRIXF rot{};
     d3dx::D3DXMATRIXF tmp{};
-    auto* d3dx = &d3dx::Get();
-    d3dx->rotZ(&rot, app->state.eulerZ);
-    d3dx->rotX(&tmp, app->state.eulerX);
-    d3dx->multiply(&rot, &rot, &tmp);
-    d3dx->rotY(&tmp, app->state.eulerY);
-    d3dx->multiply(&rot, &rot, &tmp);
+    d3dx::Api::rotZ(&rot, app->state.eulerZ);
+    d3dx::Api::rotX(&tmp, app->state.eulerX);
+    d3dx::Api::multiply(&rot, &rot, &tmp);
+    d3dx::Api::rotY(&tmp, app->state.eulerY);
+    d3dx::Api::multiply(&rot, &rot, &tmp);
     mikudancestudio::mdl::BoneRecord* bones = model->boneTable;
-    d3dx->quatFromMatrix(bones[sel].rotQuat, &rot);
+    d3dx::Api::quatFromMatrix(bones[sel].rotQuat, &rot);
     model->bonePhysicsState[sel] = 1;
 }
 
@@ -327,8 +326,7 @@ void CommitEditControl(MMDApp* app, HWND edit) {
         D3DRenderer* r = s.Renderer();
         const float fovRad = static_cast<float>(static_cast<double>(s.CameraFov()) * kDegToRad);
         d3dx::D3DXMATRIXF mat{};
-        auto* d3dx = &d3dx::Get();
-        d3dx->perspectiveFovLH(&mat, fovRad, r->aspectRatio, 1.0f, 100000.0f);
+        d3dx::Api::perspectiveFovLH(&mat, fovRad, r->aspectRatio, 1.0f, 100000.0f);
         IDirect3DDevice9* dev = r->device;
         dev->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&mat));
         SelectTimelineTrack(GlobalTimelineTrack::Camera);

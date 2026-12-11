@@ -133,10 +133,9 @@ namespace {
 
 void ApplyProjection(MMDApp* app) {
     D3DRenderer* wrapper = app->Renderer();
-    auto& api = d3dx::Get();
     d3dx::D3DXMATRIXF matrix{};
     const float fov = static_cast<float>(static_cast<double>(app->CameraFov()) * kPiOver180);
-    api.perspectiveFovLH(&matrix, fov, wrapper->aspectRatio, 1.0f, 100000.0f);
+    d3dx::Api::perspectiveFovLH(&matrix, fov, wrapper->aspectRatio, 1.0f, 100000.0f);
     IDirect3DDevice9* device = wrapper->device; // +120032
     device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&matrix));
 }

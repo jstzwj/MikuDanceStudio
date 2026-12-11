@@ -369,7 +369,6 @@ void ApplyBoneAttach(MMDApp* app, HWND hDlg) { // VA 0x0043D610
     mdl::BoneRecord* const bones = model->boneTable; // 0x26BC
     mdl::BoneRecord& bone = bones[rec->boneIndex];
 
-    auto* d3dx = &d3dx::Get();
     {                             // D3DX imports
         d3dx::D3DXMATRIXF X = {}; // var_90 matrix
         d3dx::D3DXMATRIXF T = {}; // var_40 matrix
@@ -379,10 +378,10 @@ void ApplyBoneAttach(MMDApp* app, HWND hDlg) { // VA 0x0043D610
             if (parent < 0) {
                 X = *reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit); // 0x43D6F8
             } else {
-                d3dx->inverse(
+                d3dx::Api::inverse(
                     &T, nullptr,
                     reinterpret_cast<d3dx::D3DXMATRIXF*>(bones[parent].matInit)); // 0x43D6BE
-                d3dx->multiply(&X, reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit),
+                d3dx::Api::multiply(&X, reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit),
                                &T); // 0x43D884
             }
         } else if (attach == 1) {
@@ -395,21 +394,21 @@ void ApplyBoneAttach(MMDApp* app, HWND hDlg) { // VA 0x0043D610
             mdl::BoneRecord& target = tmodel->boneTable[rec->linkedBone];
             const float* const tpos = target.position;
             X = *reinterpret_cast<d3dx::D3DXMATRIXF*>(target.matExtra); // 0x43D764
-            d3dx->translation(&T, tpos[0], tpos[1], tpos[2]);           // 0x43D7A9
-            d3dx->multiply(&X, &T, &X);                                 // 0x43D7BE
+            d3dx::Api::translation(&T, tpos[0], tpos[1], tpos[2]);           // 0x43D7A9
+            d3dx::Api::multiply(&X, &T, &X);                                 // 0x43D7BE
             const float* const cpos = bone.position;
-            d3dx->translation(&T, -cpos[0], -cpos[1], -cpos[2]);     // 0x43D817
-            d3dx->multiply(&X, &T, &X);                              // 0x43D82C
-            d3dx->inverse(&X, nullptr, &X);                          // 0x43D83B
+            d3dx::Api::translation(&T, -cpos[0], -cpos[1], -cpos[2]);     // 0x43D817
+            d3dx::Api::multiply(&X, &T, &X);                              // 0x43D82C
+            d3dx::Api::inverse(&X, nullptr, &X);                          // 0x43D83B
             T = *reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit); // 0x43D870
-            d3dx->multiply(&X, &T, &X);                              // 0x43D884
+            d3dx::Api::multiply(&X, &T, &X);                              // 0x43D884
         }
 
         // offset of the bone position through the composed matrix
         const float* const cpos2 = bone.position; // 0x43D8AC
         float vin[3] = {cpos2[0], cpos2[1], cpos2[2]};
         float vout[4];                      // var_50
-        d3dx->vec3Transform(vout, vin, &X); // 0x43D8FB
+        d3dx::Api::vec3Transform(vout, vin, &X); // 0x43D8FB
         bone.trans[0] = vout[0] - vin[0];   // 0x43D933
         bone.trans[1] = vout[1] - vin[1];   // 0x43D96D
         bone.trans[2] = vout[2] - vin[2];   // 0x43D9AB
@@ -418,7 +417,7 @@ void ApplyBoneAttach(MMDApp* app, HWND hDlg) { // VA 0x0043D610
         X.m[3][0] = 0.0f;                       // 0x43D9BB
         X.m[3][1] = 0.0f;                       // 0x43D9BF
         X.m[3][2] = 0.0f;                       // 0x43D9CA
-        d3dx->quatFromMatrix(bone.rotQuat, &X); // 0x43D9EC
+        d3dx::Api::quatFromMatrix(bone.rotQuat, &X); // 0x43D9EC
     }
 
     app->SceneModified() = 1; // 0x43D9F8
@@ -482,7 +481,6 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) { // VA 0x004250C0
     const mdl::BoneOrderEntry* const rec = SelRecord(app, sel); // 0xA0668 + 20*sel
     mikudancestudio::mdl::BoneRecord* bone = &bones[rec->boneIndex];
 
-    auto& api = d3dx::Get();
     d3dx::D3DXMATRIXF m{}, t{}, t2{};
     if (kind == 1) { // 0x42521A
         std::memcpy(&m, bone->matInit, sizeof m);
@@ -492,21 +490,21 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) { // VA 0x004250C0
         mikudancestudio::mdl::BoneRecord& src = srcBones[rec->linkedBone];
         std::memcpy(&m, &src.matInit[0], sizeof m);
         const float* const p = src.position; // x64 0x13C (bone+316)
-        api.translation(&t, p[0], p[1], p[2]);
-        api.multiply(&m, &t, &m);
-        api.translation(&t, -bone->position[0], -bone->position[1], -bone->position[2]);
-        api.multiply(&m, &t, &m);
-        api.inverse(&m, nullptr, &m);
+        d3dx::Api::translation(&t, p[0], p[1], p[2]);
+        d3dx::Api::multiply(&m, &t, &m);
+        d3dx::Api::translation(&t, -bone->position[0], -bone->position[1], -bone->position[2]);
+        d3dx::Api::multiply(&m, &t, &m);
+        d3dx::Api::inverse(&m, nullptr, &m);
         std::memcpy(&t2, bone->matInit, sizeof t2);
-        api.multiply(&m, &t2, &m);
+        d3dx::Api::multiply(&m, &t2, &m);
     } else { // kind 0
         const std::int32_t parent = bone->parent;
         if (parent < 0) { // 0x425192
             std::memcpy(&m, bone->matInit, sizeof m);
         } else {
-            api.inverse(&t, nullptr,
+            d3dx::Api::inverse(&t, nullptr,
                         reinterpret_cast<d3dx::D3DXMATRIXF*>(&bones[parent].matInit[0]));
-            api.multiply(&m, reinterpret_cast<d3dx::D3DXMATRIXF*>(bone->matInit), &t);
+            d3dx::Api::multiply(&m, reinterpret_cast<d3dx::D3DXMATRIXF*>(bone->matInit), &t);
         }
     }
 
@@ -514,7 +512,7 @@ void RefreshSelectNavDisplay(MMDApp* app, HWND hDlg) { // VA 0x004250C0
     const float* const pos = bone->position;
     float out[4]{};
     float world[3] = {pos[0], pos[1], pos[2]};
-    api.vec3Transform(out, world, &m); // 0x42543B
+    d3dx::Api::vec3Transform(out, world, &m); // 0x42543B
     float values[6];
     values[0] = out[0] - pos[0];
     values[1] = out[1] - pos[1];

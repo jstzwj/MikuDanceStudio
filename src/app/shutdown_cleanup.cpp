@@ -425,22 +425,22 @@ void ShutdownCleanup(MMDApp* app) {
     // ---- 15: subsystem objects ----------------------------------------------
     if (PhysicsScene* phys = s.Physics()) { // 0x463221
         DisposePhysicsWorld(phys);          // 0x46322D
-        ::operator delete(phys);            // 0x463233
+        delete phys;            // 0x463233
         s.Physics() = nullptr;
     }
     if (auto* acc = s.AxisMeshObject()) { // 0x463241
         DisposeAccessory(acc);            // 0x46324D
-        ::operator delete(acc);           // 0x463253
+        delete acc;           // 0x463253
         s.AxisMeshObject() = nullptr;
     }
     if (DShowRecorder* rec = s.Recorder()) { // 0x463261
         TeardownDShowGraphCoUninit(rec);     // 0x46326D
-        ::operator delete(rec);              // 0x463273
+        delete rec;              // 0x463273
         s.Recorder() = nullptr;
     }
     if (WaveAudioContext* audio = s.Audio()) { // 0x463281
         DisposeAudioContext(audio);            // 0x46328D
-        ::operator delete(audio);              // 0x463293
+        delete audio;              // 0x463293
         s.Audio() = nullptr;
     }
     if (D3DRenderer* render = s.Renderer()) { // 0x4632A1
@@ -448,7 +448,7 @@ void ShutdownCleanup(MMDApp* app) {
         // on the device Release-to-zero path).
         mme::OnDeviceDestroyed(app);
         DisposeRenderSubsystem(render); // 0x4632AD
-        ::operator delete(render);      // 0x4632B3
+        delete render;      // 0x4632B3
         s.Renderer() = nullptr;
     }
 

@@ -270,8 +270,7 @@ void ReloadModels(MMDApp* app) {
         IDirect3DDevice9* device = wrapper->device; // +120032
         if (device != nullptr) {
             d3dx::D3DXMATRIXF projection{};
-            auto& api = d3dx::Get();
-            api.perspectiveFovLH(
+            d3dx::Api::perspectiveFovLH(
                 &projection, static_cast<float>(static_cast<double>(s.CameraFov()) * kPiOver180),
                 wrapper->aspectRatio, // +0x1D4EC
                 1.0f, 100000.0f);
@@ -394,8 +393,7 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
         D3DRenderer* wrapper = s.Renderer();
         const float fovRad = static_cast<float>(static_cast<double>(s.CameraFov()) * kPiOver180);
         d3dx::D3DXMATRIXF mat{};
-        auto* d3dx = &d3dx::Get();
-        d3dx->perspectiveFovLH(&mat, fovRad,
+        d3dx::Api::perspectiveFovLH(&mat, fovRad,
                                wrapper->aspectRatio, // +0x1D4EC
                                1.0f, 100000.0f);
         IDirect3DDevice9* dev = wrapper->device; // +120032

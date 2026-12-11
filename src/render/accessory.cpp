@@ -88,18 +88,17 @@ IDirect3DTexture9* CachedTexture(D3DRenderer* sub, const wchar_t* path) {
 }
 
 void AccessoryPlacement(MMDApp* app, mdl::AccessoryRecord* accessory, Matrix* world) {
-    auto& api = d3dx::Get();
     Matrix part;
     const float scale = accessory->scale * 10.0f;
-    api.scaling(world, scale, scale, scale);
-    api.rotZ(&part, accessory->rotation[2]);
-    api.multiply(world, world, &part);
-    api.rotX(&part, accessory->rotation[0]);
-    api.multiply(world, world, &part);
-    api.rotY(&part, accessory->rotation[1]);
-    api.multiply(world, world, &part);
-    api.translation(&part, accessory->position[0], accessory->position[1], accessory->position[2]);
-    api.multiply(world, world, &part);
+    d3dx::Api::scaling(world, scale, scale, scale);
+    d3dx::Api::rotZ(&part, accessory->rotation[2]);
+    d3dx::Api::multiply(world, world, &part);
+    d3dx::Api::rotX(&part, accessory->rotation[0]);
+    d3dx::Api::multiply(world, world, &part);
+    d3dx::Api::rotY(&part, accessory->rotation[1]);
+    d3dx::Api::multiply(world, world, &part);
+    d3dx::Api::translation(&part, accessory->position[0], accessory->position[1], accessory->position[2]);
+    d3dx::Api::multiply(world, world, &part);
 
     const int modelSlot = accessory->parentModel;
     // x64 RVA 0xA19F3: -1 is the unattached sentinel.
@@ -109,9 +108,9 @@ void AccessoryPlacement(MMDApp* app, mdl::AccessoryRecord* accessory, Matrix* wo
     auto* bones = model->boneTable;
     const int boneIndex = std::max(accessory->parentBone, 0);
     auto* bone = &bones[boneIndex];
-    api.translation(&part, bone->position[0], bone->position[1], bone->position[2]);
-    api.multiply(world, world, &part);
-    api.multiply(world, world, reinterpret_cast<Matrix*>(bone->matInit));
+    d3dx::Api::translation(&part, bone->position[0], bone->position[1], bone->position[2]);
+    d3dx::Api::multiply(world, world, &part);
+    d3dx::Api::multiply(world, world, reinterpret_cast<Matrix*>(bone->matInit));
 }
 
 // Faithful transcription of sub_4C4A10's per-material texture setup
@@ -230,7 +229,7 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
     Matrix world;
     device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&base));
     AccessoryPlacement(app, accessory, &world);
-    d3dx::Get().multiply(&world, &world, &base);
+    d3dx::Api::multiply(&world, &world, &base);
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
     device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
     device->SetRenderState(D3DRS_DESTBLEND, !projectedGroundShadow && accessory->additiveBlend != 0
@@ -785,7 +784,7 @@ void RenderAccessoriesShadow(MMDApp* app) { // 0x4C52D0
         Matrix world;
         Matrix light;
         AccessoryPlacement(app, accessory, &world);
-        d3dx::Get().multiply(&light, &world,
+        d3dx::Api::multiply(&light, &world,
                              reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
         fx::SetMatrix(effect, "matLightViewProj", &light);
         fx::SetMatrix(effect, "matWorldViewProj", &light);
@@ -850,10 +849,10 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
         Matrix world;
         Matrix value;
         AccessoryPlacement(app, accessory, &world);
-        d3dx::Get().multiply(&value, &world,
+        d3dx::Api::multiply(&value, &world,
                              reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
         fx::SetMatrix(effect, "matLightViewProj", &value);
-        d3dx::Get().multiply(&value, &world,
+        d3dx::Api::multiply(&value, &world,
                              reinterpret_cast<const Matrix*>(&app->WorldViewProjection()));
         fx::SetMatrix(effect, "matWorldViewProj", &value);
         // x64 RVA DE222..DE244 clears translation after preparing both
@@ -862,15 +861,15 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
         fx::SetMatrix(effect, "matWorld", &world);
         Matrix inverseScale;
         const float inv = 1.0f / (accessory->scale * 10.0f);
-        d3dx::Get().scaling(&inverseScale, inv, inv, inv);
-        d3dx::Get().multiply(&value, &inverseScale, &world);
+        d3dx::Api::scaling(&inverseScale, inv, inv, inv);
+        d3dx::Api::multiply(&value, &inverseScale, &world);
         // x64 0x7FF7CB4FE29F: "matRotate" goes through slot 39, GetMatrix -
         // the original reads the parameter (set from ViewRotationTransform
         // by the effect pass head, model_renderers.cpp 0x7FF7CB4C22FD)
         // back into the buffer between the two multiplies; it is not a
         // transpose write (SetMatrixTranspose is the untouched slot 44).
         fx::GetMatrix(effect, "matRotate", &inverseScale);
-        d3dx::Get().multiply(&value, &value, &inverseScale);
+        d3dx::Api::multiply(&value, &value, &inverseScale);
         fx::SetMatrix(effect, "matWRotate", &value);
         device->SetRenderState(D3DRS_DESTBLEND,
                                accessory->additiveBlend != 0 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);

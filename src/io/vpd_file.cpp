@@ -237,8 +237,7 @@ void LoadVpdFile(const wchar_t* path) {
                     const mdl::BoneRecord& tailBone = bones[bone->tailBone];
                     for (int c = 0; c < 3; ++c)
                         boneAxis[c] = tailBone.position[c] - bone->position[c];
-                    auto* d3 = &d3dx::Get();
-                    d3->vec3Normalize(boneAxis, boneAxis);
+                    d3dx::Api::vec3Normalize(boneAxis, boneAxis);
                 }
                 mdl::ConstrainBoneRotationAxis(quat, boneAxis);
             }

@@ -301,7 +301,7 @@ void BoneRotationWriteback(MMDApp* app, const d3dx::D3DXMATRIXF& m) {
     const std::int32_t cur = model->selectedBone;
     mdl::BoneRecord* const bones = model->boneTable;
     float quat[4];
-    d3dx::Get().quatFromMatrix(quat, &m);
+    d3dx::Api::quatFromMatrix(quat, &m);
     std::memcpy(bones[cur].rotQuat, quat, sizeof(quat));
     model->bonePhysicsState[cur] = 1;
     app->SceneModified() = 1;
@@ -591,9 +591,8 @@ void EditBoneNumericInput(MMDApp* app, HWND owner, HINSTANCE instance, int resou
     auto& input = app->NumericInput();
     std::copy_n(bone.trans, 3, input.position);
 
-    const auto& api = d3dx::Get();
     d3dx::D3DXMATRIXF rotation;
-    api.matrixRotationQuaternion(&rotation, bone.rotQuat);
+    d3dx::Api::matrixRotationQuaternion(&rotation, bone.rotQuat);
     const auto& m = rotation.m;
     auto& angles = input.rotation;
     angles[2] = static_cast<float>(std::atan2(DialogAngle(m[0][1]), DialogAngle(m[1][1])));
@@ -622,11 +621,11 @@ void EditBoneNumericInput(MMDApp* app, HWND owner, HINSTANCE instance, int resou
     angles[1] = DialogRadians(angles[1], -kNumericInputPi);
     angles[2] = DialogRadians(angles[2], -kNumericInputPi);
     d3dx::D3DXMATRIXF axis;
-    api.rotZ(&rotation, angles[2]);
-    api.rotX(&axis, angles[0]);
-    api.multiply(&rotation, &rotation, &axis);
-    api.rotY(&axis, angles[1]);
-    api.multiply(&rotation, &rotation, &axis);
+    d3dx::Api::rotZ(&rotation, angles[2]);
+    d3dx::Api::rotX(&axis, angles[0]);
+    d3dx::Api::multiply(&rotation, &rotation, &axis);
+    d3dx::Api::rotY(&axis, angles[1]);
+    d3dx::Api::multiply(&rotation, &rotation, &axis);
     BoneRotationWriteback(app, rotation);
 }
 

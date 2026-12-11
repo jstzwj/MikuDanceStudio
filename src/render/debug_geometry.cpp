@@ -75,14 +75,13 @@ void DrawIndexedLines(PhysicsScene* scene, IDirect3DVertexBuffer9* vb, IDirect3D
 }
 
 void DrawSphere(PhysicsScene* scene, float scale, const Matrix& transform) {
-    auto& api = d3dx::Get();
     auto* device = DeviceFromScene(scene);
     Matrix oldWorld;
     Matrix world;
-    api.scaling(&world, scale, scale, scale);
-    api.multiply(&world, &world, &transform);
+    d3dx::Api::scaling(&world, scale, scale, scale);
+    d3dx::Api::multiply(&world, &world, &transform);
     device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-    api.multiply(&world, &world, &oldWorld);
+    d3dx::Api::multiply(&world, &world, &oldWorld);
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
     device->SetTexture(0, nullptr);
     DrawIndexedLines(scene, scene->gizmoSphereVB,    // 4
@@ -91,14 +90,13 @@ void DrawSphere(PhysicsScene* scene, float scale, const Matrix& transform) {
 }
 
 void DrawBox(PhysicsScene* scene, float x, float y, float z, const Matrix& transform) {
-    auto& api = d3dx::Get();
     auto* device = DeviceFromScene(scene);
     Matrix oldWorld;
     Matrix world;
-    api.scaling(&world, x * 2.0f, y * 2.0f, z * 2.0f);
-    api.multiply(&world, &world, &transform);
+    d3dx::Api::scaling(&world, x * 2.0f, y * 2.0f, z * 2.0f);
+    d3dx::Api::multiply(&world, &world, &transform);
     device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-    api.multiply(&world, &world, &oldWorld);
+    d3dx::Api::multiply(&world, &world, &oldWorld);
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
     device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
     device->SetStreamSource(0, scene->gizmoCubeVB, 0, 16); // 12
@@ -109,34 +107,33 @@ void DrawBox(PhysicsScene* scene, float x, float y, float z, const Matrix& trans
 }
 
 void DrawCapsule(PhysicsScene* scene, float radius, float halfHeight, const Matrix& transform) {
-    auto& api = d3dx::Get();
     auto* device = DeviceFromScene(scene);
     Matrix oldWorld;
     Matrix base;
     device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-    api.multiply(&base, &transform, &oldWorld);
+    d3dx::Api::multiply(&base, &transform, &oldWorld);
 
     Matrix scale;
     Matrix translation;
     Matrix world;
-    api.scaling(&scale, -radius, -radius, -radius);
-    api.translation(&translation, 0.0f, -halfHeight, 0.0f);
-    api.multiply(&world, &scale, &translation);
-    api.multiply(&world, &world, &base);
+    d3dx::Api::scaling(&scale, -radius, -radius, -radius);
+    d3dx::Api::translation(&translation, 0.0f, -halfHeight, 0.0f);
+    d3dx::Api::multiply(&world, &scale, &translation);
+    d3dx::Api::multiply(&world, &world, &base);
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
     DrawIndexedLines(scene, scene->gizmoSphere33VB,   // 20
                      scene->gizmoSphere33IB, 33, 64); // 24
 
-    api.scaling(&scale, radius, radius, radius);
-    api.translation(&translation, 0.0f, halfHeight, 0.0f);
-    api.multiply(&world, &scale, &translation);
-    api.multiply(&world, &world, &base);
+    d3dx::Api::scaling(&scale, radius, radius, radius);
+    d3dx::Api::translation(&translation, 0.0f, halfHeight, 0.0f);
+    d3dx::Api::multiply(&world, &scale, &translation);
+    d3dx::Api::multiply(&world, &world, &base);
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
     DrawIndexedLines(scene, scene->gizmoSphere33VB,   // 20
                      scene->gizmoSphere33IB, 33, 64); // 24
 
-    api.scaling(&world, radius, halfHeight * 2.0f, radius);
-    api.multiply(&world, &world, &base);
+    d3dx::Api::scaling(&world, radius, halfHeight * 2.0f, radius);
+    d3dx::Api::multiply(&world, &world, &base);
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
     DrawIndexedLines(scene, scene->gizmoArrowVB,     // 28
                      scene->gizmoIdentityIB, 16, 8); // 32
@@ -200,14 +197,13 @@ void BoneWorldPosition(const mdl::BoneRecord& bone, float position[3]) {
 }
 
 void AttachToBone(MMDApp* app, Matrix* world, int boneIndex) {
-    auto& api = d3dx::Get();
     mdl::ModelRecord* model = CurrentModel(app);
     auto* bones = model->boneTable;
     mikudancestudio::mdl::BoneRecord* bone = &bones[(boneIndex < 0 ? 0 : boneIndex)];
     Matrix translation;
-    api.translation(&translation, bone->position[0], bone->position[1], bone->position[2]);
-    api.multiply(world, world, &translation);
-    api.multiply(world, world, BoneMatrix(bone));
+    d3dx::Api::translation(&translation, bone->position[0], bone->position[1], bone->position[2]);
+    d3dx::Api::multiply(world, world, &translation);
+    d3dx::Api::multiply(world, world, BoneMatrix(bone));
 }
 
 } // namespace
@@ -306,7 +302,6 @@ constexpr int kDebugRecordCapacity = 10000;
 #endif
 
 void DrawAccessoryDebug(MMDApp* app) {
-    auto& api = d3dx::Get();
     PhysicsScene* scene = app->Physics(); // +650672 (kPtrSub048)
     // The physics-model editor's scratch arrays double as the draw source:
     // rigidScratchArray = rigid bodies (mdl::RigidRecord), jointScratchArray =
@@ -321,13 +316,13 @@ void DrawAccessoryDebug(MMDApp* app) {
         if (comboSlot >= 0) {
             Matrix world;
             Matrix temp;
-            api.rotZ(&world, record->rotation[2]);
-            api.rotX(&temp, record->rotation[0]);
-            api.multiply(&world, &world, &temp);
-            api.rotY(&temp, record->rotation[1]);
-            api.multiply(&world, &world, &temp);
-            api.translation(&temp, record->position[0], record->position[1], record->position[2]);
-            api.multiply(&world, &world, &temp);
+            d3dx::Api::rotZ(&world, record->rotation[2]);
+            d3dx::Api::rotX(&temp, record->rotation[0]);
+            d3dx::Api::multiply(&world, &world, &temp);
+            d3dx::Api::rotY(&temp, record->rotation[1]);
+            d3dx::Api::multiply(&world, &world, &temp);
+            d3dx::Api::translation(&temp, record->position[0], record->position[1], record->position[2]);
+            d3dx::Api::multiply(&world, &world, &temp);
             AttachToBone(app, &world, record->boneIndex);
 
             bool selected = false;
@@ -359,19 +354,19 @@ void DrawAccessoryDebug(MMDApp* app) {
             continue;
         Matrix world;
         Matrix temp;
-        api.rotZ(&world, link->rotation[2]);
-        api.rotX(&temp, link->rotation[0]);
-        api.multiply(&world, &world, &temp);
-        api.scaling(&temp, 1.5f, 1.5f, 1.5f);
-        api.multiply(&world, &temp, &world);
-        api.rotY(&temp, link->rotation[1]);
-        api.multiply(&world, &world, &temp);
-        api.translation(&temp, link->position[0], link->position[1], link->position[2]);
-        api.multiply(&world, &world, &temp);
+        d3dx::Api::rotZ(&world, link->rotation[2]);
+        d3dx::Api::rotX(&temp, link->rotation[0]);
+        d3dx::Api::multiply(&world, &world, &temp);
+        d3dx::Api::scaling(&temp, 1.5f, 1.5f, 1.5f);
+        d3dx::Api::multiply(&world, &temp, &world);
+        d3dx::Api::rotY(&temp, link->rotation[1]);
+        d3dx::Api::multiply(&world, &world, &temp);
+        d3dx::Api::translation(&temp, link->position[0], link->position[1], link->position[2]);
+        d3dx::Api::multiply(&world, &world, &temp);
         auto* device = DeviceFromScene(scene);
         Matrix oldWorld;
         device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-        api.multiply(&world, &world, &oldWorld);
+        d3dx::Api::multiply(&world, &world, &oldWorld);
         device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
         if (dialogSelection && index == app->state.selectedJointIndex) {
             device->SetRenderState(D3DRS_ZENABLE, TRUE);
@@ -407,12 +402,11 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
           (mode >= 10 && mode <= 12)))
         return;
 
-    auto& api = d3dx::Get();
     Matrix world;
     Matrix translation;
-    api.translation(&translation, bone->position[0], bone->position[1], bone->position[2]);
+    d3dx::Api::translation(&translation, bone->position[0], bone->position[1], bone->position[2]);
     if (app->state.coordinateSystem == 1) {
-        api.multiply(&world, &translation, BoneMatrix(bone));
+        d3dx::Api::multiply(&world, &translation, BoneMatrix(bone));
         const float x = world.m[3][0];
         const float y = world.m[3][1];
         const float z = world.m[3][2];
@@ -423,11 +417,11 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
     } else {
         Matrix basis;
         BoneLocalAxes(model, &basis.m[0][0]);
-        api.multiply(&world, &basis, &translation);
-        api.multiply(&world, &world, BoneMatrix(bone));
+        d3dx::Api::multiply(&world, &basis, &translation);
+        d3dx::Api::multiply(&world, &world, BoneMatrix(bone));
     }
     const auto* frame = reinterpret_cast<const Matrix*>(frameMatrix);
-    api.multiply(&world, &world, frame);
+    d3dx::Api::multiply(&world, &world, frame);
 
     const float px = bone->matInit[0] * bone->position[0] + bone->matInit[4] * bone->position[1] +
                      bone->matInit[8] * bone->position[2] + bone->matInit[12];
@@ -448,8 +442,8 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
     const float dz = tz - app->CameraDistance();
     const float scale = std::sqrt(dx * dx + dy * dy + dz * dz) * (app->CameraFov() * 0.001f);
     Matrix scaleMatrix;
-    api.scaling(&scaleMatrix, scale, scale, scale);
-    api.multiply(&world, &scaleMatrix, &world);
+    d3dx::Api::scaling(&scaleMatrix, scale, scale, scale);
+    d3dx::Api::multiply(&world, &scaleMatrix, &world);
     auto* device = DeviceFromScene(app->Physics());
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
     device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0x00FFFFFF, 1.0f, 0);
@@ -457,7 +451,6 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
 }
 
 void SetupFrameWorldTransform(MMDApp* app) {
-    auto& api = d3dx::Get();
     Matrix translation;
     Matrix rotationX;
     Matrix rotationY;
@@ -498,13 +491,13 @@ void SetupFrameWorldTransform(MMDApp* app) {
         if (selected >= 0)
             BoneWorldPosition(model->boneTable[selected], focus);
     }
-    api.translation(&translation, -focus[0], -focus[1], -focus[2]);
+    d3dx::Api::translation(&translation, -focus[0], -focus[1], -focus[2]);
 
-    api.rotY(&rotationY, app->CameraYaw());
-    api.rotX(&rotationX, app->CameraPitch());
-    api.multiply(&rotation, &rotationY, &rotationX);
-    api.rotZ(&rotationZ, app->CameraRoll());
-    api.multiply(&rotation, &rotation, &rotationZ);
+    d3dx::Api::rotY(&rotationY, app->CameraYaw());
+    d3dx::Api::rotX(&rotationX, app->CameraPitch());
+    d3dx::Api::multiply(&rotation, &rotationY, &rotationX);
+    d3dx::Api::rotZ(&rotationZ, app->CameraRoll());
+    d3dx::Api::multiply(&rotation, &rotation, &rotationZ);
 
     if (app->state.followCameraEnabled != 0 || app->CameraMode() != 0) {
         if (targetModel >= 0 && app->CameraAttachmentTransformSuppressed() == 0) {
@@ -522,7 +515,7 @@ void SetupFrameWorldTransform(MMDApp* app) {
     } else {
         std::memcpy(&attachment, &app->CameraAttachmentBasis(), sizeof(attachment));
     }
-    api.multiply(&rotation, &attachment, &rotation);
+    d3dx::Api::multiply(&rotation, &attachment, &rotation);
     std::memcpy(&app->ViewRotationTransform(), &rotation, sizeof(rotation));
 
     const float* const timelineDirection = app->LightDirection();
@@ -541,7 +534,7 @@ void SetupFrameWorldTransform(MMDApp* app) {
     auto* device = sub->device;
     device->SetLight(0, &app->SceneLight());
     Matrix world;
-    api.multiply(&world, &translation, &rotation);
+    d3dx::Api::multiply(&world, &translation, &rotation);
     device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
 
     // 0x46BC20..0x46BC9F: the alternate projection used by the orthographic
@@ -563,7 +556,7 @@ void SetupFrameWorldTransform(MMDApp* app) {
     const float at[3] = {eye[0], eye[1], eye[2] + 80.0f};
     const float up[3] = {0.0f, 1.0f, 0.0f};
     Matrix view;
-    api.lookAtLH(&view, eye, at, up);
+    d3dx::Api::lookAtLH(&view, eye, at, up);
     device->SetTransform(D3DTS_VIEW, reinterpret_cast<const D3DMATRIX*>(&view));
 }
 

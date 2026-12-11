@@ -105,7 +105,7 @@ void SetGravityChannel(MMDApp* app, int channel, float value) { // VA 0x0045FD80
 
     // common tail: normalise, scale by magnitude * 10, setGravity
     float dir[3] = {app->state.gravityX, app->state.gravityY, app->state.gravityZ};
-    d3dx::Get().vec3Normalize(dir, dir);
+    d3dx::Api::vec3Normalize(dir, dir);
     const float mag = app->state.gravityMagnitude;
     float vec[4] = {static_cast<float>(dir[0] * mag * 10.0),
                     static_cast<float>(dir[1] * mag * 10.0),

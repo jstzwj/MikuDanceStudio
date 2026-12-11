@@ -5,9 +5,6 @@
 
 namespace mikudancestudio {
 
-// VA 0x00529688 - L"%s%s"
-const wchar_t g_SourceFormat[] = L"%s%s";
-
 // VA 0x00529679 - ""
 const char g_Locale[] = "";
 

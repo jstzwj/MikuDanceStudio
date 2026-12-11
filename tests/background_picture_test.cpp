@@ -124,7 +124,7 @@ void CheckImageInfo(Fixture& f, const std::filesystem::path& path) {
     } output;
     static_assert(offsetof(GuardedInfo, guard) == 28);
     Com<IDirect3DTexture9> texture;
-    Hr(d3dx::Get().fromFileExW(f.device, path.c_str(), 1024, 1024, 1, 0, D3DFMT_UNKNOWN,
+    Hr(d3dx::Api::fromFileExW(f.device, path.c_str(), 1024, 1024, 1, 0, D3DFMT_UNKNOWN,
                                D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &output.info,
                                nullptr, texture.Out()),
        "complete image info");

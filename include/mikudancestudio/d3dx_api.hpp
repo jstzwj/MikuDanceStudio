@@ -6,7 +6,20 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3dx9.h>
+#include <cstring>
+
 namespace mikudancestudio::d3dx {
+
+inline D3DXMATRIX LoadMatrix(const float* values) {
+    D3DXMATRIX matrix;
+    std::memcpy(matrix.m, values, sizeof(matrix.m));
+    return matrix;
+}
+
+inline void StoreMatrix(float* values, const D3DXMATRIX& matrix) {
+    std::memcpy(values, matrix.m, sizeof(matrix.m));
+}
+
 struct D3DXMATRIXF {
     float m[4][4];
 };
@@ -163,8 +176,4 @@ private:
         return reinterpret_cast<const D3DXVECTOR3*>(value);
     }
 };
-inline Api& Get() {
-    static Api api;
-    return api;
-}
 } // namespace mikudancestudio::d3dx

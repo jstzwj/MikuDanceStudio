@@ -194,15 +194,11 @@ add_library(mikudancestudio_core STATIC
     src/render/draw_glyph.cpp
     src/render/toon_textures.cpp
     src/render/scene_font.cpp
-    src/render/mme/mme_bridge.cpp
     src/exports/effect_api.cpp
     src/app/late_ports.cpp
 )
 
 target_include_directories(mikudancestudio_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-# Host integration surface for embedded MMEffect (mme_bridge -> MmeHost* declarations).
-target_include_directories(mikudancestudio_core PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include)
 target_link_libraries(mikudancestudio_core PUBLIC
     BULLET275::BULLET275
     user32      # RegisterClass / CreateWindow / MessageBox
@@ -236,6 +232,7 @@ endif()
 option(MIKUDANCESTUDIO_DIAG
        "Compile the porting-era diagnostics probes (MIKUDANCESTUDIO_* env dumps/traces)" OFF)
 if (MIKUDANCESTUDIO_DIAG)
+    target_sources(mikudancestudio_core PRIVATE src/app/frame_capture_diagnostics.cpp)
     target_compile_definitions(mikudancestudio_core PUBLIC MIKUDANCESTUDIO_DIAG=1)
 endif()
 
@@ -310,7 +307,9 @@ set_target_properties(MMDxShow PROPERTIES
 
 # Effect engine linked directly into the host; no proxy or injection DLL.
 include(cmake/D3dxRuntime.cmake)
+target_link_libraries(mikudancestudio_core PUBLIC D3DXRuntime)
 add_library(MMEffect STATIC
+    src/render/mme/mme_bridge.cpp
     third_party/mmeffect/src/mme_host.cpp
     third_party/mmeffect/src/mmhack/mmhack_registry.cpp
     third_party/mmeffect/src/mmhack/mmhack_material.cpp
@@ -355,24 +354,29 @@ target_link_libraries(MMEffect PRIVATE
     shlwapi
     advapi32
 )
-target_link_libraries(MikuDanceStudio PRIVATE MMEffect)
+option(MIKUDANCESTUDIO_EMBED_MME "Link the optional MMEffect runtime into the application" OFF)
+if(MIKUDANCESTUDIO_EMBED_MME)
+    target_link_libraries(MikuDanceStudio PRIVATE MMEffect)
 
-# Resource IDs are distinct from the host. Icon child IDs are explicit too.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(MME_ICON_RES ${CMAKE_CURRENT_BINARY_DIR}/mme_icon.res)
-add_custom_command(
-    OUTPUT ${MME_ICON_RES}
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_mme_icon.py
-            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/res/res_mme.ico
-            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include/mme_resources.h
-            ${MME_ICON_RES}
-    DEPENDS scripts/gen_mme_icon.py scripts/gen_resources.py
-            third_party/mmeffect/res/res_mme.ico
-            third_party/mmeffect/include/mme_resources.h
-    VERBATIM)
-target_sources(MikuDanceStudio PRIVATE
-    third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES})
-target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
+    # Resource IDs are distinct from the host. Icon child IDs are explicit too.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(MME_ICON_RES ${CMAKE_CURRENT_BINARY_DIR}/mme_icon.res)
+    add_custom_command(
+        OUTPUT ${MME_ICON_RES}
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_mme_icon.py
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/res/res_mme.ico
+                ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include/mme_resources.h
+                ${MME_ICON_RES}
+        DEPENDS scripts/gen_mme_icon.py scripts/gen_resources.py
+                third_party/mmeffect/res/res_mme.ico
+                third_party/mmeffect/include/mme_resources.h
+        VERBATIM)
+    target_sources(MikuDanceStudio PRIVATE
+        third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES})
+    target_link_options(MikuDanceStudio PRIVATE "${MME_ICON_RES}")
+else()
+    target_sources(MikuDanceStudio PRIVATE src/render/mme/native_d3d.cpp)
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
@@ -964,24 +968,30 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/d3dx"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/test-fixtures/d3dx")
     add_test(NAME d3dx_direct_imports COMMAND d3dx_import_probe)
+    if(MIKUDANCESTUDIO_EMBED_MME)
+        set(MDS_D3DX_IMPORT_TEST_ARGS --embedded-mme)
+    endif()
     add_test(NAME d3dx_pe_imports COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_d3dx_imports.py
-        $<TARGET_FILE:MikuDanceStudio>)
+        $<TARGET_FILE:MikuDanceStudio> ${MDS_D3DX_IMPORT_TEST_ARGS})
     add_test(NAME d3dx_loader_failure COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/check_d3dx_loader_failure.py
         $<TARGET_FILE:d3dx_import_probe> $<TARGET_FILE:incomplete_d3dx_runtime>
         ${D3DX_RUNTIME_NAME})
-    add_executable(embedded_mme_resources_test tests/embedded_mme_resources_test.cpp)
-    target_include_directories(embedded_mme_resources_test PRIVATE third_party/mmeffect/include)
-    add_dependencies(embedded_mme_resources_test MikuDanceStudio)
-    add_test(NAME embedded_mme_resources
-        COMMAND embedded_mme_resources_test $<TARGET_FILE:MikuDanceStudio>)
+    if(MIKUDANCESTUDIO_EMBED_MME)
+        add_executable(embedded_mme_resources_test tests/embedded_mme_resources_test.cpp)
+        target_include_directories(embedded_mme_resources_test PRIVATE third_party/mmeffect/include)
+        add_dependencies(embedded_mme_resources_test MikuDanceStudio)
+        add_test(NAME embedded_mme_resources
+            COMMAND embedded_mme_resources_test $<TARGET_FILE:MikuDanceStudio>)
+        set_tests_properties(embedded_mme_resources PROPERTIES LABELS cpu_no_windows)
+    endif()
     # These tests do not create windows, devices or modal dialogs. Safe while
     # the interactive desktop is in use: ctest -L cpu_no_windows.
     set_tests_properties(bullet_allocation bullet_upstream_sources bullet_simulation physics_tolerance
         mme_technique_validation scene_comparison_inputs
         gui_export_comparison mme_effect_mapping mme_emm_save mme_initialization_test
-        mme_host_object_cache embedded_mme_resources PROPERTIES LABELS cpu_no_windows)
+        mme_host_object_cache PROPERTIES LABELS cpu_no_windows)
     if (TEST mmd_math)
         set_tests_properties(mmd_math PROPERTIES LABELS cpu_no_windows)
     endif()

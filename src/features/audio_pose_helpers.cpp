@@ -85,24 +85,23 @@ void* ClearWaveContextFields(void* obj) {
 // ---------------------------------------------------------------------------
 float* BuildLookAtQuaternion(float out[4], const float quat[4], float ax, float ay, float az,
                              float bx, float by, float bz, unsigned char mode) {
-    auto* d3 = &d3dx::Get();
     FnQuatInverseLocal quatInverse = LocalQuatInverse();
 
     float qInv[4];
     quatInverse(qInv, quat); // 0x4A6109
     d3dx::D3DXMATRIXF m1;
-    d3->matrixRotationQuaternion(&m1, qInv); // 0x4A611B
+    d3dx::Api::matrixRotationQuaternion(&m1, qInv); // 0x4A611B
     d3dx::D3DXMATRIXF m2;
-    d3->rotY(&m2, kPiFloat); // 0x4A612F
+    d3dx::Api::rotY(&m2, kPiFloat); // 0x4A612F
     d3dx::D3DXMATRIXF m3;
-    d3->multiply(&m3, &m1, &m2); // 0x4A6146
+    d3dx::Api::multiply(&m3, &m1, &m2); // 0x4A6146
 
     float dir[3] = {bx - ax, by - ay, bz - az}; // 0x4A616C..
     float t[4];
-    d3->vec3Transform(t, dir, &m3); // 0x4A61C3
+    d3dx::Api::vec3Transform(t, dir, &m3); // 0x4A61C3
 
     float n[3] = {t[0], mode == 5 ? 0.0f : t[1], t[2]}; // 0x4A61D9..
-    d3->vec3Normalize(n, n);                            // 0x4A6201
+    d3dx::Api::vec3Normalize(n, n);                            // 0x4A6201
 
     const float len = sqrtf(n[2] * n[2] + n[0] * n[0]); // 0x4A6216 (v46)
     float c;                                            // v40
@@ -165,17 +164,17 @@ float* BuildLookAtQuaternion(float out[4], const float quat[4], float ax, float 
     }
     d3dx::D3DXMATRIXF r;                 // v57
     if (mode < 4) {                      // 0x4A645D
-        d3->multiply(&m3, &m1, &m2);     // 0x4A6477
+        d3dx::Api::multiply(&m3, &m1, &m2);     // 0x4A6477
         std::memcpy(&r, &m3, sizeof(r)); // 0x4A648F
     } else {
         std::memcpy(&r, &m1, sizeof(r)); // 0x4A645F
     }
     if (mode == 1 || mode == 2 || mode == 3) { // 0x4A6493
-        d3->rotY(&m1, -ang);                   // 0x4A64BE
-        d3->multiply(&m3, &r, &m1);            // 0x4A64D8
+        d3dx::Api::rotY(&m1, -ang);                   // 0x4A64BE
+        d3dx::Api::multiply(&m3, &r, &m1);            // 0x4A64D8
         std::memcpy(&r, &m3, sizeof(r));       // 0x4A64F0
     }
-    d3->quatFromMatrix(out, &r); // 0x4A6502
+    d3dx::Api::quatFromMatrix(out, &r); // 0x4A6502
     out[1] = -out[1];            // 0x4A650D
     return out;                  // 0x4A6512
 }
@@ -194,15 +193,14 @@ float* BuildLookAtQuaternion(float out[4], const float quat[4], float ax, float 
 // __thiscall(model).  Sole caller: 0x4B5760.
 // ---------------------------------------------------------------------------
 void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
-    auto* d3 = &d3dx::Get();
     FnQuatRotationAxisLocal quatRotationAxis = LocalQuatRotationAxis();
 
     auto& state = *m;
     auto& joints = state.currentJoints;
     auto& pose = state.standardPose;
-    const auto normalizeComponents = [d3](float& x, float& y, float& z) {
+    const auto normalizeComponents = [](float& x, float& y, float& z) {
         float value[3] = {x, y, z};
-        d3->vec3Normalize(value, value);
+        d3dx::Api::vec3Normalize(value, value);
         x = value[0];
         y = value[1];
         z = value[2];
@@ -278,7 +276,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
         float cz = dy * 0.0f - dx * 1.0f;                                             // 0x4A6950
         const float dot = 1.0f * dy + dx * 0.0f + 0.0f * dz;                          // 0x4A696C
         float axis[3] = {cx, cy, cz};
-        d3->vec3Normalize(axis, axis);   // 0x4A6970
+        d3dx::Api::vec3Normalize(axis, axis);   // 0x4A6970
         const float ang = acosf(dot);    // 0x4A697E
         quatRotationAxis(qA, axis, ang); // 0x4A6994
         std::memcpy(qByVal, pose.upperBody, sizeof qByVal);
@@ -289,7 +287,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
                               joints[mdl::TrackedJoint::RightShoulder][1],
                               joints[mdl::TrackedJoint::RightShoulder][2], 4); // 0x4A6A06
         std::memcpy(pose.upperBody, q150, 16);                                 // 0x4A6A0D..
-        d3->quatMultiply(t1, pose.upperBody, qA);                              // 0x4A6A30
+        d3dx::Api::quatMultiply(t1, pose.upperBody, qA);                              // 0x4A6A30
         std::memcpy(pose.upperBody, t1, 16);                                   // 0x4A6A4B..
     } else if (flag != 0) {
         pose.upperBody[3] = 1.0f; // 0x4A6A60
@@ -309,14 +307,14 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
             joints[mdl::TrackedJoint::Neck][1], joints[mdl::TrackedJoint::Neck][2], 1); // 0x4A6B33
         std::memcpy(pose.neck, t1, 16);                                 // 0x4A6B4B..
         if (joints[mdl::TrackedJoint::HeadDirection][1] != kSentinel) { // 0x4A6B49
-            d3->quatMultiply(qB, pose.neck, pose.upperBody);            // 0x4A6B75
+            d3dx::Api::quatMultiply(qB, pose.neck, pose.upperBody);            // 0x4A6B75
             BuildLookAtQuaternion(qA, qB, joints[mdl::TrackedJoint::HeadDirection][0],
                                   joints[mdl::TrackedJoint::HeadDirection][1],
                                   joints[mdl::TrackedJoint::HeadDirection][2],
                                   joints[mdl::TrackedJoint::Head][0],
                                   joints[mdl::TrackedJoint::Head][1],
                                   joints[mdl::TrackedJoint::Head][2], 5); // 0x4A6BE4
-            d3->quatMultiply(t1, qA, pose.neck);                          // 0x4A6C0F
+            d3dx::Api::quatMultiply(t1, qA, pose.neck);                          // 0x4A6C0F
             std::memcpy(pose.neck, t1, 16);                               // 0x4A6C2C..
         }
     } else {
@@ -353,7 +351,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
         float cz = by * ax - bx * ay;                                // 0x4A6E03
         const float dot = ay * by + bx * ax + az * bz;               // 0x4A6E1F
         float axis[3] = {cx, cy, cz};
-        d3->vec3Normalize(axis, axis);                          // 0x4A6E23
+        d3dx::Api::vec3Normalize(axis, axis);                          // 0x4A6E23
         quatRotationAxis(pose.rightShoulder, axis, acosf(dot)); // 0x4A6E49
     } else {
         pose.rightShoulder[3] = 1.0f; // 0x4A6E64
@@ -376,7 +374,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
                                   joints[mdl::TrackedJoint::RightElbow][1],
                                   joints[mdl::TrackedJoint::RightElbow][2], 0); // 0x4A6FF2
         } else {
-            d3->quatMultiply(qB, pose.rightShoulder, pose.upperBody); // 0x4A6F1D
+            d3dx::Api::quatMultiply(qB, pose.rightShoulder, pose.upperBody); // 0x4A6F1D
             BuildLookAtQuaternion(q150, qB, joints[mdl::TrackedJoint::RightClavicle][0],
                                   joints[mdl::TrackedJoint::RightClavicle][1],
                                   joints[mdl::TrackedJoint::RightClavicle][2],
@@ -384,7 +382,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
                                   joints[mdl::TrackedJoint::RightElbow][1],
                                   joints[mdl::TrackedJoint::RightElbow][2], 0); // 0x4A6F8A
         }
-        d3->quatMultiply(pose.rightArm, qA, q150);  // 0x4A7023
+        d3dx::Api::quatMultiply(pose.rightArm, qA, q150);  // 0x4A7023
     } else if (flag != 0) {                         // 0x4A702C
         quatRotationAxis(qA, kAxisZ, k35deg5311A4); // 0x4A7048
         std::memcpy(pose.rightArm, qA, 16);         // 0x4A7059..
@@ -395,16 +393,16 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
         joints[mdl::TrackedJoint::RightWrist][1] != kSentinel &&
         joints[mdl::TrackedJoint::RightShoulder][1] != kSentinel) {
         quatRotationAxis(qA, kAxisZ, -k30deg53119C);    // 0x4A70EF
-        d3->quatMultiply(t1, q150, pose.rightShoulder); // 0x4A70FF
-        d3->quatMultiply(t2, t1, pose.upperBody);       // 0x4A7112
+        d3dx::Api::quatMultiply(t1, q150, pose.rightShoulder); // 0x4A70FF
+        d3dx::Api::quatMultiply(t2, t1, pose.upperBody);       // 0x4A7112
         BuildLookAtQuaternion(
             q155, t2, joints[mdl::TrackedJoint::RightElbow][0],
             joints[mdl::TrackedJoint::RightElbow][1], joints[mdl::TrackedJoint::RightElbow][2],
             joints[mdl::TrackedJoint::RightWrist][0], joints[mdl::TrackedJoint::RightWrist][1],
             joints[mdl::TrackedJoint::RightWrist][2], 0);       // 0x4A7181
-        d3->quatMultiply(pose.rightElbow, qA, q155);            // 0x4A71C1
+        d3dx::Api::quatMultiply(pose.rightElbow, qA, q155);            // 0x4A71C1
         quatRotationAxis(qA, kAxisZ, k30deg53119C);             // 0x4A71DA
-        d3->quatMultiply(pose.rightElbow, pose.rightElbow, qA); // 0x4A71E6
+        d3dx::Api::quatMultiply(pose.rightElbow, pose.rightElbow, qA); // 0x4A71E6
     } else if (flag != 0) {                                     // 0x4A7211
         pose.rightElbow[3] = 1.0f;                              // 0x4A7213
         pose.rightElbow[0] = 0.0f;                              // 0x4A721B
@@ -426,17 +424,17 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
             pose.rightWrist[2] = 0.0f;                      // 0x4A72BE
         } else {
             quatRotationAxis(qA, kAxisZ, -k30deg53119C);  // 0x4A72E3
-            d3->quatMultiply(t1, q155, q150);             // 0x4A72FA
-            d3->quatMultiply(t2, t1, pose.rightShoulder); // 0x4A730D
-            d3->quatMultiply(qB, t2, pose.upperBody);     // 0x4A7323
+            d3dx::Api::quatMultiply(t1, q155, q150);             // 0x4A72FA
+            d3dx::Api::quatMultiply(t2, t1, pose.rightShoulder); // 0x4A730D
+            d3dx::Api::quatMultiply(qB, t2, pose.upperBody);     // 0x4A7323
             BuildLookAtQuaternion(
                 q159, qB, joints[mdl::TrackedJoint::RightWrist][0],
                 joints[mdl::TrackedJoint::RightWrist][1], joints[mdl::TrackedJoint::RightWrist][2],
                 joints[mdl::TrackedJoint::RightHand][0], joints[mdl::TrackedJoint::RightHand][1],
                 joints[mdl::TrackedJoint::RightHand][2], 0);        // 0x4A7392
-            d3->quatMultiply(pose.rightWrist, qA, q159);            // 0x4A73D2
+            d3dx::Api::quatMultiply(pose.rightWrist, qA, q159);            // 0x4A73D2
             quatRotationAxis(qA, kAxisZ, k30deg53119C);             // 0x4A73EB
-            d3->quatMultiply(pose.rightWrist, pose.rightWrist, qA); // 0x4A73F7
+            d3dx::Api::quatMultiply(pose.rightWrist, pose.rightWrist, qA); // 0x4A73F7
         }
     } else if (flag != 0) {        // 0x4A7420
         pose.rightWrist[3] = 1.0f; // 0x4A7422
@@ -471,7 +469,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
         float cz = by * ax - bx * ay;                               // 0x4A75DC
         const float dot = ay * by + bx * ax + az * bz;              // 0x4A75F8
         float axis[3] = {cx, cy, cz};
-        d3->vec3Normalize(axis, axis);                         // 0x4A75FC
+        d3dx::Api::vec3Normalize(axis, axis);                         // 0x4A75FC
         quatRotationAxis(pose.leftShoulder, axis, acosf(dot)); // 0x4A7622
     } else {
         pose.leftShoulder[3] = 1.0f; // 0x4A765F
@@ -494,7 +492,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
                                   joints[mdl::TrackedJoint::LeftShoulder][1],
                                   joints[mdl::TrackedJoint::LeftShoulder][2], 0); // 0x4A77B7
         } else {
-            d3->quatMultiply(qB, pose.leftShoulder, pose.upperBody); // 0x4A76F0
+            d3dx::Api::quatMultiply(qB, pose.leftShoulder, pose.upperBody); // 0x4A76F0
             BuildLookAtQuaternion(q150, qB, joints[mdl::TrackedJoint::LeftElbow][0],
                                   joints[mdl::TrackedJoint::LeftElbow][1],
                                   joints[mdl::TrackedJoint::LeftElbow][2],
@@ -502,7 +500,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
                                   joints[mdl::TrackedJoint::LeftClavicle][1],
                                   joints[mdl::TrackedJoint::LeftClavicle][2], 0); // 0x4A774F
         }
-        d3->quatMultiply(pose.leftArm, qA, q150);    // 0x4A77E5
+        d3dx::Api::quatMultiply(pose.leftArm, qA, q150);    // 0x4A77E5
     } else if (flag != 0) {                          // 0x4A77EE
         quatRotationAxis(qA, kAxisZ, -k35deg5311A4); // 0x4A780A
         std::memcpy(pose.leftArm, qA, 16);           // 0x4A781B..
@@ -513,16 +511,16 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
         joints[mdl::TrackedJoint::LeftWrist][1] != kSentinel &&
         joints[mdl::TrackedJoint::LeftShoulder][1] != kSentinel) {
         quatRotationAxis(qA, kAxisZ, k30deg53119C);    // 0x4A78A5
-        d3->quatMultiply(t1, q150, pose.leftShoulder); // 0x4A78B8
-        d3->quatMultiply(t2, t1, pose.upperBody);      // 0x4A78CE
+        d3dx::Api::quatMultiply(t1, q150, pose.leftShoulder); // 0x4A78B8
+        d3dx::Api::quatMultiply(t2, t1, pose.upperBody);      // 0x4A78CE
         BuildLookAtQuaternion(
             q155, t2, joints[mdl::TrackedJoint::LeftWrist][0],
             joints[mdl::TrackedJoint::LeftWrist][1], joints[mdl::TrackedJoint::LeftWrist][2],
             joints[mdl::TrackedJoint::LeftElbow][0], joints[mdl::TrackedJoint::LeftElbow][1],
             joints[mdl::TrackedJoint::LeftElbow][2], 0);      // 0x4A793D
-        d3->quatMultiply(pose.leftElbow, qA, q155);           // 0x4A797D
+        d3dx::Api::quatMultiply(pose.leftElbow, qA, q155);           // 0x4A797D
         quatRotationAxis(qA, kAxisZ, -k30deg53119C);          // 0x4A7996
-        d3->quatMultiply(pose.leftElbow, pose.leftElbow, qA); // 0x4A79A2
+        d3dx::Api::quatMultiply(pose.leftElbow, pose.leftElbow, qA); // 0x4A79A2
     } else if (flag != 0) {                                   // 0x4A79CD
         pose.leftElbow[3] = 1.0f;                             // 0x4A79CF
         pose.leftElbow[0] = 0.0f;                             // 0x4A79D7
@@ -544,17 +542,17 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
             pose.leftWrist[2] = 0.0f;                      // 0x4A7A71
         } else {
             quatRotationAxis(qA, kAxisZ, k30deg53119C);  // 0x4A7A93
-            d3->quatMultiply(t1, q155, q150);            // 0x4A7AAD
-            d3->quatMultiply(t2, t1, pose.leftShoulder); // 0x4A7AC0
-            d3->quatMultiply(qB, t2, pose.upperBody);    // 0x4A7AD3
+            d3dx::Api::quatMultiply(t1, q155, q150);            // 0x4A7AAD
+            d3dx::Api::quatMultiply(t2, t1, pose.leftShoulder); // 0x4A7AC0
+            d3dx::Api::quatMultiply(qB, t2, pose.upperBody);    // 0x4A7AD3
             BuildLookAtQuaternion(
                 q159, qB, joints[mdl::TrackedJoint::LeftHand][0],
                 joints[mdl::TrackedJoint::LeftHand][1], joints[mdl::TrackedJoint::LeftHand][2],
                 joints[mdl::TrackedJoint::LeftWrist][0], joints[mdl::TrackedJoint::LeftWrist][1],
                 joints[mdl::TrackedJoint::LeftWrist][2], 0);      // 0x4A7B42
-            d3->quatMultiply(pose.leftWrist, qA, q159);           // 0x4A7B7F
+            d3dx::Api::quatMultiply(pose.leftWrist, qA, q159);           // 0x4A7B7F
             quatRotationAxis(qA, kAxisZ, -k30deg53119C);          // 0x4A7B98
-            d3->quatMultiply(pose.leftWrist, pose.leftWrist, qA); // 0x4A7BA4
+            d3dx::Api::quatMultiply(pose.leftWrist, pose.leftWrist, qA); // 0x4A7BA4
         }
     } else if (flag != 0) {       // 0x4A7C21
         pose.leftWrist[3] = 1.0f; // 0x4A7C23
@@ -585,7 +583,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
         float cz = ay * 0.0f - ax * 1.0f;                     // 0x4A7D47
         const float dot = 1.0f * ay + ax * 0.0f + 0.0f * az;  // 0x4A7D63
         float axis[3] = {cx, cy, cz};
-        d3->vec3Normalize(axis, axis);   // 0x4A7D67
+        d3dx::Api::vec3Normalize(axis, axis);   // 0x4A7D67
         const float ang = acosf(dot);    // 0x4A7D75
         quatRotationAxis(qA, axis, ang); // 0x4A7D8B
         BuildLookAtQuaternion(
@@ -594,7 +592,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
             joints[mdl::TrackedJoint::RightHip][1], joints[mdl::TrackedJoint::RightHip][2],
             4);                                   // 0x4A7DFD
         std::memcpy(pose.lowerBody, t1, 16);      // 0x4A7E04..
-        d3->quatMultiply(t2, pose.lowerBody, qA); // 0x4A7E2D
+        d3dx::Api::quatMultiply(t2, pose.lowerBody, qA); // 0x4A7E2D
         std::memcpy(pose.lowerBody, t2, 16);      // 0x4A7E48..
     } else if (flag != 0) {
         pose.lowerBody[3] = 1.0f; // 0x4A7E61
@@ -643,7 +641,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
     if (joints[mdl::TrackedJoint::RightKnee][1] != kSentinel &&
         joints[mdl::TrackedJoint::RightAnkle][1] != kSentinel &&
         joints[mdl::TrackedJoint::Center][1] != kSentinel) {
-        d3->quatMultiply(qB, pose.rightLeg, pose.lowerBody); // 0x4A812C
+        d3dx::Api::quatMultiply(qB, pose.rightLeg, pose.lowerBody); // 0x4A812C
         BuildLookAtQuaternion(
             t1, qB, joints[mdl::TrackedJoint::RightKnee][0],
             joints[mdl::TrackedJoint::RightKnee][1], joints[mdl::TrackedJoint::RightKnee][2],
@@ -661,7 +659,7 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
     if (joints[mdl::TrackedJoint::LeftKnee][1] != kSentinel &&
         joints[mdl::TrackedJoint::LeftAnkle][1] != kSentinel &&
         joints[mdl::TrackedJoint::Center][1] != kSentinel) {
-        d3->quatMultiply(qB, pose.leftLeg, pose.lowerBody); // 0x4A825E
+        d3dx::Api::quatMultiply(qB, pose.leftLeg, pose.lowerBody); // 0x4A825E
         BuildLookAtQuaternion(
             t1, qB, joints[mdl::TrackedJoint::LeftKnee][0], joints[mdl::TrackedJoint::LeftKnee][1],
             joints[mdl::TrackedJoint::LeftKnee][2], joints[mdl::TrackedJoint::LeftAnkle][0],
@@ -702,8 +700,8 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
                 straight = true; // 0x4A8490
         }
         if (dot < kNeg0d3 || straight) {                         // 0x4A849D
-            d3->quatMultiply(t1, pose.rightKnee, pose.rightLeg); // 0x4A84B7
-            d3->quatMultiply(t2, t1, pose.lowerBody);            // 0x4A84D0
+            d3dx::Api::quatMultiply(t1, pose.rightKnee, pose.rightLeg); // 0x4A84B7
+            d3dx::Api::quatMultiply(t2, t1, pose.lowerBody);            // 0x4A84D0
             std::memcpy(pose.rightFoot, t2, 16);                 // 0x4A84E1..
         } else {
             float ex = 0.0f, ey = kNeg0d7, ez = -1.0f;      // 0x4A8508..
@@ -713,12 +711,12 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
             float cz = by * ex - bx * ey;                   // 0x4A8585
             const float dot2 = ey * by + bx * ex + ez * bz; // 0x4A85A1
             float axis[3] = {cx, cy, cz};
-            d3->vec3Normalize(axis, axis);                       // 0x4A85A5
+            d3dx::Api::vec3Normalize(axis, axis);                       // 0x4A85A5
             quatRotationAxis(pose.rightFoot, axis, acosf(dot2)); // 0x4A85C9
         }
     } else {
-        d3->quatMultiply(t1, pose.rightKnee, pose.rightLeg); // 0x4A860E
-        d3->quatMultiply(t2, t1, pose.lowerBody);            // 0x4A8627
+        d3dx::Api::quatMultiply(t1, pose.rightKnee, pose.rightLeg); // 0x4A860E
+        d3dx::Api::quatMultiply(t2, t1, pose.lowerBody);            // 0x4A8627
         std::memcpy(pose.rightFoot, t2, 16);                 // 0x4A8638..
     }
 
@@ -745,8 +743,8 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
                 straight = true; // 0x4A87CB
         }
         if (dot < kNeg0d3 || straight) {                       // 0x4A87D8
-            d3->quatMultiply(t1, pose.leftKnee, pose.leftLeg); // 0x4A87F2
-            d3->quatMultiply(t2, t1, pose.lowerBody);          // 0x4A880B
+            d3dx::Api::quatMultiply(t1, pose.leftKnee, pose.leftLeg); // 0x4A87F2
+            d3dx::Api::quatMultiply(t2, t1, pose.lowerBody);          // 0x4A880B
             std::memcpy(pose.leftFoot, t2, 16);                // 0x4A881C..
         } else {
             float ex = 0.0f, ey = kNeg0d7, ez = -1.0f;      // 0x4A884B..
@@ -756,12 +754,12 @@ void InitStandardSkeletonQuats(mdl::ModelRecord* m, unsigned char flag) {
             float cz = by * ex - bx * ey;                   // 0x4A88C8
             const float dot2 = ey * by + bx * ex + ez * bz; // 0x4A88E4
             float axis[3] = {cx, cy, cz};
-            d3->vec3Normalize(axis, axis);                      // 0x4A88E8
+            d3dx::Api::vec3Normalize(axis, axis);                      // 0x4A88E8
             quatRotationAxis(pose.leftFoot, axis, acosf(dot2)); // 0x4A890C
         }
     } else {
-        d3->quatMultiply(t1, pose.leftKnee, pose.leftLeg); // 0x4A895C
-        d3->quatMultiply(t2, t1, pose.lowerBody);          // 0x4A8975
+        d3dx::Api::quatMultiply(t1, pose.leftKnee, pose.leftLeg); // 0x4A895C
+        d3dx::Api::quatMultiply(t2, t1, pose.lowerBody);          // 0x4A8975
         std::memcpy(pose.leftFoot, t2, 16);                // 0x4A8986..
     }
 }

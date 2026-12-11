@@ -95,10 +95,6 @@
 // 0x52BD80.
 //
 // Undefined-byte compatibility boundaries (see docs/X64_RECONSTRUCTION.md):
-//   * swprintf_s(buf, 0x100, L"%s") is called with NO vararg in the
-//     original (0x41DCC1/0x41DD7B - the CRT then reads a stack-garbage
-//     pointer).  We pass buf itself so the call stays a no-op on the
-//     already-valid string; the original's garbage cannot be reproduced.
 //   * The 4 stack-garbage bytes after the header NUL and the garbage tails
 //     of the 0x100-byte path writes are unspecified stack contents in the
 //     original as well.  Our scratch buffer is zero-initialized once at
@@ -788,7 +784,7 @@ void WritePmmConfigBlock(int fd, MMDApp* s, HWND main, char* text) {
                reinterpret_cast<const wchar_t*>(&s->state.wavPath), 0x100);
     W(fd, text, 0x100);              // 0x41DCB5
     if (s->AviStream() == nullptr) { // 0x41DCC1
-        swprintf_s(s->AviBackgroundPath(), 0x100, L"%s", s->AviBackgroundPath());
+        s->AviBackgroundPath()[0] = L'\0';
     }
     W(fd, &s->AviOffsetX(), 4);
     W(fd, &s->AviOffsetY(), 4);
@@ -798,7 +794,7 @@ void WritePmmConfigBlock(int fd, MMDApp* s, HWND main, char* text) {
     W(fd, text, 0x100);                                             // 0x41DD46
     W(fd, &s->AviBackgroundEnabled(), 4);
     if (s->PictureBackgroundTexture() == nullptr) { // 0x41DD7B
-        swprintf_s(s->PictureBackgroundPath(), 0x100, L"%s", s->PictureBackgroundPath());
+        s->PictureBackgroundPath()[0] = L'\0';
     }
     W(fd, &s->PictureOffsetX(), 4);
     W(fd, &s->PictureOffsetY(), 4);

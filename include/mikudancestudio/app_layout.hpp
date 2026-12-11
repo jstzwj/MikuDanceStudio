@@ -683,16 +683,9 @@ struct MMDAppState {
     // during playback - read-only zero in both originals (no writer
     // ported); semantics unrecovered.
     std::uint32_t a0B10;
-#if defined(_M_X64)
-    // blob slots for the ground-shadow-color dialog (0xA1B38), its saved
-    // edit proc (0xA1B40) and the reorder array (0xA1B48); the port keeps
-    // dialog handles in AppRuntimeState on both builds and typed scratch ownership in DialogOrders
-    RawPad<24> pad349;
-#else
-    HWND reservedGroundShadowColorDialog;      // menu 248, modeless
-    WNDPROC reservedGroundShadowColorEditProc; // saved wndproc of its value edit
-    RawPad<4> accessoryOrderArray;             // retired scratch slot; typed owners in MMDApp
-#endif
+    HWND groundShadowColorDialog;
+    WNDPROC groundShadowColorEditProc;
+    RawPad<sizeof(void*)> accessoryOrderArray;
     std::int32_t accessoryRenderSplitOrder; // x64 pin 662352 (0xA1B50,
                                             // init 1)
 #if defined(_M_X64)
@@ -752,9 +745,7 @@ struct MMDAppState {
     // DialogRuntimeState::cameraFrameScratch
     RawPad<192> pad360;
 #else
-    // dialog 262 stages a 172-byte camera record here for editing; the
-    // ground-shadow-color RGBA overlays bytes +112..+127 (menus 248/262
-    // are never open together, mirroring the original blob reuse)
+    // Camera record staging for the frame-copy dialog.
     unsigned char reservedCameraFrameScratch[172];
 #endif
     std::int32_t selectedRigidIndex; // was selAcc - x64 pin 662688 (0xA1CA0)
@@ -797,11 +788,7 @@ struct MMDAppState {
 #endif
     void* reservedOrigTrackProc;
     unsigned char aviSettings;
-#if defined(_M_X64)
-    RawPad<3> pad370;
-#else
     RawPad<11> pad370;
-#endif
     float projectedShadowDiffuseAlpha;
     float projectedShadowAmbientIntensity; // +0xA0CF0
     float projectedShadowAmbientG;
@@ -810,7 +797,7 @@ struct MMDAppState {
     RawPad<12> pad375;
     float projectedShadowSpecularAlpha;
 #if defined(_M_X64)
-    RawPad<30> pad376; // stretches the block up to recordingWindow
+    RawPad<22> pad376; // stretches the block up to recordingWindow
                        // (x64 pin 662976 / 0xA1DC0)
 #else
     RawPad<20> pad376;

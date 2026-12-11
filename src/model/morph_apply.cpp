@@ -93,7 +93,7 @@ void AccumBoneEntry(mdl::BoneMorphOffsetRecord* offsets, const mdl::PmxBoneMorph
         rotation[3] = static_cast<float>(std::cos(MorphScalar(angle)));
     }
 
-    d3dx::Get().quatMultiply(offset.rotation, offset.rotation, rotation);
+    d3dx::Api::quatMultiply(offset.rotation, offset.rotation, rotation);
     for (int axis = 0; axis < 3; ++axis) {
         const MorphScalar delta = (MorphScalar(entry.translation[axis]) * weight) * referenceWeight;
         offset.translation[axis] = static_cast<float>(offset.translation[axis] + delta);

@@ -91,16 +91,15 @@ void PostModelReload(MMDApp* app) { // 0x41A650
         }
     }
 #endif
-    auto& api = d3dx::Get();
 
     d3dx::D3DXMATRIXF rotationY{};
     d3dx::D3DXMATRIXF rotation{};
     d3dx::D3DXMATRIXF scratch{};
-    api.rotY(&rotationY, app->CameraYaw());
-    api.rotX(&rotation, app->CameraPitch());
-    api.multiply(&rotation, &rotationY, &rotation);
-    api.rotZ(&scratch, app->CameraRoll());
-    api.multiply(&rotation, &rotation, &scratch);
+    d3dx::Api::rotY(&rotationY, app->CameraYaw());
+    d3dx::Api::rotX(&rotation, app->CameraPitch());
+    d3dx::Api::multiply(&rotation, &rotationY, &rotation);
+    d3dx::Api::rotZ(&scratch, app->CameraRoll());
+    d3dx::Api::multiply(&rotation, &rotation, &scratch);
 
     const int targetSlot = app->CameraParentModel();
     if (targetSlot >= 0) {
@@ -119,12 +118,12 @@ void PostModelReload(MMDApp* app) { // 0x41A650
         targetBasis.m[2][1] = boneMatrix[6];
         targetBasis.m[2][2] = boneMatrix[10];
         targetBasis.m[3][3] = 1.0f;
-        api.multiply(&rotation, &targetBasis, &rotation);
+        d3dx::Api::multiply(&rotation, &targetBasis, &rotation);
 
         float targetPoint[3]{};
         BonePoint(targetBone, targetPoint);
         d3dx::D3DXMATRIXF targetTranslation{};
-        api.translation(&targetTranslation, targetPoint[0], targetPoint[1], targetPoint[2]);
+        d3dx::Api::translation(&targetTranslation, targetPoint[0], targetPoint[1], targetPoint[2]);
 
         float referencePoint[3]{};
         const auto referenceMode = app->CameraReferenceMode();
@@ -144,10 +143,10 @@ void PostModelReload(MMDApp* app) { // 0x41A650
         }
 
         d3dx::D3DXMATRIXF referenceTranslation{};
-        api.translation(&referenceTranslation, referencePoint[0], referencePoint[1],
+        d3dx::Api::translation(&referenceTranslation, referencePoint[0], referencePoint[1],
                         referencePoint[2]);
-        api.multiply(&targetTranslation, &targetTranslation, &rotation);
-        api.multiply(&referenceTranslation, &referenceTranslation, &rotation);
+        d3dx::Api::multiply(&targetTranslation, &targetTranslation, &rotation);
+        d3dx::Api::multiply(&referenceTranslation, &referenceTranslation, &rotation);
         app->ViewOffsetX() =
             targetTranslation.m[3][0] - referenceTranslation.m[3][0] + app->CameraPositionX();
         app->ViewOffsetY() =
@@ -158,7 +157,7 @@ void PostModelReload(MMDApp* app) { // 0x41A650
     }
 
     d3dx::D3DXMATRIXF targetTranslation{};
-    api.translation(&targetTranslation, -app->CameraPositionX(), -app->CameraPositionY(),
+    d3dx::Api::translation(&targetTranslation, -app->CameraPositionX(), -app->CameraPositionY(),
                     -app->CameraPositionZ());
     float referencePoint[3]{};
     const auto referenceMode = app->CameraReferenceMode();
@@ -181,9 +180,9 @@ void PostModelReload(MMDApp* app) { // 0x41A650
     }
 
     d3dx::D3DXMATRIXF referenceTranslation{};
-    api.translation(&referenceTranslation, referencePoint[0], referencePoint[1], referencePoint[2]);
-    api.multiply(&targetTranslation, &targetTranslation, &rotation);
-    api.multiply(&referenceTranslation, &referenceTranslation, &rotation);
+    d3dx::Api::translation(&referenceTranslation, referencePoint[0], referencePoint[1], referencePoint[2]);
+    d3dx::Api::multiply(&targetTranslation, &targetTranslation, &rotation);
+    d3dx::Api::multiply(&referenceTranslation, &referenceTranslation, &rotation);
     app->ViewOffsetX() -= targetTranslation.m[3][0] - referenceTranslation.m[3][0];
     app->ViewOffsetY() -= targetTranslation.m[3][1] - referenceTranslation.m[3][1];
     app->CameraDistance() -= targetTranslation.m[3][2] - referenceTranslation.m[3][2];

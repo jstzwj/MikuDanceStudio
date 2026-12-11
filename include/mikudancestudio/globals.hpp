@@ -5,12 +5,6 @@
 
 namespace mikudancestudio {
 
-// VA 0x00529688 - L"%s%s"; used by WinMain's no-command-line branch as the
-// swprintf_s format for the env file name buffer.  The original calls it
-// with zero varargs (verified in disassembly at 0x004C44CA..0x004C44DA) -
-// behaviour intentionally preserved.
-extern const wchar_t g_SourceFormat[];
-
 // VA 0x00529679 - "" (empty ANSI string); format source for the three
 // recent-file buffers in InitDefaults (sprintf_s(..., Locale)).
 extern const char g_Locale[];

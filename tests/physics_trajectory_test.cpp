@@ -31,7 +31,7 @@ namespace {
 constexpr float kStep = 1.0f / 60.0f;
 btVector3 FixtureGravity() {
     float direction[3] = {0, -1, 0};
-    d3dx::Get().vec3Normalize(direction, direction);
+    d3dx::Api::vec3Normalize(direction, direction);
     return btVector3((direction[0] * 9.8f) * 10.0f, (direction[1] * 9.8f) * 10.0f,
                      (direction[2] * 9.8f) * 10.0f);
 }

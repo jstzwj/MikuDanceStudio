@@ -298,7 +298,7 @@ void BlendSdefQuaternions(float out[4], const float from[4], const float to[4], 
 // D3DXQuaternionRotationMatrix on both bone matrices, the nlerp above, and
 // D3DXMatrixRotationQuaternion - the very entry points the x64 imports, so
 // even degenerate zero-matrix references produce identical bits.
-void SkinPmxSdef(d3dx::Api& d3dxApi, const mdl::PmxVertex& source, const mdl::BoneRecord* bones,
+void SkinPmxSdef(const mdl::PmxVertex& source, const mdl::BoneRecord* bones,
                  int boneCount, mdl::SkinnedVertexBase& destination) {
     const float* matrix0 = PmxSkinMatrix(bones, boneCount, source.bone[0]);
     const float* matrix1 = PmxSkinMatrix(bones, boneCount, source.bone[1]);
@@ -320,11 +320,11 @@ void SkinPmxSdef(d3dx::Api& d3dxApi, const mdl::PmxVertex& source, const mdl::Bo
     float quaternion0[4];
     float quaternion1[4];
     float quaternion[4];
-    d3dxApi.quatFromMatrix(quaternion0, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix0));
-    d3dxApi.quatFromMatrix(quaternion1, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix1));
+    d3dx::Api::quatFromMatrix(quaternion0, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix0));
+    d3dx::Api::quatFromMatrix(quaternion1, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix1));
     BlendSdefQuaternions(quaternion, quaternion0, quaternion1, weight1);
     d3dx::D3DXMATRIXF blended;
-    d3dxApi.matrixRotationQuaternion(&blended, quaternion);
+    d3dx::Api::matrixRotationQuaternion(&blended, quaternion);
     const float* rotation = &blended.m[0][0];
 
     const float delta[3] = {source.position[0] - center[0], source.position[1] - center[1],
@@ -600,7 +600,6 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
     const mdl::BoneRecord* bones = model->boneTable;
     const mdl::ModelMaterialRecord* materials = model->materials;
     const int boneCount = static_cast<int>(record.boneCount);
-    d3dx::Api& d3dxApi = d3dx::Get();
     if (vertices == nullptr || bones == nullptr || materials == nullptr)
         return;
 
@@ -624,7 +623,7 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
             SkinPmxBdef4(source, bones, boneCount, main.base);
             break;
         case mdl::PmxWeightType::sdef:
-            SkinPmxSdef(d3dxApi, source, bones, boneCount, main.base);
+            SkinPmxSdef(source, bones, boneCount, main.base);
             break;
         default:
             break;
@@ -665,7 +664,6 @@ void UpdatePmxModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const flo
     auto* edgeVb = state.vertexBuffer2;
     if (mainVb == nullptr || edgeVb == nullptr)
         return;
-    d3dx::Api& d3dxApi = d3dx::Get();
 
     const UINT count = state.vertexCount;
     const UINT stride = 32 + 16 * additionalUv;

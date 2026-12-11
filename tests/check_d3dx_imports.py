@@ -55,18 +55,49 @@ def imports(path):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("executable")
+    parser.add_argument("--embedded-mme", action="store_true")
     args = parser.parse_args()
     machine, normal, delayed = imports(args.executable)
     runtime = "d3dx9_43.dll" if machine == 0x8664 else "d3dx9_32.dll"
     assert runtime in normal, f"Required normal import absent: {runtime}"
     assert not any("d3dx" in name for name in delayed), delayed
     assert not {"mmeffect.dll", "mmhack.dll"} & normal.keys()
-    assert {"D3DXMatrixMultiply", "D3DXMatrixTranspose"} <= set(normal[runtime])
-    # Original MMEffect 0.37: x86 RVA 0xCD10 uses A with d3dx9_32;
-    # x64 RVA 0xC16A uses W with d3dx9_43. The older W compiler path
-    # corrupts non-ASCII paths under legacy ANSI code pages (issue #11).
-    effect_loader = "D3DXCreateEffectFromFileW" if machine == 0x8664 else "D3DXCreateEffectFromFileA"
-    assert effect_loader in normal[runtime], f"Original effect loader absent: {effect_loader}"
+    native = {
+        "D3DXComputeNormals",
+        "D3DXCreateEffectFromResourceA",
+        "D3DXCreateTexture",
+        "D3DXCreateTextureFromFileExA",
+        "D3DXCreateTextureFromFileExW",
+        "D3DXCreateTextureFromFileInMemoryEx",
+        "D3DXLoadMeshFromXInMemory",
+        "D3DXLoadMeshFromXW",
+        "D3DXMatrixInverse",
+        "D3DXMatrixLookAtLH",
+        "D3DXMatrixMultiply",
+        "D3DXMatrixPerspectiveFovLH",
+        "D3DXMatrixRotationQuaternion",
+        "D3DXMatrixRotationX",
+        "D3DXMatrixRotationY",
+        "D3DXMatrixRotationZ",
+        "D3DXMatrixScaling",
+        "D3DXMatrixTranslation",
+        "D3DXQuaternionInverse",
+        "D3DXQuaternionMultiply",
+        "D3DXQuaternionNormalize",
+        "D3DXQuaternionRotationAxis",
+        "D3DXQuaternionRotationMatrix",
+        "D3DXQuaternionToAxisAngle",
+        "D3DXSaveSurfaceToFileW",
+        "D3DXVec3Normalize",
+        "D3DXVec3Transform",
+    }
+    actual = set(normal[runtime])
+    assert native <= actual, f"Missing MMD imports: {sorted(native - actual)}"
+    if args.embedded_mme:
+        loader = "D3DXCreateEffectFromFileW" if machine == 0x8664 else "D3DXCreateEffectFromFileA"
+        assert {loader, "D3DXMatrixTranspose"} <= actual
+    else:
+        assert actual == native, f"Extra D3DX imports: {sorted(actual - native)}"
     print(f"PASS: {runtime}, {len(normal[runtime])} normal imports, no D3DX delay load")
 
 

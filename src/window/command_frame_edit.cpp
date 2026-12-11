@@ -1528,12 +1528,11 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         if (app->CameraPerspective() != 0) {
             app->CameraPerspective() = 0;
             d3dx::D3DXMATRIXF mat{};
-            auto* d3dx = &d3dx::Get();
             D3DRenderer* locale = app->Renderer();
             const float fov = static_cast<float>(static_cast<double>(app->CameraFov()) *
                                                  0.0174532925199433); // dbl_52BB20 (pi/180)
             const float aspect = locale->aspectRatio;                 // 0x1D4EC
-            { d3dx->perspectiveFovLH(&mat, fov, aspect, 1.0f, 100000.0f); }
+            { d3dx::Api::perspectiveFovLH(&mat, fov, aspect, 1.0f, 100000.0f); }
             IDirect3DDevice9* device = locale->device;
             device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&mat));
             SelectTimelineTrack(GlobalTimelineTrack::Camera);

@@ -178,7 +178,6 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     }
 
     IDirect3DDevice9* dev = DevOf(renderer);
-    auto* d3dx = &d3dx::Get();
 
     // ---- vertices ---------------------------------------------------------
     _read(fh, &model.vertexCount, sizeof(model.vertexCount));
@@ -630,13 +629,13 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             {
                 using d3dx::D3DXMATRIXF;
                 D3DXMATRIXF mat, tmp;
-                d3dx->rotZ(&mat, rigid.rotation[2]);
-                d3dx->rotX(&tmp, rigid.rotation[0]);
-                d3dx->multiply(&mat, &mat, &tmp);
-                d3dx->rotY(&tmp, rigid.rotation[1]);
-                d3dx->multiply(&mat, &mat, &tmp);
-                d3dx->translation(&tmp, rigid.position[0], rigid.position[1], rigid.position[2]);
-                d3dx->multiply(&mat, &mat, &tmp);
+                d3dx::Api::rotZ(&mat, rigid.rotation[2]);
+                d3dx::Api::rotX(&tmp, rigid.rotation[0]);
+                d3dx::Api::multiply(&mat, &mat, &tmp);
+                d3dx::Api::rotY(&tmp, rigid.rotation[1]);
+                d3dx::Api::multiply(&mat, &mat, &tmp);
+                d3dx::Api::translation(&tmp, rigid.position[0], rigid.position[1], rigid.position[2]);
+                d3dx::Api::multiply(&mat, &mat, &tmp);
                 const std::int32_t boneIdx = rigid.boneIndex;
                 LogPmdRigid(path, i, boneIdx, boneCount, bones);
                 const float* bp;
@@ -644,8 +643,8 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                     bp = reinterpret_cast<const float*>(bones->position);
                 else
                     bp = reinterpret_cast<const float*>(&bones[boneIdx].position[0]);
-                d3dx->translation(&tmp, bp[0], bp[1], bp[2]);
-                d3dx->multiply(&mat, &mat, &tmp);
+                d3dx::Api::translation(&tmp, bp[0], bp[1], bp[2]);
+                d3dx::Api::multiply(&mat, &mat, &tmp);
                 // create the Bullet body (shape + limits + world add)
                 RigidBodyCreationResult bodyOut{};
                 CreateRigidBody(physScene, bodyOut, rigid.shape, rigid.size[0], rigid.size[1],
@@ -667,15 +666,15 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                 // physics readback; use the ABI-independent member here.
                 const mdl::BoneRecord& linkedBone = bones[boneIdx < 0 ? 0 : boneIdx];
                 const float* bonePosition = linkedBone.position;
-                d3dx->translation(&inv, -bonePosition[0], -bonePosition[1], -bonePosition[2]);
-                d3dx->translation(&t2, -rigid.position[0], -rigid.position[1], -rigid.position[2]);
-                d3dx->multiply(&inv, &inv, &t2);
-                d3dx->rotY(&t2, -rigid.rotation[1]);
-                d3dx->multiply(&inv, &inv, &t2);
-                d3dx->rotX(&t2, -rigid.rotation[0]);
-                d3dx->multiply(&inv, &inv, &t2);
-                d3dx->rotZ(&t2, -rigid.rotation[2]);
-                d3dx->multiply(&inv, &inv, &t2);
+                d3dx::Api::translation(&inv, -bonePosition[0], -bonePosition[1], -bonePosition[2]);
+                d3dx::Api::translation(&t2, -rigid.position[0], -rigid.position[1], -rigid.position[2]);
+                d3dx::Api::multiply(&inv, &inv, &t2);
+                d3dx::Api::rotY(&t2, -rigid.rotation[1]);
+                d3dx::Api::multiply(&inv, &inv, &t2);
+                d3dx::Api::rotX(&t2, -rigid.rotation[0]);
+                d3dx::Api::multiply(&inv, &inv, &t2);
+                d3dx::Api::rotZ(&t2, -rigid.rotation[2]);
+                d3dx::Api::multiply(&inv, &inv, &t2);
                 std::memcpy(rigid.invTransform, &inv, sizeof(inv));
             }
         }
@@ -725,33 +724,33 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                 // Overstretch limit radius: limit norm plus the distances to both anchors
                 // (x64 at 0x7FF7CB4D51B0..0x4D526D; see JointRadiusBound)
                 joint.radiusBound = JointRadiusBound(joint.limits, distA, distB);
-                d3dx->rotZ(&rot, joint.rotation[2]);
+                d3dx::Api::rotZ(&rot, joint.rotation[2]);
                 D3DXMATRIXF t2;
-                d3dx->rotX(&t2, joint.rotation[0]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotY(&t2, joint.rotation[1]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotY(&t2, -rigidA.rotation[1]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotX(&t2, -rigidA.rotation[0]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotZ(&t2, -rigidA.rotation[2]);
-                d3dx->multiply(&rot, &rot, &t2);
+                d3dx::Api::rotX(&t2, joint.rotation[0]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotY(&t2, joint.rotation[1]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotY(&t2, -rigidA.rotation[1]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotX(&t2, -rigidA.rotation[0]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotZ(&t2, -rigidA.rotation[2]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
                 float qa[4];
-                d3dx->quatFromMatrix(qa, &rot);
-                d3dx->rotZ(&rot, joint.rotation[2]);
-                d3dx->rotX(&t2, joint.rotation[0]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotY(&t2, joint.rotation[1]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotY(&t2, -rigidB.rotation[1]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotX(&t2, -rigidB.rotation[0]);
-                d3dx->multiply(&rot, &rot, &t2);
-                d3dx->rotZ(&t2, -rigidB.rotation[2]);
-                d3dx->multiply(&rot, &rot, &t2);
+                d3dx::Api::quatFromMatrix(qa, &rot);
+                d3dx::Api::rotZ(&rot, joint.rotation[2]);
+                d3dx::Api::rotX(&t2, joint.rotation[0]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotY(&t2, joint.rotation[1]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotY(&t2, -rigidB.rotation[1]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotX(&t2, -rigidB.rotation[0]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
+                d3dx::Api::rotZ(&t2, -rigidB.rotation[2]);
+                d3dx::Api::multiply(&rot, &rot, &t2);
                 float qb[4];
-                d3dx->quatFromMatrix(qb, &rot);
+                d3dx::Api::quatFromMatrix(qb, &rot);
                 joint.constraint = CreatePhysJoint(
                     physScene, rigidA.body, rigidB.body, ax, ay, az, qa[0], qa[1], qa[2], qa[3], bx,
                     by, bz, qb[0], qb[1], qb[2], qb[3], joint.limits[0], joint.limits[1],

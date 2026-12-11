@@ -12,14 +12,13 @@ int main(int argc, char** argv) {
         std::fclose(marker);
     }
     mikudancestudio::d3dx::D3DXMATRIXF a{}, b{}, product{};
-    auto& api = mikudancestudio::d3dx::Get();
-    api.translation(&a, 1, 2, 3);
-    api.scaling(&b, 2, 3, 4);
-    api.multiply(&product, &a, &b);
+    mikudancestudio::d3dx::Api::translation(&a, 1, 2, 3);
+    mikudancestudio::d3dx::Api::scaling(&b, 2, 3, 4);
+    mikudancestudio::d3dx::Api::multiply(&product, &a, &b);
     if (product.m[3][0] != 2 || product.m[3][1] != 6 || product.m[3][2] != 12) return 3;
     const float quaternion[4] = {0, 0, 0, 1};
     float axis[3]{}, angle = 0;
-    api.quatToAxisAngle(quaternion, axis, &angle);
+    mikudancestudio::d3dx::Api::quatToAxisAngle(quaternion, axis, &angle);
     if (angle != 0) return 4;
     D3DXMATRIX identity;
     D3DXMatrixIdentity(&identity);

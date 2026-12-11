@@ -667,6 +667,14 @@ INT_PTR __stdcall CameraFrameMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     return 0;
 }
 
+int GroundShadowSliderPosition(float intensity) {
+#if defined(_M_X64)
+    return static_cast<int>(intensity * 100.0f);
+#else
+    return static_cast<int>(intensity * 100.0);
+#endif
+}
+
 // VA 0x0042DFF0 - modeless ground-shadow-color dialog proc (template caption
 // "ground shadow color" / ground shadow color settings; case 248, tpl 0x292/
 // 0x270).  WM_INITDIALOG: topmost; the value edit 0x272 is subclassed
@@ -684,17 +692,17 @@ INT_PTR __stdcall GroundShadowColorDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     switch (msg) {
     case WM_INITDIALOG:
         MakeDialogTopmostIfRequested(app, hDlg);
-        reinterpret_cast<void*&>(app->GroundShadowColorEditProc()) = reinterpret_cast<void*>(
+        app->GroundShadowColorEditProc() = reinterpret_cast<WNDPROC>(
             GetWindowLongPtrA(GetDlgItem(hDlg, panel::kGroundShadowEdit), GWLP_WNDPROC));
         SetWindowLongPtrA(GetDlgItem(hDlg, panel::kGroundShadowEdit), GWLP_WNDPROC,
                           reinterpret_cast<LONG_PTR>(GroundShadowColorEditSubclassProc));
-        sprintf_s(text, 0x100, "%3.2f", app->GroundShadowColor()[0]);
+        sprintf_s(text, 0x100, "%3.2f", app->ProjectedShadowAmbientIntensity());
         PrefillEdit(hDlg, panel::kGroundShadowEdit, text);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETRANGEMIN, 0, 0);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETRANGEMAX, 0, 200);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETTICFREQ, 0x64, 0);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_SETPOS, 1,
-                     static_cast<LPARAM>(static_cast<int>(app->GroundShadowColor()[0] * 100.0)));
+                     static_cast<LPARAM>(GroundShadowSliderPosition(app->ProjectedShadowAmbientIntensity())));
         break;
     case WM_COMMAND:
         if (LOWORD(wParam) == IDCANCEL) { // IDCANCEL
@@ -705,16 +713,17 @@ INT_PTR __stdcall GroundShadowColorDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         break;
     case WM_HSCROLL: {
         app->state.messageSeen = 1; // flag set first
-        const float v = static_cast<float>(
-            static_cast<double>(
-                SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_GETPOS, 0, 0)) /
-            100.0);
-        for (int c = 0; c < 4; ++c) {
-            app->GroundShadowColor()[c] = v;
-        }
+        const int position = static_cast<int>(
+            SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowSlider), TBM_GETPOS, 0, 0));
+#if defined(_M_X64)
+        const float intensity = static_cast<float>(position) / 100.0f;
+#else
+        const float intensity = static_cast<float>(position / 100.0);
+#endif
+        app->SetProjectedShadowAmbient(intensity);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowEdit), EM_SETSEL, 0,
                      GetWindowTextLengthA(GetDlgItem(hDlg, panel::kGroundShadowEdit)));
-        sprintf_s(text, 0x100, "%3.2f", v);
+        sprintf_s(text, 0x100, "%3.2f", intensity);
         SendMessageA(GetDlgItem(hDlg, panel::kGroundShadowEdit), EM_REPLACESEL, 0, (LPARAM)text);
         return 1;
     }
@@ -998,11 +1007,9 @@ LRESULT __stdcall GroundShadowColorEditSubclassProc(HWND hWnd, UINT uMsg, WPARAM
     char text[16]; // original stack buffer CHAR[16]
     GetWindowTextA(hWnd, text, 8);
     const float v = static_cast<float>(atof(text));
-    for (int c = 0; c < 4; ++c) { // one value into all four RGBA floats
-        app->GroundShadowColor()[c] = v;
-    }
+    app->SetProjectedShadowAmbient(v);
     SendMessageA(GetDlgItem(app->GroundShadowColorDialog(), 0x1CA), TBM_SETPOS, 1,
-                 static_cast<LPARAM>(static_cast<int>(v * 100.0f)));
+                 static_cast<LPARAM>(GroundShadowSliderPosition(v)));
     return 0;
 }
 

@@ -103,7 +103,8 @@
 
 namespace mikudancestudio {
 
-using d3dx::D3DXMATRIXF;
+using d3dx::LoadMatrix;
+using d3dx::StoreMatrix;
 
 namespace {
 
@@ -148,32 +149,21 @@ inline float& F32R(unsigned char* p, std::size_t off) {
     return *reinterpret_cast<float*>(p + off);
 }
 
-D3DXMATRIXF* D3dxRotX(D3DXMATRIXF* o, float a) {
-    return d3dx::Get().rotX(o, a);
+float* D3dxVec3Normalize(float out[3], const float* source) {
+    return d3dx::Api::vec3Normalize(out, source);
 }
-D3DXMATRIXF* D3dxRotY(D3DXMATRIXF* o, float a) {
-    return d3dx::Get().rotY(o, a);
+
+void QuaternionFromMatrix(float out[4], const D3DXMATRIX& matrix) {
+    D3DXQUATERNION rotation;
+    D3DXQuaternionRotationMatrix(&rotation, &matrix);
+    out[0] = rotation.x;
+    out[1] = rotation.y;
+    out[2] = rotation.z;
+    out[3] = rotation.w;
 }
-D3DXMATRIXF* D3dxRotZ(D3DXMATRIXF* o, float a) {
-    return d3dx::Get().rotZ(o, a);
-}
-D3DXMATRIXF* D3dxMul(D3DXMATRIXF* o, const D3DXMATRIXF* a, const D3DXMATRIXF* b) {
-    return d3dx::Get().multiply(o, a, b);
-}
-float* D3dxVec3Normalize(float o[3], const float* src) {
-    return d3dx::Get().vec3Normalize(o, src);
-}
-D3DXMATRIXF* D3dxTranslation(D3DXMATRIXF* o, float x, float y, float z) {
-    return d3dx::Get().translation(o, x, y, z);
-}
-D3DXMATRIXF* D3dxInverse(D3DXMATRIXF* o, const D3DXMATRIXF* m) {
-    return d3dx::Get().inverse(o, nullptr, m);
-}
-float* D3dxQuatFromMatrix(float out[4], const D3DXMATRIXF* m) {
-    return d3dx::Get().quatFromMatrix(out, m);
-}
-float* D3dxQuatMul(float out[4], const float a[4], const float b[4]) {
-    return d3dx::Get().quatMultiply(out, a, b);
+
+float* D3dxQuatMul(float out[4], const float left[4], const float right[4]) {
+    return d3dx::Api::quatMultiply(out, left, right);
 }
 } // namespace
 
@@ -185,22 +175,24 @@ float* D3dxQuatMul(float out[4], const float a[4], const float b[4]) {
 void BuildFollowMatrix(float out[16], const mdl::ModelRecord* m, const mdl::RigidRecord& rigid,
                        int boneOverride) {
     mdl::BoneRecord* bones = m->boneTable;
-    D3DXMATRIXF t;
-    auto* o = reinterpret_cast<D3DXMATRIXF*>(out);
-    D3dxRotZ(o, rigid.rotation[2]);
-    D3dxRotX(&t, rigid.rotation[0]);
-    D3dxMul(o, o, &t);
-    D3dxRotY(&t, rigid.rotation[1]);
-    D3dxMul(o, o, &t);
-    D3dxTranslation(&t, rigid.position[0], rigid.position[1], rigid.position[2]);
-    D3dxMul(o, o, &t);
+    D3DXMATRIX matrix, step;
+    D3DXMatrixRotationZ(&matrix, rigid.rotation[2]);
+    D3DXMatrixRotationX(&step, rigid.rotation[0]);
+    D3DXMatrixMultiply(&matrix, &matrix, &step);
+    D3DXMatrixRotationY(&step, rigid.rotation[1]);
+    D3DXMatrixMultiply(&matrix, &matrix, &step);
+    D3DXMatrixTranslation(&step, rigid.position[0], rigid.position[1], rigid.position[2]);
+    D3DXMatrixMultiply(&matrix, &matrix, &step);
     const int bone = boneOverride >= 0 ? boneOverride : rigid.boneIndex;
     if (bone >= 0) {
-        const mdl::BoneRecord& bn = bones[bone];
-        D3dxTranslation(&t, bn.position[0], bn.position[1], bn.position[2]);
-        D3dxMul(o, o, &t);
-        D3dxMul(o, o, reinterpret_cast<const D3DXMATRIXF*>(bn.matInit));
+        const mdl::BoneRecord& linkedBone = bones[bone];
+        D3DXMatrixTranslation(&step, linkedBone.position[0], linkedBone.position[1],
+                              linkedBone.position[2]);
+        D3DXMatrixMultiply(&matrix, &matrix, &step);
+        const D3DXMATRIX world = LoadMatrix(linkedBone.matInit);
+        D3DXMatrixMultiply(&matrix, &matrix, &world);
     }
+    StoreMatrix(out, matrix);
 }
 
 // VA 0x004B3460 / x64 sub_7FF7CB4E45D0 - the settle reseat.  The x64 write
@@ -493,13 +485,13 @@ void ModelPhysicsReadback(mdl::ModelRecord* m) {
         if (dist - limit < 2.0f)
             continue;
         const float k = limit / dist;
-        float t[16];
-        D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t), (mb[12] - ma[12]) * k,
-                        (mb[13] - ma[13]) * k, (mb[14] - ma[14]) * k);
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(ma), reinterpret_cast<const D3DXMATRIXF*>(ma),
-                reinterpret_cast<const D3DXMATRIXF*>(t));
+        D3DXMATRIX world = LoadMatrix(ma);
+        D3DXMATRIX translation;
+        D3DXMatrixTranslation(&translation, (mb[12] - ma[12]) * k, (mb[13] - ma[13]) * k,
+                              (mb[14] - ma[14]) * k);
+        D3DXMatrixMultiply(&world, &world, &translation);
         btTransform tr = bodyB->getWorldTransform();
-        tr.setOrigin(btVector3(ma[12], ma[13], ma[14]));
+        tr.setOrigin(btVector3(world._41, world._42, world._43));
         StopBodyAt(bodyB, tr); // x64 inline reset, see StopBodyAt
     }
 
@@ -519,9 +511,11 @@ void ModelPhysicsReadback(mdl::ModelRecord* m) {
         // Original 0x4B29CE routes this through the real D3DXMatrixMultiply
         // (x87, one rounding per element); an SSE float chain drifts 1-2 ULP
         // into every physics bone.
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(m->boneTable[bone].matInit),
-                reinterpret_cast<const D3DXMATRIXF*>(rec.invTransform),
-                reinterpret_cast<const D3DXMATRIXF*>(w));
+        const D3DXMATRIX inverse = LoadMatrix(rec.invTransform);
+        const D3DXMATRIX bodyWorld = LoadMatrix(w);
+        D3DXMATRIX boneWorld;
+        D3DXMatrixMultiply(&boneWorld, &inverse, &bodyWorld);
+        StoreMatrix(bones[bone].matInit, boneWorld);
     }
 
     // ---- part 3: derive the per-bone physics pose ----------------------
@@ -533,47 +527,29 @@ void ModelPhysicsReadback(mdl::ModelRecord* m) {
         if (bi < 0)
             continue;
         mdl::BoneRecord& bone = m->boneTable[bi];
-        float* world = bone.matInit;
-        float* local = bone.matLocal;
+        const D3DXMATRIX world = LoadMatrix(bone.matInit);
+        D3DXMATRIX local = world;
         const int parent = bone.parent;
-        float inv[16];
-        bool haveLocal;
-        if (parent < 0) {
-            std::memcpy(local, world, 16 * sizeof(float));
-            haveLocal = true;
-        } else if (D3dxInverse(
-                       reinterpret_cast<D3DXMATRIXF*>(inv),
-                       reinterpret_cast<const D3DXMATRIXF*>(m->boneTable[parent].matInit))) {
-            D3dxMul(reinterpret_cast<D3DXMATRIXF*>(local),
-                    reinterpret_cast<const D3DXMATRIXF*>(world),
-                    reinterpret_cast<const D3DXMATRIXF*>(inv));
-            haveLocal = true;
-        } else {
-            haveLocal = false;
+        if (parent >= 0) {
+            const D3DXMATRIX parentWorld = LoadMatrix(bones[parent].matInit);
+            D3DXMATRIX inverse;
+            if (!D3DXMatrixInverse(&inverse, nullptr, &parentWorld)) {
+                std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
+                continue;
+            }
+            D3DXMatrixMultiply(&local, &world, &inverse);
         }
-        if (!haveLocal) {
-            // singular parent world matrix: original falls straight through
-            // to the +244 copy below.
-            std::memcpy(bone.matExtra, bone.matInit,
-                        sizeof(bone.matExtra)); // 0x4B419x
-            continue;
-        }
+        StoreMatrix(bone.matLocal, local);
 
-        float* q = bone.ikBackup + 3; // +0x194
-        D3dxQuatFromMatrix(q, reinterpret_cast<const D3DXMATRIXF*>(local));
+        float* q = bone.ikBackup + 3;
+        QuaternionFromMatrix(q, local);
 
-        // +0x188 position = translation of T(p) * local * T(-p); the
-        // T(p) * local product is kept for the mode==2 branch below.
-        float work[16], pos[16], t[16];
-        D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t), bone.position[0], bone.position[1],
-                        bone.position[2]);
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(work), reinterpret_cast<const D3DXMATRIXF*>(t),
-                reinterpret_cast<const D3DXMATRIXF*>(local));
-        D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t), -bone.position[0], -bone.position[1],
-                        -bone.position[2]);
-        D3dxMul(reinterpret_cast<D3DXMATRIXF*>(pos), reinterpret_cast<const D3DXMATRIXF*>(work),
-                reinterpret_cast<const D3DXMATRIXF*>(t));
-        std::memcpy(bone.ikBackup, pos + 12, 3 * sizeof(float));
+        D3DXMATRIX work, position, translation;
+        D3DXMatrixTranslation(&translation, bone.position[0], bone.position[1], bone.position[2]);
+        D3DXMatrixMultiply(&work, &translation, &local);
+        D3DXMatrixTranslation(&translation, -bone.position[0], -bone.position[1], -bone.position[2]);
+        D3DXMatrixMultiply(&position, &work, &translation);
+        std::memcpy(bone.ikBackup, position.m[3], 3 * sizeof(float));
 
         const int target = bone.tailIdx;
         mdl::BoneRecord& tb = target >= 0 ? m->boneTable[target] : bone;
@@ -587,7 +563,7 @@ void ModelPhysicsReadback(mdl::ModelRecord* m) {
         }
         if ((bone.flags & mdl::kBoneFlagRotInherit) != 0) {
             float limit[4];
-            D3dxQuatFromMatrix(limit, reinterpret_cast<const D3DXMATRIXF*>(tb.matLocal));
+            QuaternionFromMatrix(limit, LoadMatrix(tb.matLocal));
             if (limit[3] > 1.0f)
                 limit[3] = 1.0f;
             if (limit[3] < -1.0f)
@@ -628,20 +604,19 @@ void ModelPhysicsReadback(mdl::ModelRecord* m) {
             // rebuild the local/world matrices around it.
             std::memset(bone.trans, 0, sizeof(bone.trans));
             std::memset(bone.ikBackup, 0, 3 * sizeof(float));
-            work[12] = work[13] = work[14] = 0.0f;
-            D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t), -bone.position[0], -bone.position[1],
-                            -bone.position[2]);
-            D3dxMul(reinterpret_cast<D3DXMATRIXF*>(local), reinterpret_cast<const D3DXMATRIXF*>(t),
-                    reinterpret_cast<const D3DXMATRIXF*>(work));
-            D3dxTranslation(reinterpret_cast<D3DXMATRIXF*>(t), bone.position[0], bone.position[1],
-                            bone.position[2]);
-            D3dxMul(reinterpret_cast<D3DXMATRIXF*>(local),
-                    reinterpret_cast<const D3DXMATRIXF*>(local),
-                    reinterpret_cast<const D3DXMATRIXF*>(t));
-            if (parent >= 0)
-                D3dxMul(reinterpret_cast<D3DXMATRIXF*>(world),
-                        reinterpret_cast<const D3DXMATRIXF*>(local),
-                        reinterpret_cast<const D3DXMATRIXF*>(m->boneTable[parent].matInit));
+            work._41 = work._42 = work._43 = 0.0f;
+            D3DXMatrixTranslation(&translation, -bone.position[0], -bone.position[1],
+                                  -bone.position[2]);
+            D3DXMatrixMultiply(&local, &translation, &work);
+            D3DXMatrixTranslation(&translation, bone.position[0], bone.position[1], bone.position[2]);
+            D3DXMatrixMultiply(&local, &local, &translation);
+            StoreMatrix(bone.matLocal, local);
+            if (parent >= 0) {
+                const D3DXMATRIX parentWorld = LoadMatrix(bones[parent].matInit);
+                D3DXMATRIX correctedWorld;
+                D3DXMatrixMultiply(&correctedWorld, &local, &parentWorld);
+                StoreMatrix(bone.matInit, correctedWorld);
+            }
         }
         std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
     }

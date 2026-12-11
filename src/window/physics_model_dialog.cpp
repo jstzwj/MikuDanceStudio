@@ -1131,7 +1131,6 @@ void CommitPhysicsEdits(HWND hDlg) { // VA 0x004220F0
     MMDApp* app = g_Block;
     mdl::ModelRecord* model = app->SelectedModel();
     PhysicsScene* scene = app->Physics();
-    d3dx::Api& d3dx = d3dx::Get();
     Rigid* bodies = EditBodies();
     Joint* joints = EditJoints();
     using d3dx::D3DXMATRIXF;
@@ -1173,20 +1172,20 @@ void CommitPhysicsEdits(HWND hDlg) { // VA 0x004220F0
 
         // world matrix Rz*Rx*Ry * T(position) * T(bonePos) * boneInitMat
         D3DXMATRIXF mat, tmp;
-        d3dx.rotZ(&mat, ed.rotation[2]);
-        d3dx.rotX(&tmp, ed.rotation[0]);
-        d3dx.multiply(&mat, &mat, &tmp);
-        d3dx.rotY(&tmp, ed.rotation[1]);
-        d3dx.multiply(&mat, &mat, &tmp);
-        d3dx.translation(&tmp, ed.position[0], ed.position[1], ed.position[2]);
-        d3dx.multiply(&mat, &mat, &tmp);
+        d3dx::Api::rotZ(&mat, ed.rotation[2]);
+        d3dx::Api::rotX(&tmp, ed.rotation[0]);
+        d3dx::Api::multiply(&mat, &mat, &tmp);
+        d3dx::Api::rotY(&tmp, ed.rotation[1]);
+        d3dx::Api::multiply(&mat, &mat, &tmp);
+        d3dx::Api::translation(&tmp, ed.position[0], ed.position[1], ed.position[2]);
+        d3dx::Api::multiply(&mat, &mat, &tmp);
         const mdl::BoneRecord& linkedBone = bones[ed.boneIndex < 0 ? 0 : ed.boneIndex];
-        d3dx.translation(&tmp, linkedBone.position[0], linkedBone.position[1],
+        d3dx::Api::translation(&tmp, linkedBone.position[0], linkedBone.position[1],
                          linkedBone.position[2]);
-        d3dx.multiply(&mat, &mat, &tmp);
+        d3dx::Api::multiply(&mat, &mat, &tmp);
         D3DXMATRIXF boneInit;
         std::memcpy(&boneInit, linkedBone.matInit, sizeof(boneInit));
-        d3dx.multiply(&mat, &mat, &boneInit);
+        d3dx::Api::multiply(&mat, &mat, &boneInit);
 
         RigidBodyCreationResult bodyOut{};
         CreateRigidBody(scene, bodyOut, ed.shape, ed.size[0], ed.size[1], ed.size[2], &mat.m[0][0],
@@ -1200,16 +1199,16 @@ void CommitPhysicsEdits(HWND hDlg) { // VA 0x004220F0
 
         // inverse transform T(-bonePos)*T(-position)*Ry(-y)*Rx(-x)*Rz(-z)
         D3DXMATRIXF inv, t2;
-        d3dx.translation(&inv, -linkedBone.position[0], -linkedBone.position[1],
+        d3dx::Api::translation(&inv, -linkedBone.position[0], -linkedBone.position[1],
                          -linkedBone.position[2]);
-        d3dx.translation(&t2, -ed.position[0], -ed.position[1], -ed.position[2]);
-        d3dx.multiply(&inv, &inv, &t2);
-        d3dx.rotY(&t2, -ed.rotation[1]);
-        d3dx.multiply(&inv, &inv, &t2);
-        d3dx.rotX(&t2, -ed.rotation[0]);
-        d3dx.multiply(&inv, &inv, &t2);
-        d3dx.rotZ(&t2, -ed.rotation[2]);
-        d3dx.multiply(&inv, &inv, &t2);
+        d3dx::Api::translation(&t2, -ed.position[0], -ed.position[1], -ed.position[2]);
+        d3dx::Api::multiply(&inv, &inv, &t2);
+        d3dx::Api::rotY(&t2, -ed.rotation[1]);
+        d3dx::Api::multiply(&inv, &inv, &t2);
+        d3dx::Api::rotX(&t2, -ed.rotation[0]);
+        d3dx::Api::multiply(&inv, &inv, &t2);
+        d3dx::Api::rotZ(&t2, -ed.rotation[2]);
+        d3dx::Api::multiply(&inv, &inv, &t2);
         std::memcpy(dst.invTransform, &inv, sizeof(inv));
 
         ++bodyIndex;
@@ -1267,21 +1266,21 @@ void CommitPhysicsEdits(HWND hDlg) { // VA 0x004220F0
         for (int side = 0; side < 2; ++side) {
             const Rigid& rb = side == 0 ? rbA : rbB;
             D3DXMATRIXF rot, r2;
-            d3dx.rotZ(&rot, ed.rotation[2]);
-            d3dx.rotX(&r2, ed.rotation[0]);
-            d3dx.multiply(&rot, &rot, &r2);
-            d3dx.rotY(&r2, ed.rotation[1]);
-            d3dx.multiply(&rot, &rot, &r2);
-            d3dx.rotY(&r2, -rb.rotation[1]);
-            d3dx.multiply(&rot, &rot, &r2);
-            d3dx.rotX(&r2, -rb.rotation[0]);
-            d3dx.multiply(&rot, &rot, &r2);
-            d3dx.rotZ(&r2, -rb.rotation[2]);
-            d3dx.multiply(&rot, &rot, &r2);
+            d3dx::Api::rotZ(&rot, ed.rotation[2]);
+            d3dx::Api::rotX(&r2, ed.rotation[0]);
+            d3dx::Api::multiply(&rot, &rot, &r2);
+            d3dx::Api::rotY(&r2, ed.rotation[1]);
+            d3dx::Api::multiply(&rot, &rot, &r2);
+            d3dx::Api::rotY(&r2, -rb.rotation[1]);
+            d3dx::Api::multiply(&rot, &rot, &r2);
+            d3dx::Api::rotX(&r2, -rb.rotation[0]);
+            d3dx::Api::multiply(&rot, &rot, &r2);
+            d3dx::Api::rotZ(&r2, -rb.rotation[2]);
+            d3dx::Api::multiply(&rot, &rot, &r2);
             if (side == 0)
-                d3dx.quatFromMatrix(qa, &rot);
+                d3dx::Api::quatFromMatrix(qa, &rot);
             else
-                d3dx.quatFromMatrix(qb, &rot);
+                d3dx::Api::quatFromMatrix(qb, &rot);
         }
 
         dst.constraint = CreatePhysJoint(

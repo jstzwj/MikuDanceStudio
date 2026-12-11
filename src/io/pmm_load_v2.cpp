@@ -19,7 +19,7 @@
 //             +0x224 IK remap array, +0x228 selector count, +0x22C selector
 //             remap array, +0x230 order byte)
 //   0x4504BA  per-model loop: read slot; allocate/init ModelRecord,
-//             IdentityCtor ctor + memset + ModelInitDefaults(0x4A8DC0);
+//             allocate and initialize model record;
 //             names -> record; path -> ResolveAnsiUserFile(0x407BA0);
 //             ModelLoadPMD(0x4BF3E0, a6=0 no-box); failure -> dialog
 //             0x32E(JP)/0x32F(EN): 2/4 abort, 1 locate file via
@@ -84,8 +84,6 @@
 // lives in PmmV2LoadContext, mirroring sub_450000's single stack frame.
 //
 // Deviations (docs/ARCHITECTURE.md section 8):
-//   * the %s-no-vararg swprintf_s quirk mirrors the save-side deviation
-//     (buf passed as its own argument, idempotent).
 //   * DialogFunc (0x40FF80) is the real migration-dialog proc (stubs.cpp);
 //     the dialogs only appear on the missing-model / structure-difference
 //     paths.
@@ -103,6 +101,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <cstdlib>
 #include <io.h>
 
@@ -395,11 +394,8 @@ static void LoadSceneV2_DisposeAndHeader(PmmV2LoadContext& ctx, int fd) {
         s->AviFile() = nullptr;
     }
 
-    // swprintf_s(9E1EC, 0x100, L"%s") with no vararg in the original.
-    {
-        wchar_t* const aviPath = s->AviBackgroundPath();
-        swprintf_s(aviPath, 0x100, L"%s", aviPath);
-    }
+    s->AviBackgroundEnabled() = 0;
+    s->AviBackgroundPath()[0] = L'\0';
 
     if (s->AviBackgroundTexture() != nullptr) { // 0x4501F0
         s->AviBackgroundTexture()->Release();
@@ -913,11 +909,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
         AbortV2Load(s, fd, workspaces, modelCount);
         return false;
     }
-    mdl::ModelRecord* nm = static_cast<mdl::ModelRecord*>(operator new(mdl::kSize));
-    if (nm != nullptr)
-        IdentityCtor(nm);                        // 0x4504E9
-    slots[slotByte] = nm;                        // 0x4504F7
-    std::memset(slots[slotByte], 0, mdl::kSize); // 0x45051D
+    slots[slotByte] = new mdl::ModelRecord{};
     ModelInitDefaults(slots[slotByte]);          // 0x450531
     PmmModelLoadWorkspace& workspace = workspaces[modelIdx];
     workspace.modelSlot = slotByte; // 0x450559
@@ -966,7 +958,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
         } // 0x45426C
         if (r == IDOK) { // 0x4506FD
             SetCurrentDirectoryW(reinterpret_cast<const wchar_t*>(s->state.exeDir));
-            swprintf_s(ofnFile, 0x100, L"%s", ofnFile); // quirk
+            ofnFile[0] = L'\0';
             OPENFILENAMEW ofn;
             std::memset(&ofn, 0, sizeof(ofn));
             ofn.lStructSize = sizeof(ofn);
@@ -1196,21 +1188,16 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
             if (r != 3)
                 break; // Neither 3 nor 4: proceed directly to state loading without reloading
             // r == 3: re-load a different file
-            if (model != nullptr) { // 0x451A5A
+            auto replacement = std::make_unique<mdl::ModelRecord>();
+            ModelInitDefaults(replacement.get());
+            if (model != nullptr) {
                 ModelDispose(model);
                 ::operator delete(model);
             }
-            {
-                mdl::ModelRecord* nm2 = static_cast<mdl::ModelRecord*>(operator new(mdl::kSize));
-                if (nm2 != nullptr)
-                    IdentityCtor(nm2);
-                slots[slotByte] = nm2;
-                std::memset(slots[slotByte], 0, mdl::kSize);
-                ModelInitDefaults(slots[slotByte]);
-                model = slots[slotByte];
-            }
+            slots[slotByte] = replacement.release();
+            model = slots[slotByte];
             SetCurrentDirectoryW(reinterpret_cast<const wchar_t*>(s->state.exeDir));
-            swprintf_s(ofnFile, 0x100, L"%s", ofnFile); // quirk
+            ofnFile[0] = L'\0';
             {
                 OPENFILENAMEW ofn;
                 std::memset(&ofn, 0, sizeof(ofn));
@@ -1682,11 +1669,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
             HandleWindowSize(s);
             return false;
         }
-        auto* acc = static_cast<mdl::AccessoryRecord*>(operator new(sizeof(mdl::AccessoryRecord)));
-        if (acc != nullptr)
-            IdentityCtor(acc);
-        accs[accSlot] = acc;
-        std::memset(accs[accSlot], 0, sizeof(mdl::AccessoryRecord));
+        accs[accSlot] = new mdl::AccessoryRecord{};
         InitAccessoryRecord(accs[accSlot]); // 0x4C4760
         Rd(fd, accName, 0x64);              // 0x455ABE
         Rd(fd, mbPath, 0x100);              // 0x455AD1
@@ -1701,7 +1684,7 @@ static bool LoadSceneV2_AccessoryBlock(PmmV2LoadContext& ctx, int fd) {
                 sprintf_s(text, 0x100, kJpCannotOpenAcc, accName, accName);
             MessageBoxA(main, text, s->EnglishUI() != 0 ? "open file" : kJpOpenCaption, 0);
             SetCurrentDirectoryW(reinterpret_cast<const wchar_t*>(s->state.exeDir));
-            swprintf_s(ofnFile, 0x100, L"%s", ofnFile); // quirk
+            ofnFile[0] = L'\0';
             OPENFILENAMEW ofn;
             std::memset(&ofn, 0, sizeof(ofn));
             ofn.lStructSize = sizeof(ofn);
@@ -2276,9 +2259,8 @@ static void LoadSceneV2_SuccessTail(PmmV2LoadContext& ctx, PmmModelLoadWorkspace
     }
     { // light direction into the physics scene (0x4581D1..0x4582B6)
         float dir[3] = {s->state.gravityX, s->state.gravityY, s->state.gravityZ};
-        auto& d3dxApi = d3dx::Get();
         // Preserve the imported runtime's normalization rounding.
-        d3dxApi.vec3Normalize(dir, dir);
+        d3dx::Api::vec3Normalize(dir, dir);
         const float mag = s->state.gravityMagnitude;
         const float v[4] = {dir[0] * mag * 10.0f, dir[1] * mag * 10.0f, dir[2] * mag * 10.0f, 0.0f};
         PhysicsScene* const physics = s->Physics();

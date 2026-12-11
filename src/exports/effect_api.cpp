@@ -19,14 +19,10 @@
 #include <cstdint>
 
 #include "mikudancestudio/charset_conv.hpp"
-#include "mikudancestudio/d3dx_api.hpp"
+#include <d3dx9.h>
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
-
-// VA 0x0042A110 - model-slot count; real body in src/app/late_ports.cpp.
-namespace mikudancestudio {
-int GetPmdNum(MMDApp* app);
-} // namespace mikudancestudio
+#include "mikudancestudio/ported_funcs.hpp"
 
 namespace {
 
@@ -71,58 +67,28 @@ int CountAcs(MMDApp* app) {
 // and their members, never through
 // numeric offsets - the layouts differ between the x86 and x64 ABIs.
 
-// Imported D3DX operations used by the matrix queries.
-void Identity(mikudancestudio::d3dx::D3DXMATRIXF* m) {
-    std::memset(m, 0, sizeof(*m));
-    m->m[0][0] = m->m[1][1] = m->m[2][2] = m->m[3][3] = 1.0f;
-}
-
-struct D3dx {
-    mikudancestudio::d3dx::Api& api;
-    D3dx() : api(mikudancestudio::d3dx::Get()) {}
-    void Translation(mikudancestudio::d3dx::D3DXMATRIXF* m, float x, float y, float z) {
-        api.translation(m, x, y, z);
-    }
-    void Multiply(mikudancestudio::d3dx::D3DXMATRIXF* o,
-                  const mikudancestudio::d3dx::D3DXMATRIXF* a,
-                  const mikudancestudio::d3dx::D3DXMATRIXF* b) {
-        api.multiply(o, a, b);
-    }
-    void Rot(float angle, int axis, mikudancestudio::d3dx::D3DXMATRIXF* m) {
-        (axis == 0 ? api.rotX : axis == 1 ? api.rotY : api.rotZ)(m, angle);
-    }
-    void Scaling(mikudancestudio::d3dx::D3DXMATRIXF* m, float x, float y, float z) {
-        api.scaling(m, x, y, z);
-    }
-};
-
 // ===========================================================================
 // VA 0x004C5D00 - accessory local-to-world matrix (callee of 0x42A720)
 // ===========================================================================
 // dst = Scaling(Si*10) * Rz * Rx * Ry * T(local xyz) * T(parent xyz) * bone
 // (each step is D3DXMatrixMultiply(dst, dst, step); the original builds the
 // result directly into the caller's buffer, zero-filled first).
-float* AccWorldMatrix(const mikudancestudio::mdl::AccessoryRecord& acc, float* dst16, float px,
-                      float py, float pz, const float* boneMat16) {
-    auto* dst = reinterpret_cast<mikudancestudio::d3dx::D3DXMATRIXF*>(dst16);
-    auto* bone = reinterpret_cast<const mikudancestudio::d3dx::D3DXMATRIXF*>(boneMat16);
-    mikudancestudio::d3dx::D3DXMATRIXF step;
-    D3dx d3;
-
-    const float si10 = static_cast<float>(acc.scale * 10.0);
-    d3.Scaling(dst, si10, si10, si10); // dbl 0x52C170 = 10.0
-    d3.Rot(acc.rotation[2], 2, &step); // Rz
-    d3.Multiply(dst, dst, &step);
-    d3.Rot(acc.rotation[0], 0, &step); // Rx
-    d3.Multiply(dst, dst, &step);
-    d3.Rot(acc.rotation[1], 1, &step); // Ry
-    d3.Multiply(dst, dst, &step);
-    d3.Translation(&step, acc.position[0], acc.position[1], acc.position[2]);
-    d3.Multiply(dst, dst, &step);
-    d3.Translation(&step, px, py, pz);
-    d3.Multiply(dst, dst, &step);
-    d3.Multiply(dst, dst, bone);
-    return dst16;
+void AccWorldMatrix(const mdl::AccessoryRecord& accessory, D3DXMATRIX& result,
+                    float parentX, float parentY, float parentZ, const D3DXMATRIX& bone) {
+    const float scale = static_cast<float>(accessory.scale * 10.0);
+    D3DXMATRIX step;
+    D3DXMatrixScaling(&result, scale, scale, scale);
+    D3DXMatrixRotationZ(&step, accessory.rotation[2]);
+    D3DXMatrixMultiply(&result, &result, &step);
+    D3DXMatrixRotationX(&step, accessory.rotation[0]);
+    D3DXMatrixMultiply(&result, &result, &step);
+    D3DXMatrixRotationY(&step, accessory.rotation[1]);
+    D3DXMatrixMultiply(&result, &result, &step);
+    D3DXMatrixTranslation(&step, accessory.position[0], accessory.position[1], accessory.position[2]);
+    D3DXMatrixMultiply(&result, &result, &step);
+    D3DXMatrixTranslation(&step, parentX, parentY, parentZ);
+    D3DXMatrixMultiply(&result, &result, &step);
+    D3DXMatrixMultiply(&result, &result, &bone);
 }
 
 } // namespace
@@ -218,19 +184,19 @@ __declspec(dllexport) char* ExpGetPmdBoneName(int index, int bone) {
 // 0x4C3690 -> 0x42A330: out = T(bone position) * bone world matrix;
 // identity on a failed slot lookup.
 __declspec(dllexport) float* ExpGetPmdBoneWorldMat(float* out, int index, int bone) {
-    mikudancestudio::d3dx::D3DXMATRIXF m;
-    Identity(&m);
-    mdl::ModelRecord* model = ModelByIndex(mikudancestudio::g_Block, index);
-    if (model != nullptr) {
-        mikudancestudio::mdl::BoneRecord& boneRec = model->boneTable[bone];
-        mikudancestudio::d3dx::D3DXMATRIXF t;
-        D3dx d3;
-        d3.Translation(&t, boneRec.position[0], boneRec.position[1], boneRec.position[2]);
-        d3.Multiply(&m, &m, &t);
-        d3.Multiply(&m, &m,
-                    reinterpret_cast<const mikudancestudio::d3dx::D3DXMATRIXF*>(boneRec.matInit));
+    D3DXMATRIX result;
+    D3DXMatrixIdentity(&result);
+    if (const auto* model = ModelByIndex(mikudancestudio::g_Block, index)) {
+        const auto& boneRecord = model->boneTable[bone];
+        D3DXMATRIX translation;
+        D3DXMatrixTranslation(&translation, boneRecord.position[0], boneRecord.position[1],
+                              boneRecord.position[2]);
+        D3DXMATRIX world;
+        std::memcpy(&world, boneRecord.matInit, sizeof(world));
+        D3DXMatrixMultiply(&result, &result, &translation);
+        D3DXMatrixMultiply(&result, &result, &world);
     }
-    std::memcpy(out, &m, 0x40);
+    std::memcpy(out, &result, sizeof(result));
     return out;
 }
 
@@ -322,7 +288,7 @@ __declspec(dllexport) float* ExpGetAcsWorldMat(float* out, int index) {
     if (acc != nullptr) {
         const std::int32_t parentSlot = acc->parentModel;
         float px = 0.0f, py = 0.0f, pz = 0.0f;
-        mikudancestudio::d3dx::D3DXMATRIXF bone;
+        D3DXMATRIX bone;
         if (parentSlot != -1) {
             mdl::ModelRecord* model = app->ModelSlot(parentSlot);
             mikudancestudio::mdl::BoneRecord& boneRec = model->boneTable[acc->parentBone];
@@ -331,9 +297,11 @@ __declspec(dllexport) float* ExpGetAcsWorldMat(float* out, int index) {
             pz = boneRec.position[2];
             std::memcpy(&bone, boneRec.matInit, sizeof(bone));
         } else {
-            Identity(&bone);
+            D3DXMatrixIdentity(&bone);
         }
-        AccWorldMatrix(*acc, out, px, py, pz, &bone.m[0][0]);
+        D3DXMATRIX world;
+        AccWorldMatrix(*acc, world, px, py, pz, bone);
+        std::memcpy(out, &world, sizeof(world));
     }
     return out;
 }

@@ -36,7 +36,6 @@
 namespace mikudancestudio {
 namespace {
 
-auto& g_d3dx = d3dx::Get();
 
 IDirect3DDevice9* DeviceOf(MMDApp* app) {
     D3DRenderer* sub = app->Renderer(); // 657092
@@ -70,7 +69,7 @@ bool InitToonTextures(MMDApp* app) {
     HGLOBAL glob = LoadResource(static_cast<HMODULE>(s.HInstance()), res);
     void* data = LockResource(glob);
     IDirect3DTexture9* tex0 = nullptr;
-    if (FAILED(g_d3dx.fromMemEx(device, data, size, static_cast<UINT>(-1), static_cast<UINT>(-1), 1,
+    if (FAILED(d3dx::Api::fromMemEx(device, data, size, static_cast<UINT>(-1), static_cast<UINT>(-1), 1,
                                 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED, static_cast<DWORD>(-1),
                                 static_cast<DWORD>(-1), 0, nullptr, nullptr, &tex0)))
         return false;
@@ -100,7 +99,7 @@ bool InitToonTextures(MMDApp* app) {
         MultiByteToWideChar(CP_ACP, 0, path, -1, widePath, 256);
         IDirect3DTexture9** slot = &s.ToonTexture(i);
         D3DXIMAGE_INFO info{};
-        if (FAILED(g_d3dx.fromFileExA(device, path, static_cast<UINT>(-1), static_cast<UINT>(-1), 1,
+        if (FAILED(d3dx::Api::fromFileExA(device, path, static_cast<UINT>(-1), static_cast<UINT>(-1), 1,
                                       0, D3DFMT_A8R8G8B8 /*21*/, D3DPOOL_MANAGED /*1*/,
                                       static_cast<DWORD>(-1), static_cast<DWORD>(-1), 0, &info,
                                       nullptr, slot))) {
@@ -109,7 +108,7 @@ bool InitToonTextures(MMDApp* app) {
             DWORD sz = SizeofResource(nullptr, r);
             HGLOBAL g = LoadResource(static_cast<HMODULE>(s.HInstance()), r);
             void* d = LockResource(g);
-            g_d3dx.fromMemEx(device, d, sz, static_cast<UINT>(-1), static_cast<UINT>(-1), 1, 0,
+            d3dx::Api::fromMemEx(device, d, sz, static_cast<UINT>(-1), static_cast<UINT>(-1), 1, 0,
                              D3DFMT_UNKNOWN, D3DPOOL_MANAGED, static_cast<DWORD>(-1),
                              static_cast<DWORD>(-1), 0, nullptr, nullptr, slot);
         } else {

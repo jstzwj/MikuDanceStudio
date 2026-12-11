@@ -768,17 +768,16 @@ void ModeCameraAdjust(MMDApp* app, int axis) {
             static_cast<float>(static_cast<PanelDragScalar>(app->CameraPosition()[axis]) +
                                static_cast<PanelDragScalar>(dy) * scale);
     } else {
-        auto& api = d3dx::Get();
         d3dx::D3DXMATRIXF rx{}, ry{}, rz{}, rotation{};
-        api.rotZ(&rz, -app->CameraRoll());
-        api.rotX(&rx, -app->CameraPitch());
-        api.multiply(&rotation, &rz, &rx);
-        api.rotY(&ry, -app->CameraYaw());
-        api.multiply(&rotation, &rotation, &ry);
+        d3dx::Api::rotZ(&rz, -app->CameraRoll());
+        d3dx::Api::rotX(&rx, -app->CameraPitch());
+        d3dx::Api::multiply(&rotation, &rz, &rx);
+        d3dx::Api::rotY(&ry, -app->CameraYaw());
+        d3dx::Api::multiply(&rotation, &rotation, &ry);
         float local[3]{};
         local[axis] = static_cast<float>(static_cast<PanelDragScalar>(dy) * scale);
         float world[4]{};
-        api.vec3Transform(world, local, &rotation);
+        d3dx::Api::vec3Transform(world, local, &rotation);
         app->CameraPositionX() += world[0];
         app->CameraPositionY() += world[1];
         app->CameraPositionZ() += world[2];
@@ -877,16 +876,15 @@ void ModePhysicsBody(MMDApp* app, int) {
 //   else:   origin = (0, 0, 0)
 // ---------------------------------------------------------------------------
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode) {
-    auto& api = d3dx::Get();
     // R = RotY * RotX * RotZ  (0x41ACEB..0x41AD5D)
     d3dx::D3DXMATRIXF ry{}, rot{}, rz{};
-    api.rotY(&ry, app->CameraYaw());
-    api.rotX(&rot, app->CameraPitch());
-    api.multiply(&rot, &ry, &rot);
-    api.rotZ(&rz, app->CameraRoll());
-    api.multiply(&rot, &rot, &rz);
+    d3dx::Api::rotY(&ry, app->CameraYaw());
+    d3dx::Api::rotX(&rot, app->CameraPitch());
+    d3dx::Api::multiply(&rot, &ry, &rot);
+    d3dx::Api::rotZ(&rz, app->CameraRoll());
+    d3dx::Api::multiply(&rot, &rot, &rz);
     if (app->CameraParentModel() >= 0)
-        api.multiply(&rot, reinterpret_cast<d3dx::D3DXMATRIXF*>(&app->CameraAttachmentBasis()),
+        d3dx::Api::multiply(&rot, reinterpret_cast<d3dx::D3DXMATRIXF*>(&app->CameraAttachmentBasis()),
                      &rot);
 
     mdl::ModelRecord* model = app->SelectedModel();
@@ -898,7 +896,7 @@ void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode) {
             const float tx = -rec.matInit[12];
             const float ty = -rec.matInit[13];
             const float tz = -rec.matInit[14];
-            api.translation(out, tx, ty, tz);
+            d3dx::Api::translation(out, tx, ty, tz);
         } else if (modeValue == 2) { // 0x41ADC6
             std::int32_t idx = model->selectedBone;
             if (idx < 0)
@@ -910,17 +908,17 @@ void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode) {
                             rec.matInit[9] * rec.position[2] + rec.matInit[13];
             const float x = rec.matInit[0] * rec.position[0] + rec.matInit[4] * rec.position[1] +
                             rec.matInit[8] * rec.position[2] + rec.matInit[12];
-            api.translation(out, -x, -y, -z);
+            d3dx::Api::translation(out, -x, -y, -z);
         } else {
-            api.translation(out, 0.0f, 0.0f, 0.0f);
+            d3dx::Api::translation(out, 0.0f, 0.0f, 0.0f);
         }
     };
 
     d3dx::D3DXMATRIXF tOld{}, tNew{};
     modeOrigin(oldMode, &tOld); // a2 (old mode)
     modeOrigin(static_cast<int>(app->CameraReferenceMode()), &tNew);
-    api.multiply(&tOld, &tOld, &rot); // 0x41B005
-    api.multiply(&tNew, &tNew, &rot); // 0x41B01A
+    d3dx::Api::multiply(&tOld, &tOld, &rot); // 0x41B005
+    d3dx::Api::multiply(&tNew, &tNew, &rot); // 0x41B01A
     app->ViewOffsetX() -= tOld.m[3][0] - tNew.m[3][0];
     app->ViewOffsetY() -= tOld.m[3][1] - tNew.m[3][1];
     app->CameraDistance() -= tOld.m[3][2] - tNew.m[3][2];

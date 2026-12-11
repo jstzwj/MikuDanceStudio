@@ -6,8 +6,8 @@ Documentation / 文档索引 / ドキュメント: [docs](docs/README.md).
 
 [English](#english) | [中文](#中文) | [日本語](#日本語)
 
-MME is compiled directly into the EXE; see [integration](third_party/mmeffect/README.md).
-MME 已静态内置于 EXE；当前对齐状态、修复清单和验证边界见 [PORTING_STATUS](docs/PORTING_STATUS.md)。
+The default build uses Direct3D 9 directly. Configure with `-DMIKUDANCESTUDIO_EMBED_MME=ON` to link [MMEffect](third_party/mmeffect/README.md) into the executable.
+默认构建直接使用 Direct3D 9。配置 `-DMIKUDANCESTUDIO_EMBED_MME=ON` 可启用内建 MME。当前对齐状态和验证范围见 [PORTING_STATUS](docs/PORTING_STATUS.md)。
 All builds require Python 3 / 所有构建均需要 Python 3 / Python 3 が必要です。
 
 ---

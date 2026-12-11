@@ -338,15 +338,14 @@ void LoadBackgroundPicture(MMDApp* app) {
     }
 
     IDirect3DDevice9* device = s.Renderer()->device; // 0x43389C
-    auto& api = d3dx::Get();
     IDirect3DTexture9** slot = &s.PictureBackgroundTexture();
     D3DXIMAGE_INFO info{};
     constexpr UINT kD3dxDefault = 0xFFFFFFFFu;
     HRESULT hr = E_FAIL;
-    hr = api.fromFileExW(device, stored, 0x400, 0x400, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
+    hr = d3dx::Api::fromFileExW(device, stored, 0x400, 0x400, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
                          kD3dxDefault, kD3dxDefault, 0, &info, nullptr, slot); // 0x4C68AC
     if (hr != 0) {
-        hr = api.fromFileExW(device, stored, 0x200, 0x200, 1, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
+        hr = d3dx::Api::fromFileExW(device, stored, 0x200, 0x200, 1, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
                              kD3dxDefault, kD3dxDefault, 0, &info, nullptr, slot); // 0x4338FC
     }
     if (hr != 0) { // 0x433903

@@ -421,11 +421,7 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
 
     unsigned char slotByte = 0;
     Rd(fd, &slotByte, 1); // 0x459861
-    mdl::ModelRecord* nm = static_cast<mdl::ModelRecord*>(operator new(mdl::kSize));
-    if (nm != nullptr)
-        IdentityCtor(nm);                        // 0x459888
-    slots[slotByte] = nm;                        // 0x459897
-    std::memset(slots[slotByte], 0, mdl::kSize); // 0x4598BC
+    slots[slotByte] = new mdl::ModelRecord{};
     ModelInitDefaults(slots[slotByte]);          // 0x4598D0
 
     char name20[0x14];
@@ -914,12 +910,7 @@ static bool LoadSceneV1_AccessoryBlock(PmmV1LoadContext& ctx, int fd) {
     for (unsigned char i = 0; i < accCount; ++i) {
         unsigned char accSlot = 0;
         Rd(fd, &accSlot, 1); // 0x45B867
-        auto* acc = static_cast<mdl::AccessoryRecord*>(operator new(
-            sizeof(mdl::AccessoryRecord))); // 0x45B871
-        if (acc != nullptr)
-            IdentityCtor(acc); // 0x45B88E
-        accs[accSlot] = acc;
-        std::memset(accs[accSlot], 0, sizeof(mdl::AccessoryRecord));
+        accs[accSlot] = new mdl::AccessoryRecord{};
         InitAccessoryRecord(accs[accSlot]); // 0x45B8D6
         Rd(fd, accName, 100);               // 0x45B8EA
         Rd(fd, mbPath, 0x100);              // 0x45B901
@@ -1642,9 +1633,8 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
         SendMessageA(GetDlgItem(main, panel::kShadowCheckbox), BM_SETCHECK, 1, 0); // 0x45E1C1
     { // light direction into the physics scene (0x45E1EF..0x45E286)
         float dir[3] = {s->state.gravityX, s->state.gravityY, s->state.gravityZ};
-        auto& d3dxApi = d3dx::Get();
         // Preserve the imported runtime's normalization rounding.
-        d3dxApi.vec3Normalize(dir, dir);
+        d3dx::Api::vec3Normalize(dir, dir);
         const float mag = s->state.gravityMagnitude;
         // The original reaches btDynamicsWorld::setGravity through a vtable
         // slot.  That slot number is an ABI implementation detail and is not

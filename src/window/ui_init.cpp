@@ -200,10 +200,9 @@ static bool LoadPngTexture(MMDApp* app, IDirect3DDevice9* device, WORD resourceI
     HGLOBAL resource = LoadResource(module, info);
     const void* bytes = resource != nullptr ? LockResource(resource) : nullptr;
     const DWORD size = SizeofResource(module, info);
-    auto& api = d3dx::Get();
     if (bytes == nullptr || size == 0)
         return false;
-    return SUCCEEDED(api.fromMemEx(device, bytes, size, static_cast<UINT>(-1),
+    return SUCCEEDED(d3dx::Api::fromMemEx(device, bytes, size, static_cast<UINT>(-1),
                                    static_cast<UINT>(-1), 1, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
                                    static_cast<DWORD>(-1), static_cast<DWORD>(-1), 0, nullptr,
                                    nullptr, output));

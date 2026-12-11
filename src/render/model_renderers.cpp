@@ -255,7 +255,7 @@ Matrix HalfTexelMatrix() {
 }
 
 void Multiply(Matrix* out, const Matrix* a, const Matrix* b) {
-    d3dx::Get().multiply(out, a, b);
+    d3dx::Api::multiply(out, a, b);
 }
 
 IDirect3DTexture9* FindCachedTexture(D3DRenderer* sub, const wchar_t* path) {
@@ -369,19 +369,18 @@ void Cross3(float out[3], const float left[3], const float right[3]) {
 }
 
 void BuildToonTransform(MMDApp* app, Matrix* result) {
-    auto& api = d3dx::Get();
     const D3DVECTOR& lightDirection = app->SceneLight().Direction;
     float direction[3] = {-lightDirection.x, -lightDirection.y, -lightDirection.z};
-    api.vec3Normalize(direction, direction);
+    d3dx::Api::vec3Normalize(direction, direction);
 
     const float vertical[3] = {0.0f, direction[0] == 0.0f && direction[2] == 0.0f ? 0.0f : 1.0f,
                                direction[0] == 0.0f && direction[2] == 0.0f ? -1.0f : 0.0f};
     float horizontal[3]{};
     Cross3(horizontal, vertical, direction);
-    api.vec3Normalize(horizontal, horizontal);
+    d3dx::Api::vec3Normalize(horizontal, horizontal);
     float correctedVertical[3]{};
     Cross3(correctedVertical, direction, horizontal);
-    api.vec3Normalize(correctedVertical, correctedVertical);
+    d3dx::Api::vec3Normalize(correctedVertical, correctedVertical);
 
     Matrix basis{};
     for (int row = 0; row < 3; ++row) {
@@ -404,12 +403,12 @@ void BuildToonTransform(MMDApp* app, Matrix* result) {
     static_assert(__builtin_bit_cast(std::uint32_t, kRotationAngle) == 0xBFC90FD8u,
                   "flt_530E00 bit-exact");
     float rotationAngle = kRotationAngle; // 0x530E00
-    api.rotX(&rotation, rotationAngle);
-    api.scaling(&scaling, 0.5f, -0.5f, 1.0f);
-    api.translation(&translation, 0.5f, 0.5f, 0.0f);
-    api.multiply(&temporary, &basis, &rotation);
-    api.multiply(&projected, &temporary, &scaling);
-    api.multiply(result, &projected, &translation);
+    d3dx::Api::rotX(&rotation, rotationAngle);
+    d3dx::Api::scaling(&scaling, 0.5f, -0.5f, 1.0f);
+    d3dx::Api::translation(&translation, 0.5f, 0.5f, 0.0f);
+    d3dx::Api::multiply(&temporary, &basis, &rotation);
+    d3dx::Api::multiply(&projected, &temporary, &scaling);
+    d3dx::Api::multiply(result, &projected, &translation);
 }
 
 // Faithful transcription of sub_4912F0's per-material texture-cascade setup
@@ -1379,13 +1378,13 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
 
     float light[4] = {app->LightDirection()[0], app->LightDirection()[1], app->LightDirection()[2],
                       1.0f};
-    d3dx::Get().vec3Normalize(light, light);
+    d3dx::Api::vec3Normalize(light, light);
     light[3] = 1.0f;
     Matrix inverse;
     float target[3] = {app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};
     float place[4] = {};
-    d3dx::Get().inverse(&inverse, nullptr, &frame);
-    d3dx::Get().vec3Transform(place, target, &inverse);
+    d3dx::Api::inverse(&inverse, nullptr, &frame);
+    d3dx::Api::vec3Transform(place, target, &inverse);
     // x86 427B3C..427B71 and x64 4C226C..4C228E copy XYZ into the
     // preceding LightDir vector, retaining its exact homogeneous W = 1.
     place[3] = 1.0f;
@@ -1500,7 +1499,6 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     ID3DXEffect* effect = sub->effect;
-    auto& api = d3dx::Get();
     if (device == nullptr || effect == nullptr)
         return;
 
@@ -1510,7 +1508,7 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     const UINT width = static_cast<UINT>(sub->renderTargetWidth);
     const UINT height = static_cast<UINT>(sub->renderTargetHeight);
     if (texture == nullptr &&
-        SUCCEEDED(api.createTexture(device, width, height, 1, D3DUSAGE_RENDERTARGET,
+        SUCCEEDED(d3dx::Api::createTexture(device, width, height, 1, D3DUSAGE_RENDERTARGET,
                                     static_cast<D3DFORMAT>(114), D3DPOOL_DEFAULT, &texture)))
         texture->GetSurfaceLevel(0, &surface);
     if (depth == nullptr)
@@ -1546,10 +1544,10 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
                     target[2] - lightDirection.z * 50.0f};
     const float up[3] = {0.0f, 0.0f, 1.0f};
     Matrix lightView;
-    api.lookAtLH(&lightView, eye, target, up);
+    d3dx::Api::lookAtLH(&lightView, eye, target, up);
 
     float direction[3] = {lightDirection.x, lightDirection.y, lightDirection.z};
-    api.vec3Normalize(direction, direction);
+    d3dx::Api::vec3Normalize(direction, direction);
     const float slope = -direction[2];
     const float edge = 1.0f - std::fabs(slope);
     const float base = app->ShadowDistance();
@@ -1589,9 +1587,9 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     Multiply(&temp, reinterpret_cast<const Matrix*>(frameMatrix), &lightView);
     Multiply(&shadowMatrix, &temp, &shadowProjection);
     Matrix transform;
-    api.scaling(&transform, 1.0f, 1.0f, 2.0f);
+    d3dx::Api::scaling(&transform, 1.0f, 1.0f, 2.0f);
     Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    api.translation(&transform, 0.0f, 0.0f, -1.0f);
+    d3dx::Api::translation(&transform, 0.0f, 0.0f, -1.0f);
     Multiply(&shadowMatrix, &shadowMatrix, &transform);
 
     Matrix orientation;
@@ -1614,9 +1612,9 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     orientation.m[1][3] = positive;
     orientation.m[3][1] = negative;
     Multiply(&shadowMatrix, &shadowMatrix, &orientation);
-    api.translation(&transform, 0.0f, 0.0f, 1.0f);
+    d3dx::Api::translation(&transform, 0.0f, 0.0f, 1.0f);
     Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    api.scaling(&transform, 1.0f, 1.0f, 0.5f);
+    d3dx::Api::scaling(&transform, 1.0f, 1.0f, 0.5f);
     Multiply(&shadowMatrix, &shadowMatrix, &transform);
     std::memcpy(&app->LightViewProjection(), &shadowMatrix, sizeof(shadowMatrix));
 

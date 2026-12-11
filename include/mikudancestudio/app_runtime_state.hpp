@@ -32,11 +32,9 @@ struct NumericInputValues {
 struct DialogRuntimeState {
     HWND englishNames = nullptr;
     HWND gravity = nullptr;
-    HWND groundShadowColor = nullptr;
     HWND edgeThickness = nullptr;
     // The original shares this handle between frame-copy and physics editing.
     HWND frameCopyOrPhysics = nullptr;
-    WNDPROC groundShadowColorEdit = nullptr;
     WNDPROC edgeThicknessEdit = nullptr;
     WNDPROC englishNameEdit = nullptr;
     WNDPROC frameCopyEdit = nullptr;
@@ -55,7 +53,6 @@ struct DialogRuntimeState {
     void* jointScratchArray = nullptr;
     mdl::BoneOrderEntry* selectNavRecords = nullptr;
     DialogOrderArrays orders;
-    // Retain the original shared scratch: ground-shadow RGBA starts at byte 112.
     alignas(float) unsigned char cameraFrameScratch[172]{};
     alignas(void*) unsigned char boneFrameScratch[140]{};
 };

@@ -518,7 +518,6 @@ void RefreshMenuLanguage(MMDApp* app) { // VA 0x0040B5A0
 void ReloadTextureCache(D3DRenderer* renderer) {
 
     IDirect3DDevice9* device = renderer->device;
-    auto* d3dx = &d3dx::Get();
 
     for (int i = 0; i < 10000; ++i) {
         ResourcePoolEntry& entry = renderer->resourcePool[i];
@@ -532,7 +531,7 @@ void ReloadTextureCache(D3DRenderer* renderer) {
         }
         unsigned char* rgb = reinterpret_cast<unsigned char*>(&entry.tag);
         D3DXIMAGE_INFO info{};
-        HRESULT hr = d3dx->fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 1024,
+        HRESULT hr = d3dx::Api::fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 1024,
                                        D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault,
                                        0, &info, nullptr, &texture);
         if (info.Width == 1 && info.Height == 1 && SUCCEEDED(hr)) {
@@ -540,11 +539,11 @@ void ReloadTextureCache(D3DRenderer* renderer) {
                 texture->Release();
                 texture = nullptr;
             }
-            hr = d3dx->fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0, D3DFMT_A8R8G8B8,
+            hr = d3dx::Api::fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0, D3DFMT_A8R8G8B8,
                                    D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr,
                                    &texture);
         }
-        if (FAILED(hr) && FAILED(d3dx->fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0,
+        if (FAILED(hr) && FAILED(d3dx::Api::fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0,
                                                    D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
                                                    kD3dxDefault, 0, &info, nullptr, &texture))) {
             texture = nullptr;

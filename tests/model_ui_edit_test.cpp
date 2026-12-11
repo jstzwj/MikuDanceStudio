@@ -1985,15 +1985,14 @@ void TestAuxiliaryReset() {
         f.app->BoneRotationEditDegreesZ() = -98.76543f;
         float radians[3];
         std::memcpy(radians, expected[axis], sizeof radians);
-        auto& api = mds::d3dx::Get();
         mds::d3dx::D3DXMATRIXF z{}, x{}, y{}, matrix{};
-        api.rotZ(&z, radians[2]);
-        api.rotX(&x, radians[0]);
-        api.rotY(&y, radians[1]);
-        api.multiply(&matrix, &z, &x);
-        api.multiply(&matrix, &matrix, &y);
+        mds::d3dx::Api::rotZ(&z, radians[2]);
+        mds::d3dx::Api::rotX(&x, radians[0]);
+        mds::d3dx::Api::rotY(&y, radians[1]);
+        mds::d3dx::Api::multiply(&matrix, &z, &x);
+        mds::d3dx::Api::multiply(&matrix, &matrix, &y);
         float quaternion[4];
-        api.quatFromMatrix(quaternion, &matrix);
+        mds::d3dx::Api::quatFromMatrix(quaternion, &matrix);
         mds::DispatchSeparateWindowCommand(f.app.get(), mds::panel::kResetRotationXButton + axis);
         Check(std::memcmp(f.bones[2].rotQuat, quaternion, sizeof quaternion) == 0,
               "rotation reset retains both original pi coefficients, signs and Z-X-Y order");

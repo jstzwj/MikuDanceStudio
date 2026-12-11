@@ -19,10 +19,6 @@
 
 namespace mikudancestudio {
 
-// Full-port callees defined in other TUs (local declarations).
-void TeardownDShowGraph(DShowRecorder* rec); // VA 0x409320 (shutdown_cleanup.cpp)
-void RefreshAfterFrameApply(MMDApp* app);    // VA 0x432FA0 (ui_frame_step.cpp),
-
 // ---------------------------------------------------------------------------
 // VA 0x00464A00 - FinishAviRecord: recording-wait epilogue (called at 0x46F122
 // after the frame-step wait finishes, from RecWndProc's IDYES and the AVI

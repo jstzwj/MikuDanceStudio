@@ -199,8 +199,8 @@ public:
 
     // Ground-shadow-color modeless dialog (menu 248; x86 blob slot
     // 0xA0B14) and the saved wndproc of its value edit (0xA0B18).
-    HWND& GroundShadowColorDialog() { return m_runtime.dialogs.groundShadowColor; }
-    WNDPROC& GroundShadowColorEditProc() { return m_runtime.dialogs.groundShadowColorEdit; }
+    HWND& GroundShadowColorDialog() { return state.groundShadowColorDialog; }
+    WNDPROC& GroundShadowColorEditProc() { return state.groundShadowColorEditProc; }
 
     // Typed slot-index workspaces, with model and accessory ownership independent.
     DialogOrderArrays& DialogOrders() { return m_runtime.dialogs.orders; }
@@ -241,10 +241,6 @@ public:
     unsigned char* CameraFrameScratch() { return m_runtime.dialogs.cameraFrameScratch; }
     unsigned char* BoneFrameScratch() { return m_runtime.dialogs.boneFrameScratch; }
 
-    // Ground-shadow-color RGBA (menu 248): overlays the camera staging
-    // buffer at +112..+127 - the two dialogs are never open together,
-    // mirroring the original blob reuse.
-    float* GroundShadowColor() { return reinterpret_cast<float*>(CameraFrameScratch() + 112); }
 
     // Bone indices shown by the display-group editor (former blob slot 0xA0B24).
     // The accessory apply gate retains its separate original slot 0xA0664.

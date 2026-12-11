@@ -12,11 +12,10 @@ namespace mikudancestudio::mdl {
 // x64: RVAs 0x6C144..0x6C273 / 0xC95E5..0xC972E.
 // x86: VAs 0x4190B5..0x419221 / 0x49DA43..0x49DBA3.
 inline bool ConstrainBoneRotationAxis(float* quaternion, const float (&boneAxis)[3]) {
-    auto& api = d3dx::Get();
-    if (api.quatToAxisAngle == nullptr)
+    if (d3dx::Api::quatToAxisAngle == nullptr)
         return false;
     float sourceAxis[3], angle;
-    api.quatToAxisAngle(quaternion, sourceAxis, &angle);
+    d3dx::Api::quatToAxisAngle(quaternion, sourceAxis, &angle);
     if (!std::isfinite(quaternion[3]))
         quaternion[3] = 1.0f;
     const float squaredW = quaternion[3] * quaternion[3];
@@ -64,8 +63,8 @@ inline bool ConstrainBoneRotationAxis(float* quaternion, const float (&boneAxis)
         sinHalf = -sinHalf;
     for (int i = 0; i < 3; ++i)
         quaternion[i] = sinHalf * boneAxis[i];
-    if (api.quatNormalize != nullptr)
-        api.quatNormalize(quaternion, quaternion);
+    if (d3dx::Api::quatNormalize != nullptr)
+        d3dx::Api::quatNormalize(quaternion, quaternion);
     return true;
 }
 } // namespace mikudancestudio::mdl

@@ -651,6 +651,10 @@ int SeekModelFrame(mdl::ModelRecord& model, int frame, int physics) {
     soughtPhysics = physics;
     return 42;
 }
+void SeekSelectedModelToCurrentFrame(MMDApp* app) {
+    SeekModelFrame(*app->SelectedModel(), app->CurrentFrame(), app->PlaybackPhysicsMode());
+    app->RecordedFrameCountByte1() = 1;
+}
 void ReloadModels(MMDApp*) {
 }
 void ApplyGravityTrack(MMDApp*) {

@@ -86,6 +86,32 @@ void EdgeColorPalette(Fixture& f) {
           "reopening the color dialog preserves the last color when adding a new first color");
 }
 
+void GroundShadowColor(Fixture& f) {
+    auto& app = *f.app;
+    app.SetProjectedShadowAmbient(1.0f);
+    reply = {IDCANCEL};
+    CommandDispatch(nullptr, MDS_CMD_GROUND_SHADOW_COLOR);
+    const HWND dialog = app.GroundShadowColorDialog();
+    Check(dialog != nullptr, "ground shadow dialog opens");
+
+    const HWND slider = GetDlgItem(dialog, panel::kGroundShadowSlider);
+    Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == 100,
+          "ground shadow dialog reads the renderer's current intensity");
+    SendMessageA(slider, TBM_SETPOS, TRUE, 50);
+    SendMessageA(dialog, WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(slider));
+    auto color = app.ProjectedShadowMaterial().Ambient;
+    Check(color.r == .5f && color.g == .5f && color.b == .5f && color.a == .5f,
+          "ground shadow slider updates all four material channels");
+
+    const HWND edit = GetDlgItem(dialog, panel::kGroundShadowEdit);
+    SetWindowTextA(edit, "1.25");
+    SendMessageA(edit, WM_KEYDOWN, VK_RETURN, 0);
+    color = app.ProjectedShadowMaterial().Ambient;
+    Check(color.r == 1.25f && color.g == 1.25f && color.b == 1.25f && color.a == 1.25f,
+          "ground shadow text updates the material");
+    SendMessageA(dialog, WM_COMMAND, IDCANCEL, 0);
+}
+
 void CameraInput(Fixture& f) {
     auto& app = *f.app;
     app.CameraMode() = 1;
@@ -406,6 +432,21 @@ void DeleteSelfShadowKeys(Fixture& f) {
     }
 }
 
+void ClearsUnloadedBackgroundPaths(Fixture& f) {
+    auto& app = *f.app;
+    wcscpy_s(app.AviBackgroundPath(), 256, L"stale.avi");
+    wcscpy_s(app.PictureBackgroundPath(), 256, L"stale.png");
+    f.Save(L"background-paths.pmm");
+    Check(app.AviBackgroundPath()[0] == L'\0' && app.PictureBackgroundPath()[0] == L'\0',
+          "saving clears the filenames of unloaded backgrounds");
+
+    app.AviBackgroundEnabled() = 1;
+    wcscpy_s(app.AviBackgroundPath(), 256, L"previous.avi");
+    f.Reload(L"background-paths.pmm");
+    Check(app.AviBackgroundEnabled() == 0 && app.AviBackgroundPath()[0] == L'\0',
+          "loading resets the previous AVI background");
+}
+
 void SkippedModel(Fixture& f) {
     const auto path = f.directory / L"complex.pmx";
     WriteComplexModel(path);
@@ -564,6 +605,7 @@ int wmain(int argc, wchar_t** argv) {
             Check(f.ready, "scene fixture");
             f.app->HInstance() = resources;
             EdgeColorPalette(f);
+            GroundShadowColor(f);
             CameraInput(f);
             BoneInput(f);
             DeleteSelfShadowKeys(f);
@@ -577,6 +619,7 @@ int wmain(int argc, wchar_t** argv) {
         Fixture f(true);
         Check(f.ready, "PMM fixture");
         f.app->HInstance() = resources;
+        ClearsUnloadedBackgroundPaths(f);
         SkippedModel(f);
         LegacyChainRecovery(f);
     } catch (const std::exception& e) {

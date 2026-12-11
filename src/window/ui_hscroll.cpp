@@ -239,11 +239,10 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
         D3DRenderer* locale = app->Renderer();
         const float aspect = locale->aspectRatio; // 0x1D4EC
 
-        auto* d3dx = &d3dx::Get();
         {
             d3dx::D3DXMATRIXF proj;
             // near = fld1 (1.0f), far = flt_52BB28 (100000.0f)
-            d3dx->perspectiveFovLH(&proj, fovRad, aspect, 1.0f, 100000.0f);
+            d3dx::Api::perspectiveFovLH(&proj, fovRad, aspect, 1.0f, 100000.0f);
             // Original sub_7FF7CB45E060 at 0x7FF7CB45EE03: `call [rax+160h]` -
             // x64 vtable offset +0x160 (352 = 8x44, slot 44), namely
             // IDirect3DDevice9::SetTransform(dev, 3 /*D3DTS_PROJECTION*/,

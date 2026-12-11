@@ -335,16 +335,15 @@ void BoneRotEdit(MMDApp* app, float* vec, int axis) {
         app->BoneRotationEditDegreesZ() = 0.0f;
         break;
     }
-    auto* d3dx = &d3dx::Get();
     {
         d3dx::D3DXMATRIXF m, m2;
-        d3dx->rotZ(&m, app->BoneRotationEditDegreesZ());
-        d3dx->rotX(&m2, app->BoneRotationEditDegreesX());
-        d3dx->multiply(&m, &m, &m2);
-        d3dx->rotY(&m2, app->BoneRotationEditDegreesY());
-        d3dx->multiply(&m, &m, &m2);
+        d3dx::Api::rotZ(&m, app->BoneRotationEditDegreesZ());
+        d3dx::Api::rotX(&m2, app->BoneRotationEditDegreesX());
+        d3dx::Api::multiply(&m, &m, &m2);
+        d3dx::Api::rotY(&m2, app->BoneRotationEditDegreesY());
+        d3dx::Api::multiply(&m, &m, &m2);
         mdl::ModelRecord* model = ActiveModel(app);
-        d3dx->quatFromMatrix(model->boneTable[sel].rotQuat, &m);
+        d3dx::Api::quatFromMatrix(model->boneTable[sel].rotQuat, &m);
     }
     mdl::ModelRecord* model = ActiveModel(app);
     model->bonePhysicsState[sel] = 1;

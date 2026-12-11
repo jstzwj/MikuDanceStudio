@@ -29,7 +29,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <new>
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -53,12 +52,11 @@ const COLORREF kDefaultThemeColors[] = {
     5401478,  4418967,  100,      9895830, 16750230, 4934475, 0,        6579455,
 };
 
-// Strip the trailing '\n' the way the original does: scan for L'\n' and
-// zero it (fgetws keeps it).
-void StripNewline(wchar_t* s) {
-    while (*s != L'\n')
-        ++s;
-    *s = L'\0';
+void ReadConfigPath(FILE* stream, wchar_t* path) {
+    if (fgetws(path, 1000, stream)) {
+        if (wchar_t* newline = wcschr(path, L'\n'))
+            *newline = L'\0';
+    }
 }
 
 // JP caption shared by every window-creation failure box of the init path
@@ -79,55 +77,23 @@ constexpr const char kJpMicWindowRegFailed[] = "\x95\xca\x91\x8b\x93\x6f\x98\x5e
 
 } // namespace
 
-// VA 0x00408EA0 - InitDShowRecorder: zeroing initializer of the 0x6C AVI-codec
-// subsystem object behind app+0xA06C0.  The original zeroes dwords 0..24
-// and 26, skipping dword 25 (bytes 100..103) - a VC9-unrolled quirk kept
-// verbatim.  The +0x68 capture-interface pointer stays null until the
-// AVI-dump dialog fills it; the 0x9EDD4 step-flag byte is allocated by
-// CreateUIControls 0x467336 (see ui_init.cpp) and must never be null -
-// 0x46E8F5/0x46F08C/0x464A28 dereference it unconditionally.
-void InitDShowRecorder(DShowRecorder* recorder) {
-    const std::int32_t selectedCodec = recorder->selectedCodec;
-    std::memset(recorder, 0, sizeof(*recorder));
-    recorder->selectedCodec = selectedCodec;
-}
-
 bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     (void)nShowCmd;
     auto& s = *app;
 
-    // ---- phase 1: subsystem allocations (ctor chains are no-ops) -------
-    // 0x47A5F2: allocation size follows the restored D3DRenderer layout
-    // (x86 0x1D574 / x64 0x3AA88, pinned by static_assert).
-    auto* renderer = static_cast<D3DRenderer*>(operator new(sizeof(D3DRenderer), std::nothrow));
-    s.Renderer() = renderer;
-    std::memset(renderer, 0, sizeof(D3DRenderer));
-    RendererInit(renderer); // 0x406D40
+    s.Renderer() = new D3DRenderer{};
+    RendererInit(s.Renderer());
 
-    auto* audioContext = static_cast<WaveAudioContext*>(operator new(sizeof(WaveAudioContext),
-                                                                     std::nothrow)); // 0x47A648
-    s.Audio() = audioContext;
-    std::memset(audioContext, 0, sizeof(WaveAudioContext));
-    InitAudioContext(audioContext); // 0x4C2450
+    s.Audio() = new WaveAudioContext{};
+    InitAudioContext(s.Audio());
 
-    auto* recorder =
-        static_cast<DShowRecorder*>(operator new(sizeof(DShowRecorder), std::nothrow)); // 0x47A698
-    s.Recorder() = recorder;
-    recorder->compressor = nullptr;
-    InitDShowRecorder(recorder); // 0x408EA0
+    s.Recorder() = new DShowRecorder{};
 
-    auto* axisMesh = static_cast<mdl::AccessoryRecord*>(operator new(sizeof(mdl::AccessoryRecord),
-                                                                     std::nothrow)); // 0x47A6E1
-    s.AxisMeshObject() = axisMesh;
-    axisMesh->mesh = nullptr;
-    InitAccessoryRecord(axisMesh); // 0x4C4760
+    s.AxisMeshObject() = new mdl::AccessoryRecord;
+    InitAccessoryRecord(s.AxisMeshObject());
 
-    // 0x47A727: allocation size follows the restored PhysicsScene layout
-    // (x86 0x48 / x64 0x90, pinned by static_assert).
-    auto* physics = static_cast<PhysicsScene*>(operator new(sizeof(PhysicsScene), std::nothrow));
-    s.Physics() = physics;
-    std::memset(physics, 0, sizeof(PhysicsScene));
-    PhysicsSceneInit(physics); // 0x401360
+    s.Physics() = new PhysicsScene{};
+    PhysicsSceneInit(s.Physics());
 
     // ---- phase 2: exe dir + locale + UserFile defaults ------------------
     wchar_t exePath[MAX_PATH]; // 0x47A785
@@ -256,18 +222,12 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
                     if (tmp == 0)
                         checkPhysicsFrame = 0;
                     if (fscanf_s(stream, "%d\n", &tmp) != -1) {
-                        fgetws(app->DirModel(), 1000, stream); // 0x47B8A3
-                        StripNewline(app->DirModel());
-                        fgetws(app->DirAccs(), 1000, stream);
-                        StripNewline(app->DirAccs());
-                        fgetws(app->DirWave(), 1000, stream);
-                        StripNewline(app->DirWave());
-                        fgetws(app->DirPose(), 1000, stream);
-                        StripNewline(app->DirPose());
-                        fgetws(app->DirMotion(), 1000, stream);
-                        StripNewline(app->DirMotion());
-                        fgetws(app->DirUser(), 1000, stream);
-                        StripNewline(app->DirUser());
+                        ReadConfigPath(stream, app->DirModel());
+                        ReadConfigPath(stream, app->DirAccs());
+                        ReadConfigPath(stream, app->DirWave());
+                        ReadConfigPath(stream, app->DirPose());
+                        ReadConfigPath(stream, app->DirMotion());
+                        ReadConfigPath(stream, app->DirUser());
                         if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                             fscanf_s(stream, "%d\n", &tmp);
                             s.FrameVolumeControlEnabled() = (tmp != 0);
@@ -275,8 +235,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
                             if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                                 fscanf_s(stream, "%f\n", &s.SidebarRatio());
                                 if (fscanf_s(stream, "%d\n", &tmp) != -1) {
-                                    fgetws(app->DirBg(), 1000, stream);
-                                    StripNewline(app->DirBg());
+                                    ReadConfigPath(stream, app->DirBg());
                                     if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                                         fscanf_s(stream, "%d\n", &tmp);
                                         if (tmp == 1)

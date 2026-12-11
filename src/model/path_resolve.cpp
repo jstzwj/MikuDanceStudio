@@ -212,20 +212,19 @@ int LoadTextureShared(D3DRenderer* renderer, wchar_t* path) { // 0x407490
     auto* entryName = reinterpret_cast<wchar_t**>(&r->resourcePool[used].heapBuffer);
     D3DXIMAGE_INFO info{};
     HRESULT hr;
-    auto* d3dx = &d3dx::Get();
     hr =
-        d3dx->fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 1024, D3DFMT_A8R8G8B8,
+        d3dx::Api::fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 1024, D3DFMT_A8R8G8B8,
                           D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr, entryTex);
     if (info.Width == 1 && info.Height == 1 && hr == 0) {
         if (*entryTex != nullptr) {
             (*entryTex)->Release();
             *entryTex = nullptr;
         }
-        hr = d3dx->fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 0, D3DFMT_A8R8G8B8,
+        hr = d3dx::Api::fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 0, D3DFMT_A8R8G8B8,
                                D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr,
                                entryTex);
     }
-    if (FAILED(hr) && FAILED(d3dx->fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 0,
+    if (FAILED(hr) && FAILED(d3dx::Api::fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 0,
                                                D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
                                                kD3dxDefault, 0, &info, nullptr, entryTex))) {
         *entryTex = nullptr;
