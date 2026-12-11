@@ -988,7 +988,10 @@ void TestSelfShadowOnFrameStep() {
     f.app->CurrentFrame() = 100;
     step(false, keys[1], 7000);
 
-#if defined(_M_X64)
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_53, _MCW_PC);
+#endif
     constexpr float halfway = 0.050005f;
     keys[0].distance = halfway;
     keys[1].distance = std::nextafter(halfway, 1.0f);
@@ -999,6 +1002,12 @@ void TestSelfShadowOnFrameStep() {
     step(true, keys[1], 5000);
     keys[1].distance = std::nextafter(halfway, 0.0f);
     step(false, keys[1], 5000);
+#if defined(_M_IX86)
+    keys[1].distance = 0.060005f;
+    step(true, keys[1], 3999);
+    _controlfp(_PC_24, _MCW_PC);
+    step(false, keys[1], 4000);
+    _controlfp(saved, _MCW_PC);
 #endif
 }
 
