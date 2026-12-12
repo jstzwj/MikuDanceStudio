@@ -93,10 +93,9 @@ static std::uint32_t CountMarkedModelKeys(const Key* keys, std::size_t capacity,
 }
 
 template <typename Key>
-static std::uint32_t CountSelectedKeys(const Key* keys, std::size_t capacity,
-                                       std::uint32_t& minFrame) {
+static std::uint32_t CountSelectedKeys(const Key* keys, std::uint32_t& minFrame) {
     std::uint32_t count = 0;
-    for (std::size_t i = 0; i < capacity; ++i) {
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
         const Key& key = keys[i];
         if (key.selected == 0) {
             continue;
@@ -109,9 +108,22 @@ static std::uint32_t CountSelectedKeys(const Key* keys, std::size_t capacity,
     return count;
 }
 
-template <typename Key> static void ClearSelectedKeys(Key* keys, std::size_t capacity) {
-    for (std::size_t i = 0; i < capacity; ++i) {
-        keys[i].selected = 0;
+template <typename Key, typename Record, typename Copy>
+static void CopyTrack(const Key* keys, Record* records, std::uint32_t firstFrame, Copy copy) {
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+        const auto& key = keys[i];
+        if (key.selected) {
+            records->frame = key.frame - firstFrame;
+            copy(*records++, key);
+        }
+    }
+}
+
+template <typename Record, typename Register>
+static void PasteTrack(MMDApp* app, const Record* records, std::uint32_t count, Register registerKey) {
+    for (std::uint32_t i = 0; i < count; ++i) {
+        if (!registerKey(app, records[i]))
+            break;
     }
 }
 
@@ -266,179 +278,89 @@ void CopySelectedKeyframes(MMDApp* app, HWND hwnd) {
             }
         }
     } else {
-        // ---- camera mode (loc_4834E2..) ----
-        auto& clipboardCounts = app->ClipboardCounts();
-        clipboardCounts.cameras = 0;
-        clipboardCounts.lights = 0;
-        clipboardCounts.shadows = 0;
-        clipboardCounts.gravity = 0;
-        clipboardCounts.accessories = 0;
-        clipboardCounts.cameras =
-            CountSelectedKeys(app->CameraKeys(), mdl::kTimelineKeyCapacity, minFrame);
-        clipboardCounts.lights =
-            CountSelectedKeys(app->LightKeys(), mdl::kTimelineKeyCapacity, minFrame);
-        clipboardCounts.shadows =
-            CountSelectedKeys(app->ShadowKeys(), mdl::kTimelineKeyCapacity, minFrame);
-        clipboardCounts.gravity =
-            CountSelectedKeys(app->GravityKeys(), mdl::kTimelineKeyCapacity, minFrame);
-        {
-            std::uint32_t accessoryCount = 0;
-            for (std::size_t keyIndex = 0; keyIndex < mdl::kTimelineKeyCapacity; ++keyIndex) {
-                for (std::int32_t slot = 0; slot < 0xFF; ++slot) {
-                    auto* keys = app->AccessoryKeys(slot);
-                    const mdl::AccessoryKey& key = keys[keyIndex];
-                    if (key.selected != 0) {
-                        ++accessoryCount;
-                        if (key.frame < minFrame) {
-                            minFrame = key.frame;
-                        }
-                    }
+        auto& counts = app->ClipboardCounts();
+        counts.cameras = CountSelectedKeys(app->CameraKeys(), minFrame);
+        counts.lights = CountSelectedKeys(app->LightKeys(), minFrame);
+        counts.shadows = CountSelectedKeys(app->ShadowKeys(), minFrame);
+        counts.gravity = CountSelectedKeys(app->GravityKeys(), minFrame);
+        counts.accessories = 0;
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+            for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+                const auto& key = app->AccessoryKeys(slot)[i];
+                if (key.selected) {
+                    ++counts.accessories;
+                    if (key.frame < minFrame)
+                        minFrame = key.frame;
                 }
             }
-            clipboardCounts.accessories = accessoryCount;
         }
-        const std::uint32_t cameraCount = clipboardCounts.cameras;
-        const std::uint32_t lightCount = clipboardCounts.lights;
-        const std::uint32_t shadowCount = clipboardCounts.shadows;
-        const std::uint32_t gravityCount = clipboardCounts.gravity;
-        const std::uint32_t accessoryCount = clipboardCounts.accessories;
-        if (cameraCount == 0 && lightCount == 0 && shadowCount == 0 && gravityCount == 0 &&
-            accessoryCount == 0) {
-            // loc_483657..48369C
-            EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), FALSE);
-            EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), FALSE);
-            EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, TRUE);
-            return; // was: break (switch exit)
-        }
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), TRUE);
+
+        const bool any = counts.cameras || counts.lights || counts.shadows || counts.gravity ||
+                         counts.accessories;
+        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), any);
         EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), FALSE);
-        EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, FALSE);
-        // buffers 0x360..0x370 (0x48/0x1C/0x0C/0x1C/0x34 strides)
-        ReplaceClipboardBuffer(app->CameraClipboard(), cameraCount);
-        ReplaceClipboardBuffer(app->LightClipboard(), lightCount);
-        ReplaceClipboardBuffer(app->ShadowClipboard(), shadowCount);
-        ReplaceClipboardBuffer(app->GravityClipboard(), gravityCount);
-        ReplaceClipboardBuffer(app->AccessoryClipboard(), accessoryCount);
-        // copy loop 1: 0x374 marked -> 0x360 records (0x48 stride)
-        {
-            auto* keys = app->CameraKeys();
-            auto* dst = app->CameraClipboard();
-            std::uint32_t cnt = 0;
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-                const mdl::CameraKey& key = keys[i];
-                if (key.selected == 0) {
+        EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, any ? MF_ENABLED : MF_GRAYED);
+        if (!any)
+            return;
+
+        ReplaceClipboardBuffer(app->CameraClipboard(), counts.cameras);
+        ReplaceClipboardBuffer(app->LightClipboard(), counts.lights);
+        ReplaceClipboardBuffer(app->ShadowClipboard(), counts.shadows);
+        ReplaceClipboardBuffer(app->GravityClipboard(), counts.gravity);
+        ReplaceClipboardBuffer(app->AccessoryClipboard(), counts.accessories);
+
+        CopyTrack(app->CameraKeys(), app->CameraClipboard(), minFrame,
+                  [](CameraClipboardRecord& rec, const mdl::CameraKey& key) {
+                      std::memcpy(rec.eye, key.eye, sizeof rec.eye);
+                      std::memcpy(rec.target, key.target, sizeof rec.target);
+                      rec.fov = key.fov;
+                      rec.perspective = key.perspective;
+                      std::memcpy(rec.interpolation, key.interpolation, sizeof rec.interpolation);
+                      rec.distance = key.distance;
+                      rec.parentModel = key.parentModel;
+                      rec.parentBone = key.parentBone;
+                  });
+        CopyTrack(app->LightKeys(), app->LightClipboard(), minFrame,
+                  [](LightClipboardRecord& rec, const mdl::LightKey& key) {
+                      std::memcpy(rec.direction, key.direction, sizeof rec.direction);
+                      std::memcpy(rec.color, key.color, sizeof rec.color);
+                  });
+        CopyTrack(app->ShadowKeys(), app->ShadowClipboard(), minFrame,
+                  [](ShadowClipboardRecord& rec, const mdl::SelfShadowKey& key) {
+                      rec.mode = key.mode;
+                      rec.distance = key.distance;
+                  });
+        CopyTrack(app->GravityKeys(), app->GravityClipboard(), minFrame,
+                  [](GravityClipboardRecord& rec, const mdl::GravityKey& key) {
+                      rec.acceleration = key.acceleration;
+                      std::memcpy(rec.direction, key.direction, sizeof rec.direction);
+                      rec.noise = key.noise;
+                      rec.noiseEnabled = key.noiseEnabled;
+                  });
+
+        // Accessory records share one buffer, in key index order across the slots.
+        auto* dst = app->AccessoryClipboard();
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+            for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+                const auto& key = app->AccessoryKeys(slot)[i];
+                if (!key.selected)
                     continue;
-                }
-                CameraClipboardRecord& rec = dst[cnt];
-                rec.frame = key.frame - minFrame;
-                std::memcpy(rec.eye, key.eye, sizeof(rec.eye));
-                std::memcpy(rec.target, key.target, sizeof(rec.target));
-                rec.fov = key.fov;
-                rec.perspective = key.perspective;
-                std::memcpy(rec.interpolation, key.interpolation, sizeof(rec.interpolation));
-                rec.distance = key.distance;
+                auto& rec = *dst++;
+                rec.frameOffset = key.frame - minFrame;
+                rec.slot = static_cast<std::uint8_t>(slot);
+                rec.visible = key.visible;
+                rec.shadowEnabled = key.shadowEnabled;
                 rec.parentModel = key.parentModel;
                 rec.parentBone = key.parentBone;
-                ++cnt;
-            }
-        }
-        // copy loop 2: 0x378 marked -> 0x364 records (0x1C stride)
-        {
-            auto* keys = app->LightKeys();
-            auto* dst = app->LightClipboard();
-            std::uint32_t cnt = 0;
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-                const mdl::LightKey& key = keys[i];
-                if (key.selected == 0) {
-                    continue;
-                }
-                LightClipboardRecord& rec = dst[cnt];
-                rec.frame = key.frame - minFrame;
-                std::memcpy(rec.direction, key.direction, sizeof(rec.direction));
-                std::memcpy(rec.color, key.color, sizeof(rec.color));
-                ++cnt;
-            }
-        }
-        // copy loop 3: 0x37C marked -> 0x368 records (0x0C stride)
-        {
-            auto* keys = app->ShadowKeys();
-            auto* dst = app->ShadowClipboard();
-            std::uint32_t cnt = 0;
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-                const mdl::SelfShadowKey& key = keys[i];
-                if (key.selected == 0) {
-                    continue;
-                }
-                ShadowClipboardRecord& rec = dst[cnt];
-                rec.frame = key.frame - minFrame;
-                rec.mode = key.mode;
-                rec.distance = key.distance;
-                ++cnt;
-            }
-        }
-        // copy loop 4: 0x380 marked -> 0x36C records (0x1C stride)
-        {
-            auto* keys = app->GravityKeys();
-            auto* dst = app->GravityClipboard();
-            std::uint32_t cnt = 0;
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-                const mdl::GravityKey& key = keys[i];
-                if (key.selected == 0) {
-                    continue;
-                }
-                GravityClipboardRecord& rec = dst[cnt];
-                rec.frame = key.frame - minFrame;
-                rec.acceleration = key.acceleration;
-                std::memcpy(rec.direction, key.direction, sizeof(rec.direction));
-                rec.noise = key.noise;
-                rec.noiseEnabled = key.noiseEnabled;
-                ++cnt;
-            }
-        }
-        // copy loop 5: accessory blobs -> 0x370 records (0x34 stride,
-        // slot index at +4)
-        {
-            auto* dst = app->AccessoryClipboard();
-            std::uint32_t cnt = 0;
-            for (std::size_t keyIndex = 0; keyIndex < mdl::kTimelineKeyCapacity; ++keyIndex) {
-                for (std::int32_t slot = 0; slot < 0xFF; ++slot) {
-                    auto* keys = app->AccessoryKeys(slot);
-                    const mdl::AccessoryKey& key = keys[keyIndex];
-                    if (key.selected == 0) {
-                        continue;
-                    }
-                    mdl::AccessoryClipboardKey& rec = dst[cnt];
-                    rec.frameOffset = key.frame - minFrame;
-                    rec.slot = static_cast<std::uint8_t>(slot);
-                    rec.visible = key.visible;
-                    rec.shadowEnabled = key.shadowEnabled;
-                    rec.parentModel = key.parentModel;
-                    rec.parentBone = key.parentBone;
-                    std::memcpy(rec.position, key.position, sizeof(rec.position));
-                    std::memcpy(rec.rotation, key.rotation, sizeof(rec.rotation));
-                    rec.scale = key.scale;
-                    rec.opacity = key.opacity;
-                    ++cnt;
-                }
+                std::memcpy(rec.position, key.position, sizeof rec.position);
+                std::memcpy(rec.rotation, key.rotation, sizeof rec.rotation);
+                rec.scale = key.scale;
+                rec.opacity = key.opacity;
             }
         }
     }
 }
-// ------------------------------------------------------------------
-// 421 (0x00484973): frame paste.  0x2F8 == 0: when any model-mode
-// count is non-zero, clear all marks, open an undo-table entry
-// (0x26EC, 0x1C stride: type 2 at +0, frame at +0x0C, bone-name
-// snapshot at +0x10, light snapshot at +0x14; second 0x1C-stride
-// history at 0x23F0 zeroed), snapshot the bone records, then paste
-// the copy buffers: RegisterBoneKey per 0x354 bone record, RegisterMorphKeyFromRecord per
-// 0x358 morph record (0x28), RegisterDisplayKeyFromRecord per 0x35C camera record (0x18)
-// with the light-record slot fixup (stale model slots severed).
-// 0x2F8 != 0: same over the 0x360..0x370 camera-mode buffers with
-// RegisterCameraKey/RegisterLightKey/RegisterSelfShadowKey/RegisterGravityKey/0x414110.  Common tail:
-// byte 0x9EDB5 = 1, PanelPaint, SelectionReeval, SeekModelFrame(model,
-// frame, 0xA0CC4), and for camera mode the reload chain (ReloadModels,
-// RefreshLightPanel, RefreshSelfShadowPanel, ApplyGravityTrack, ApplyAccessoryTrack per slot, SyncAccessoryEditPanel).
-// ------------------------------------------------------------------
+
 void PasteSelectedKeyframes(MMDApp* app, HWND hwnd) {
     if (app->CameraMode() == 0) {
         const auto& clipboardCounts = app->ClipboardCounts();
@@ -539,108 +461,30 @@ void PasteSelectedKeyframes(MMDApp* app, HWND hwnd) {
         app->PhysicsResetPending() = 1;
         TraceModelPaste("model-paste loops done");
     } else {
-        // ---- camera mode (loc_4849A0..) ----
-        const auto& clipboardCounts = app->ClipboardCounts();
-        const std::uint32_t cameraCount = clipboardCounts.cameras;
-        const std::uint32_t lightCount = clipboardCounts.lights;
-        const std::uint32_t shadowCount = clipboardCounts.shadows;
-        const std::uint32_t gravityCount = clipboardCounts.gravity;
-        const std::uint32_t accessoryCount = clipboardCounts.accessories;
-        if (cameraCount == 0 && lightCount == 0 && shadowCount == 0 && gravityCount == 0 &&
-            accessoryCount == 0) {
-            return; // was: break (switch exit)
-        }
+        const auto counts = app->ClipboardCounts();
+        if (!counts.cameras && !counts.lights && !counts.shadows && !counts.gravity &&
+            !counts.accessories)
+            return;
+
         app->SceneModified() = 1;
-        // clear all camera-mode marks (single sweep over the four
-        // tables + the blobs)
-        ClearSelectedKeys(app->CameraKeys(), mdl::kTimelineKeyCapacity);
-        ClearSelectedKeys(app->LightKeys(), mdl::kTimelineKeyCapacity);
-        ClearSelectedKeys(app->ShadowKeys(), mdl::kTimelineKeyCapacity);
-        ClearSelectedKeys(app->GravityKeys(), mdl::kTimelineKeyCapacity);
-        // (the original dereferences every blob pointer here - the
-        // 0x384 table is expected to be fully populated)
-        for (std::int32_t slot = 0; slot < 0xFF; ++slot) {
-            auto* keys = app->AccessoryKeys(slot);
-            ClearSelectedKeys(keys, mdl::kTimelineKeyCapacity);
-        }
-        const std::int32_t frame = app->state.currentFrame;
-        // paste loops (loc_484A54..484Bxx): record-by-value + bool
-        if (cameraCount != 0) {
-            const auto* src = app->CameraClipboard();
-            std::uint32_t i = 0;
-            do {
-                const CameraClipboardRecord rec = src[i];
-                if (RegisterCameraKey(app, rec) == 0) {
-                    break;
-                }
-                ++i;
-            } while (i < cameraCount);
-        }
-        if (lightCount != 0) {
-            const auto* src = app->LightClipboard();
-            std::uint32_t i = 0;
-            do {
-                const LightClipboardRecord rec = src[i];
-                if (RegisterLightKey(app, rec) == 0) {
-                    break;
-                }
-                ++i;
-            } while (i < lightCount);
-        }
-        if (shadowCount != 0) {
-            const auto* src = app->ShadowClipboard();
-            std::uint32_t i = 0;
-            do {
-                const ShadowClipboardRecord rec = src[i];
-                if (RegisterSelfShadowKey(app, rec) == 0) {
-                    break;
-                }
-                ++i;
-            } while (i < shadowCount);
-        }
-        if (gravityCount != 0) {
-            const auto* src = app->GravityClipboard();
-            std::uint32_t i = 0;
-            do {
-                const GravityClipboardRecord rec = src[i];
-                if (RegisterGravityKey(app, rec) == 0) {
-                    break;
-                }
-                ++i;
-            } while (i < gravityCount);
-        }
-        if (accessoryCount != 0) {
-            auto* src = app->AccessoryClipboard();
-            std::uint32_t i = 0;
-            do {
-                mdl::AccessoryClipboardKey rec = src[i];
-                if (PasteAccessoryKeyRecord(app, rec, 0) == 0) {
-                    break;
-                }
-                ++i;
-            } while (i < accessoryCount);
-        }
-        app->PhysicsResetPending() = 1;
+        editor::ClearGlobalKeySelection(*app);
+        PasteTrack(app, app->CameraClipboard(), counts.cameras, RegisterCameraKey);
+        PasteTrack(app, app->LightClipboard(), counts.lights, RegisterLightKey);
+        PasteTrack(app, app->ShadowClipboard(), counts.shadows, RegisterSelfShadowKey);
+        PasteTrack(app, app->GravityClipboard(), counts.gravity, RegisterGravityKey);
+        PasteTrack(app, app->AccessoryClipboard(), counts.accessories,
+                   [](MMDApp* app, const mdl::AccessoryClipboardKey& key) {
+                       return PasteAccessoryKeyRecord(app, key, 0);
+                   });
     }
-    // common tail (loc_4852F1..485382)
     PanelPaint(app);
     SelectionReeval(app);
     mdl::ModelRecord* model = app->SelectedModel();
     if (model != nullptr) {
         SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
     }
-    if (app->CameraMode() != 0) {
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (std::int32_t i = 0; i < 0xFF; ++i) {
-            if (app->AccessorySlot(i) != nullptr) {
-                ApplyAccessoryTrack(app, i);
-            }
-        }
-        SyncAccessoryEditPanel(app);
-    }
+    if (app->CameraMode() != 0)
+        RefreshGlobalTracks(app);
 }
 // ------------------------------------------------------------------
 // 422 (0x00485CF2): reverse paste.  0x2F8 == 0 with a non-zero bone

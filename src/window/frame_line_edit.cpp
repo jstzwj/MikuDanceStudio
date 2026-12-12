@@ -283,7 +283,7 @@ void DeleteBoneCameraFrameLine(MMDApp* app) {
 
         // Auto-interpolation rebuild gate: checkbox 0x212 (0x43AFF4).
         const bool autoInterp =
-            SendMessageA(GetDlgItem(app->state.hwnd, panel::kPhysicsFrameCheckbox), BM_GETCHECK, 0,
+            SendMessageA(GetDlgItem(app->state.hwnd, panel::kAutoInterpolationCheckbox), BM_GETCHECK, 0,
                          0) == 1;
 
         for (int i = 0; i < static_cast<int>(mdl::kBoneKeyCapacity); ++i) { // 0x43B018..

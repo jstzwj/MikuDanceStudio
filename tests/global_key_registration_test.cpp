@@ -125,8 +125,7 @@ int main() {
     camera.parentModel = 2;
     camera.parentBone = 4;
     CheckTrack(
-        "camera", *app, app->CameraKeys(), camera,
-        [](MMDApp* a, const mdl::CameraClipboardRecord& s) { return RegisterCameraKey(a, s); },
+        "camera", *app, app->CameraKeys(), camera, RegisterCameraKey,
         [](const auto& k, const auto& s) {
             return k.distance == s.distance && k.eye[1] == s.eye[1] &&
                    k.parentModel == s.parentModel && k.parentBone == s.parentBone;

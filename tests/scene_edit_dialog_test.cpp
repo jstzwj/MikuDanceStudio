@@ -467,6 +467,40 @@ void DeleteSelfShadowKeys(Fixture& f) {
     }
 }
 
+void RegisterTypedSelfShadowDistance(Fixture& f) {
+    auto& app = *f.app;
+    app.CameraMode() = 1;
+    app.CurrentFrame() = 0;
+    app.CameraKeys()[0].selected = app.LightKeys()[0].selected = 1;
+    app.GravityKeys()[0].selected = 1;
+    auto& accessory = app.AccessoryKeys(mdl::kAccessorySlotCount - 1)[mdl::kTimelineKeyCapacity - 1];
+    accessory.selected = 1;
+    SetDlgItemTextA(f.window, panel::kSelfShadowRangeEdit, "0.4");
+    CommandDispatch(nullptr, MAKEWPARAM(panel::kRegisterSelfShadowButton, BN_CLICKED));
+    constexpr float expected = 0x1.999566p-4f;
+    Check(app.ShadowDistance() == expected && app.ShadowKeys()[0].distance == expected,
+          "register reads the typed self-shadow distance into the scene and keyframe");
+    Check(app.ShadowKeys()[0].selected && !app.CameraKeys()[0].selected &&
+              !app.LightKeys()[0].selected && !app.GravityKeys()[0].selected && !accessory.selected,
+          "self-shadow registration clears selection across all global and accessory tracks");
+
+    app.SelfShadowMode() = 2;
+    for (int frame : {30, 12}) {
+        app.CurrentFrame() = frame;
+        SetDlgItemTextA(f.window, panel::kSelfShadowRangeEdit, frame == 12 ? "9999.999" : "1250");
+        CommandDispatch(nullptr, MAKEWPARAM(panel::kRegisterSelfShadowButton, BN_CLICKED));
+    }
+    f.Save(L"shadow-register.pmm");
+    f.Reload(L"shadow-register.pmm");
+    const auto* keys = app.ShadowKeys();
+    Check(keys[0].distance == expected && keys[0].next == 2 &&
+              keys[2].frame == 12 && keys[2].previous == 0 && keys[2].next == 1 &&
+              keys[1].frame == 30 && keys[1].previous == 2 && keys[1].next == 0,
+          "PMM preserves slot order and both links for out-of-order self-shadow registration");
+    Check(keys[2].mode == 2 && keys[2].distance == 0x1.a36e2ep-24f && keys[1].distance == 0.0875f,
+          "PMM preserves the exact range from the seven-character self-shadow input");
+}
+
 void ClearsUnloadedBackgroundPaths(Fixture& f) {
     auto& app = *f.app;
     wcscpy_s(app.AviBackgroundPath(), 256, L"stale.avi");
@@ -541,14 +575,21 @@ void FullKeyTracks(HWND window) {
     mdl::AccessoryRecord accessory{};
     std::vector<mdl::AccessoryKey> accessoryKeys(mdl::kTimelineKeyCapacity);
     std::vector<mdl::SelfShadowKey> shadowKeys(mdl::kTimelineKeyCapacity);
+    std::vector<mdl::CameraKey> cameraKeys(mdl::kTimelineKeyCapacity);
     app->AccessorySlot(0) = &accessory;
     app->AccessoryKeys(0) = accessoryKeys.data();
     app->ShadowKeys() = shadowKeys.data();
-    for (unsigned i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-        accessoryKeys[i].frame = shadowKeys[i].frame = 2 * i;
-        accessoryKeys[i].previous = shadowKeys[i].previous = i == 0 ? 0 : i - 1;
-        accessoryKeys[i].next = shadowKeys[i].next = i + 1 < mdl::kTimelineKeyCapacity ? i + 1 : 0;
-    }
+    app->CameraKeys() = cameraKeys.data();
+    const auto fill = [](auto& keys) {
+        for (unsigned i = 0; i < keys.size(); ++i) {
+            keys[i].frame = 2 * i;
+            keys[i].previous = i == 0 ? 0 : i - 1;
+            keys[i].next = i + 1 < keys.size() ? i + 1 : 0;
+        }
+    };
+    fill(accessoryKeys);
+    fill(shadowKeys);
+    fill(cameraKeys);
     const auto lastFrame = shadowKeys.back().frame;
     app->LastRegisteredFrame() = lastFrame;
     for (bool english : {false, true}) {
@@ -558,7 +599,19 @@ void FullKeyTracks(HWND window) {
             ? L"You cannot regist over 10000point.\nPlease execute 'delete unused frame'"
             : MessageBoxText(L"登録ポイント数が10000個を越えました\nこれ以上の登録は行えません\n"
                              L"「ﾌﾚｰﾑ編集」の「不要ﾌﾚｰﾑ削除」を実行して下さい");
+        std::wstring cameraMessage = message;
+        cameraMessage.replace(cameraMessage.find(L"10000"), 5, std::to_wstring(mdl::kBoneKeyCapacity));
         for (int frame : {1, static_cast<int>(lastFrame + 1)}) {
+            reply = {IDOK};
+            RegisterCameraState(app.get(), frame);
+            Check(reply.visits == 1 && reply.caption == caption && reply.message == cameraMessage,
+                  "manual camera registration shows the architecture-specific bone limit");
+            reply = {IDOK};
+            mdl::CameraClipboardRecord camera{};
+            camera.frame = frame;
+            Check(!RegisterCameraKey(app.get(), camera) && reply.visits == 1 &&
+                      reply.caption == caption && reply.message == message,
+                  "pasting a camera key shows the actual camera capacity");
             reply = {IDOK};
             RegisterAccessoryKey(app.get(), frame, 0);
             Check(reply.visits == 1 && reply.caption == caption && reply.message == message,
@@ -570,11 +623,14 @@ void FullKeyTracks(HWND window) {
         }
     }
     Check(app->LastRegisteredFrame() == lastFrame && accessoryKeys.back().next == 0 &&
-              shadowKeys.back().next == 0, "failed registrations preserve the timeline end");
+              shadowKeys.back().next == 0 && cameraKeys.back().next == 0,
+          "failed registrations preserve the timeline end");
     reply = {IDOK};
     RegisterAccessoryKey(app.get(), lastFrame, 0);
     RegisterSelfShadowState(app.get(), lastFrame);
-    Check(reply.visits == 0 && accessoryKeys.back().selected && shadowKeys.back().selected,
+    RegisterCameraState(app.get(), lastFrame);
+    Check(reply.visits == 0 && accessoryKeys.back().selected && shadowKeys.back().selected &&
+              cameraKeys.back().selected,
           "an existing key can still be overwritten on a full track");
 }
 
@@ -655,6 +711,7 @@ int wmain(int argc, wchar_t** argv) {
         Fixture f(true);
         Check(f.ready, "PMM fixture");
         f.app->HInstance() = resources;
+        RegisterTypedSelfShadowDistance(f);
         ClearsUnloadedBackgroundPaths(f);
         SkippedModel(f);
         LegacyChainRecovery(f);

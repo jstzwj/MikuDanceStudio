@@ -171,7 +171,7 @@ constexpr int kCollapseMorphPanelButton = 528;
 constexpr int kExpandMorphPanelButton = 529;
 
 // ---- main window: option / display toggles ---------------------------------
-constexpr int kPhysicsFrameCheckbox = 530;  // 0x212 physics ON/OFF frame toggle
+constexpr int kAutoInterpolationCheckbox = 530;
 constexpr int kCameraRefBoneCheckbox = 531; // 0x213 camera reference = selected bone (vs 412)
 constexpr int kNextKeyframeButton = 532;
 constexpr int kPreviousKeyframeButton = 533;

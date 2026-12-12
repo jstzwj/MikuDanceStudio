@@ -6,9 +6,6 @@
 //               key list and synchronize controls 560..564
 //   0x004134E0  SyncAccessoryEditPanel: reload the accessory
 //               edit controls 474..486 from the selected accessory
-//   0x00411DF0  RegisterSelfShadowState: insert/overwrite the
-//               self-shadow key at a frame with the current mode + interval
-//               (the SelfShadow sibling of RegisterCameraState/RegisterLightState)
 // ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -22,12 +19,13 @@
 #include <cstring>
 #include <cmath>
 
-#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/ported_funcs.hpp"
 #include "../app/timeline_interpolation.hpp"
+#include "../model/global_key_track.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -86,14 +84,6 @@ void FormatLegacyOneDecimal(char* text, std::size_t size, float value) {
     sprintf_s(text, size, "%+3.1f", rounded);
 }
 
-template <typename Key>
-std::uint32_t FindKeyAtOrAfter(const Key* keys, std::uint32_t frame) {
-    std::uint32_t index = 0;
-    while (keys[index].frame < frame && keys[index].next != 0)
-        index = keys[index].next;
-    return index;
-}
-
 } // namespace
 
 void TraceSceneLightState(MMDApp* app, const char* stage) {
@@ -110,7 +100,7 @@ void RefreshLightPanel(MMDApp* app) {
         return;
 
     const std::uint32_t frame = app->state.currentFrame;
-    const mdl::LightKey& right = keys[FindKeyAtOrAfter(keys, frame)];
+    const mdl::LightKey& right = keys[mdl::FindKeyAtOrAfter(keys, frame)];
 
     float direction[3];
     float color[3];
@@ -175,6 +165,16 @@ void SetSelfShadowDistanceControls(HWND window, float distance) {
     SetWindowTextA(GetDlgItem(window, panel::kSelfShadowRangeEdit), text);
 }
 
+void CommitSelfShadowRange(MMDApp& app, HWND window) {
+    char text[8]{};
+    GetWindowTextA(GetDlgItem(window, panel::kSelfShadowRangeEdit), text, sizeof text);
+    const float range = static_cast<float>(std::atof(text));
+    const float remaining = 10000.0f - range;
+    app.ShadowDistance() = remaining / 100000.0f;
+    SendMessageA(GetDlgItem(window, panel::kSelfShadowRangeSlider), TBM_SETPOS, TRUE,
+                 static_cast<int>(range));
+}
+
 // VA 0x00411B90
 void RefreshSelfShadowPanel(MMDApp* app) {
     if (app == nullptr)
@@ -184,13 +184,13 @@ void RefreshSelfShadowPanel(MMDApp* app) {
         return;
 
     const std::uint32_t frame = app->state.currentFrame;
-    std::uint32_t index = FindKeyAtOrAfter(keys, frame);
+    std::uint32_t index = mdl::FindKeyAtOrAfter(keys, frame);
     if (keys[index].frame > frame)
         index = keys[index].previous;
 
     const mdl::SelfShadowKey& key = keys[index];
     app->SelfShadowMode() = static_cast<std::int8_t>(key.mode);
-    app->state.selfShadowDistance = key.distance;
+    app->ShadowDistance() = key.distance;
 
     const HWND main = app->state.hwnd;
     SetSelfShadowDistanceControls(main, key.distance);
@@ -293,54 +293,6 @@ void RestoreLoadedAccessorySelection(MMDApp& app) {
     if (const auto* parent = AccessoryParentModel(app, *accessory))
         AppendAccessoryParentBones(GetDlgItem(main, panel::kAttachBoneCombo), *parent);
     SyncAccessoryEditPanel(&app);
-}
-
-// VA 0x00411DF0 - self-shadow track's "register" backend:
-// exact-hit overwrite or free-slot splice of the 24-byte shadow key carrying
-// the current shadow mode (this+0xA0B10) and interval (this+0xA0B0C).
-void RegisterSelfShadowState(MMDApp* app, int frameValue) {
-    if (app == nullptr || frameValue < 0)
-        return;
-    std::uint32_t* keys = reinterpret_cast<std::uint32_t*>(app->ShadowKeys());
-    if (keys == nullptr)
-        return;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameValue);
-    const std::uint32_t current = FindKeyAtOrAfter(app->ShadowKeys(), frame);
-    std::uint32_t* currentRecord = keys + current * 6;
-
-    if (currentRecord[0] == frame) {
-        reinterpret_cast<std::uint8_t*>(currentRecord)[12] =
-            static_cast<std::uint8_t>(app->SelfShadowMode());
-        *reinterpret_cast<float*>(currentRecord + 4) = app->state.selfShadowDistance;
-        reinterpret_cast<std::uint8_t*>(currentRecord)[20] = 1;
-        return;
-    }
-
-    std::uint32_t freeIndex = 1;
-    while (freeIndex < mdl::kTimelineKeyCapacity && keys[freeIndex * 6] != 0)
-        ++freeIndex;
-    if (freeIndex >= mdl::kTimelineKeyCapacity) {
-        ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
-        return;
-    }
-
-    std::uint32_t* added = keys + freeIndex * 6;
-    if (currentRecord[0] < frame) {
-        currentRecord[2] = freeIndex;
-        added[1] = current;
-    } else {
-        const std::uint32_t previous = currentRecord[1];
-        keys[previous * 6 + 2] = freeIndex;
-        added[1] = previous;
-        currentRecord[1] = freeIndex;
-        added[2] = current;
-    }
-    added[0] = frame;
-    reinterpret_cast<std::uint8_t*>(added)[12] = static_cast<std::uint8_t>(app->SelfShadowMode());
-    *reinterpret_cast<float*>(added + 4) = app->state.selfShadowDistance;
-    reinterpret_cast<std::uint8_t*>(added)[20] = 1;
-    if (frame > app->state.lastRegisteredFrame)
-        app->state.lastRegisteredFrame = frame;
 }
 
 } // namespace mikudancestudio

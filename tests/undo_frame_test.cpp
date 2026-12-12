@@ -63,7 +63,7 @@ struct Fixture {
         };
         control(mds::panel::kCurrentFrameEdit, "EDIT", 0);
         control(mds::panel::kPhysicsCheckbox, "BUTTON", BS_CHECKBOX);
-        control(mds::panel::kPhysicsFrameCheckbox, "BUTTON", BS_CHECKBOX);
+        control(mds::panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
         originalEditProc = reinterpret_cast<WNDPROC>(
             SetWindowLongPtrA(GetDlgItem(window, mds::panel::kCurrentFrameEdit), GWLP_WNDPROC,
                               reinterpret_cast<LONG_PTR>(EditProc)));
@@ -159,7 +159,7 @@ void TestRegistration() {
               f.Undo().recordCount == 3 && f.Undo().keySnapshots[0].index == 1 &&
               f.Undo().keySnapshots[1].index == 4 && f.Undo().keySnapshots[2].index == 5,
           "middle insertion keeps the reference link and snapshot order");
-    CheckDlgButton(f.window, mds::panel::kPhysicsFrameCheckbox, BST_CHECKED);
+    CheckDlgButton(f.window, mds::panel::kAutoInterpolationCheckbox, BST_CHECKED);
     f.bones[1].trans[0] = 35.0f;
     f.Register(10);
     Check(f.keys[5].interpolation[0] == 64 && f.keys[5].interpolation[4] == 0 &&

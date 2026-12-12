@@ -31,6 +31,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../model/global_key_track.hpp"
 
 namespace mikudancestudio {
 void ReloadModels(MMDApp* app); // VA 0x0042E640 (timeline_advance.cpp)
@@ -357,16 +358,10 @@ void ResetAppState(MMDApp* app) {
     camArr[0].eye[1] = 10.0f;
     camArr[0].perspective = 0;
     camArr[0].fov = 30;
-    camArr[0].parentModel = -1;
     camArr[0].parentBone = 0;
-    for (std::size_t rec = 0; rec < mdl::kTimelineKeyCapacity; ++rec) { // 0x44F6D0
+    for (std::size_t rec = 0; rec < mdl::kTimelineKeyCapacity; ++rec) {
         camArr[rec].parentModel = -1;
-        for (int c = 0; c < 6; ++c) {
-            camArr[rec].interpolation[0][c] = 20;
-            camArr[rec].interpolation[1][c] = 20;
-            camArr[rec].interpolation[2][c] = 107;
-            camArr[rec].interpolation[3][c] = 107;
-        }
+        mdl::ResetCameraInterpolation(camArr[rec]);
     }
 
     // ---- D3DLIGHT9 default (cluster at 0x9E180) ---------------------------

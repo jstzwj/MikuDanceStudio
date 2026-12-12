@@ -390,13 +390,7 @@ void CommitEditControl(MMDApp* app, HWND edit) {
         }
     }
     if (edit == GetDlgItem(main, panel::kSelfShadowRangeEdit)) { // 0x231 shadow range
-        char text[256];
-        GetWindowTextA(edit, text, 8);
-        const double v = atof(text);
-        s.state.selfShadowDistance = // 0xA0D2C
-            static_cast<float>((10000.0 - v) / 100000.0);
-        SendMessageA(GetDlgItem(main, panel::kSelfShadowRangeSlider), TBM_SETPOS, 1,
-                     static_cast<LPARAM>(static_cast<int>(v)));
+        CommitSelfShadowRange(s, main);
         SelectTimelineTrack(GlobalTimelineTrack::SelfShadow);
         CommitEditControlTail(app, edit);
         return;

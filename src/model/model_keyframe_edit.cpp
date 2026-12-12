@@ -238,7 +238,7 @@ int RegisterBonePoseAtFrame(mdl::ModelRecord* model, int boneIndex, // VA 0x004B
         return static_cast<int>(frame);
 
     const HWND hwnd = static_cast<HWND>(model->hwnd);
-    const bool autoInterpolation = SendMessageA(GetDlgItem(hwnd, panel::kPhysicsFrameCheckbox),
+    const bool autoInterpolation = SendMessageA(GetDlgItem(hwnd, panel::kAutoInterpolationCheckbox),
                                                 BM_GETCHECK, 0, 0) == BST_CHECKED;
     mdl::BoneKey* const keys = model->boneKeys;
     mdl::BoneRecord* const bone = &model->boneTable[boneIndex];
@@ -522,7 +522,7 @@ void DeleteMarkedModelKeys(mdl::ModelRecord* model, int frame) { // VA 0x004A09E
     }
 
     const HWND hwnd = static_cast<HWND>(model->hwnd);
-    const bool autoInterpolation = SendMessageA(GetDlgItem(hwnd, panel::kPhysicsFrameCheckbox),
+    const bool autoInterpolation = SendMessageA(GetDlgItem(hwnd, panel::kAutoInterpolationCheckbox),
                                                 BM_GETCHECK, 0, 0) == BST_CHECKED;
     mdl::BoneRecord* const bones = model->boneTable;
     for (std::size_t i = 0; i < mdl::kBoneKeyCapacity; ++i) {

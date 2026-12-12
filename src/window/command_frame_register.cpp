@@ -158,46 +158,14 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "frame_key_selection.hpp"
 #include "slider_position.hpp"
 
 namespace mikudancestudio {
 
-// ---- helpers ported in other translation units (declared with original
-//      VAs; not yet registered in ported_funcs.hpp) -------------------------
-void PanelPaint(MMDApp* app);                    // VA 0x00414610
-void SelectionReeval(MMDApp* app);               // VA 0x00430510 (stubs.cpp)
-void RefreshLightPanel(MMDApp* app);             // VA 0x00411070 (ui_frame_refresh.cpp)
-void RefreshSelfShadowPanel(MMDApp* app);        // VA 0x00411B90 (ui_frame_refresh.cpp)
-void ApplyGravityTrack(MMDApp* app);             // VA 0x00412330 (was
-                                                 //  0x412330; track_apply.cpp)
-void ApplyAccessoryTrack(MMDApp* app, int slot); // VA 0x00413120 (was
-                                                 //  0x413120; accessory_paste.cpp)
-void SyncAccessoryEditPanel(MMDApp* app);        // VA 0x004134E0 (ui_frame_refresh.cpp)
-void ReloadModels(MMDApp* app);                  // VA 0x0042E640 (timeline_advance.cpp)
-
-// ---- not-yet-ported original call targets: declarations only; the stub
-//      bodies are consolidated in src/app/late_ports.cpp (finishing phase)
-// ---------------------------------------------------------------------------
-// VA 0x004414C0 - timeline "previous registration" jump (thiscall, app).
 void JumpPrevKeyframe(MMDApp* app);
-// VA 0x0044D940 - accessory-combo apply helper (thiscall, this = app).
-void ApplyModelComboSelection(MMDApp* app);
-// VA 0x00441070 - timeline "next registration" jump (thiscall, this = app;
-//                 called by case 532 at 0x48BC87 - distinct from sub_411070).
 void JumpNextKeyframe(MMDApp* app);
-// VA 0x0041ACD0 - camera-reference switch re-anchor (thiscall(app, old mode
-//                 byte); ).
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode);
-// VA 0x0042D6E0 - bone-edit undo snapshot push (thiscall, this = app; was
-//                 0x42D6E0).
-void PushBoneEditUndo(MMDApp* app);
-// VA 0x004C2080 - frame keyframe-register (thiscall on the model, frame,
-//                 3rd arg = app+0xA0CC4; ).
-// VA 0x00432FA0 - frame-apply refresh chain (thiscall, this = app).
-void RefreshAfterFrameApply(MMDApp* app); //  (ui_frame_step.cpp)
-// VA 0x00411DF0 - frame-scroll apply (thiscall(app, frame 0x980)).
-void RegisterSelfShadowState(MMDApp* app, int frame);
-// (ui_frame_refresh.cpp)
 
 namespace {
 
@@ -380,7 +348,7 @@ void HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::u
         RegisterSelectedBoneKeys(app->SelectedModel(), app->state.currentFrame,
                                  app->PlaybackPhysicsMode());
         // 0x9E16C = max(0x9E16C, model+0x31B0)
-        const std::int32_t frames = static_cast<std::int32_t>(ActiveModel(app)->maxFrame);
+        const auto frames = ActiveModel(app)->maxFrame;
         if (app->state.lastRegisteredFrame < frames)
             app->state.lastRegisteredFrame = frames;
         PanelPaint(app);      // 0x414610
@@ -528,7 +496,7 @@ void HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::u
         }
         mdl::ModelRecord* m = ActiveModel(app);
         RegisterMorphKeyCurrent(m, m->selectedMorphs[lane], app->state.currentFrame);
-        const std::int32_t frames = static_cast<std::int32_t>(ActiveModel(app)->maxFrame);
+        const auto frames = ActiveModel(app)->maxFrame;
         if (app->state.lastRegisteredFrame < frames)
             app->state.lastRegisteredFrame = frames;
         PanelPaint(app);
@@ -546,7 +514,7 @@ void HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::u
         break;
 
     // ---- 530: no jump-table target --------------------------------------
-    case panel::kPhysicsFrameCheckbox:
+    case panel::kAutoInterpolationCheckbox:
         break;
 
     // ---- 531: physics checkbox 0x213 -------------------------------------
@@ -594,15 +562,7 @@ void HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::u
             app->ViewOffsetX() = 0.0f;
             app->ViewOffsetY() = 0.0f;
             CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_CAMERA_TRACKING, MF_CHECKED);
-            ReloadModels(app); // 0x42E640 model-list reset
-            RefreshLightPanel(app);
-            RefreshSelfShadowPanel(app);
-            ApplyGravityTrack(app);
-            for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-                if (app->ObjectSlot(i) != nullptr)
-                    ApplyAccessoryTrack(app, i);
-            }
-            SyncAccessoryEditPanel(app);
+            RefreshGlobalTracks(app);
             if (app->CameraMode() == 0) {
                 app->CameraAttachmentTransformSuppressed() = 0;
                 PostModelReload(app); // 0x41A650 post-reload refresh
@@ -788,35 +748,10 @@ void HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::u
         break;
     }
 
-    // ---- 565: physics-interval edit box 0x235 ---------------------------
     case panel::kRegisterSelfShadowButton: { // 0x48D9A5
-        // atof of the 0x231 text (max 8 chars); self-shadow distance float
-        // 0xA0D2C = (10000 - v) / 100000 (dbl_52B9F8 / dbl_52BA00); slider
-        // 0x230 pos = (int)v; dirty flag; selection-bitmap clear; then the
-        // frame-scroll apply sub_411DF0(app, frame), SelectTimelineTrack(GlobalTimelineTrack::SelfShadow) and
-        // PanelPaint.
-        char buf[0x100];
-        GetWindowTextA(GetDlgItem(hwnd, panel::kSelfShadowRangeEdit), buf, 8);
-        const float v = static_cast<float>(atof(buf));
-        app->state.selfShadowDistance = static_cast<float>((10000.0 - (double)v) / 100000.0);
-        SendMessageA(GetDlgItem(hwnd, panel::kSelfShadowRangeSlider), TBM_SETPOS, 1,
-                     static_cast<LPARAM>(static_cast<std::int32_t>(v)));
+        CommitSelfShadowRange(*app, hwnd);
         app->SceneModified() = 1;
-        // rigid 0x374 (+0x48, 0x54-step), joint 0x378 (+0x24, 0x28-step),
-        // IK 0x37C (+0x14, 0x18-step), morph 0x380 (+0x21, 0x24-step),
-        // 0x2710 records each
-        for (std::size_t key = 0; key < mdl::kTimelineKeyCapacity; ++key) {
-            app->CameraKeys()[key].selected = 0;
-            app->LightKeys()[key].selected = 0;
-            app->ShadowKeys()[key].selected = 0;
-            app->GravityKeys()[key].selected = 0;
-        }
-        // Clear selection in every accessory timeline.
-        for (int s = 0; s < mdl::kAccessorySlotCount; ++s) {
-            mdl::AccessoryKey* keys = app->AccessoryKeys(s);
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
-                keys[i].selected = 0;
-        }
+        editor::ClearGlobalKeySelection(*app);
         RegisterSelfShadowState(app, app->state.currentFrame);
         SelectTimelineTrack(GlobalTimelineTrack::SelfShadow);
         PanelPaint(app);

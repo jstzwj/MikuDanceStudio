@@ -17,6 +17,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "btBulletDynamicsCommon.h"
 #include "dialog_scaffold.hpp"
+#include "frame_key_selection.hpp"
 #include "slider_position.hpp"
 
 namespace mikudancestudio {
@@ -145,33 +146,12 @@ LRESULT CALLBACK GravitySettingEditSubclassProc( // VA 0x00466370
     return CallWindowProcA(app->GravitySettingEditProc(), hwnd, msg, wParam, lParam);
 }
 
-// VA 0x00460080 - gravity-setting dialog OK ("register"): dirty flag, clear the
-// selection marks of the four global frame tables (camera 0x374 +0x48,
-// light 0x378 +0x24, self-shadow 0x37C +0x14, gravity 0x380 +0x21) and of
-// all 255 accessory tracks (0x384 blobs, +0x18, 0x3C stride), rebuild via
-// 0x412B20 at the current frame, then SelectTimelineTrack(GlobalTimelineTrack::Gravity) + PanelPaint.
-void ApplyGravitySettingDialog(MMDApp* app) { // VA 0x00460080
+void ApplyGravitySettingDialog(MMDApp* app) {
     app->SceneModified() = 1;
-    mdl::CameraKey* camera = app->CameraKeys();
-    mdl::LightKey* light = app->LightKeys();
-    mdl::SelfShadowKey* shadow = app->ShadowKeys();
-    mdl::GravityKey* gravity = app->GravityKeys();
-    for (std::size_t i = 0; i < 10000; ++i) {
-        camera[i].selected = 0;
-        light[i].selected = 0;
-        shadow[i].selected = 0;
-        gravity[i].selected = 0;
-    }
-    for (int slot = 0; slot < 255; ++slot) {
-        mdl::AccessoryKey* acc = app->AccessoryKeys(slot);
-        if (acc == nullptr)
-            continue;
-        for (std::size_t i = 0; i < 10000; ++i)
-            acc[i].selected = 0;
-    }
-    RegisterGravityKeyCurrent(app, app->state.currentFrame); // 0x412B20
-    SelectTimelineTrack(GlobalTimelineTrack::Gravity);       // 0x440AC0
-    PanelPaint(app);                                         // 0x414610
+    editor::ClearGlobalKeySelection(*app);
+    RegisterGravityKeyCurrent(app, app->CurrentFrame());
+    SelectTimelineTrack(GlobalTimelineTrack::Gravity);
+    PanelPaint(app);
 }
 
 } // namespace

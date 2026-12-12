@@ -174,7 +174,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     s.SeparateWindowWidth() = winR - winL;
     s.SeparateWindowHeight() = rect.bottom - winT;
     char checkMenu12D = 1;     // -> CheckMenuItem 0x12D
-    int checkPhysicsFrame = 1; // -> auto-click dlg item 530
+    bool autoInterpolation = true;
     int startMaximized = 0;    // maximized
 
     int X = 0, Y = 0, nWidth = 0, nHeight = 0;
@@ -218,7 +218,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
                 fscanf_s(stream, "%d\n", &s.SeparateWindowHeight());
                 if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                     if (tmp == 0)
-                        checkPhysicsFrame = 0;
+                        autoInterpolation = false;
                     if (fscanf_s(stream, "%d\n", &tmp) != -1) {
                         ReadConfigPath(stream, app->DirModel());
                         ReadConfigPath(stream, app->DirAccs());
@@ -371,8 +371,8 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
         HMENU menu = GetMenu(static_cast<HWND>(s.Hwnd()));
         CheckMenuItem(menu, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_CHECKED);
     }
-    if (checkPhysicsFrame == 1) { // 0x47C036
-        HWND item = GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPhysicsFrameCheckbox);
+    if (autoInterpolation) {
+        HWND item = GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kAutoInterpolationCheckbox);
         SendMessageA(item, BM_SETCHECK, 1, 0);
     }
     InvalidateRect(static_cast<HWND>(s.Hwnd()), nullptr, FALSE);

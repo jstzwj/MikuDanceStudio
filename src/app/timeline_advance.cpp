@@ -441,33 +441,23 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
 
     // ---- 4C. self-shadow track (0x417DB9..0x417E9B) ------------------------
     if (editGate && s.ShadowTrackActive() != 0) {
-        mdl::SelfShadowKey* keys = s.ShadowKeys();
-        while (true) {
-            const mdl::SelfShadowKey& key = keys[s.ShadowTrackCursor()];
-            if (!(static_cast<double>(key.frame) < frame && s.ShadowTrackActive() != 0))
-                break;
-            const std::uint32_t next = key.next;
-            if (next != 0) {
-                s.ShadowTrackCursor() = next;
-            } else {
+        const auto* keys = s.ShadowKeys();
+        auto& cursor = s.ShadowTrackCursor();
+        while (static_cast<decltype(frame)>(keys[cursor].frame) < frame) {
+            const auto next = keys[cursor].next;
+            if (!next) {
                 s.ShadowTrackActive() = 0;
-                s.ShadowMode() = static_cast<signed char>(key.mode);
-                s.ShadowDistance() = key.distance;
                 break;
             }
+            cursor = next;
         }
-        if (s.ShadowTrackActive() != 0) {
-            const mdl::SelfShadowKey& current = keys[s.ShadowTrackCursor()];
-            const std::uint32_t frameCur = current.frame;
-            if (frame == static_cast<double>(frameCur)) {
-                s.ShadowMode() = static_cast<signed char>(current.mode);
-                s.ShadowDistance() = current.distance;
-            } else {
-                const mdl::SelfShadowKey& previous = keys[current.previous];
-                s.ShadowMode() = static_cast<signed char>(previous.mode);
-                s.ShadowDistance() = previous.distance;
-            }
-        }
+
+        // Self-shadow holds its last value until the next key is reached.
+        const auto& current = keys[cursor];
+        const bool atKey = frame == static_cast<decltype(frame)>(current.frame);
+        const auto& key = !s.ShadowTrackActive() || atKey ? current : keys[current.previous];
+        s.SelfShadowMode() = static_cast<std::int8_t>(key.mode);
+        s.ShadowDistance() = key.distance;
     }
 
     // ---- 4D. physics-gravity track (0x417EB1..0x41808D) -------------------
@@ -526,10 +516,6 @@ void PlaybackPoseAdvance(MMDApp* app, int advance) {
             continue;
         auto& cursor = s.AccessoryTrackCursor(i);
         mdl::AccessoryKey* keys = s.AccessoryKeys(i);
-        // The original dereferences the slot pointer directly; a null slot
-        // means the track is orphaned (object never restored), so the plain
-        // null check below retires it exactly like the reachable original
-        // behaviour (same form Wave1-C left in accessory_paste.cpp).
         mdl::AccessoryRecord* const accessorySlot = s.AccessorySlot(i);
         if (keys == nullptr || accessorySlot == nullptr) {
             s.AccessoryTrackActive(i) = 0;

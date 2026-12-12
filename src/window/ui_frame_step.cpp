@@ -21,11 +21,17 @@
 
 namespace mikudancestudio {
 
-void RefreshSelfShadowPanel(MMDApp* app);
-void ApplyGravityTrack(MMDApp* app);
-void ApplyAccessoryTrack(MMDApp* app, int index);
-void SyncAccessoryEditPanel(MMDApp* app);
-void AviBgOverlayRefresh(MMDApp* app);
+void RefreshGlobalTracks(MMDApp* app) {
+    ReloadModels(app);
+    RefreshLightPanel(app);
+    RefreshSelfShadowPanel(app);
+    ApplyGravityTrack(app);
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+        if (app->AccessorySlot(slot))
+            ApplyAccessoryTrack(app, slot);
+    }
+    SyncAccessoryEditPanel(app);
+}
 
 namespace {
 
@@ -75,30 +81,14 @@ void ApplyFrameToModels(MMDApp* app) {
 void RefreshFrameContext(MMDApp* app) {
     const HWND hwnd = static_cast<HWND>(app->Hwnd());
     if (app->CameraMode() != 0) {
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (int slot = 0; slot < 0xFF; ++slot) {
-            if (app->AccessorySlot(slot) != nullptr)
-                ApplyAccessoryTrack(app, slot);
-        }
-        SyncAccessoryEditPanel(app);
+        RefreshGlobalTracks(app);
         return;
     }
 
     if (app->state.followCameraEnabled != 0) {
         app->ViewOffsetX() = 0.0f;
         app->ViewOffsetY() = 0.0f;
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (int slot = 0; slot < 0xFF; ++slot) {
-            if (app->AccessorySlot(slot) != nullptr)
-                ApplyAccessoryTrack(app, slot);
-        }
-        SyncAccessoryEditPanel(app);
+        RefreshGlobalTracks(app);
         const std::int32_t selected = app->CameraParentModel();
         if (selected >= 0) {
             mdl::ModelRecord* model = app->ModelSlot(selected);

@@ -7,6 +7,9 @@
 #include <cstring>
 #include <memory>
 #include <type_traits>
+#if defined(_M_IX86)
+#include <float.h>
+#endif
 
 using namespace mikudancestudio;
 
@@ -36,6 +39,39 @@ struct Window {
             DestroyWindow(handle);
     }
 };
+
+void TestAccessorySeek(MMDApp& app) {
+    constexpr int slot = mdl::kAccessorySlotCount - 1;
+    mdl::AccessoryRecord accessory{};
+    mdl::AccessoryKey keys[2]{};
+    keys[0].next = 1;
+    keys[0].scale = 0.2f;
+    keys[0].visible = 1;
+    keys[1].frame = 24;
+    keys[1].scale = 1.1f;
+    app.AccessorySlot(slot) = &accessory;
+    app.AccessoryKeys(slot) = keys;
+    app.CurrentFrame() = 5;
+#if defined(_M_IX86)
+    const unsigned saved = _controlfp(0, 0);
+    _controlfp(_PC_53, _MCW_PC);
+    ApplyAccessoryTrack(&app, slot);
+    Check(accessory.scale == 0x1.8ccccep-2f, "x87 keeps the product through addition", slot);
+    _controlfp(_PC_24, _MCW_PC);
+#endif
+    ApplyAccessoryTrack(&app, slot);
+    Check(accessory.visible && accessory.scale == 0x1.8cccccp-2f,
+          "seek interpolates scale in single precision and holds visibility", slot);
+#if defined(_M_IX86)
+    _controlfp(saved, _MCW_PC);
+#endif
+    app.CurrentFrame() = 25;
+    ApplyAccessoryTrack(&app, slot);
+    Check(!accessory.visible && accessory.scale == keys[1].scale, "seek holds the last key", slot);
+    app.CurrentFrame() = 0;
+    app.AccessorySlot(slot) = nullptr;
+    app.AccessoryKeys(slot) = nullptr;
+}
 
 void TestPlayback(MMDApp& app, bool dense) {
     auto accessories =
@@ -183,6 +219,7 @@ int main() {
 
     TestPlayback(*app, false);
     TestPlayback(*app, true);
+    TestAccessorySeek(*app);
 #if defined(_M_X64)
     TestFloatRounding(*app);
 #endif

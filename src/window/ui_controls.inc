@@ -336,7 +336,7 @@ inline constexpr ControlSpec kControls[] = {
      80,
      100,
      false}, // line 2388
-    {panel::kPhysicsFrameCheckbox,
+    {panel::kAutoInterpolationCheckbox,
      nullptr,
      "BUTTON",
      nullptr,

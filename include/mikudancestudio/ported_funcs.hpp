@@ -382,22 +382,22 @@ void SyncModelEditControls(mdl::ModelRecord* model);                    // VA 0x
 mdl::BonePoseSnapshot* BeginBonePoseUndo(mdl::ModelRecord& model, int count);
 void BeginBoneKeyInsertionUndo(mdl::ModelRecord& model, int frame, std::size_t count);
 void BeginRangeScaleBoneUndo(mdl::ModelRecord* model, int frame, int transformedKeyCount);
-// Global-track key registrars (0x410AA0 camera / 0x411900 light /
-// 0x4120B0 self-shadow / 0x412DF0 gravity): real bodies in
-// src/model/global_key_registration.cpp (sorted 10000-record list insert;
-// the original passes the key record by value on the stack - the port
-// takes (app, rec) with the same record layouts, a stub-era deviation
-// absorbed by those ports).
-// overflowAdvertised: point count printed in the table-full error. The paste path (this function's x64 prototype
-// at 0x410AA0) prints 10000; the live camera registrar (0x410560/x64 0x7FF7CB47B18D) prints
-// 600000. The original values differ between the two sites, hence the parameter.
-int RegisterCameraKey(MMDApp* app, const mdl::CameraClipboardRecord& rec,
-                      int overflowAdvertised = 10000);                         // VA 0x00410AA0
-int RegisterLightKey(MMDApp* app, const mdl::LightClipboardRecord& rec);       // VA 0x00411900
-int RegisterSelfShadowKey(MMDApp* app, const mdl::ShadowClipboardRecord& rec); // VA 0x004120B0
-int RegisterGravityKey(MMDApp* app, const mdl::GravityClipboardRecord& rec);   // VA 0x00412DF0
-// Track appliers (src/model/track_apply.cpp)
-void RegisterGravityKeyCurrent(MMDApp* app, std::int32_t frame); // VA 0x00412B20
+
+// Live controls register at an absolute frame. Clipboard and VMD frames are relative.
+void RegisterCameraState(MMDApp* app, int frame);
+void RegisterLightState(MMDApp* app, int frame);
+void RegisterSelfShadowState(MMDApp* app, int frame);
+void RegisterGravityKeyCurrent(MMDApp* app, std::int32_t frame);
+void RegisterAccessoryKey(MMDApp* app, int frame, int slot);
+
+int RegisterCameraKey(MMDApp* app, const mdl::CameraClipboardRecord& rec);
+int RegisterLightKey(MMDApp* app, const mdl::LightClipboardRecord& rec);
+int RegisterSelfShadowKey(MMDApp* app, const mdl::ShadowClipboardRecord& rec);
+int RegisterGravityKey(MMDApp* app, const mdl::GravityClipboardRecord& rec);
+int PasteAccessoryKeyRecord(MMDApp* app, const mdl::AccessoryClipboardKey& record,
+                            int useSelectedSlot);
+
+void RefreshGlobalTracks(MMDApp* app);
 void ApplyGravityTrack(MMDApp* app);                             // VA 0x00412330
 void ApplyAccessoryTrack(MMDApp* app, int slot);                 // VA 0x00413120
 
@@ -407,8 +407,6 @@ void RefillBoneRegisterCombo(MMDApp* app, int slot); // VA 0x00410040
 
 void* ConstructArrayElements(void* block, std::uint32_t elementSize, std::uint32_t count,
                              void (*constructor)(void*));
-int PasteAccessoryKeyRecord(MMDApp* app, const mdl::AccessoryClipboardKey& record,
-                            int useSelectedSlot);
 bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory,
                          const wchar_t* path); // VA 0x004C5F40
 void SyncAccessoryEditPanel(MMDApp* app);      // VA 0x004134E0
@@ -419,6 +417,7 @@ void RestoreLoadedAccessorySelection(MMDApp& app);
 //  the stub decl had zero callers and was removed.)
 void RefreshSelfShadowPanel(MMDApp* app); // VA 0x00411B90
 void SetSelfShadowDistanceControls(HWND window, float distance);
+void CommitSelfShadowRange(MMDApp& app, HWND window);
 void RefreshLightPanel(MMDApp* app);      // VA 0x00411070
 void TraceSceneLightState(MMDApp* app, const char* stage);
 void RelayoutSidebarControls(MMDApp* app);                        // VA 0x00442EB0
@@ -438,7 +437,6 @@ bool RegisterDisplayKeyFromRecord(mdl::ModelRecord* model, int frame, unsigned c
                                   const mdl::SelectorClipboardState* selEntries,
                                   int frameOffset);                 // 0x0049F8C0
 void RegisterDisplayKeyCurrent(mdl::ModelRecord* model, int frame); // 0x0049F480
-void RegisterAccessoryKey(MMDApp* app, int frame, int slot);        // 0x00413CB0
 void DeleteMarkedKeyframes(MMDApp* app);                            // VA 0x004316B0
 void SaveVmdFile(const wchar_t* path);             // VA 0x00419370 (src/io/vmd_save.cpp)
 void LoadAviFile(MMDApp* app);                     // VA 0x00433250 (real, src/media/media_load.cpp)

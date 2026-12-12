@@ -10,6 +10,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "pump_input.hpp"
+#include "../window/frame_key_selection.hpp"
 
 namespace mikudancestudio {
 
@@ -224,7 +225,7 @@ void PumpInterpolationToggle(MMDApp* app, HWND focus, bool focusNotInPanelEdit) 
           focusNotInPanelEdit))
         return;
     const HWND main = static_cast<HWND>(app->Hwnd());
-    const HWND box = GetDlgItem(main, panel::kPhysicsFrameCheckbox);
+    const HWND box = GetDlgItem(main, panel::kAutoInterpolationCheckbox);
     const LRESULT checked = SendMessageA(box, BM_GETCHECK, 0, 0);
     SendMessageA(box, BM_SETCHECK, checked == 1 ? 0 : 1, 0);
 }
@@ -324,16 +325,8 @@ void PumpGlobalEnterRegister(MMDApp* app, HWND focus, bool focusNotInPanelEdit) 
     // ---- G2: camera/accessory mode register ------------------------------
     if (FocusOk(app, focus) && app->PlaybackActive() == 0 && app->CameraMode() != 0 &&
         focusNotInPanelEdit && enterPressed && !altHeld) {
-        app->SceneModified() = 1; // 0xA0B0D
-        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-            app->CameraKeys()[i].selected = 0;  // 0x374 table
-            app->LightKeys()[i].selected = 0;   // 0x378 table
-            app->ShadowKeys()[i].selected = 0;  // 0x37C table
-            app->GravityKeys()[i].selected = 0; // 0x380 table
-        }
-        for (int slot = 0; slot < 0xFF; ++slot)
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
-                app->AccessoryKeys(slot)[i].selected = 0; // 0x384 table
+        app->SceneModified() = 1;
+        editor::ClearGlobalKeySelection(*app);
 
         const std::int32_t frame = app->CurrentFrame(); // 0x980
         if (app->GlobalTrackSelected(GlobalTimelineTrack::Camera) != 0)

@@ -62,7 +62,7 @@ MMDApp::MMDApp() : state{} {
 }
 MMDApp* g_Block = nullptr;
 int LoadVmdMotion(MMDApp*, const wchar_t*);
-int RegisterCameraKey(MMDApp*, const mdl::CameraClipboardRecord& record, int) {
+int RegisterCameraKey(MMDApp*, const mdl::CameraClipboardRecord& record) {
     cameras.push_back(record);
     return 1;
 }

@@ -1,29 +1,3 @@
-// ===========================================================================
-// VA 0x00412330 - ApplyGravityTrack  (0x7F1 bytes)  gravity-track apply + physics
-//                                    dialog (hwnd @ app+0xA0CCC) refresh
-// VA 0x00413120 - ApplyAccessoryTrack  (0x3B5 bytes)  accessory key-track apply
-// ===========================================================================
-// ApplyGravityTrack (called after VMD load, frame seek, physics-dialog edits and
-// PMM load): walks the physical-gravity track at app+0x380 (36B records
-// {+0 frame, +4 prev, +8 next, +0xC gravity magnitude, +0x10/+0x14/+0x18
-// gravity dir xyz, +0x1C iterations, +0x20 noise flag byte}) to the frame at
-// app+0x980 and writes app+0xA0CD4/9EDC8/9EDC4/9EDB8/9EDBC/9EDC0.  Exact
-// hit / dead end copy the record; between keys the five values lerp and the
-// noise offset is truncated before adding the previous amount. When the physics dialog
-// is open the controls refresh: "%3.2f" texts 709..712 (0x2C5..0x2C8),
-// "%d" text 713 (0x2C9), trackbars 637..639 (0x27D..0x27F) at
-// hundredths of the direction, check 731 (0x2DB) mirrors app+0xA0CD4, and control
-// 713 is enabled iff app+0xA0CD4 != 0.
-//
-// ApplyAccessoryTrack (per accessory slot idx): walks the 60B records of the track
-// at app+0x384[idx] to app+0x980 and copies into the accessory object at
-// app+0x9DD70[idx]: visible byte +0x210 (rec+0xC), +0x49C (rec+0xD),
-// floats +0x230/+0x234 (rec+0x10/+0x14), vec +0x220 (rec+0x28),
-// +0x22C (rec+0x34), vec +0x214 (rec+0x1C), +0x4A0 (rec+0x38).  Only
-// +0x34/+0x38 lerp between keys (the transparency-quirk pair); the rest
-// copy from the previous record.  Port adds null guards the original gets
-// from the 0x466D20 allocations.
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -31,7 +5,9 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
+#include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #if defined(_M_IX86)
 #include "mikudancestudio/mmd_math.hpp"
@@ -39,6 +15,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "../app/timeline_interpolation.hpp"
 #include "../window/slider_position.hpp"
+#include "global_key_track.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -83,32 +60,14 @@ void RefreshPhysicsDialog(MMDApp* app) {
 
 } // namespace
 
-// ---- VA 0x00412330 --------------------------------------------------------
-void ApplyGravityTrack(MMDApp* app) { // VA 0x00412330
-    const std::uint32_t frame = app->state.currentFrame;
-    mdl::GravityKey* const track = app->GravityKeys();
-    if (track == nullptr)
-        return; // guard: 0x466D20 allocates the track
+void ApplyGravityTrack(MMDApp* app) {
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto* track = app->GravityKeys();
+    if (!track)
+        return;
 
-    const auto recFrame = [&track](unsigned int idx) -> std::uint32_t& { return track[idx].frame; };
-
-    unsigned int idx = 0;
-    if (recFrame(0) < frame) { // 0x412390..
-        for (;;) {
-            const unsigned int next = track[idx].next;
-            if (next == 0) {
-                ApplyGravityRecord(app, track[idx]); // dead end
-                RefreshPhysicsDialog(app);
-                return;
-            }
-            idx = next;
-            if (recFrame(idx) >= frame)
-                break;
-        }
-    }
-
-    const mdl::GravityKey& rec = track[idx];
-    if (recFrame(idx) == frame) { // exact hit
+    const auto& rec = track[mdl::FindKeyAtOrAfter(track, frame)];
+    if (rec.frame <= frame) {
         ApplyGravityRecord(app, rec);
         RefreshPhysicsDialog(app);
         return;
@@ -136,8 +95,38 @@ void ApplyGravityTrack(MMDApp* app) { // VA 0x00412330
     RefreshPhysicsDialog(app);
 }
 
-// ---- VA 0x00413120 --------------------------------------------------------
-// Ported in src/window/accessory_paste.cpp (parallel-port winner: verbatim
-// prev-record copy in the between-keys branch, per 0x4131AC..0x413224).
+void ApplyAccessoryTrack(MMDApp* app, int slot) {
+    if (!app || slot < 0 || slot >= mdl::kAccessorySlotCount)
+        return;
+    const auto* keys = app->AccessoryKeys(slot);
+    auto* object = app->AccessorySlot(slot);
+    if (!keys || !object)
+        return;
+
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto& right = keys[mdl::FindKeyAtOrAfter(keys, frame)];
+    const auto& current = right.frame <= frame ? right : keys[right.previous];
+    object->visible = current.visible;
+    object->shadowEnabled = current.shadowEnabled;
+    object->parentModel = current.parentModel;
+    object->parentBone = current.parentBone;
+    std::memcpy(object->rotation, current.rotation, sizeof object->rotation);
+    std::memcpy(object->position, current.position, sizeof object->position);
+    if (right.frame <= frame) {
+        object->scale = right.scale;
+        object->opacity = right.opacity;
+        return;
+    }
+
+    // Only scale and opacity interpolate between accessory keys.
+#if defined(_M_IX86)
+    const float t = mmd_math::keyframeFraction(frame - current.frame, right.frame - current.frame);
+#else
+    const float t = static_cast<float>(static_cast<std::int32_t>(frame - current.frame)) /
+                    static_cast<float>(static_cast<std::int32_t>(right.frame - current.frame));
+#endif
+    object->scale = InterpolateKeyValue(current.scale, right.scale, t);
+    object->opacity = InterpolateKeyValue(current.opacity, right.opacity, t);
+}
 
 } // namespace mikudancestudio

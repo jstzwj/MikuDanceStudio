@@ -108,8 +108,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 fprintf(f, "%d\n", s.SeparateWindowY());
                 fprintf(f, "%d\n", s.SeparateWindowWidth());
                 fprintf(f, "%d\n", s.SeparateWindowHeight());
-                HWND dlg530 = GetDlgItem(hwnd, panel::kPhysicsFrameCheckbox);
-                fprintf(f, SendMessageA(dlg530, BM_GETCHECK, 0, 0) == 1 ? "1\n" : "0\n");
+                HWND interpolation = GetDlgItem(hwnd, panel::kAutoInterpolationCheckbox);
+                fprintf(f, SendMessageA(interpolation, BM_GETCHECK, 0, 0) == 1 ? "1\n" : "0\n");
                 fprintf(f, "1\n");
                 fwprintf(f, L"%s\n", app->DirModel());
                 fwprintf(f, L"%s\n", app->DirAccs());

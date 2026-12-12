@@ -8,7 +8,6 @@
 // ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-#include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <d3d9.h>
@@ -191,10 +190,6 @@ IDirect3DTexture9* AccessoryScreenTexture(MMDApp* app) {
                                                                       : app->CaptureTexture();
 }
 
-// The original order lookup dereferences the slot pointer directly; the
-// plain null check keeps the empty slots out of the walk exactly like the
-// reachable original behaviour (same form Wave1-C left in
-// accessory_paste.cpp's ApplyAccessoryTrack).
 mdl::AccessoryRecord* FindAccessoryByOrder(MMDApp* app, int order) {
     for (int slot = 0; slot < 255; ++slot) {
         mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
@@ -650,73 +645,6 @@ void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
     }
     SelectAccessoryTimelineTrack(app->SelectedAccessorySlot());
     InvalidateSelectionReadouts(app);
-}
-
-// VA 0x00413CB0 - register the accessory's current state at
-// one frame into its 10000-record key list (visible/shadow/parent fields +
-// pos/rot/scale/opacity), the same walk/overwrite/splice insert as the
-// other registrars.
-void RegisterAccessoryKey(MMDApp* app, int frameArg, int slot) { // 0x413CB0
-    if (app == nullptr || slot < 0 || slot >= 255)
-        return;
-    auto* object = app->AccessorySlot(slot);
-    auto* keys = app->AccessoryKeys(slot);
-    if (object == nullptr || keys == nullptr)
-        return;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameArg);
-    const mdl::AccessoryRecord& accessory = *object;
-
-    const auto fill = [&](int index) {
-        mdl::AccessoryKey& key = keys[index];
-        key.visible = accessory.visible;
-        key.shadowEnabled = accessory.shadowEnabled;
-        key.parentModel = accessory.parentModel;
-        key.parentBone = accessory.parentBone;
-        std::memcpy(key.position, accessory.position, sizeof key.position);
-        std::memcpy(key.rotation, accessory.rotation, sizeof key.rotation);
-        key.scale = accessory.scale;
-        key.opacity = accessory.opacity;
-        key.selected = 1;
-    };
-
-    int current = 0;
-    if (keys[0].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[current].next);
-            if (next == 0)
-                break;
-            current = next;
-            if (keys[current].frame >= frame)
-                break;
-        }
-    }
-    if (keys[current].frame == frame) {
-        fill(current);
-        return;
-    }
-
-    std::uint32_t freeIndex = 1;
-    while (freeIndex < mdl::kTimelineKeyCapacity && keys[freeIndex].frame != 0)
-        ++freeIndex;
-    if (freeIndex >= mdl::kTimelineKeyCapacity) {
-        ShowFrameRegistrationLimit(*app, mdl::kTimelineKeyCapacity);
-        return;
-    }
-
-    if (keys[current].frame < frame) {
-        keys[current].next = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].previous = static_cast<std::uint32_t>(current);
-    } else {
-        const int previous = static_cast<int>(keys[current].previous);
-        keys[previous].next = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].previous = static_cast<std::uint32_t>(previous);
-        keys[current].previous = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].next = static_cast<std::uint32_t>(current);
-    }
-    keys[freeIndex].frame = frame;
-    fill(freeIndex);
-    if (frame > app->LastRegisteredFrame())
-        app->LastRegisteredFrame() = frame;
 }
 
 void RenderAccessoriesFixed(MMDApp* app) { // 0x4C4A10

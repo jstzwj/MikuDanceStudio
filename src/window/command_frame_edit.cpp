@@ -16,7 +16,7 @@
 
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
-#include "mikudancestudio/global_key_layout.hpp"
+#include "../model/global_key_track.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/view_preset_angles.hpp"
@@ -43,26 +43,29 @@ static mdl::ModelRecord* ActiveModel(MMDApp* app) {
     return app->SelectedModel();
 }
 
-static void UnlinkAccessoryKey(mdl::AccessoryKey* keys, std::uint32_t index) {
-    mdl::AccessoryKey& key = keys[index];
-    keys[key.previous].next = key.next;
-    keys[key.next].previous = key.previous;
-    key.frame = 0;
-    key.previous = 0;
-    key.next = 0;
-}
+template <typename Key, typename Reset>
+static void DeleteSelectedKeys(Key* keys, Reset reset) {
+    if (!keys)
+        return;
 
-template <typename Key> static void UnlinkGlobalKey(Key* keys, std::uint32_t index) {
-    Key& key = keys[index];
-    keys[key.previous].next = key.next;
-    keys[key.next].previous = key.previous;
-    key.frame = 0;
-    key.previous = 0;
-    key.next = 0;
+    // Reset the permanent head in place. Unlink the remaining keys in slot order.
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+        Key& key = keys[i];
+        if (!key.selected)
+            continue;
+        if (i != 0) {
+            key.frame = 0;
+            keys[key.previous].next = key.next;
+            keys[key.next].previous = key.previous;
+            key.previous = 0;
+            key.next = 0;
+        }
+        key.selected = 0;
+        reset(key, i == 0);
+    }
 }
 
 static void ResetCameraRecord(mdl::CameraKey& key, bool head) {
-    key.selected = 0;
     key.distance = -45.0f;
     key.eye[0] = 0.0f;
     key.eye[1] = head ? 10.0f : 0.0f;
@@ -70,13 +73,12 @@ static void ResetCameraRecord(mdl::CameraKey& key, bool head) {
     std::memset(key.target, 0, sizeof(key.target));
     key.parentModel = -1;
     key.parentBone = 0;
-    std::memset(key.interpolation, 20, 12);
-    std::memset(reinterpret_cast<unsigned char*>(key.interpolation) + 12, 107, 12);
+    mdl::ResetCameraInterpolation(key);
 }
 
 static void ResetLightRecord(mdl::LightKey& key, bool head) {
-    key.selected = 0;
     if (head) {
+        key.next = 0;
         key.direction[0] = -0.5f;
         key.direction[1] = -1.0f;
         key.direction[2] = 0.5f;
@@ -90,23 +92,22 @@ static void ResetLightRecord(mdl::LightKey& key, bool head) {
 }
 
 static void ResetShadowRecord(MMDApp* app, mdl::SelfShadowKey& key) {
-    key.selected = 0;
+    key.next = 0;
     key.mode = app->Renderer()->postProcessEnabled != 0 ? 1 : 0;
     key.distance = 0.01125f;
 }
 
-static void ResetGravityRecord(mdl::GravityKey& key) {
-    key.selected = 0;
+static void ResetGravityRecord(mdl::GravityKey& key, bool) {
+    key.next = 0;
     key.noiseEnabled = 0;
     key.noise = 10;
-    key.acceleration = 9.8000002f;
+    key.acceleration = 9.8f;
     key.direction[0] = 0.0f;
     key.direction[1] = -1.0f;
     key.direction[2] = 0.0f;
 }
 
-static void ResetAccessoryRecord(mdl::AccessoryKey& key) {
-    key.selected = 0;
+static void ResetAccessoryRecord(mdl::AccessoryKey& key, bool) {
     key.parentBone = 0;
     key.visible = 1;
     key.shadowEnabled = 0;
@@ -117,75 +118,19 @@ static void ResetAccessoryRecord(mdl::AccessoryKey& key) {
     key.scale = 1.0f;
 }
 
-// VA 0x004316B0. Camera mode purges the five global track families; model
-// mode delegates to the exact 0x4A09E0 model-key deletion backend.
 void DeleteMarkedKeyframes(MMDApp* app) {
     if (app == nullptr) {
         return;
     }
     if (app->CameraMode() != 0) {
-        auto* camera = app->CameraKeys();
-        if (camera[0].selected != 0) {
-            ResetCameraRecord(camera[0], true);
-        }
-        for (std::uint32_t i = 1; i < 10000; ++i) {
-            if (camera[i].selected != 0) {
-                UnlinkGlobalKey(camera, i);
-                ResetCameraRecord(camera[i], false);
-            }
-        }
-
-        auto* light = app->LightKeys();
-        if (light[0].selected != 0) {
-            ResetLightRecord(light[0], true);
-            light[0].next = 0;
-        }
-        for (std::uint32_t i = 1; i < 10000; ++i) {
-            if (light[i].selected != 0) {
-                UnlinkGlobalKey(light, i);
-                ResetLightRecord(light[i], false);
-            }
-        }
-
-        auto* shadow = app->ShadowKeys();
-        if (shadow[0].selected != 0) {
-            ResetShadowRecord(app, shadow[0]);
-            shadow[0].next = 0;
-        }
-        for (std::uint32_t i = 1; i < 10000; ++i) {
-            if (shadow[i].selected != 0) {
-                UnlinkGlobalKey(shadow, i);
-                ResetShadowRecord(app, shadow[i]);
-            }
-        }
-
-        auto* gravity = app->GravityKeys();
-        if (gravity[0].selected != 0) {
-            ResetGravityRecord(gravity[0]);
-            gravity[0].next = 0;
-        }
-        for (std::uint32_t i = 1; i < 10000; ++i) {
-            if (gravity[i].selected != 0) {
-                UnlinkGlobalKey(gravity, i);
-                ResetGravityRecord(gravity[i]);
-            }
-        }
-
-        for (std::uint32_t slot = 0; slot < 255; ++slot) {
-            mdl::AccessoryKey* accessory = app->AccessoryKeys(slot);
-            if (accessory == nullptr) {
-                continue;
-            }
-            if (accessory[0].selected != 0) {
-                ResetAccessoryRecord(accessory[0]);
-            }
-            for (std::uint32_t i = 1; i < 10000; ++i) {
-                if (accessory[i].selected != 0) {
-                    UnlinkAccessoryKey(accessory, i);
-                    ResetAccessoryRecord(accessory[i]);
-                }
-            }
-        }
+        DeleteSelectedKeys(app->CameraKeys(), ResetCameraRecord);
+        DeleteSelectedKeys(app->LightKeys(), ResetLightRecord);
+        DeleteSelectedKeys(app->ShadowKeys(), [app](mdl::SelfShadowKey& key, bool) {
+            ResetShadowRecord(app, key);
+        });
+        DeleteSelectedKeys(app->GravityKeys(), ResetGravityRecord);
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
+            DeleteSelectedKeys(app->AccessoryKeys(slot), ResetAccessoryRecord);
     } else {
         mdl::ModelRecord* model = ActiveModel(app);
         if (model != nullptr)
@@ -195,16 +140,7 @@ void DeleteMarkedKeyframes(MMDApp* app) {
     PanelPaint(app);
     SelectionReeval(app);
     if (app->CameraMode() != 0) {
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (int slot = 0; slot < 255; ++slot) {
-            if (app->AccessoryKeys(slot) != nullptr) {
-                ApplyAccessoryTrack(app, slot);
-            }
-        }
-        SyncAccessoryEditPanel(app);
+        RefreshGlobalTracks(app);
     } else {
         mdl::ModelRecord* model = ActiveModel(app);
         if (model != nullptr) {
@@ -289,7 +225,7 @@ std::int32_t FindFirstSelectedCameraKey(MMDApp* app) {
 
 template <typename Key>
 void SelectGlobalFrameRange(Key* keys, std::uint32_t from, std::uint32_t to) {
-    for (std::uint32_t i = 0; i < 10000; ++i) {
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
         Key& key = keys[i];
         key.selected = 0;
         if (from <= key.frame && key.frame <= to && (i == 0 || key.frame != 0)) {
@@ -346,13 +282,6 @@ static void WriteCameraCurveChannel(MMDApp* app, mdl::CameraKey& key, std::size_
     key.interpolation[1][channel] = app->state.lightB[row];
     key.interpolation[2][channel] = app->state.lightC[row];
     key.interpolation[3][channel] = app->state.lightD[row];
-}
-
-static void ResetCameraCurveChannel(mdl::CameraKey& key, std::size_t channel) {
-    key.interpolation[0][channel] = 0x14;
-    key.interpolation[1][channel] = 0x14;
-    key.interpolation[2][channel] = 0x6B;
-    key.interpolation[3][channel] = 0x6B;
 }
 
 // Case-415 combo text compare (the original `repe cmpsb` of exactly `n`
@@ -732,7 +661,7 @@ static void SelectKeyframesInRange(MMDApp* app, HWND hwnd) {
             // accessory slot scan (loc_482C54..loc_482CED): the slot
             // whose byte +0x49D equals cursor-4; its AccessoryKey
             // timeline is swept.
-            for (std::int32_t slot = 0; slot < 0xFF; ++slot) {
+            for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
                 mdl::AccessoryRecord* acc = app->AccessorySlot(slot);
                 if (acc != nullptr &&
                     static_cast<unsigned int>(acc->order) == static_cast<unsigned int>(sel - 4)) {
@@ -831,7 +760,7 @@ static void SyncKeyframeSelection(MMDApp* app) {
         auto* gravityKeys = app->GravityKeys();
 
         const auto markAccessories = [app](std::uint32_t frame, std::int32_t excludedSlot) {
-            for (std::int32_t slot = 0; slot < 0xFF; ++slot) {
+            for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
                 if (slot == excludedSlot || app->AccessorySlot(slot) == nullptr) {
                     continue;
                 }
@@ -872,7 +801,7 @@ static void SyncKeyframeSelection(MMDApp* app) {
         }
         // accessory-blob marks (loc_480B7C..480D04): each marked blob
         // entry re-marks the four app tables and every *other* blob
-        for (std::int32_t slot = 0; slot < 0xFF; ++slot) {
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
             if (app->AccessorySlot(slot) == nullptr) {
                 continue;
             }
@@ -957,7 +886,7 @@ static void PasteInterpolationCurve(MMDApp* app, HWND hwnd) {
         SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
     if (app->CameraMode() != 0) {
         auto* keys = app->CameraKeys();
-        for (std::int32_t i = 0; i < 10000; ++i) {
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
             mdl::CameraKey& key = keys[i];
             if (key.selected == 0) {
                 continue;
@@ -1006,17 +935,15 @@ static void ResetInterpolationCurves(MMDApp* app, HWND hwnd) {
         SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
     if (app->CameraMode() != 0) {
         auto* keys = app->CameraKeys();
-        for (std::int32_t i = 0; i < 10000; ++i) {
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
             mdl::CameraKey& key = keys[i];
             if (key.selected == 0) {
                 continue;
             }
             if (sel < 6) {
-                ResetCameraCurveChannel(key, static_cast<std::size_t>(sel));
+                mdl::ResetCameraCurveChannel(key, static_cast<std::size_t>(sel));
             } else {
-                for (std::int32_t channel = 0; channel < 6; ++channel) {
-                    ResetCameraCurveChannel(key, channel);
-                }
+                mdl::ResetCameraInterpolation(key);
             }
         }
         SelectionReeval(app);
@@ -1225,7 +1152,7 @@ static void DeleteSelectedModel(MMDApp* app, HWND hwnd) {
     // Clear camera key attachment references to the deleted model.
     {
         auto* keys = app->CameraKeys();
-        for (std::int32_t i = 0; i < 10000; ++i) {
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
             if (keys[i].parentModel == found) {
                 keys[i].parentModel = -1;
                 keys[i].parentBone = 0;
@@ -1233,7 +1160,7 @@ static void DeleteSelectedModel(MMDApp* app, HWND hwnd) {
         }
     }
     // clear accessory references (0x9DD70 slots + 0x384 frame blobs)
-    for (std::int32_t i = 0; i < 0xFF; ++i) {
+    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
         mdl::AccessoryRecord* acc = app->AccessorySlot(i);
         if (acc == nullptr) {
             continue;
@@ -1244,7 +1171,7 @@ static void DeleteSelectedModel(MMDApp* app, HWND hwnd) {
         }
         auto* keys = app->AccessoryKeys(i);
         if (keys != nullptr) {
-            for (std::int32_t keyIndex = 0; keyIndex < 10000; ++keyIndex) {
+            for (std::size_t keyIndex = 0; keyIndex < mdl::kTimelineKeyCapacity; ++keyIndex) {
                 mdl::AccessoryKey& key = keys[keyIndex];
                 if (key.parentModel == found) {
                     key.parentModel = -1;
@@ -1452,10 +1379,8 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         ClearModelKeyMarks(model->morphKeys, mdl::kMorphKeyCapacity);
         ClearModelKeyMarks(model->displayKeys, mdl::kDisplayKeyCapacity);
         RegisterDisplayKeyCurrent(model, app->state.currentFrame);
-        const std::int32_t v = static_cast<std::int32_t>(model->maxFrame);
-        if (app->state.lastRegisteredFrame < v) {
-            app->state.lastRegisteredFrame = v;
-        }
+        if (app->LastRegisteredFrame() < model->maxFrame)
+            app->LastRegisteredFrame() = model->maxFrame;
         PanelPaint(app);
         break;
     }

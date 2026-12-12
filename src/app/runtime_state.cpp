@@ -5,6 +5,17 @@
 
 namespace mikudancestudio {
 
+void* ConstructArrayElements(void* block, std::uint32_t elementSize, std::uint32_t count,
+                             void (*constructor)(void*)) {
+    auto* element = static_cast<unsigned char*>(block);
+    for (std::int32_t remaining = static_cast<std::int32_t>(count - 1); remaining >= 0;
+         --remaining) {
+        constructor(element);
+        element += elementSize;
+    }
+    return block;
+}
+
 void MMDApp::ResetSceneLight() noexcept {
     auto& render = m_runtime.render;
     render.lightDirection[0] = -0.5f;

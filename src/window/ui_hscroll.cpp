@@ -254,15 +254,13 @@ void HandleHScroll(LPARAM lParam, WPARAM wParam) {
         }
         SelectTimelineTrack(GlobalTimelineTrack::Camera);
     }
-    // ---- 560: physics-interval ratio slider --------------------------------
+    // Self-shadow range
     else if (ctrl == GetDlgItem(hwnd, panel::kSelfShadowRangeSlider)) {
-        const LRESULT pos =
-            SendMessageA(GetDlgItem(hwnd, panel::kSelfShadowRangeSlider), TBM_GETPOS, 0, 0);
-        app->state.selfShadowDistance =
-            static_cast<float>(static_cast<double>(10000 - static_cast<int>(pos)) / 100000.0);
-        char buf[256];
-        sprintf_s(buf, 0x100, "%d", static_cast<int>(pos));
-        SetWindowTextA(GetDlgItem(hwnd, panel::kSelfShadowRangeEdit), buf);
+        const int range = static_cast<int>(SendMessageA(ctrl, TBM_GETPOS, 0, 0));
+        app->ShadowDistance() = static_cast<float>(10000 - range) / 100000.0f;
+        char text[16];
+        sprintf_s(text, sizeof text, "%d", range);
+        SetWindowTextA(GetDlgItem(hwnd, panel::kSelfShadowRangeEdit), text);
         app->SceneModified() = 1;
         SelectTimelineTrack(GlobalTimelineTrack::SelfShadow);
     }

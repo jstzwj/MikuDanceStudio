@@ -139,7 +139,7 @@ void HandleWindowSize(MMDApp* app) {
     MoveCtrl(hwnd, panel::kCurvePasteButton, 144, bottom - 52, 63, 18);
     MoveCtrl(hwnd, panel::kCurveCopyButton, 144, bottom - 78, 63, 18);
     MoveCtrl(hwnd, panel::kInterpCurveCombo, 144, bottom - 135, 63, 120);
-    MoveCtrl(hwnd, panel::kPhysicsFrameCheckbox, 144, bottom - 105, 13, 13);
+    MoveCtrl(hwnd, panel::kAutoInterpolationCheckbox, 144, bottom - 105, 13, 13);
     MoveCtrl(hwnd, panel::kMainComboModel, 225, bottom - 138, 125, 200);
     MoveCtrl(hwnd, panel::kLoadModelButton, 224, bottom - 112, 60, 21);
     MoveCtrl(hwnd, panel::kDeleteModelButton, 291, bottom - 112, 60, 21);

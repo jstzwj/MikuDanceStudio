@@ -1021,6 +1021,101 @@ void TestSelfShadowOnFrameStep() {
 #endif
 }
 
+void TestSelfShadowPlayback() {
+    auto app = std::make_unique<mds::MMDApp>();
+    app->state = {};
+    mdl::SelfShadowKey keys[] = {
+        {0, 0, 1, 1, {}, 0.07f},
+        {30, 0, 0, 2, {}, 0.03f},
+    };
+    app->CameraMode() = 1;
+    app->ShadowKeys() = keys;
+    app->ShadowTrackActive() = 1;
+    const auto play = [&](float seconds, int index, bool active) {
+        app->PlaybackCursorSeconds() = seconds;
+        mds::PlaybackPoseAdvance(app.get(), 0);
+        Check(app->SelfShadowMode() == keys[index].mode &&
+                  app->ShadowDistance() == keys[index].distance &&
+                  (app->ShadowTrackActive() != 0) == active,
+              "playback holds the previous shadow key and retires the track past the last key");
+    };
+    play(0.0f, 0, true);
+    play(0.75f, 0, true);
+    play(1.0f, 1, true);
+    play(1.25f, 1, false);
+    app->ShadowKeys() = nullptr;
+}
+
+void TestSelfShadowDistanceEdit() {
+    Fixture f;
+    HWND edit = Child(f.window, mds::panel::kSelfShadowRangeEdit);
+    HWND slider = Child(f.window, mds::panel::kSelfShadowRangeSlider, TRACKBAR_CLASSA);
+    SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(0, 9999));
+    const auto enter = [&](const char* text, float distance, int position) {
+        SetWindowTextA(edit, text);
+        mds::EditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
+        Check(f.app->ShadowDistance() == distance, "Enter stores the native self-shadow distance");
+        Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == position,
+              "Enter truncates the typed self-shadow range for the slider");
+    };
+    enter("0.4", 0x1.999566p-4f, 0);
+    enter("9999.999", 0x1.a36e2ep-24f, 9999);
+
+    SendMessageA(slider, TBM_SETPOS, TRUE, 8875);
+    f.app->SceneModified() = 0;
+    mds::HandleHScroll(reinterpret_cast<LPARAM>(slider), TB_THUMBTRACK);
+    Check(f.app->ShadowDistance() == 0.01125f &&
+              TextIs(f.window, mds::panel::kSelfShadowRangeEdit, "8875") && f.app->SceneModified(),
+          "dragging the self-shadow slider updates the distance and edit");
+}
+
+void TestCameraRegistration() {
+    Fixture f;
+    auto& app = *f.app;
+    std::vector<mdl::CameraKey> keys(mdl::kTimelineKeyCapacity);
+    app.CameraKeys() = keys.data();
+    const auto box = Child(f.window, mds::panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
+    const auto defaultCurve = [](const mdl::CameraKey& key) {
+        for (int row = 0; row < 4; ++row) {
+            for (auto value : key.interpolation[row]) {
+                if (value != (row < 2 ? 20 : 107))
+                    return false;
+            }
+        }
+        return true;
+    };
+    app.CurrentFrame() = 48;
+    app.CameraFov() = 38.75f;
+    app.CameraPosition()[1] = 6.5f;
+    app.CameraRotation()[2] = 0.375f;
+    app.CameraParentModel() = 3;
+    app.CameraParentBone() = 4;
+    mds::RegisterCameraState(&app, 20);
+    auto& key = keys[1];
+    Check(key.frame == 20 && app.LastRegisteredFrame() == 20 && key.fov == 38 &&
+              key.eye[1] == 6.5f && key.target[2] == 0.375f && key.parentModel == 3 &&
+              key.parentBone == 4 && defaultCurve(key),
+          "manual camera registration uses the absolute frame and default interpolation");
+
+    key.interpolation[3][5] = 42;
+    app.CameraDistance() = -55.0f;
+    app.LastRegisteredFrame() = 9;
+    mds::RegisterCameraState(&app, 20);
+    Check(key.distance == -55.0f && key.interpolation[3][5] == 42 &&
+              app.LastRegisteredFrame() == 9 && !keys[2].frame,
+          "overwriting a camera key preserves its curve and the timeline extent");
+    SendMessageA(box, BM_SETCHECK, BST_CHECKED, 0);
+    mds::RegisterCameraState(&app, 20);
+    Check(defaultCurve(key), "checked interpolation reset applies on overwrite");
+
+    mdl::CameraClipboardRecord pasted{};
+    pasted.frame = 20u - static_cast<unsigned>(app.CurrentFrame());
+    pasted.interpolation[23] = 89;
+    Check(mds::RegisterCameraKey(&app, pasted) && key.interpolation[3][5] == 89,
+          "camera paste uses the source curve even with interpolation reset checked");
+    app.CameraKeys() = nullptr;
+}
+
 void TestLightKeyInterpolation() {
     Fixture f;
     struct LightDevice : SnapshotDeviceFixture {
@@ -2238,6 +2333,9 @@ int main() {
     TestGravityKeyInterpolationOnFrameStep();
     TestGravityDirectionSliders();
     TestSelfShadowOnFrameStep();
+    TestSelfShadowPlayback();
+    TestSelfShadowDistanceEdit();
+    TestCameraRegistration();
     TestLightKeyInterpolation();
     TestViewPresetButtons();
     TestNumpadViewPresets();

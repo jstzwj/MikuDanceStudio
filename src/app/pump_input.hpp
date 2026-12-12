@@ -44,8 +44,4 @@ void PanParentedCamera(MMDApp* app, int dx, int dy);
 
 void FineShadowModeNotice(MMDApp* app);
 void RefreshAfterFrameApply(MMDApp* app);
-void RegisterCameraState(MMDApp* app, int frame);
-void RegisterLightState(MMDApp* app, int frame);
-void RegisterSelfShadowState(MMDApp* app, int frame);
-void RegisterGravityKeyCurrent(MMDApp* app, std::int32_t frame);
 } // namespace mikudancestudio

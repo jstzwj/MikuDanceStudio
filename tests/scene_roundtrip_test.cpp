@@ -292,6 +292,88 @@ mdl::AccessoryRecord& AddFixtureAccessory(Fixture& f, int slot, const std::files
     return *accessory;
 }
 
+void ExerciseGlobalClipboard() {
+    Fixture f(true);
+    Check(f.ready, "global clipboard fixture");
+    auto& app = *f.app;
+    app.CameraMode() = 1;
+    app.CurrentFrame() = 50;
+    const auto path = f.directory / L"triangle.x";
+    WriteAccessory(path);
+    constexpr int slot = mdl::kAccessorySlotCount - 1;
+    auto& accessory = AddFixtureAccessory(f, slot, path, "upper");
+    accessory.position[0] = 6.25f;
+    accessory.visible = 1;
+    accessory.shadowEnabled = 1;
+    app.CameraDistance() = -33.0f;
+    app.LightDirection()[1] = -0.75f;
+    app.SelfShadowMode() = 2;
+    app.ShadowDistance() = 0.03125f;
+    app.GravityX() = 0.25f;
+    app.GravityNoise() = 17;
+    app.GravityNoiseEnabled() = 1;
+    RegisterCameraState(&app, 10);
+    RegisterLightState(&app, 6);
+    RegisterSelfShadowState(&app, 12);
+    RegisterGravityKeyCurrent(&app, 8);
+    RegisterAccessoryKey(&app, 14, slot);
+    app.CameraKeys()[1].interpolation[3][5] = 75;
+    CommandDispatch(nullptr, panel::kCopyFramesButton);
+    const auto& counts = app.ClipboardCounts();
+    Check(counts.cameras == 1 && counts.lights == 1 && counts.shadows == 1 &&
+              counts.gravity == 1 && counts.accessories == 1,
+          "copy one selected key per global and accessory track");
+    Check(app.LightClipboard()[0].frame == 0 && app.GravityClipboard()[0].frame == 2 &&
+              app.CameraClipboard()[0].frame == 4 && app.ShadowClipboard()[0].frame == 6 &&
+              app.AccessoryClipboard()[0].frameOffset == 8,
+          "all copied tracks use the earliest selected frame as their origin");
+
+    auto& pasted = app.AccessoryKeys(slot)[2];
+    pasted.reserved[0] = 0x57;
+    pasted.reservedSelection[1] = 0xab;
+    app.PhysicsResetPending() = 0;
+    CommandDispatch(nullptr, panel::kPasteButton);
+    Check(!app.PhysicsResetPending() && app.LastRegisteredFrame() == 58,
+          "global paste extends the timeline without requesting a physics reset");
+    const auto checkPaste = [](const auto* keys, unsigned frame) {
+        Check(!keys[1].selected && keys[1].next == 2 && keys[2].selected &&
+                  keys[2].frame == frame && keys[2].previous == 1 && !keys[2].next,
+              "paste selects only the new key and links it after the source");
+    };
+    checkPaste(app.LightKeys(), 50);
+    checkPaste(app.GravityKeys(), 52);
+    checkPaste(app.CameraKeys(), 54);
+    checkPaste(app.ShadowKeys(), 56);
+    checkPaste(app.AccessoryKeys(slot), 58);
+    Check(app.LightKeys()[2].direction[1] == -0.75f && app.GravityKeys()[2].noise == 17 &&
+              app.GravityKeys()[2].noiseEnabled && app.GravityKeys()[2].direction[0] == 0.25f &&
+              app.CameraKeys()[2].distance == -33.0f && app.CameraKeys()[2].interpolation[3][5] == 75 &&
+              app.ShadowKeys()[2].mode == 2 && app.ShadowKeys()[2].distance == 0.03125f,
+          "pasted global keys preserve their source values");
+    Check(pasted.position[0] == 6.25f && pasted.visible && pasted.shadowEnabled &&
+              pasted.reserved[0] == 0x57 && pasted.reservedSelection[1] == 0xab,
+          "pasting an accessory changes only the named fields");
+
+    CommandDispatch(nullptr, panel::kDeleteFramesButton);
+    Check(!pasted.frame && !app.GravityKeys()[2].frame && !app.GravityKeys()[1].next &&
+              app.GravityKeys()[2].noise == 10 && !app.GravityKeys()[2].noiseEnabled,
+          "deleting the pasted keys releases their slots and resets gravity defaults");
+    CommandDispatch(nullptr, panel::kPasteButton);
+    checkPaste(app.GravityKeys(), 52);
+    checkPaste(app.AccessoryKeys(slot), 58);
+    app.ReleaseClipboardBuffers();
+
+    app.CameraKeys()[0].selected = app.ShadowKeys()[0].selected = 1;
+    app.AccessoryKeys(slot)[0].selected = app.GravityKeys()[0].selected = 1;
+    CommandDispatch(nullptr, panel::kDeleteFramesButton);
+    Check(app.CameraKeys()[0].next == 1 && app.AccessoryKeys(slot)[0].next == 1 &&
+              !app.ShadowKeys()[0].next && !app.GravityKeys()[0].next,
+          "deleting frame zero keeps the camera and accessory links only");
+    Check(app.CameraKeys()[0].eye[1] == 10.0f && app.CameraKeys()[0].distance == -45.0f &&
+              app.GravityKeys()[0].acceleration == 9.8f && app.GravityKeys()[0].direction[1] == -1,
+          "camera and gravity restore their frame-zero defaults");
+}
+
 void Exercise(Fixture& f) {
     auto& app = *f.app;
     auto& model = f.LoadModel(0, 1);
@@ -767,7 +849,8 @@ int main(int argc, char** argv) {
             complexScene = complex;
             if (!rootReference.empty())
                 referenceDirectory = complex ? rootReference / "complex" : rootReference;
-            Fixture fixture;
+            // Scene state can round-trip on CPU buffers. Native comparisons need a D3D9 device.
+            Fixture fixture(referenceDirectory.empty());
             if (!fixture.ready) {
                 std::puts("SKIP: D3D9 devices unavailable");
                 return 77;
@@ -784,6 +867,8 @@ int main(int argc, char** argv) {
             if (!complex && referenceDirectory.empty())
                 ExerciseHighAccessorySlot(fixture);
         }
+        if (referenceDirectory.empty())
+            ExerciseGlobalClipboard();
         Check(dialogs == 0, "no unexpected dialogs");
         std::puts("scene roundtrip passed");
         return 0;

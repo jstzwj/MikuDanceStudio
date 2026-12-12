@@ -71,7 +71,6 @@ add_library(mikudancestudio_core STATIC
     src/window/wndproc_aux_windows.cpp
     src/window/command_dispatch.cpp
     src/window/frame_line_edit.cpp
-    src/window/accessory_paste.cpp
     src/media/wave_audio.cpp
     src/media/wave_data_chunk.cpp
     src/media/media_load.cpp
@@ -497,7 +496,7 @@ if(BUILD_TESTING)
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_link_options(native_scene_render_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
     endif()
-    set(MDS_ORIGINAL_MMD_EXE "" CACHE FILEPATH "Optional original MMD executable for native rendering comparisons")
+    set(MDS_ORIGINAL_MMD_EXE "" CACHE FILEPATH "Optional original MMD executable for native comparisons")
     add_executable(draw_glyph_test tests/draw_glyph_test.cpp)
     target_link_libraries(draw_glyph_test PRIVATE mikudancestudio_core bcrypt)
     add_test(NAME draw_glyph COMMAND draw_glyph_test)
@@ -512,11 +511,16 @@ if(BUILD_TESTING)
     set_tests_properties(file_dialog_filter PROPERTIES TIMEOUT 60)
     if(MDS_ORIGINAL_MMD_EXE)
         set(original_mmd_launcher)
+        add_executable(global_key_reference_test tests/global_key_reference_test.cpp)
+        target_link_libraries(global_key_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
             target_link_options(draw_glyph_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(global_key_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             list(APPEND original_mmd_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
         endif()
         add_test(NAME draw_glyph_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:draw_glyph_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        add_test(NAME global_key_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(global_key_native PROPERTIES TIMEOUT 60)
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(background_picture_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     endif()
@@ -787,7 +791,7 @@ if(BUILD_TESTING)
     target_link_libraries(frame_state_dump_test PRIVATE user32)
     add_test(NAME frame_state_dump COMMAND frame_state_dump_test)
     add_executable(bone_mirror_paste_test tests/bone_mirror_paste_test.cpp
-        src/window/bone_pose_clipboard.cpp src/window/accessory_paste.cpp
+        src/window/bone_pose_clipboard.cpp
         src/window/bone_pose_edit.cpp src/model/bone_edit_undo.cpp
         src/model/model_keyframe_edit.cpp)
     target_include_directories(bone_mirror_paste_test PRIVATE include)

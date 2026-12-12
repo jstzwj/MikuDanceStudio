@@ -122,6 +122,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "frame_key_selection.hpp"
 
 namespace mikudancestudio {
 
@@ -129,26 +130,6 @@ namespace mikudancestudio {
 // (sub_47E8A0 pattern; the original re-derives it on every use.)
 static mdl::ModelRecord* ActiveModel(MMDApp* app) {
     return app->SelectedModel();
-}
-
-// Clear selections in the four global tracks and all accessory tracks.
-// Shared by cases 452/468/487 (0x48681D / 0x4868C2 / 0x48696B).
-void ClearFrameSelection(MMDApp* app) {
-    app->SceneModified() = 1;
-    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-        app->CameraKeys()[i].selected = 0;
-        app->LightKeys()[i].selected = 0;
-        app->ShadowKeys()[i].selected = 0;
-        app->GravityKeys()[i].selected = 0;
-    }
-    for (int k = 0; k < mdl::kAccessorySlotCount; ++k) {
-        mdl::AccessoryKey* keys = app->AccessoryKeys(k);
-        if (keys != nullptr) {
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-                keys[i].selected = 0;
-            }
-        }
-    }
 }
 
 // IDirect3DDevice9 slot 0xCC is SetLight(0, D3DLIGHT9*).
@@ -202,9 +183,6 @@ void CopyDirPathW(wchar_t* dest, const wchar_t* src); // VA 0x0042AE20 path copy
 void PushBoneEditUndo(MMDApp* app);                              // VA 0x0042D6E0
 void RebuildCameraModePanel(MMDApp* app);                        // VA 0x0044D780
 void SyncAccessoryEditPanel(MMDApp* app);                        // VA 0x004134E0
-void RegisterAccessoryKey(MMDApp* app, int frame, int slot);     // VA 0x00413CB0
-void RegisterCameraState(MMDApp* app, int frame);                // VA 0x00410560
-void RegisterLightState(MMDApp* app, int frame);                 // VA 0x00411630
 void CommitEditControl(MMDApp* app, HWND hwnd);                  // VA 0x00463640
 void DeleteAccessory(mdl::AccessoryRecord* accessory, int flag); // VA 0x0040A6F0
 
@@ -382,7 +360,8 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
     // RegisterCameraState(app, app+0x980), PanelPaint, SelectionReeval.
     // ------------------------------------------------------------------
     case panel::kRegisterCameraButton: {
-        ClearFrameSelection(app);
+        app->SceneModified() = 1;
+        editor::ClearGlobalKeySelection(*app);
         SelectTimelineTrack(GlobalTimelineTrack::Camera);
         RegisterCameraState(app, app->state.currentFrame);
         PanelPaint(app);
@@ -433,7 +412,8 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
     // RegisterLightState(app, app+0x980), PanelPaint.
     // ------------------------------------------------------------------
     case panel::kRegisterLightButton: {
-        ClearFrameSelection(app);
+        app->SceneModified() = 1;
+        editor::ClearGlobalKeySelection(*app);
         SelectTimelineTrack(GlobalTimelineTrack::Light);
         RegisterLightState(app, app->state.currentFrame);
         PanelPaint(app);
@@ -572,7 +552,7 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
         if (app->AccessorySlot(idx) == nullptr) {
             break;
         }
-        ClearFrameSelection(app);
+        editor::ClearGlobalKeySelection(*app);
         SelectAccessoryTimelineTrack(idx);
         RegisterAccessoryKey(app, app->state.currentFrame, idx);
         PanelPaint(app);

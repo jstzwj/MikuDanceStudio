@@ -1,0 +1,292 @@
+// Optional local comparison with the verified MMD 9.32 executable.
+#include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/model.hpp"
+#include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/ported_funcs.hpp"
+
+#include <commctrl.h>
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <cwchar>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+void Check(bool ok, const char* message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
+} // namespace
+
+#include "original_physics_module.hpp"
+
+namespace {
+using namespace mikudancestudio;
+
+constexpr std::size_t Rva(std::size_t x86, std::size_t x64) {
+    return sizeof(void*) == 8 ? x64 : x86;
+}
+
+// Give each field a distinct representation so swapped fields are observable.
+template <class Record> Record ClipboardSample() {
+    Record record{};
+    auto* bytes = reinterpret_cast<unsigned char*>(&record);
+    for (std::size_t i = 0; i < sizeof record; ++i)
+        bytes[i] = static_cast<unsigned char>(i + 1);
+    return record;
+}
+
+template <class Key, class Edit>
+void CompareTrack(MMDApp& app, Key*& track, const char* name, Edit edit) {
+    std::vector<Key> expected(mdl::kTimelineKeyCapacity);
+    for (auto& key : expected) {
+        // Make incidental writes to reserved fields visible.
+        std::memset(&key, 0xa5, sizeof key);
+        key.frame = key.next = key.previous = 0;
+        key.selected = 0;
+    }
+    auto actual = expected;
+    app.CurrentFrame() = 20;
+    app.LastRegisteredFrame() = 0;
+    track = expected.data();
+    auto original = std::make_unique<MMDAppState>(app.state);
+    // The port keeps live lighting in RenderRuntimeState, outside the legacy image.
+    std::memcpy(original->reservedLightDirection, app.LightDirection(),
+                sizeof original->reservedLightDirection);
+    std::memcpy(original->reservedLightColor, app.LightColor(),
+                sizeof original->reservedLightColor);
+    track = actual.data();
+
+    const auto compare = [&](int frame, bool paste) {
+        edit(original.get(), frame, paste);
+        if (app.LastRegisteredFrame() != original->lastRegisteredFrame ||
+            std::memcmp(expected.data(), actual.data(), expected.size() * sizeof(Key)) != 0) {
+            std::fprintf(stderr, "%s %s at frame %d\n", name, paste ? "paste" : "register", frame);
+            throw std::runtime_error("key table or last registered frame differs from MMD");
+        }
+    };
+    for (int frame : {0, 30, 10, 20, 10, 0, 45})
+        compare(frame, false);
+    for (int frame : {0, 30, 10, 25, 10, 0, 60})
+        compare(frame, true);
+    track = nullptr;
+}
+
+template <class Key, class Record>
+void CompareGlobal(const OriginalPhysicsModule& image, MMDApp& app, Key*& track, const char* name,
+                   void (*registerState)(MMDApp*, int), int (*pasteKey)(MMDApp*, const Record&),
+                   std::size_t registerRva, std::size_t pasteRva) {
+    const auto nativeRegister = image.Function<void(__thiscall*)(MMDAppState*, int)>(registerRva);
+    const auto nativePaste = image.Function<char(__thiscall*)(MMDAppState*, Record)>(pasteRva);
+    CompareTrack(app, track, name, [&](MMDAppState* original, int frame, bool paste) {
+        if (paste) {
+            auto source = ClipboardSample<Record>();
+            source.frame = static_cast<std::uint32_t>(frame - app.CurrentFrame());
+            Check(nativePaste(original, source) && pasteKey(&app, source), "global paste failed");
+        } else {
+            nativeRegister(original, frame);
+            registerState(&app, frame);
+        }
+    });
+}
+
+void CompareRegistrations(const OriginalPhysicsModule& image, MMDApp& app) {
+    app.CameraDistance() = -32.5f;
+    app.CameraFov() = 39.75f;
+    app.CameraPosition()[1] = 12.0f;
+    app.CameraRotation()[2] = 0.25f;
+    app.CameraParentModel() = 3;
+    app.CameraParentBone() = 7;
+    app.LightColor()[1] = 0.625f;
+    app.LightDirection()[2] = -0.5f;
+    app.SelfShadowMode() = 2;
+    app.ShadowDistance() = 0.03125f;
+    app.GravityX() = 0.125f;
+    app.GravityMagnitude() = 9.8f;
+    app.GravityNoise() = 13;
+    app.GravityNoiseEnabled() = 1;
+    for (int state : {BST_UNCHECKED, BST_CHECKED}) {
+        Check(CheckDlgButton(app.MainWindow(), panel::kAutoInterpolationCheckbox, state) != FALSE,
+              "set camera interpolation checkbox");
+        CompareGlobal(image, app, app.CameraKeys(), "camera", RegisterCameraState,
+                      RegisterCameraKey, Rva(0x10560, 0x5ac60), Rva(0x10aa0, 0x5b460));
+    }
+    CompareGlobal(image, app, app.LightKeys(), "light", RegisterLightState, RegisterLightKey,
+                  Rva(0x11630, 0x5c410), Rva(0x11900, 0x5c780));
+    CompareGlobal(image, app, app.ShadowKeys(), "shadow", RegisterSelfShadowState,
+                  RegisterSelfShadowKey, Rva(0x11df0, 0x5cd60), Rva(0x120b0, 0x5d030));
+    CompareGlobal(image, app, app.GravityKeys(), "gravity", RegisterGravityKeyCurrent,
+                  RegisterGravityKey, Rva(0x12b20, 0x5da60), Rva(0x12df0, 0x5ddd0));
+
+    constexpr int slot = mdl::kAccessorySlotCount - 1;
+    mdl::AccessoryRecord object{};
+    object.visible = object.shadowEnabled = 1;
+    object.parentModel = -1;
+    object.position[2] = 5.0f;
+    object.scale = 1.25f;
+    object.opacity = 0.75f;
+    app.AccessorySlot(slot) = &object;
+    using Register = void(__thiscall*)(MMDAppState*, int, int);
+    using Paste = char(__thiscall*)(MMDAppState*, mdl::AccessoryClipboardKey, int);
+    const auto nativeRegister = image.Function<Register>(Rva(0x13cb0, 0x5eed0));
+    const auto nativePaste = image.Function<Paste>(Rva(0x14110, 0x5f420));
+    CompareTrack(
+        app, app.AccessoryKeys(slot), "accessory",
+        [&](MMDAppState* original, int frame, bool paste) {
+            if (paste) {
+                auto source = ClipboardSample<mdl::AccessoryClipboardKey>();
+                source.slot = slot;
+                source.frameOffset = static_cast<std::uint32_t>(frame - app.CurrentFrame());
+                Check(nativePaste(original, source, 0) && PasteAccessoryKeyRecord(&app, source, 0),
+                      "accessory paste failed");
+            } else {
+                nativeRegister(original, frame, slot);
+                RegisterAccessoryKey(&app, frame, slot);
+            }
+        });
+    app.AccessorySlot(slot) = nullptr;
+}
+
+HWND AddControl(HWND parent, int id, const char* type, DWORD style = 0) {
+    const auto child = CreateWindowA(type, "", WS_CHILD | style, 0, 0, 80, 20, parent,
+                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                     GetModuleHandleW(nullptr), nullptr);
+    Check(child != nullptr, "create panel control");
+    return child;
+}
+
+void CompareShadowPanel(const OriginalPhysicsModule& image, MMDApp& app) {
+    const HWND window = app.MainWindow();
+    const auto edit = GetDlgItem(window, panel::kSelfShadowRangeEdit);
+    const auto slider = GetDlgItem(window, panel::kSelfShadowRangeSlider);
+    const auto modeButtons = [&] {
+        return std::array<UINT, 3>{IsDlgButtonChecked(window, panel::kEditOffCheckbox),
+                                   IsDlgButtonChecked(window, panel::kEditMode1Checkbox),
+                                   IsDlgButtonChecked(window, panel::kEditMode2Checkbox)};
+    };
+
+    mdl::SelfShadowKey keys[] = {{0, 0, 1, 1, {}, 0.01125f}, {10, 0, 0, 2, {}, 0.0f}};
+    app.ShadowKeys() = keys;
+    app.CameraMode() = 1;
+    app.GlobalTrackSelected(GlobalTimelineTrack::SelfShadow) = 1;
+    auto original = std::make_unique<MMDAppState>(app.state);
+    using Commit = void(__thiscall*)(MMDAppState*, HWND);
+    using Refresh = void(__thiscall*)(MMDAppState*);
+    const auto commit = image.Function<Commit>(Rva(0x63640, 0x542f0));
+    const auto refresh = image.Function<Refresh>(Rva(0x11b90, 0x5caf0));
+    const auto position = [&] { return SendMessageA(slider, TBM_GETPOS, 0, 0); };
+    for (const char* text : {"0", "0.4", "1.8", "8875", "9999.999", "10000", "-0.4", "bad"}) {
+        SetWindowTextA(edit, text);
+        commit(original.get(), edit);
+        const auto expected = position();
+        SendMessageA(slider, TBM_SETPOS, TRUE, 123);
+        SetWindowTextA(edit, text);
+        CommitSelfShadowRange(app, window);
+        Check(app.ShadowDistance() == original->selfShadowDistance && position() == expected,
+              "self-shadow input differs from MMD");
+    }
+    for (float distance : {0.050005f, std::nextafter(0.050005f, 1.0f), 0.060005f, 0.0f}) {
+        keys[1].distance = distance;
+        keys[1].mode = distance == 0 ? 0 : 2;
+        for (int frame : {0, 9, 10, 11}) {
+            original->currentFrame = app.CurrentFrame() = frame;
+            refresh(original.get());
+            const auto expected = position();
+            const auto buttons = modeButtons();
+            char nativeText[32]{}, portText[32]{};
+            GetWindowTextA(edit, nativeText, sizeof nativeText);
+            SetWindowTextA(edit, "");
+            for (int id :
+                 {panel::kEditOffCheckbox, panel::kEditMode1Checkbox, panel::kEditMode2Checkbox})
+                CheckDlgButton(window, id, BST_UNCHECKED);
+            SendMessageA(slider, TBM_SETPOS, TRUE, 123);
+            RefreshSelfShadowPanel(&app);
+            GetWindowTextA(edit, portText, sizeof portText);
+            Check(app.ShadowDistance() == original->selfShadowDistance &&
+                      app.SelfShadowMode() == original->selfShadowMode && position() == expected &&
+                      std::strcmp(nativeText, portText) == 0 && modeButtons() == buttons,
+                  "self-shadow frame refresh differs from MMD");
+        }
+    }
+    app.ShadowKeys() = nullptr;
+}
+
+void CompareAccessorySeek(const OriginalPhysicsModule& image, MMDApp& app) {
+    constexpr int slot = 3;
+    mdl::AccessoryKey keys[2]{};
+    keys[0].next = 1;
+    keys[0].visible = 1;
+    keys[0].scale = 0.2f;
+    keys[0].opacity = 0.95f;
+    keys[1].frame = 24;
+    keys[1].position[1] = 25.0f;
+    keys[1].scale = 1.1f;
+    keys[1].opacity = 0.125f;
+    mdl::AccessoryRecord expected{}, actual{};
+    app.AccessoryKeys(slot) = keys;
+    app.AccessorySlot(slot) = &actual;
+    auto original = std::make_unique<MMDAppState>(app.state);
+    original->objectSlots[slot] = &expected;
+    using Seek = void(__thiscall*)(MMDAppState*, int);
+    const auto seek = image.Function<Seek>(Rva(0x13120, 0x5e150));
+    for (int frame = 0; frame <= 25; ++frame) {
+        original->currentFrame = app.CurrentFrame() = frame;
+        seek(original.get(), slot);
+        ApplyAccessoryTrack(&app, slot);
+        Check(std::memcmp(&expected, &actual, sizeof actual) == 0,
+              "accessory seek differs from MMD");
+    }
+    app.AccessoryKeys(slot) = nullptr;
+    app.AccessorySlot(slot) = nullptr;
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    using namespace mikudancestudio;
+    if (argc != 3 || std::wcscmp(argv[1], L"--original") != 0) {
+        std::fprintf(stderr, "usage: global_key_reference_test --original <MikuMikuDance.exe>\n");
+        return 1;
+    }
+    try {
+        OriginalPhysicsModule image(std::filesystem::absolute(argv[2]));
+        auto app = std::make_unique<MMDApp>();
+        app->MainWindow() =
+            CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        Check(app->MainWindow() != nullptr, "create panel");
+        InitCommonControls();
+        AddControl(app->MainWindow(), panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
+        CompareRegistrations(image, *app);
+        AddControl(app->MainWindow(), panel::kSelfShadowRangeEdit, "EDIT");
+        const auto slider =
+            AddControl(app->MainWindow(), panel::kSelfShadowRangeSlider, TRACKBAR_CLASSA);
+        SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(0, 9999));
+        for (int id :
+             {panel::kEditOffCheckbox, panel::kEditMode1Checkbox, panel::kEditMode2Checkbox})
+            AddControl(app->MainWindow(), id, "BUTTON", BS_RADIOBUTTON);
+        const auto compare = [&] {
+            CompareShadowPanel(image, *app);
+            CompareAccessorySeek(image, *app);
+        };
+#if defined(_M_IX86)
+        const auto saved = _controlfp(0, 0);
+        for (auto precision : {_PC_53, _PC_24}) {
+            _controlfp(precision, _MCW_PC);
+            compare();
+        }
+        _controlfp(saved, _MCW_PC);
+#else
+        compare();
+#endif
+        DestroyWindow(app->MainWindow());
+        std::puts("All five key tables, timeline extents and self-shadow controls match MMD 9.32");
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}
