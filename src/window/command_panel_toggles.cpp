@@ -207,7 +207,6 @@ void RegisterCameraState(MMDApp* app, int frame);                // VA 0x0041056
 void RegisterLightState(MMDApp* app, int frame);                 // VA 0x00411630
 void CommitEditControl(MMDApp* app, HWND hwnd);                  // VA 0x00463640
 void DeleteAccessory(mdl::AccessoryRecord* accessory, int flag); // VA 0x0040A6F0
-void IdentityCtor(void* obj);                                    // VA 0x004C46F0 (ctor)
 
 // Delete the selected accessory, then rebuild its track and panel state.
 static void DeleteSelectedAccessory(MMDApp* app, HWND hwnd) {

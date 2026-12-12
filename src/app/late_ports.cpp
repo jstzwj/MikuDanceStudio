@@ -1,4 +1,4 @@
-// Application lifecycle helpers, renderer defaults and PMM migration dialog.
+// Application lifecycle helpers and renderer defaults.
 // Original addresses below identify the behavior reconstructed in each body.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -12,7 +12,6 @@
 #include <cwchar>
 #include <locale.h>
 
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -152,48 +151,5 @@ void RendererInit(D3DRenderer* r) {
     r->localeTable[3] = _create_locale(LC_ALL, "JPN");
     r->stereoEnabled = InitializeStereoDriver();
 }
-// 0x4C46F0: the original is the identity ctor `return this;` (verified on
-// the decompile) - callers ignore the return value, so an empty body is
-// the faithful port, not a placeholder.
-void IdentityCtor(void* obj) {
-    (void)obj;
-}
-// ---------------------------------------------------------------------------
-// VA 0x0040FF80 - DialogFunc: generic message-box-style dialog procedure
-// used by the v2 loader's old-version migration dialogs (three DialogBox
-// sites in 0x450000).  WM_INITDIALOG copies the app's prompt text at
-// +0xA442D into static control 0x2AE; WM_COMMAND maps the child ids to
-// DialogBox return codes (2AF->1, 2B0->3, 2B1->4, 2B2->5, IDCANCEL->2);
-// everything else returns FALSE without chaining.
-// ---------------------------------------------------------------------------
-INT_PTR CALLBACK PmmMigrationDialogProc(HWND hDlg, UINT msg, WPARAM wp, LPARAM lp) {
-    (void)lp;
-    if (msg == WM_INITDIALOG) { // 0x410014
-        MMDApp* app = g_Block;
-        SetWindowTextA(GetDlgItem(hDlg, panel::kScaleFromEdit), app->state.statusText);
-        return 0;
-    }
-    if (msg == WM_COMMAND) { // 0x40FF98
-        switch (LOWORD(wp)) {
-        case 0x2AF:
-            EndDialog(hDlg, IDOK);
-            return 0; // 0x40FFA2
-        case 0x2B0:
-            EndDialog(hDlg, 3);
-            return 0; // 0x40FFBA
-        case 0x2B1:
-            EndDialog(hDlg, 4);
-            return 0; // 0x40FFD2
-        case 0x2B2:
-            EndDialog(hDlg, 5);
-            return 0; // 0x40FFEA
-        case IDCANCEL:
-            EndDialog(hDlg, IDCANCEL);
-            return 0; // 0x410002
-        default:
-            break;
-        }
-    }
-    return 0; // 0x410038
-}
+
 } // namespace mikudancestudio

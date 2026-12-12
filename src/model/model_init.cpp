@@ -21,7 +21,9 @@ void ModelInitDefaults(mdl::ModelRecord* record) { // 0x4A8DC0
     for (auto& text : model.pmxTextBuffers)
         text = nullptr;
     std::memset(&model.pmxReserved, 0, sizeof model.pmxReserved);
-    std::memset(&model.gap6, 0, sizeof model.gap6);
+    model.reservedBeforeMaterialCount = {};
+    model.materialMorphCount = 0;
+    model.reservedAfterMaterialCount = {};
     model.reservedMorphTable = nullptr;
     for (std::int32_t& count : model.uvMorphCounts.byFamily)
         count = 0;

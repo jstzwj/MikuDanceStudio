@@ -37,9 +37,6 @@ void InvalidateSelectionReadouts(MMDApp*) {
 void PostViewRefresh(MMDApp*) {
     refreshes.push_back('V');
 }
-// The original element constructor is empty; the array constructor is real.
-void IdentityCtor(void*) {
-}
 void NotifyBonePhysicsMode(mdl::ModelRecord*, int, unsigned char) {
     std::fputs("Unexpected physics mode change in pose undo\n", stderr);
     std::abort();
@@ -188,7 +185,7 @@ void TestCopy() {
     mds::CopySelectedBonePose(f.app.get(), nullptr);
     Check(f.app->BonePoseClipboard() == previous && f.app->BonePoseClipboardCount() == 2,
           "Copy with no selection preserves the previous clipboard");
-    ::operator delete(f.app->BonePoseClipboard());
+    delete[] f.app->BonePoseClipboard();
     f.app->BonePoseClipboard() = nullptr;
 }
 

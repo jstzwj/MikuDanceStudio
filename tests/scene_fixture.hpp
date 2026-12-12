@@ -597,7 +597,7 @@ struct Fixture {
                             static_cast<unsigned long>(created));
                 if (!allowMemoryDevice)
                     return;
-                device = new SceneMemoryDevice();
+                device = new SceneMemoryDevice(d3d);
                 std::puts("physics fixture uses CPU buffers; textures/rendering are not tested");
 #if defined(_M_IX86)
                 // A real D3D9 device without FPU_PRESERVE selects 24-bit

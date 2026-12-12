@@ -38,15 +38,14 @@ using mdl::ShadowClipboardRecord;
 
 template <typename Record>
 static void ReplaceClipboardBuffer(Record*& buffer, std::uint32_t count) {
-    if (buffer != nullptr) {
-        free(buffer);
-        buffer = nullptr;
+    Record* replacement = nullptr;
+    if (count != 0) {
+        replacement = static_cast<Record*>(std::calloc(count, sizeof(Record)));
+        if (!replacement)
+            throw std::bad_alloc();
     }
-    if (count == 0) {
-        return;
-    }
-    buffer = static_cast<Record*>(malloc(count * sizeof(Record)));
-    memset(buffer, 0, count * sizeof(Record));
+    std::free(buffer);
+    buffer = replacement;
 }
 
 // Porting-era trace under MIKUDANCESTUDIO_STATE_DUMP_DIR (CMake option
@@ -130,99 +129,38 @@ template <typename Key> static void ClearSelectedKeys(Key* keys, std::size_t cap
 void CopySelectedKeyframes(MMDApp* app, HWND hwnd) {
     std::uint32_t minFrame = 0xFFFFFFFFu; // ebx
     if (app->CameraMode() == 0) {
-        // ---- model mode (loc_483E7C..) ----
-        // free the previous camera records' sub-buffers (loc_483E7C)
-        if (app->DisplayClipboard() != nullptr && app->ClipboardCounts().displays != 0) {
-            auto* records = app->DisplayClipboard();
-            const std::uint32_t camCount = app->ClipboardCounts().displays;
-            for (std::uint32_t i = 0; i < camCount; ++i) {
-                if (records[i].ikStates != nullptr) {
-                    free(records[i].ikStates);
-                    records[i].ikStates = nullptr;
-                }
-                if (records[i].selectorStates != nullptr) {
-                    free(records[i].selectorStates);
-                    records[i].selectorStates = nullptr;
-                }
+        auto& counts = app->ClipboardCounts();
+        auto*& displays = app->DisplayClipboard();
+        if (displays) {
+            for (std::uint32_t i = 0; i < counts.displays; ++i) {
+                std::free(displays[i].ikStates);
+                std::free(displays[i].selectorStates);
+                displays[i].ikStates = nullptr;
+                displays[i].selectorStates = nullptr;
             }
         }
-        auto& clipboardCounts = app->ClipboardCounts();
-        clipboardCounts.bones = 0;
-        clipboardCounts.morphs = 0;
-        clipboardCounts.displays = 0;
-        // selected-entry counts + min frame
-        {
-            mdl::ModelRecord* model = app->SelectedModel();
-            clipboardCounts.bones =
-                CountMarkedModelKeys(model->boneKeys, mdl::kBoneKeyCapacity, minFrame);
-            clipboardCounts.morphs =
-                CountMarkedModelKeys(model->morphKeys, mdl::kMorphKeyCapacity, minFrame);
-            clipboardCounts.displays =
-                CountMarkedModelKeys(model->displayKeys, mdl::kDisplayKeyCapacity, minFrame);
-        }
-        const std::uint32_t boneSel = clipboardCounts.bones;
-        const std::uint32_t morphSel = clipboardCounts.morphs;
-        const std::uint32_t camSel = clipboardCounts.displays;
-        if (boneSel == 0 && morphSel == 0 && camSel == 0) {
-            // loc_48402C..48406D: nothing selected
+        const auto& source = *app->SelectedModel();
+        counts.bones = CountMarkedModelKeys(source.boneKeys, mdl::kBoneKeyCapacity, minFrame);
+        counts.morphs = CountMarkedModelKeys(source.morphKeys, mdl::kMorphKeyCapacity, minFrame);
+        counts.displays = CountMarkedModelKeys(source.displayKeys, mdl::kDisplayKeyCapacity, minFrame);
+        if (!counts.bones && !counts.morphs && !counts.displays) {
             EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), FALSE);
             EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), FALSE);
-            EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, TRUE);
-            return; // was: break (switch exit)
+            EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, MF_GRAYED);
+            return;
         }
         EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), TRUE);
-        EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), boneSel != 0 ? TRUE : FALSE);
-        // bone buffer 0x354 (0x54-stride records)
-        if (app->BoneClipboard() != nullptr) {
-            free(app->BoneClipboard());
-            app->BoneClipboard() = nullptr;
-        }
-        if (boneSel != 0) {
-            void* p = malloc(boneSel * sizeof(BoneClipboardRecord));
-            if (p != nullptr) {
-                ConstructArrayElements(p, sizeof(BoneClipboardRecord), boneSel, &IdentityCtor);
-            }
-            app->BoneClipboard() = static_cast<BoneClipboardRecord*>(p);
-            memset(p, 0, boneSel * sizeof(BoneClipboardRecord));
-        }
-        // morph buffer 0x358 (0x28-stride records)
-        if (app->MorphClipboard() != nullptr) {
-            free(app->MorphClipboard());
-            app->MorphClipboard() = nullptr;
-        }
-        if (morphSel != 0) {
-            void* p = malloc(morphSel * sizeof(MorphClipboardRecord));
-            app->MorphClipboard() = static_cast<MorphClipboardRecord*>(p);
-            memset(p, 0, morphSel * sizeof(MorphClipboardRecord));
-        }
-        // camera buffer 0x35C (0x18-stride records) + per-record
-        // bone-name (0x2D88 * 0x15) and light (0x4CCE8 * 0x1C) arrays
-        if (app->DisplayClipboard() != nullptr) {
-            free(app->DisplayClipboard());
-            app->DisplayClipboard() = nullptr;
-        }
-        if (camSel != 0) {
-            mdl::ModelRecord* model = app->SelectedModel();
-            void* p = malloc(camSel * sizeof(DisplayClipboardRecord));
-            app->DisplayClipboard() = static_cast<DisplayClipboardRecord*>(p);
-            memset(p, 0, camSel * sizeof(DisplayClipboardRecord));
-            if (model->ikChainCount > 0 && camSel != 0) {
-                auto* records = app->DisplayClipboard();
-                const std::uint32_t cnt = model->ikChainCount;
-                for (std::uint32_t i = 0; i < camSel; ++i) {
-                    records[i].ikStates =
-                        static_cast<IkClipboardState*>(malloc(cnt * sizeof(IkClipboardState)));
-                }
-            }
-            if (model->boneOrderCount > 0 && camSel != 0) {
-                auto* records = app->DisplayClipboard();
-                const std::uint32_t cnt = model->boneOrderCount;
-                for (std::uint32_t i = 0; i < camSel; ++i) {
-                    records[i].selectorStates = static_cast<SelectorClipboardState*>(
-                        malloc(cnt * sizeof(SelectorClipboardState)));
-                }
-            }
+        EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, MF_ENABLED);
+        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), counts.bones != 0);
+
+        std::free(displays);
+        displays = nullptr;
+        ReplaceClipboardBuffer(app->BoneClipboard(), counts.bones);
+        ReplaceClipboardBuffer(app->MorphClipboard(), counts.morphs);
+        ReplaceClipboardBuffer(displays, counts.displays);
+        for (std::uint32_t i = 0; i < counts.displays; ++i) {
+            ReplaceClipboardBuffer(displays[i].ikStates, source.ikChainCount);
+            ReplaceClipboardBuffer(displays[i].selectorStates, source.boneOrderCount);
         }
         // bone record copy (loc_484321..484551)
         {
@@ -314,22 +252,15 @@ void CopySelectedKeyframes(MMDApp* app, HWND hwnd) {
                         rec.ikStates[i].enabled = pose[i];
                     }
                 }
-                // light records at +0x14 (0x1C stride)
                 rec.selectorCount = lightCount;
-                const auto* lightData = mdl::SelectorStates(key);
-                strcpy_s(rec.selectorStates[0].boneName, sizeof(rec.selectorStates[0].boneName),
-                         kLightNameRoot);
-                rec.selectorStates[0].modelIndex = lightData[0].modelIndex;
-                rec.selectorStates[0].boneIndex = lightData[0].boneIndex;
-                if (lightCount > 1) {
-                    const auto* order = model->boneOrderTable;
-                    for (std::int32_t i = 1; i < lightCount; ++i) {
-                        const std::uint32_t boneIdx = order[i].boneIndex;
-                        strcpy_s(rec.selectorStates[i].boneName,
-                                 sizeof(rec.selectorStates[i].boneName), bones[boneIdx].name);
-                        rec.selectorStates[i].modelIndex = lightData[i].modelIndex;
-                        rec.selectorStates[i].boneIndex = lightData[i].boneIndex;
-                    }
+                const auto* selectors = mdl::SelectorStates(key);
+                for (std::int32_t i = 0; i < lightCount; ++i) {
+                    auto& state = rec.selectorStates[i];
+                    const char* name = i == 0 ? kLightNameRoot
+                                              : bones[model->boneOrderTable[i].boneIndex].name;
+                    strcpy_s(state.boneName, name);
+                    state.modelIndex = selectors[i].modelIndex;
+                    state.boneIndex = selectors[i].boneIndex;
                 }
                 ++cnt;
             }
@@ -530,66 +461,10 @@ void PasteSelectedKeyframes(MMDApp* app, HWND hwnd) {
             // undo/redo buttons + undo-table entry (loc_484C84..)
             EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
             EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
-            model->undoDirty = 1;
-            model->redoDirty = 0;
-            mdl::ModelRecord& record = *model;
-            const std::int32_t next = record.UndoCursor() + 1;
-            record.UndoCursor() = next >= mdl::kUndoHistoryDepth ? 0 : next;
-            const std::int32_t cur = record.UndoCursor();
-            record.LatestUndoCursor() = cur;
-            auto& undo = model->undoRings[0].slots[cur];
-            undo.operation = mdl::UndoOperation::BoneKeys;
-            undo.frame = frame;
-            // bone-name snapshot buffer (+0x10 of the entry, 0x24-
-            // stride records)
-            if (undo.bonePose != nullptr) {
-                ::operator delete(undo.bonePose);
-                undo.bonePose = nullptr;
-            }
-            const std::int32_t boneCount = model->boneCount;
-            auto* undoBone = static_cast<mikudancestudio::mdl::BonePoseSnapshot*>(
-                ::operator new(static_cast<std::uint32_t>(boneCount) *
-                               sizeof(mikudancestudio::mdl::BonePoseSnapshot)));
-            if (undoBone != nullptr) {
-                ConstructArrayElements(undoBone, sizeof(mikudancestudio::mdl::BonePoseSnapshot),
-                                       static_cast<std::uint32_t>(boneCount), &IdentityCtor);
-            }
-            undo.bonePose = undoBone;
-            memset(undoBone, 0,
-                   static_cast<std::uint32_t>(boneCount) *
-                       sizeof(mikudancestudio::mdl::BonePoseSnapshot));
-            if (boneCount > 0) {
-                const mdl::ModelRecord& record = *model;
-                const mdl::BoneRecord* bones = record.boneTable;
-                unsigned char* boneState = record.bonePhysicsState;
-                for (std::int32_t i = 0; i < boneCount; ++i) {
-                    auto& rec = undoBone[i];
-                    const auto& src = bones[i];
-                    rec.boneIndex = i;
-                    memcpy(rec.position, src.trans, sizeof rec.position);
-                    memcpy(rec.rotation, src.rotQuat, sizeof rec.rotation);
-                    rec.poseEdited = boneState[i];
-                }
-            }
-            // second undo-history table (0x23F0 base, 0x1C stride):
-            // entry cnt+0x164 cleared
-            undo.recordCount = 0;
-            // Each insertion can displace three keys; keep all of them for undo.
-            if (undo.keySnapshots != nullptr) {
-                ::operator delete(undo.keySnapshots);
-                undo.keySnapshots = nullptr;
-            }
-            mdl::BoneKeyUndoEntry* undoKeys = static_cast<mdl::BoneKeyUndoEntry*>(::operator new(
-                boneSel * mdl::kUndoKeysPerInsertion * sizeof(mdl::BoneKeyUndoEntry)));
-            if (undoKeys != nullptr) {
-                ConstructArrayElements(undoKeys, sizeof(*undoKeys),
-                                       boneSel * mdl::kUndoKeysPerInsertion, &IdentityCtor);
-            }
-            undo.keySnapshots = undoKeys;
-            memset(undoKeys, 0,
-                   boneSel * mdl::kUndoKeysPerInsertion * sizeof(mdl::BoneKeyUndoEntry));
+            BeginBoneKeyInsertionUndo(*model, frame, boneSel);
+        } else {
+            std::memset(model->keyVisitMap, 0, sizeof model->keyVisitMap);
         }
-        std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
         ResetBoneKeyCursor(model);
         TraceModelPaste("undo-ready free=%d", model->searchCursor);
         // bone paste loop (loc_485130..485174): 0x54-byte record +
@@ -793,56 +668,7 @@ void PasteMirroredBoneKeyframes(MMDApp* app, HWND hwnd) {
     // undo-table entry (loc_485D88..) - identical shape to 421
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
-    model->undoDirty = 1;
-    model->redoDirty = 0;
-    mdl::ModelRecord& record = *model;
-    const std::int32_t next = record.UndoCursor() + 1;
-    record.UndoCursor() = next >= mdl::kUndoHistoryDepth ? 0 : next;
-    const std::int32_t cur = record.UndoCursor();
-    record.LatestUndoCursor() = cur;
-    auto& undo = model->undoRings[0].slots[cur];
-    undo.operation = mdl::UndoOperation::BoneKeys;
-    undo.frame = frame;
-    if (undo.bonePose != nullptr) {
-        ::operator delete(undo.bonePose);
-        undo.bonePose = nullptr;
-    }
-    const std::int32_t boneCount = model->boneCount;
-    auto* undoBone = static_cast<mikudancestudio::mdl::BonePoseSnapshot*>(::operator new(
-        static_cast<std::uint32_t>(boneCount) * sizeof(mikudancestudio::mdl::BonePoseSnapshot)));
-    if (undoBone != nullptr) {
-        ConstructArrayElements(undoBone, sizeof(mikudancestudio::mdl::BonePoseSnapshot),
-                               static_cast<std::uint32_t>(boneCount), &IdentityCtor);
-    }
-    undo.bonePose = undoBone;
-    memset(undoBone, 0,
-           static_cast<std::uint32_t>(boneCount) * sizeof(mikudancestudio::mdl::BonePoseSnapshot));
-    if (boneCount > 0) {
-        const mdl::BoneRecord* bones = record.boneTable;
-        unsigned char* boneState = record.bonePhysicsState;
-        for (std::int32_t i = 0; i < boneCount; ++i) {
-            auto& rec = undoBone[i];
-            const auto& src = bones[i];
-            rec.boneIndex = i;
-            memcpy(rec.position, src.trans, sizeof rec.position);
-            memcpy(rec.rotation, src.rotQuat, sizeof rec.rotation);
-            rec.poseEdited = boneState[i];
-        }
-    }
-    undo.recordCount = 0;
-    if (undo.keySnapshots != nullptr) {
-        ::operator delete(undo.keySnapshots);
-        undo.keySnapshots = nullptr;
-    }
-    mdl::BoneKeyUndoEntry* undoKeys = static_cast<mdl::BoneKeyUndoEntry*>(
-        ::operator new(boneSel * mdl::kUndoKeysPerInsertion * sizeof(mdl::BoneKeyUndoEntry)));
-    if (undoKeys != nullptr) {
-        ConstructArrayElements(undoKeys, sizeof(*undoKeys), boneSel * mdl::kUndoKeysPerInsertion,
-                               &IdentityCtor);
-    }
-    undo.keySnapshots = undoKeys;
-    memset(undoKeys, 0, boneSel * mdl::kUndoKeysPerInsertion * sizeof(mdl::BoneKeyUndoEntry));
-    std::memset(record.keyVisitMap, 0, sizeof(record.keyVisitMap));
+    BeginBoneKeyInsertionUndo(*model, frame, boneSel);
     ResetBoneKeyCursor(model);
     // mirrored bone paste loop (loc_486255..486291)
     if (boneSel != 0) {

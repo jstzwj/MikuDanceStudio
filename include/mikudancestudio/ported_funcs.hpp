@@ -29,6 +29,7 @@ namespace mdl {
 struct AccessoryRecord;
 struct ModelRecord;
 struct BoneClipboardRecord;
+struct BonePoseSnapshot;
 struct MorphClipboardRecord;
 struct IkClipboardState;
 struct SelectorClipboardState;
@@ -378,6 +379,8 @@ void SyncModelEditControls(mdl::ModelRecord* model);                    // VA 0x
 // Exact 0x43F15E..0x43F60D inline block used by the frame-range scaler:
 // convert the deletion snapshot to type 4, then open the paired type-2
 // reinsertion snapshot with room for three 64-byte bone-key records per key.
+mdl::BonePoseSnapshot* BeginBonePoseUndo(mdl::ModelRecord& model, int count);
+void BeginBoneKeyInsertionUndo(mdl::ModelRecord& model, int frame, std::size_t count);
 void BeginRangeScaleBoneUndo(mdl::ModelRecord* model, int frame, int transformedKeyCount);
 // Global-track key registrars (0x410AA0 camera / 0x411900 light /
 // 0x4120B0 self-shadow / 0x412DF0 gravity): real bodies in
@@ -401,23 +404,11 @@ void ApplyAccessoryTrack(MMDApp* app, int slot);                 // VA 0x0041312
 // ---- v2 project loader helpers -----------------------------------------
 void ClearTimelineAndCurveDCs(MMDApp* app);          // VA 0x0040AE00
 void RefillBoneRegisterCombo(MMDApp* app, int slot); // VA 0x00410040
-// (VA 0x004C4700 - accessory-track dtor; the real port is
-//  DisposeAccessory in src/render/accessory.cpp, the decl had zero callers
-//  and was removed.)
-INT_PTR CALLBACK PmmMigrationDialogProc(HWND hwnd, UINT msg, WPARAM wp,
-                                        LPARAM lp); // VA 0x0040FF80 (real body:
-                                                    //  migration dialog proc)
 
-// ---- v2 loader misc dependencies (decls; bodies elsewhere) ----------------
 void* ConstructArrayElements(void* block, std::uint32_t elementSize, std::uint32_t count,
                              void (*constructor)(void*));
 int PasteAccessoryKeyRecord(MMDApp* app, const mdl::AccessoryClipboardKey& record,
                             int useSelectedSlot);
-void IdentityCtor(void* obj); // VA 0x004C46F0
-                              // (original: identity ctor
-                              //  `return this;`; callers
-                              //  ignore the result, so the
-                              //  empty body is faithful)
 bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory,
                          const wchar_t* path); // VA 0x004C5F40
 void SyncAccessoryEditPanel(MMDApp* app);      // VA 0x004134E0

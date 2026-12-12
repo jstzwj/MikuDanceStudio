@@ -35,8 +35,7 @@ void MMDApp::ReleaseClipboardBuffers() noexcept {
     std::free(clipboard.gravity);
     std::free(clipboard.accessories);
     std::free(clipboard.bones);
-    // Bone poses use operator new in bone_pose_clipboard.cpp, unlike frame buffers.
-    ::operator delete(clipboard.bonePoses);
+    delete[] clipboard.bonePoses;
     clipboard = {};
 }
 

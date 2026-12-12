@@ -22,8 +22,7 @@ template <class T> T* Allocate() {
 void TestClipboardRelease(MMDApp& app) {
     app.ClipboardCounts() = {1, 1, 1, 1, 1, 1, 1, 1};
     app.BonePoseClipboardCount() = 1;
-    app.BonePoseClipboard() = static_cast<mdl::BonePoseClipboardRecord*>(
-        ::operator new(sizeof(mdl::BonePoseClipboardRecord)));
+    app.BonePoseClipboard() = new mdl::BonePoseClipboardRecord[1]{};
     app.BoneClipboard() = Allocate<mdl::BoneClipboardRecord>();
     app.MorphClipboard() = Allocate<mdl::MorphClipboardRecord>();
     app.DisplayClipboard() = Allocate<mdl::DisplayClipboardRecord>();

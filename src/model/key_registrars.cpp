@@ -40,6 +40,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/clipboard_layout.hpp"
+#include "bone_name_lookup.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -66,46 +67,6 @@ void FillMirroredBoneRecord(mdl::BoneKey& dst, const mdl::BoneClipboardRecord& r
     dst.physicsDisabled = rec.physicsDisabled;
     std::memcpy(dst.interpolation, rec.interpolation, sizeof dst.interpolation);
     dst.allocated = 1;
-}
-
-int FindMirroredBone(const mdl::ModelRecord* model, const mdl::BoneClipboardRecord& rec) {
-    // Shift-JIS: 0x89 0x45 = right, 0x8D 0xB6 = left. MMD swaps the first
-    // matching marker and compares the suffix after the two-byte character.
-    static const char kRight[] = "\x89\x45";
-    static const char kLeft[] = "\x8D\xB6";
-    const char* const name = rec.name;
-    const mdl::ModelRecord& state = *model;
-    const mdl::BoneRecord* const bones = state.boneTable;
-    const int boneCount = static_cast<int>(state.boneCount);
-
-    const auto findOpposite = [&](const char* marker, const char* opposite) -> int {
-        const char* hit = std::strstr(name, marker);
-        if (hit == nullptr || boneCount <= 0)
-            return -1;
-        const char* const suffix = hit + 2;
-        for (int i = 0; i < boneCount; ++i) {
-            const char* const boneName = bones[i].name;
-            const char* other = std::strstr(boneName, opposite);
-            if (other != nullptr && std::strcmp(suffix, other + 2) == 0)
-                return i;
-        }
-        return -1;
-    };
-
-    // x64 sub_7FF7CB4E9DB0: first "left" in the source name (0x7FF7CB4E9DE6,
-    // strstr at 0x7FF7CB4E9DF7) -> bones containing "right"; only when the name
-    // lacks "left" does the right-in-source -> left-in-bones pass run (0x7FF7CB4E9E7C).
-    int index = findOpposite(kLeft, kRight);
-    if (index >= 0)
-        return index;
-    index = findOpposite(kRight, kLeft);
-    if (index >= 0)
-        return index;
-    for (int i = 0; i < boneCount; ++i) {
-        if (std::strcmp(name, bones[i].name) == 0)
-            return i;
-    }
-    return -1;
 }
 
 // Name probes of 0x4A27F0 (SJIS byte-exact, compare lengths as in the
@@ -382,7 +343,9 @@ bool RegisterMirroredBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& 
                              int frameOffset) {
     mdl::BoneKey* const keys = model->boneKeys;
     const std::uint32_t frame = static_cast<std::uint32_t>(frameOffset) + rec.frame;
-    const int boneIdx = FindMirroredBone(model, rec);
+    int boneIdx = mdl::FindOppositeBone(*model, rec.name);
+    if (boneIdx < 0)
+        boneIdx = mdl::FindNamedBone(*model, rec.name);
     if (boneIdx < 0)
         return true;
 

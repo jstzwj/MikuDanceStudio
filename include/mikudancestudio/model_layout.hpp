@@ -73,7 +73,6 @@ struct ModelRecord {
     unsigned char* morphTrackActive;           // 48  (one flag per morph)
     std::uint32_t displayKeyCursor;            // 52
     unsigned char displayTrackActive;          // 56
-    RawPad<3> gap0;                            // 57..60 (unrecovered)
     ::mikudancestudio::PhysicsScene* scenePtr; // 60  (shared Bullet/D3D physics scene)
     StandardSkeletonPose standardPose;
     SkeletonHistory skeletonHistory;
@@ -96,7 +95,9 @@ struct ModelRecord {
     std::uint32_t morph0Count; // 8684  (model_skinning / dialog_helpers)
     PmxUvMorphCounts uvMorphCounts;
     std::int32_t boneMorphCount;      // 8708  (pmx_load boneMorphTotal store)
-    RawPad<12> gap6;                  // 8712..8724 (unrecovered)
+    RawPad<4> reservedBeforeMaterialCount;
+    std::uint32_t materialMorphCount;
+    RawPad<4> reservedAfterMaterialCount;
     PmdVertexMorphEntry* morph0Table; // 8724  (16-byte PMD morph entries)
     BoneMorphOffsetRecord* boneMorphTable;
     // The reference destructor releases this slot, but no producer or
@@ -128,7 +129,6 @@ struct ModelRecord {
     PmxVertex* pmxVertices;      // 9932  (188-byte PMX working vertices; x64 0x2768)
     DisplayGroup* displayGroups; // 9936  (101-byte display group headers; x64 0x2770)
     unsigned char groupCount;    // 9940  (pmd_load grpCountPtr)
-    RawPad<3> gap11;             // 9941..9944 (unrecovered)
     FrameGroup* displayBones;    // 9944  (46-byte display bone entries)
     FrameGroup* displayFrames;   // 9948  (46-byte display frame records; x64 0x2788)
     BoneKey* boneKeys;           // 9952  (60-byte bone key records; x64 0x2790)
@@ -137,19 +137,16 @@ struct ModelRecord {
     UndoRing undoRings[2]; // 9964  (two consecutive 30-slot rings; x64 slots grow 28 -> 40 bytes)
     unsigned char comboSelIndex;  // 11644: model combo / draw order (x64 +0x3108)
     unsigned char comboSelIndex2; // 11645: calculation order (x64 +0x3109)
-    RawPad<2> gap12;              // 11646..11648 (unrecovered)
     std::uint32_t morphCount;   // 11648  (pmd/pmx loaders _read(fh, m+11648, 2/4); x64 twin 0x310C)
     std::uint32_t boneCount;    // 11652  (x64 twin 12560)
     std::uint32_t ikChainCount; // 11656
     unsigned char displayState; // 11660  (from app)
     unsigned char loadComplete; // 11661
-    RawPad<2> gap13;            // 11662..11664 (unrecovered)
     std::int32_t selectedBone;  // 11664  (current bone index; -1 means none)
     unsigned char* boneSelection;    // 11668  (one byte per bone)
     unsigned char* bonePhysicsState; // 11672 (one pending-pose-edit flag per bone)
     std::int32_t selectedMorphs[4];  // 11676  (X/Y/Z/other morph selectors)
     unsigned char facialFrameCount;  // 11692  (display/facial frame groups)
-    RawPad<3> gap14;                 // 11693..11696 (unrecovered)
     std::uint32_t displayBoneCount;  // 11696 (x64 0x3144), display bone entries
     // Post-load lookup tables, indexed respectively by bone and morph.
     // The x64 PMX loader allocates them at +0x3148 and +0x3150.
@@ -178,10 +175,8 @@ struct ModelRecord {
     unsigned char undoDirty;             // 12732  (undo snapshot pending)
     unsigned char redoDirty;             // 12733  (redo snapshot pending)
     unsigned char postLoadFlag2;         // 12734
-    RawPad<1> gap16;                     // 12735..12736 (unrecovered)
     float edgeScale;                     // 12736  (model_skinning/render)
     std::uint8_t englishUI; // 12740 (per-model UI language, synchronized by localization)
-    RawPad<3> gap17;                     // 12741..12744 (unrecovered)
     RigidRecord* rigidTable;             // 12744  (172/192-byte records; x64 0x3568)
     JointRecord* jointTable;             // 12748  (140/152-byte records; x64 0x3570)
     std::uint32_t rigidCount;            // 12752  (x64 0x3578)
@@ -192,7 +187,6 @@ struct ModelRecord {
     wchar_t modelDirectory[256];    // 12760..13272
     char pmdToonFileNames[10][100]; // 13272..14272
     unsigned char toonFlag;         // 14272  (post_load_init)
-    RawPad<3> gap19;                // 14273..14276 (unrecovered)
     std::uint32_t currentMaterial;  // active material cursor; UINT32_MAX outside material draws
     SkeletonJoints currentJoints;
     RawPad<12> skeletonReserved;
@@ -209,7 +203,6 @@ struct ModelRecord {
     // (0x7FF7CB47033B..342: movzx eax,[rbx+0A137Eh]; mov [rcx+3CA5h],al).
     unsigned char openniVersion;   // 14589
     unsigned char physicsMode;     // 14590  (SetMenuItemInfo gate)
-    RawPad<1> gap25;               // 14591..14592 (unrecovered)
     std::uint32_t displayRootBone; // 14592 (x64 0x3CA8; first PMX display-frame bone)
     // Undo snapshot deduplication.  The x64 E build doubles the array to
     // 600000 bytes at model+0x3CAC (memset 0x927C0, x64 0x7FF7CB4E819F);
@@ -253,6 +246,7 @@ static_assert(offsetof(ModelRecord, scenePtr) == 60, "scenePtr x86");
 static_assert(offsetof(ModelRecord, pmxTextEncoding) == 8624, "pmxTextEncoding x86");
 static_assert(offsetof(ModelRecord, morph0Count) == 8684, "morph0Count x86");
 static_assert(offsetof(ModelRecord, boneMorphCount) == 8708, "boneMorphCount x86");
+static_assert(offsetof(ModelRecord, materialMorphCount) == 0x220C);
 static_assert(offsetof(ModelRecord, morph0Table) == 8724, "morph0Table x86");
 static_assert(offsetof(ModelRecord, boneMorphTable) == 8728, "boneMorphTable x86");
 static_assert(offsetof(ModelRecord, maxBoneLayer) == 8772, "maxBoneLayer x86");
@@ -399,6 +393,7 @@ static_assert(offsetof(ModelRecord, pmxTextEncoding) == 8688);
 static_assert(offsetof(ModelRecord, morph0Count) == 8756);
 static_assert(offsetof(ModelRecord, uvMorphCounts) == 8760);
 static_assert(offsetof(ModelRecord, boneMorphCount) == 8780);
+static_assert(offsetof(ModelRecord, materialMorphCount) == 0x2254);
 static_assert(offsetof(ModelRecord, morph0Table) == 8800);
 static_assert(offsetof(ModelRecord, boneMorphTable) == 8808);
 static_assert(offsetof(ModelRecord, reservedMorphTable) == 8816);

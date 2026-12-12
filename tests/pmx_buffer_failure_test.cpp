@@ -183,7 +183,7 @@ void RunFailure(PmxDeviceFixture& device, const char* expectedCaption,
     const bool loaded =
         mikudancestudio::LoadPMX(storage.get(), renderer.get(), 0, 1, paths, handle);
     UnhookWindowsHookEx(hook);
-    DeleteFileW(path);
+    Check(DeleteFileW(path) != FALSE, "failed PMX load closes its input file");
     Check(!loaded, "failure injection must reject PMX");
     Check(messageCount == 1, "expected one PMX error dialog");
     Check(caption == expectedCaption, "wrong PMX error caption");

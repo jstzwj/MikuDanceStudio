@@ -18,6 +18,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
+#include <memory>
+#include <new>
+#include <type_traits>
 
 #include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -83,41 +87,60 @@ void ApplyPose(mdl::ModelRecord* model, const mdl::BonePoseSnapshot* source, int
     }
 }
 
-void AdvanceUndo(mdl::ModelRecord* model) {
-    mdl::ModelRecord& record = *model;
-    record.UndoCursor() += 1;
-    record.undoDirty = 1;
-    record.redoDirty = 0;
-    if (record.UndoCursor() >= mdl::kUndoHistoryDepth)
-        record.UndoCursor() = 0;
-    record.LatestUndoCursor() = record.UndoCursor();
+mdl::UndoRecord& AdvanceUndo(mdl::ModelRecord& model) {
+    model.undoDirty = 1;
+    model.redoDirty = 0;
+    if (++model.UndoCursor() >= mdl::kUndoHistoryDepth)
+        model.UndoCursor() = 0;
+    model.LatestUndoCursor() = model.UndoCursor();
+    return CurrentUndo(&model);
 }
 
-template <typename Record> void ReplaceBuffer(Record*& slot, std::size_t count) {
-    if (slot != nullptr) {
-        ::operator delete(slot);
-        slot = nullptr;
-    }
-    slot = static_cast<Record*>(::operator new(count * sizeof(Record)));
-    std::memset(slot, 0, count * sizeof(Record));
+// UndoRecord shares scalar operator new/delete storage with the model loaders.
+struct FreeUndoStorage {
+    void operator()(void* p) const noexcept { ::operator delete(p); }
+};
+
+template <class T> auto MakeUndoBuffer(std::size_t count) {
+    static_assert(std::is_trivial_v<T>);
+    if (count > std::numeric_limits<std::size_t>::max() / sizeof(T))
+        throw std::bad_array_new_length();
+    auto* data = static_cast<T*>(::operator new(count * sizeof(T)));
+    std::uninitialized_value_construct_n(data, count);
+    return std::unique_ptr<T[], FreeUndoStorage>(data);
 }
 
-void SnapshotPose(mdl::ModelRecord* model, mdl::UndoRecord& undo) {
-    const std::int32_t count = model->boneCount;
-    auto*& slot = undo.bonePose;
-    ReplaceBuffer(slot, static_cast<std::size_t>(count));
+template <class T> void ReplaceBuffer(T*& slot, std::size_t count) {
+    auto buffer = MakeUndoBuffer<T>(count);
+    ::operator delete(slot);
+    slot = buffer.release();
+}
 
-    auto* dst = slot;
-    mikudancestudio::mdl::BoneRecord* pose = model->boneTable;
-    unsigned char* editFlags = model->bonePhysicsState;
-    for (std::int32_t i = 0; i < count; ++i) {
-        auto& out = dst[i];
-        auto* src = &pose[i];
-        out.boneIndex = i;
-        std::memcpy(out.position, src->trans, sizeof out.position);
-        std::memcpy(out.rotation, src->rotQuat, sizeof out.rotation);
-        out.poseEdited = editFlags[i];
+auto SnapshotPose(const mdl::ModelRecord& model) {
+    auto pose = MakeUndoBuffer<mdl::BonePoseSnapshot>(model.boneCount);
+    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+        const auto& bone = model.boneTable[i];
+        auto& snapshot = pose[i];
+        snapshot.boneIndex = i;
+        std::memcpy(snapshot.position, bone.trans, sizeof snapshot.position);
+        std::memcpy(snapshot.rotation, bone.rotQuat, sizeof snapshot.rotation);
+        snapshot.poseEdited = model.bonePhysicsState[i];
     }
+    return pose;
+}
+
+void BeginBoneKeyUndo(mdl::ModelRecord& model, int frame, std::size_t capacity) {
+    auto pose = SnapshotPose(model);
+    auto keys = MakeUndoBuffer<BoneKeyUndoEntry>(capacity);
+    auto& undo = AdvanceUndo(model);
+    undo.operation = mdl::UndoOperation::BoneKeys;
+    undo.frame = frame;
+    undo.recordCount = 0;
+    ::operator delete(undo.bonePose);
+    ::operator delete(undo.keySnapshots);
+    undo.bonePose = pose.release();
+    undo.keySnapshots = keys.release();
+    std::memset(model.keyVisitMap, 0, sizeof model.keyVisitMap);
 }
 
 float BoneKeyValue(const mdl::BoneKey* keys, int index, int lane) {
@@ -317,6 +340,22 @@ int RegisterBonePoseAtFrame(mdl::ModelRecord* model, int boneIndex, // VA 0x004B
     return static_cast<int>(frame);
 }
 
+mdl::BonePoseSnapshot* BeginBonePoseUndo(mdl::ModelRecord& model, int count) {
+    auto pose = MakeUndoBuffer<mdl::BonePoseSnapshot>(count);
+    auto& undo = AdvanceUndo(model);
+    undo.operation = mdl::UndoOperation::BonePose;
+    undo.recordCount = count;
+    ::operator delete(undo.bonePose);
+    undo.bonePose = pose.release();
+    return undo.bonePose;
+}
+
+void BeginBoneKeyInsertionUndo(mdl::ModelRecord& model, int frame, std::size_t count) {
+    if (count > std::numeric_limits<std::size_t>::max() / mdl::kUndoKeysPerInsertion)
+        throw std::bad_array_new_length();
+    BeginBoneKeyUndo(model, frame, count * mdl::kUndoKeysPerInsertion);
+}
+
 void RegisterSelectedBoneKeys(mdl::ModelRecord* model, int frame, int mode) { // VA 0x004C2080
     if (model == nullptr)
         return;
@@ -333,17 +372,8 @@ void RegisterSelectedBoneKeys(mdl::ModelRecord* model, int frame, int mode) { //
     const HWND hwnd = static_cast<HWND>(model->hwnd);
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
-    AdvanceUndo(model);
+    BeginBoneKeyInsertionUndo(*model, frame, selectedCount);
 
-    auto& undo = CurrentUndo(model);
-    undo.operation = mdl::UndoOperation::BoneKeys;
-    undo.frame = frame;
-    SnapshotPose(model, undo);
-    undo.recordCount = 0;
-    auto*& keysSlot = undo.keySnapshots;
-    ReplaceBuffer(keysSlot, static_cast<std::size_t>(selectedCount) * mdl::kUndoKeysPerInsertion);
-
-    std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
     mdl::BoneKey* const boneKeys = model->boneKeys;
     for (std::size_t i = 0; i < mdl::kBoneKeyCapacity; ++i)
         boneKeys[i].allocated = 0;
@@ -373,12 +403,13 @@ void SnapshotPoseBeforeFrameChange(mdl::ModelRecord* model, int frame) {
     if (first >= count)
         return;
 
-    AdvanceUndo(model);
-    auto& undo = CurrentUndo(model);
+    auto pose = SnapshotPose(*model);
+    auto& undo = AdvanceUndo(*model);
     undo.operation = mdl::UndoOperation::BonePoseWithFrame;
     undo.recordCount = count;
     undo.frame = frame;
-    SnapshotPose(model, undo);
+    ::operator delete(undo.bonePose);
+    undo.bonePose = pose.release();
 }
 
 void SnapshotSelectedKeysForUndo(mdl::ModelRecord* model, int frame) {
@@ -397,16 +428,7 @@ void SnapshotSelectedKeysForUndo(mdl::ModelRecord* model, int frame) {
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
 
-    AdvanceUndo(model);
-    auto& undo = CurrentUndo(model);
-    undo.operation = mdl::UndoOperation::BoneKeys;
-    undo.recordCount = 0;
-    undo.frame = frame;
-    SnapshotPose(model, undo);
-
-    auto*& selectedSlot = undo.keySnapshots;
-    ReplaceBuffer(selectedSlot, static_cast<std::size_t>(selectedCount));
-    std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
+    BeginBoneKeyUndo(*model, frame, selectedCount);
     for (std::size_t index = 0; index < mdl::kBoneKeyCapacity; ++index) {
         if (keys[index].allocated != 0)
             AppendBoneKeyToUndo(model, index);
@@ -421,23 +443,12 @@ void BeginRangeScaleBoneUndo(mdl::ModelRecord* model, int frame, int transformed
     if (model == nullptr || transformedKeyCount <= 0)
         return;
 
-    CurrentUndo(model).operation = mdl::UndoOperation::ChainedBoneKeys;
-
     const HWND hwnd = static_cast<HWND>(model->hwnd);
     EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
-    AdvanceUndo(model);
-
-    auto& undo = CurrentUndo(model);
-    undo.operation = mdl::UndoOperation::BoneKeys;
-    undo.recordCount = 0;
-    undo.frame = frame;
-    SnapshotPose(model, undo);
-
-    auto*& keySlot = undo.keySnapshots;
-    ReplaceBuffer(keySlot,
-                  static_cast<std::size_t>(transformedKeyCount) * mdl::kUndoKeysPerInsertion);
-    std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
+    auto& deletion = CurrentUndo(model);
+    BeginBoneKeyInsertionUndo(*model, frame, transformedKeyCount);
+    deletion.operation = mdl::UndoOperation::ChainedBoneKeys;
 }
 
 // VA 0x004A09E0: delete every marked model-mode key.  The three key arrays
@@ -461,16 +472,7 @@ void DeleteMarkedModelKeys(mdl::ModelRecord* model, int frame) { // VA 0x004A09E
         const HWND hwnd = static_cast<HWND>(model->hwnd);
         EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
         EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
-        AdvanceUndo(model);
-        auto& undo = CurrentUndo(model);
-        undo.operation = mdl::UndoOperation::BoneKeys;
-        undo.recordCount = 0;
-        undo.frame = frame;
-        SnapshotPose(model, undo);
-        auto*& keySlot = undo.keySnapshots;
-        ReplaceBuffer(keySlot,
-                      static_cast<std::size_t>(selectedBoneKeys) * mdl::kUndoKeysPerInsertion);
-        std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
+        BeginBoneKeyInsertionUndo(*model, frame, selectedBoneKeys);
     }
 
     // Reset every display/IK key record.

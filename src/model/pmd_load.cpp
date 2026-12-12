@@ -48,8 +48,11 @@
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "model_load_storage.hpp"
 
 namespace mikudancestudio {
+using model_load::AllocateArray;
+using model_load::AllocateUninitialized;
 namespace {
 
 // Shared Shift-JIS byte literals, maintained in model_labels.inc.
@@ -137,7 +140,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
         return false;
     }
-
+    model_load::ModelFile file(fh);
     // directory of the model file -> current directory
     wcscpy_s(model.modelDirectory, 0x100, model.path);
     {
@@ -156,9 +159,8 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     _read(fh, text, 3);
     if (text[0] != 'P' || text[1] != 'm' || text[2] != 'd') {
         if (text[0] == 'P' && text[1] == 'M' && text[2] == 'X')
-            return LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths,
-                           fh); // 0x4B77E0
-        _close(fh);
+            return LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths, file.Release());
+        file.Close();
         if (enData) {
             sprintf_s(text, 0x100, "This file is not for Ploygon Movie Maker !!");
             MessageBoxA(hwnd, text, "open file", 0);
@@ -173,7 +175,6 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     _read(fh, model.comment, sizeof(model.comment));
     if (!enData && showLoadMessages &&
         MessageBoxA(hwnd, model.comment, kTitleModelInfoJp, 0x40001u) != IDOK) {
-        _close(fh);
         return false;
     }
 
@@ -190,20 +191,16 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                                     &model.vertexBuffer, nullptr) != D3D_OK) {
             FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
                     kMsgNoPerfJp, "open file", kTitleOpenFailJp);
-            _close(fh);
             return false;
         }
         if (dev->CreateVertexBuffer(16 * vertCount, 8, 66 /*FVF*/, D3DPOOL_MANAGED,
                                     &model.vertexBuffer2, nullptr) != D3D_OK) {
             FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
                     kMsgNoPerfJp, "open file", kTitleLoad2Jp);
-            _close(fh);
             return false;
         }
-        mdl::PmdVertex* recs =
-            static_cast<mdl::PmdVertex*>(operator new(sizeof(mdl::PmdVertex) * vertCount));
-        model.rawVertices = recs;
-        std::memset(recs, 0, sizeof(mdl::PmdVertex) * vertCount);
+        model.rawVertices = AllocateArray<mdl::PmdVertex>(vertCount);
+        auto* recs = model.rawVertices;
         for (std::uint32_t i = 0; i < vertCount; ++i)
             _read(fh, &recs[i], 0x26);
 
@@ -236,17 +233,14 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                                    &model.indexBuffer, nullptr) != D3D_OK) {
             FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
                     kMsgNoPerfJp, "CreateIndexBuffer", "CreateIndexBuffer");
-            _close(fh);
             return false;
         }
         std::int32_t*& idx = model.indices;
-        idx = static_cast<std::int32_t*>(operator new(sizeof(*idx) * idxCount));
-        std::memset(idx, 0, sizeof(*idx) * idxCount);
+        idx = AllocateArray<std::int32_t>(idxCount);
         std::uint16_t* gpuIndices = nullptr;
         if (model.indexBuffer->Lock(0, 0, reinterpret_cast<void**>(&gpuIndices), 0) != D3D_OK) {
             FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
                     kMsgNoPerfJp, "pIndBuf->Lock", "pIndBuf->Lock");
-            _close(fh);
             return false;
         }
         for (std::uint32_t j = 0; j < idxCount; ++j) {
@@ -263,9 +257,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     const std::uint32_t matCount = model.materialCount;
     if (matCount != 0) {
         mdl::ModelMaterialRecord*& materials = model.materials;
-        materials =
-            static_cast<mdl::ModelMaterialRecord*>(operator new(sizeof(*materials) * matCount));
-        std::memset(materials, 0, sizeof(*materials) * matCount);
+        materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
         for (std::uint32_t i = 0; i < matCount; ++i) {
             mdl::ModelMaterialRecord& mat = materials[i];
             _read(fh, mat.diffuse, sizeof(mat.diffuse));
@@ -306,23 +298,8 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     // ---- bones ------------------------------------------------------------
     _read(fh, &model.boneCount, 2);
     const std::uint32_t boneCount = model.boneCount;
-    mikudancestudio::mdl::BoneRecord* bones =
-        static_cast<mikudancestudio::mdl::BoneRecord*>(operator new(
-            sizeof(mikudancestudio::mdl::BoneRecord) * boneCount));
-    model.boneTable = bones;
-    std::memset(bones, 0, sizeof(mikudancestudio::mdl::BoneRecord) * boneCount);
-    {
-        model.boneKeyCursors =
-            static_cast<std::uint32_t*>(operator new(sizeof(*model.boneKeyCursors) * boneCount));
-        std::memset(model.boneKeyCursors, 0, sizeof(*model.boneKeyCursors) * boneCount);
-        model.boneTrackActive = static_cast<std::uint8_t*>(operator new(boneCount));
-        std::memset(model.boneTrackActive, 0, boneCount);
-        model.boneSelection = static_cast<std::uint8_t*>(operator new(boneCount));
-        std::memset(model.boneSelection, 0, boneCount);
-        model.boneSelection[0] = 1;
-        model.bonePhysicsState = static_cast<std::uint8_t*>(operator new(boneCount));
-        std::memset(model.bonePhysicsState, 0, boneCount);
-    }
+    model_load::AllocateBones(model);
+    auto* bones = model.boneTable;
     std::uint8_t centerSeen = 0;
     for (std::uint32_t i = 0; i < boneCount; ++i) {
         mikudancestudio::mdl::BoneRecord* bone = &bones[i];
@@ -357,8 +334,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     _read(fh, &model.ikChainCount, 2);
     const std::uint32_t ikCount = model.ikChainCount;
     if (ikCount > 0) {
-        model.ikChains = static_cast<mdl::IkChain*>(operator new(sizeof(mdl::IkChain) * ikCount));
-        std::memset(model.ikChains, 0, sizeof(mdl::IkChain) * ikCount);
+        model.ikChains = AllocateArray<mdl::IkChain>(ikCount);
         for (std::uint32_t i = 0; i < ikCount; ++i) {
             mdl::IkChain& ik = model.ikChains[i];
             _read(fh, &ik.boneIndex, 2);
@@ -368,7 +344,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             _read(fh, &ik.maxAngle, 4);
             ik.enabled = 1;
             const std::uint8_t len = ik.linkCount;
-            ik.links = static_cast<std::uint16_t*>(operator new(sizeof(std::uint16_t) * len));
+            ik.links = AllocateUninitialized<std::uint16_t>(len);
             for (std::uint8_t k = 0; k < len; ++k)
                 _read(fh, &ik.links[k], sizeof(ik.links[k]));
         }
@@ -403,26 +379,15 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     _read(fh, &model.morphCount, 2);
     const std::uint32_t morphCount = model.morphCount;
     if (morphCount > 0) {
-        mdl::MorphRecord* morphs =
-            static_cast<mdl::MorphRecord*>(operator new(sizeof(mdl::MorphRecord) * morphCount));
-        model.morphs = morphs;
-        std::memset(morphs, 0, sizeof(mdl::MorphRecord) * morphCount);
-        auto* cursors =
-            static_cast<std::uint32_t*>(operator new(sizeof(*model.morphKeyCursors) * morphCount));
-        std::memset(cursors, 0, sizeof(*cursors) * morphCount);
-        model.morphKeyCursors = cursors;
-        auto* activeTracks = static_cast<std::uint8_t*>(operator new(morphCount));
-        std::memset(activeTracks, 0, morphCount);
-        model.morphTrackActive = activeTracks;
+        model_load::AllocateMorphs(model);
+        auto* morphs = model.morphs;
         for (std::uint32_t i = 0; i < morphCount; ++i) {
             mdl::MorphRecord& morph = morphs[i];
             _read(fh, morph.name, sizeof(morph.name));
             _read(fh, &morph.offsetCount, sizeof(morph.offsetCount));
             _read(fh, &morph.panel, sizeof(morph.panel));
             const std::uint32_t n = morph.offsetCount;
-            morph.vertexEntries = static_cast<mdl::PmdVertexMorphEntry*>(operator new(
-                sizeof(mdl::PmdVertexMorphEntry) * n));
-            std::memset(morph.vertexEntries, 0, sizeof(mdl::PmdVertexMorphEntry) * n);
+            morph.vertexEntries = AllocateArray<mdl::PmdVertexMorphEntry>(n);
             for (std::uint32_t k = 0; k < n; ++k) {
                 _read(fh, &morph.vertexEntries[k].vertexIndex, 4);
                 _read(fh, morph.vertexEntries[k].offset, 12);
@@ -437,9 +402,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         if (morphs != nullptr) {
             const std::uint32_t n = morphs[0].offsetCount;
             model.morph0Count = n;
-            model.morph0Table = static_cast<mdl::PmdVertexMorphEntry*>(operator new(
-                sizeof(mdl::PmdVertexMorphEntry) * n));
-            std::memset(model.morph0Table, 0, sizeof(mdl::PmdVertexMorphEntry) * n);
+            model.morph0Table = AllocateArray<mdl::PmdVertexMorphEntry>(n);
             std::memcpy(model.morph0Table, morphs[0].vertexEntries,
                         sizeof(mdl::PmdVertexMorphEntry) * n);
             for (std::uint32_t i = 1; i < morphCount; ++i) {
@@ -455,9 +418,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     // ---- display frames / face groups -------------------------------------
     _read(fh, &model.facialFrameCount, sizeof(model.facialFrameCount));
     if (model.facialFrameCount != 0) {
-        model.displayFrames = static_cast<mdl::FrameGroup*>(operator new(
-            sizeof(*model.displayFrames) * model.facialFrameCount));
-        std::memset(model.displayFrames, 0, sizeof(*model.displayFrames) * model.facialFrameCount);
+        model.displayFrames = AllocateArray<mdl::FrameGroup>(model.facialFrameCount);
         for (std::uint8_t i = 0; i < model.facialFrameCount; ++i) {
             mdl::FrameGroup& frame = model.displayFrames[i];
             _read(fh, &frame.targetIndex, sizeof(frame.targetIndex));
@@ -471,9 +432,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         ++model.groupCount;
     const std::uint8_t grpCount = model.groupCount;
     mdl::DisplayGroup*& groups = model.displayGroups;
-    groups =
-        static_cast<mdl::DisplayGroup*>(operator new(sizeof(*groups) * (grpCount ? grpCount : 1)));
-    std::memset(groups, 0, sizeof(*groups) * (grpCount ? grpCount : 1));
+    groups = AllocateArray<mdl::DisplayGroup>(grpCount ? grpCount : 1);
     strcpy_s(groups[0].name, sizeof(groups[0].name), bones[0].name);
     strcpy_s(groups[1].name, sizeof(groups[1].name), kLblDispIkOpJp);
     strcpy_s(groups[0].nameEn, sizeof(groups[0].nameEn), bones[0].nameEn);
@@ -492,9 +451,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     _read(fh, &model.displayBoneCount, sizeof(model.displayBoneCount));
     const std::uint32_t rbGroupCount = model.displayBoneCount;
     mdl::FrameGroup*& displayBones = model.displayBones;
-    displayBones = static_cast<mdl::FrameGroup*>(operator new(sizeof(*displayBones) *
-                                                              (rbGroupCount ? rbGroupCount : 1)));
-    std::memset(displayBones, 0, sizeof(*displayBones) * (rbGroupCount ? rbGroupCount : 1));
+    displayBones = AllocateArray<mdl::FrameGroup>(rbGroupCount ? rbGroupCount : 1);
     for (std::uint32_t i = 0; i < rbGroupCount; ++i) {
         mdl::FrameGroup& rb = displayBones[i];
         _read(fh, &rb.targetIndex, sizeof(rb.targetIndex));
@@ -537,7 +494,6 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         model.commentEn[255] = 0;
         if (model.englishUI != 0 && showLoadMessages &&
             MessageBoxA(hwnd, model.commentEn, "model infomation", 0x40001u) != IDOK) {
-            _close(fh);
             return false;
         }
         for (std::uint32_t i = 0; i < boneCount; ++i) {
@@ -601,10 +557,8 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         PhysicsScene* physScene = model.scenePtr;
         SetPhysicsMode(modelRecord, 0, nullptr, 0); // 0x4A9220
         SetPhysicsMode(modelRecord, 1, nullptr, 0);
-        mdl::RigidRecord* rigids = static_cast<mdl::RigidRecord*>(operator new(
-            sizeof(mdl::RigidRecord) * (rigidCount ? rigidCount : 1)));
-        model.rigidTable = rigids;
-        std::memset(rigids, 0, sizeof(mdl::RigidRecord) * (rigidCount ? rigidCount : 1));
+        model.rigidTable = AllocateArray<mdl::RigidRecord>(rigidCount ? rigidCount : 1);
+        auto* rigids = model.rigidTable;
         for (std::uint32_t i = 0; i < rigidCount; ++i) {
             mdl::RigidRecord& rigid = rigids[i];
             _read(fh, rigid.name, sizeof(rigid.name));
@@ -680,10 +634,8 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
         _read(fh, &model.jointCount, sizeof(model.jointCount));
         const std::uint32_t jointCount = model.jointCount;
-        mdl::JointRecord* joints = static_cast<mdl::JointRecord*>(operator new(
-            sizeof(mdl::JointRecord) * (jointCount ? jointCount : 1)));
-        model.jointTable = joints;
-        std::memset(joints, 0, sizeof(mdl::JointRecord) * (jointCount ? jointCount : 1));
+        model.jointTable = AllocateArray<mdl::JointRecord>(jointCount ? jointCount : 1);
+        auto* joints = model.jointTable;
         for (std::uint32_t i = 0; i < jointCount; ++i) {
             mdl::JointRecord& joint = joints[i];
             _read(fh, joint.name, sizeof(joint.name));
@@ -763,55 +715,8 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
     }
 
-    _close(fh);
-
-    // ---- animation pools --------------------------------------------------
-    {
-        model.boneKeys =
-            static_cast<mdl::BoneKey*>(operator new(sizeof(mdl::BoneKey) * mdl::kBoneKeyCapacity));
-        std::memset(model.boneKeys, 0, sizeof(mdl::BoneKey) * mdl::kBoneKeyCapacity);
-        model.morphKeys = static_cast<mdl::MorphKey*>(operator new(sizeof(mdl::MorphKey) *
-                                                                   mdl::kMorphKeyCapacity));
-        std::memset(model.morphKeys, 0, sizeof(mdl::MorphKey) * mdl::kMorphKeyCapacity);
-        model.displayKeys = static_cast<mdl::DisplayKey*>(operator new(sizeof(mdl::DisplayKey) *
-                                                                       mdl::kDisplayKeyCapacity));
-        std::memset(model.displayKeys, 0, sizeof(mdl::DisplayKey) * mdl::kDisplayKeyCapacity);
-        const std::uint32_t ikn = model.ikChainCount;
-        const std::uint32_t ctr = model.boneOrderCount;
-        for (std::size_t keyIndex = 0; keyIndex < mdl::kDisplayKeyCapacity; ++keyIndex) {
-            mdl::DisplayKey& key = model.displayKeys[keyIndex];
-            if (ikn > 0) {
-                auto* flags = static_cast<std::uint8_t*>(operator new(ikn));
-                mdl::IkStates(key) = flags;
-                for (std::uint32_t k = 0; k < ikn; ++k)
-                    flags[k] = 1;
-            }
-            key.visible = 1;
-            if (static_cast<std::int32_t>(ctr) > 0) {
-                auto* pairs = static_cast<mdl::BoneReference*>(operator new(
-                    sizeof(mdl::BoneReference) * ctr));
-                mdl::SelectorStates(key) = pairs;
-                for (std::uint32_t k = 0; k < ctr; ++k) {
-                    pairs[k].modelIndex = -1;
-                    pairs[k].boneIndex = 0;
-                }
-            }
-        }
-        model.boneTimelineRows =
-            static_cast<std::int32_t*>(operator new(sizeof(*model.boneTimelineRows) * boneCount));
-        model.morphTimelineRows = static_cast<std::int32_t*>(operator new(
-            sizeof(*model.morphTimelineRows) * model.morphCount));
-        for (std::uint32_t i = 0; i < boneCount; ++i) {
-            mdl::BoneKey& row = model.boneKeys[i];
-            for (int k = 0; k < 4; ++k) {
-                row.interpolation[k] = 20;
-                row.interpolation[k + 4] = 20;
-                row.interpolation[k + 8] = 107;
-                row.interpolation[k + 12] = 107;
-            }
-            row.rotation[3] = 1.0f;
-        }
-    }
+    file.Close();
+    model_load::InitializeAnimation(model);
     model.loadComplete = 1;
     PostLoadInit(modelRecord); // 0x49C850
     return true;

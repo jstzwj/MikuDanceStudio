@@ -126,6 +126,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 
 #include "dialog_scaffold.hpp"
+#include "frame_key_selection.hpp"
 
 namespace mikudancestudio {
 
@@ -337,14 +338,6 @@ void ApplyAccessoryTrack(MMDApp* app, int slot); // VA 0x00413120 accessory
 void SyncAccessoryEditPanel(MMDApp* app);        // VA 0x004134E0 undo chain
 // 0x4337A0 picture load - real port in src/media/media_load.cpp
 void LoadBackgroundPicture(MMDApp* app);
-void IdentityCtor(void* obj); // VA 0x004C46F0 ctor
-
-// 32-bit multiply with the original's overflow idiom (mul/seto/neg/or):
-// returns 0xFFFFFFFF when the product overflows (case 250 allocations).
-std::uint32_t MulOrMax(std::uint32_t a, std::uint32_t b) {
-    const std::uint64_t r = static_cast<std::uint64_t>(a) * b;
-    return r > 0xFFFFFFFFull ? 0xFFFFFFFFu : static_cast<std::uint32_t>(r);
-}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -1451,95 +1444,19 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
                 break;
             }
             app->SceneModified() = 1;
-            {
-                model = ActiveModel(app);
-                mdl::BoneKey* f = model->boneKeys;
-                for (std::size_t i = 0; i < mdl::kBoneKeyCapacity; ++i)
-                    f[i].allocated = 0;
-            }
-            {
-                model = ActiveModel(app);
-                mdl::MorphKey* f = model->morphKeys;
-                for (std::size_t i = 0; i < mdl::kMorphKeyCapacity; ++i)
-                    f[i].allocated = 0;
-            }
-            {
-                model = ActiveModel(app);
-                mdl::DisplayKey* f = model->displayKeys;
-                for (std::size_t i = 0; i < mdl::kDisplayKeyCapacity; ++i)
-                    f[i].allocated = 0;
-            }
+            editor::ClearModelKeyMarks(model->boneKeys, mdl::kBoneKeyCapacity);
+            editor::ClearModelKeyMarks(model->morphKeys, mdl::kMorphKeyCapacity);
+            editor::ClearModelKeyMarks(model->displayKeys, mdl::kDisplayKeyCapacity);
             EnableWindow(GetDlgItem(MainHwnd(app), panel::kUndoButton), TRUE);
             EnableWindow(GetDlgItem(MainHwnd(app), panel::kRedoButton), FALSE);
             model = ActiveModel(app);
-            model->undoDirty = 1;
-            model->redoDirty = 0;
-            std::int32_t idx = static_cast<std::int32_t>(model->UndoCursor());
-            ++idx;
-            if (idx >= mdl::kUndoHistoryDepth) {
-                idx = 0;
-            }
-            model->UndoCursor() = static_cast<std::uint32_t>(idx);
-            model->LatestUndoCursor() = static_cast<std::uint32_t>(idx);
-            mdl::UndoRecord& undo = model->undoRings[0].slots[idx];
-            undo.operation = mdl::UndoOperation::BoneKeys;
-            undo.frame = app->state.currentFrame;
-            if (undo.bonePose != nullptr) {
-                ::operator delete(undo.bonePose);
-                undo.bonePose = nullptr;
-            }
-            const std::int32_t boneCount = static_cast<std::int32_t>(model->boneCount);
-            auto* blob = static_cast<mdl::BonePoseSnapshot*>(::operator new(
-                MulOrMax(static_cast<std::uint32_t>(boneCount), sizeof(mdl::BonePoseSnapshot))));
-            if (blob != nullptr) {
-                ConstructArrayElements(blob, sizeof(mdl::BonePoseSnapshot),
-                                       static_cast<std::uint32_t>(boneCount), &IdentityCtor);
-            }
-            undo.bonePose = blob;
-            memset(blob, 0, static_cast<std::size_t>(boneCount) * sizeof(mdl::BonePoseSnapshot));
-            model = ActiveModel(app);
-            const mdl::ModelRecord* const record = model;
-            const unsigned char* const physicsState = record->bonePhysicsState;
-            const mdl::BoneRecord* const bones = model->boneTable;
-            for (std::int32_t i = 0; i < boneCount; ++i) {
-                mdl::BonePoseSnapshot& rec = blob[i];
-                rec.boneIndex = i;
-                memcpy(rec.position, bones[i].trans, sizeof rec.position);
-                memcpy(rec.rotation, bones[i].rotQuat, sizeof rec.rotation);
-                rec.poseEdited = physicsState[i];
-            }
-            model = ActiveModel(app);
-            undo.recordCount = 0;
-            if (undo.keySnapshots != nullptr) {
-                ::operator delete(undo.keySnapshots);
-                undo.keySnapshots = nullptr;
-            }
-            const std::int32_t recCount = static_cast<std::int32_t>(app->ClipboardCounts().bones);
-            auto* undoKeys = static_cast<mdl::BoneKeyUndoEntry*>(::operator new(
-                MulOrMax(static_cast<std::uint32_t>(mdl::kUndoKeysPerInsertion * recCount),
-                         sizeof(mdl::BoneKeyUndoEntry))));
-            if (undoKeys != nullptr) {
-                ConstructArrayElements(
-                    undoKeys, sizeof(*undoKeys),
-                    static_cast<std::uint32_t>(mdl::kUndoKeysPerInsertion * recCount),
-                    &IdentityCtor);
-            }
-            model = ActiveModel(app);
-            undo.keySnapshots = undoKeys;
-            memset(undoKeys, 0,
-                   static_cast<std::size_t>(recCount) * mdl::kUndoKeysPerInsertion *
-                       sizeof(mdl::BoneKeyUndoEntry));
-            memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
+            const auto count = app->ClipboardCounts().bones;
+            BeginBoneKeyInsertionUndo(*model, app->state.currentFrame, count);
             ResetBoneKeyCursor(model);
-            if (recCount > 0) {
-                for (std::int32_t j = 0; j < recCount; ++j) {
-                    const mdl::BoneClipboardRecord* src = app->BoneClipboard() + j;
-                    mdl::BoneClipboardRecord stackRec = *src;
-                    model = ActiveModel(app);
-                    if (!RegisterBoneKey(model, stackRec, app->state.currentFrame, 1)) {
-                        break;
-                    }
-                }
+            for (std::uint32_t i = 0; i < count; ++i) {
+                auto key = app->BoneClipboard()[i];
+                if (!RegisterBoneKey(ActiveModel(app), key, app->state.currentFrame, 1))
+                    break;
             }
             PanelPaint(app);
             SelectionReeval(app);

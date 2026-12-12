@@ -31,6 +31,7 @@
 #include <cstring>
 
 #include "mikudancestudio/accessory_layout.hpp"
+#include "mikudancestudio/charset_conv.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -59,21 +60,18 @@ void ReadConfigPath(FILE* stream, wchar_t* path) {
     }
 }
 
-// JP caption shared by every window-creation failure box of the init path
-// (x64 0x7FF7CB54B0E8 = create main window).
-constexpr const char kJpCaptionCreateMainWindow[] =
-    "\x83\x81\x83\x43\x83\x93\x83\x45\x83\x42\x83\x93\x83\x68\x83\x45"
-    "\x8d\xec\x90\xac";
+void ShowRegistrationError(MMDApp& app, const char* english, const wchar_t* japanese) {
+    if (app.EnglishUI()) {
+        MessageBoxA(nullptr, english, "create main window", MB_OK);
+        return;
+    }
 
-// JP box text for the RecWindow RegisterClassA failure (x64 0x7FF7CB54B128
-// = failed to register recording window, selected at 0x7FF7CB42EBD9).
-constexpr const char kJpRecWindowRegFailed[] =
-    "\x98\x5e\x89\xe6\x97\x70\x83\x45\x83\x42\x83\x93\x83\x68\x83\x45"
-    "\x93\x6f\x98\x5e\x8e\xb8\x94\x73";
-
-// JP box text for the MicWindow RegisterClassA failure (x64 0x7FF7CB54B170
-// = failed to register separate window, selected at 0x7FF7CB42EC45).
-constexpr const char kJpMicWindowRegFailed[] = "\x95\xca\x91\x8b\x93\x6f\x98\x5e\x8e\xb8\x94\x73";
+    char caption[64]{};
+    char message[64]{};
+    WideToSjis(app.Renderer(), caption, L"メインウィンドウ作成", sizeof caption);
+    WideToSjis(app.Renderer(), message, japanese, sizeof message);
+    MessageBoxA(nullptr, message, caption, MB_OK);
+}
 
 } // namespace
 
@@ -274,58 +272,41 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     InitCommonControls();      // 0x47BB90
     s.HInstance() = hInstance; // this+0
 
-    WNDCLASSA wc; // 0x47BBA2
-    std::memset(&wc, 0, sizeof(wc));
-    wc.style = 11;                // CS_HREDRAW|CS_VREDRAW|CS_DBLCLKS
-    wc.lpfnWndProc = MainWndProc; // 0x4C3A10
-    wc.cbClsExtra = 0;
-    wc.cbWndExtra = 4;
-    wc.hInstance = hInstance;
-    wc.hIcon = LoadIconA(hInstance, MAKEINTRESOURCEA(0x64));
-    wc.hCursor = LoadCursorA(nullptr, MAKEINTRESOURCEA(0x7F00)); // IDC_ARROW
-    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(4));   // BLACK_BRUSH
-    wc.lpszClassName = "Polygon Movie Maker";
-    wc.lpszMenuName = s.EnglishUI() ? "SAMPLE02E" : "SAMPLE02";
-
-    if (!RegisterClassA(&wc)) { // 0x47BC14
-        // Original swaps only the caption on JP UI (text stays English):
-        // x64 0x7FF7CB54B0E8 = "Create main window".
-        MessageBoxA(nullptr, "RegisterClass failed",
-                    s.EnglishUI() ? "create main window" : kJpCaptionCreateMainWindow, MB_OK);
+    constexpr UINT classStyle = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
+    WNDCLASSA mainClass{};
+    mainClass.style = classStyle;
+    mainClass.lpfnWndProc = MainWndProc;
+    mainClass.cbWndExtra = 4;
+    mainClass.hInstance = hInstance;
+    mainClass.hIcon = LoadIconA(hInstance, MAKEINTRESOURCEA(100));
+    mainClass.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    mainClass.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    mainClass.lpszClassName = "Polygon Movie Maker";
+    mainClass.lpszMenuName = s.EnglishUI() ? "SAMPLE02E" : "SAMPLE02";
+    if (!RegisterClassA(&mainClass)) {
+        ShowRegistrationError(s, "RegisterClass failed", L"RegisterClass failed");
         return false;
     }
 
-    std::memset(&wc, 0, sizeof(wc));
-    wc.style = 11;
-    wc.lpfnWndProc = RecWndProc; // 0x479DA0
-    wc.hInstance = hInstance;
-    wc.lpszClassName = "RecWindow";
-    if (!RegisterClassA(&wc)) {
-        // x64 0x7FF7CB42EBAF: EN keeps "RecWindow failed"/"create main
-        // window"; JP swaps both text and caption (0x7FF7CB42EBD2).
-        MessageBoxA(nullptr, s.EnglishUI() ? "RecWindow failed" : kJpRecWindowRegFailed,
-                    s.EnglishUI() ? "create main window" : kJpCaptionCreateMainWindow, MB_OK);
+    WNDCLASSA auxiliary{};
+    auxiliary.style = classStyle;
+    auxiliary.hInstance = hInstance;
+    auxiliary.lpfnWndProc = RecWndProc;
+    auxiliary.lpszClassName = "RecWindow";
+    if (!RegisterClassA(&auxiliary)) {
+        ShowRegistrationError(s, "RecWindow failed", L"録画用ウィンドウ登録失敗");
         return false;
     }
 
-    std::memset(&wc, 0, sizeof(wc));
-    wc.style = 11;
-    wc.lpfnWndProc = MicWndProc; // 0x466A10
-    wc.hInstance = hInstance;
-    wc.lpszClassName = "MicWindow";
-    if (!RegisterClassA(&wc)) {
-        // x64 0x7FF7CB42EC1B: EN keeps "MicWindow failed"/"create main
-        // window"; JP swaps both text and caption (0x7FF7CB42EC3E).
-        MessageBoxA(nullptr, s.EnglishUI() ? "MicWindow failed" : kJpMicWindowRegFailed,
-                    s.EnglishUI() ? "create main window" : kJpCaptionCreateMainWindow, MB_OK);
+    auxiliary.lpfnWndProc = MicWndProc;
+    auxiliary.lpszClassName = "MicWindow";
+    if (!RegisterClassA(&auxiliary)) {
+        ShowRegistrationError(s, "MicWindow failed", L"別窓登録失敗");
         return false;
     }
 
-    char windowName[52]; // 0x47BD16
-    strcpy_s(windowName, 0x32, "MikuDanceStudio");
-    HWND hwnd = CreateWindowExA( // 0x47BD4B
-        0, "Polygon Movie Maker", windowName, 0xCF0000u /*WS_OVERLAPPEDWINDOW*/, X, Y, nWidth,
-        nHeight, nullptr, nullptr, hInstance, nullptr);
+    HWND hwnd = CreateWindowExA(0, mainClass.lpszClassName, "MikuDanceStudio", WS_OVERLAPPEDWINDOW,
+                                X, Y, nWidth, nHeight, nullptr, nullptr, hInstance, nullptr);
     s.Hwnd() = hwnd;
     if (!hwnd) {
         MessageBoxA(nullptr, "RegisterClass failed", "create main window", MB_OK);

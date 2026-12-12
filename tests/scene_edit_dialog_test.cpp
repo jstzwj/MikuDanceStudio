@@ -168,6 +168,37 @@ void BoneInput(Fixture& f) {
           "cancel keeps bone pose and undo cursor");
 }
 
+void PasteBoneFrames(Fixture& f) {
+    auto& app = *f.app;
+    auto& model = *app.SelectedModel();
+    RebuildTimelineTrackPanel(&app);
+    auto& head = model.boneKeys[0];
+    head.rotation[1] = 0.5f;
+    head.rotation[3] = 0.8660254f;
+    head.allocated = 1;
+    CommandDispatch(nullptr, panel::kCopyFramesButton);
+    Check(app.ClipboardCounts().bones == 1 && app.BoneClipboard()[0].frame == 0,
+          "copy one bone key with a relative frame");
+
+    app.state.currentFrame = 12;
+    for (int command : {panel::kPasteButton, panel::kReversePasteButton}) {
+        const int cursor = model.UndoCursor();
+        CommandDispatch(nullptr, command);
+        const auto& undo = model.undoRings[0].slots[model.UndoCursor()];
+        Check(undo.operation == mdl::UndoOperation::BoneKeys && undo.frame == 12 &&
+                  undo.recordCount > 0 && undo.bonePose && undo.keySnapshots,
+              "paste captures both pose and displaced keys");
+        Check(head.next != 0 && model.boneKeys[head.next].frame == 12,
+              "paste inserts a key at the current frame");
+        Near(model.boneKeys[head.next].rotation[1],
+             command == panel::kPasteButton ? 0.5f : -0.5f, "paste rotation around Y");
+        CommandDispatch(nullptr, panel::kUndoButton);
+        Check(model.UndoCursor() == cursor && !head.next && app.BoneClipboard()[0].rotation[1] == 0.5f,
+              "undo restores the original track and preserves the clipboard");
+    }
+    app.ReleaseClipboardBuffers();
+}
+
 void DeleteUnusedFrames(Fixture& f) {
     auto& app = *f.app;
     auto& model = f.LoadModel(1, 2);
@@ -204,6 +235,10 @@ void DeleteMorphPanelFrames(Fixture& f) {
     const auto path = f.directory / L"expressions.pmx";
     WriteComplexModel(path);
     auto& model = f.LoadModelFile(path, 2, 3);
+    Check(model.materialCount > 0 && model.materialMorphCount == model.materialCount &&
+              model.materialMorphPools.base && model.materialMorphPools.additive &&
+              model.materialMorphPools.multiplicative,
+          "PMX allocates three morph pools with one record per material");
     app.SetSelectedModelSlot(2);
     app.CameraMode() = 0;
     RebuildTimelineTrackPanel(&app);
@@ -608,6 +643,7 @@ int wmain(int argc, wchar_t** argv) {
             GroundShadowColor(f);
             CameraInput(f);
             BoneInput(f);
+            PasteBoneFrames(f);
             DeleteSelfShadowKeys(f);
             DeleteLightKeys(f);
             DeleteUnusedFrames(f);

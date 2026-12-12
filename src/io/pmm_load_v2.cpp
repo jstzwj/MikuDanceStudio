@@ -109,6 +109,7 @@
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
+#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -886,23 +887,99 @@ static void LoadSceneV2_ModelStateLoad(PmmV2LoadContext& ctx, int fd, mdl::Model
     LogPmmHeapState(fd, "after-model-state");
 }
 
-// ---- 0x4504BA..0x45410A: one per-model record - allocate/init, load
-// the PMD (missing-file dialog + locate-and-retry), the reconciliation
-// ring (structure-difference dialog + re-map against a re-loaded file),
-// then skip consumption or the state load.  Returns false after
-// AbortV2Load ran.
+enum class ModelProblem { MissingFile, StructureMismatch };
+enum class ModelAction { Continue, Locate, Skip, Abort };
+enum class MigrationChoice : INT_PTR { First = IDOK, Cancel = IDCANCEL, Second = 3, Third, Fourth };
+
+INT_PTR CALLBACK PmmMigrationDialogProc(HWND dialog, UINT message, WPARAM command, LPARAM) {
+    constexpr int prompt = 686;
+    constexpr int firstButton = 687;
+    constexpr MigrationChoice choices[] = {MigrationChoice::First, MigrationChoice::Second,
+                                           MigrationChoice::Third, MigrationChoice::Fourth};
+    if (message == WM_INITDIALOG) {
+        SetWindowTextA(GetDlgItem(dialog, prompt), g_Block->state.statusText);
+    } else if (message == WM_COMMAND) {
+        const int id = LOWORD(command);
+        if (id == IDCANCEL)
+            EndDialog(dialog, IDCANCEL);
+        else if (id >= firstButton && id < firstButton + _countof(choices))
+            EndDialog(dialog, static_cast<INT_PTR>(choices[id - firstButton]));
+    }
+    return FALSE;
+}
+
+ModelAction AskModelAction(const PmmV2LoadContext& ctx, ModelProblem problem) {
+    const bool missing = problem == ModelProblem::MissingFile;
+    const bool english = ctx.s->EnglishUI() != 0;
+    const int resource = missing
+        ? (english ? MDS_DLG_PMM_MISSING_MODEL_EN : MDS_DLG_PMM_MISSING_MODEL_JP)
+        : (english ? MDS_DLG_PMM_MODEL_MISMATCH_EN : MDS_DLG_PMM_MODEL_MISMATCH_JP);
+    const auto choice = static_cast<MigrationChoice>(DialogBoxParamA(
+        ctx.hInst, MAKEINTRESOURCEA(resource), ctx.main, PmmMigrationDialogProc, 0));
+    // The mismatch dialog adds "fit to this model" before the three common actions.
+    switch (choice) {
+    case MigrationChoice::First:
+        return missing ? ModelAction::Locate : ModelAction::Continue;
+    case MigrationChoice::Second:
+        return missing ? ModelAction::Skip : ModelAction::Locate;
+    case MigrationChoice::Third:
+        return missing ? ModelAction::Abort : ModelAction::Skip;
+    case MigrationChoice::Fourth:
+        return missing ? ModelAction::Continue : ModelAction::Abort;
+    case MigrationChoice::Cancel:
+        return ModelAction::Abort;
+    }
+    return ModelAction::Continue;
+}
+
+bool LocateAndLoadModel(PmmV2LoadContext& ctx, mdl::ModelRecord* model) {
+    auto& app = *ctx.s;
+    const auto rememberFolder = [&] {
+        return (GetMenuState(GetMenu(ctx.main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_BYCOMMAND) &
+                MF_CHECKED) != 0;
+    };
+    SetCurrentDirectoryW(app.ExeDir());
+    ctx.ofnFile[0] = L'\0';
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = app.state.floatingWindow ? app.FloatingWindow() : ctx.main;
+    ofn.lpstrFilter = kModelFileFilter;
+    ofn.lpstrFile = ctx.ofnFile;
+    ofn.nMaxFile = _countof(ctx.ofnFile);
+    ofn.Flags = OFN_FILEMUSTEXIST;
+    ofn.lpstrInitialDir = rememberFolder() ? reinterpret_cast<LPCWSTR>(app.state.dirModel)
+                                          : kWUserModel;
+    ofn.lpstrDefExt = L"pmd;pmx";
+    ofn.nMaxFileTitle = _countof(ctx.ofnTitle);
+    ofn.lpstrFileTitle = ctx.ofnTitle;
+    ofn.lpstrTitle = app.EnglishUI() ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
+    if (!GetOpenFileNameW(&ofn))
+        return false;
+    if (rememberFolder()) {
+        const auto* dir = ExtractDirFromPath(ctx.paths->projectDirectory, ctx.ofnFile);
+        wcscpy_s(reinterpret_cast<wchar_t*>(app.state.dirModel), 1000, dir);
+    }
+    if (ModelLoadPMD(model, ctx.main, ctx.ofnFile, ctx.wrap,
+                     static_cast<int>(reinterpret_cast<std::uintptr_t>(app.state.exeDir)),
+                     0, app.EnglishUI(), app.Physics(), *ctx.paths))
+        return true;
+
+    if (app.EnglishUI())
+        MessageBoxA(ctx.main, "Cannot open the model file", "open file", MB_OK);
+    else
+        MessageBoxA(ctx.main, kJpCannotOpenModel, kJpOpenCaption, MB_OK);
+    return false;
+}
+
 static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace* workspaces,
                                    unsigned char modelCount, unsigned char modelIdx) {
     auto* const s = ctx.s;
     HWND const main = ctx.main;
-    HINSTANCE const hInst = ctx.hInst;
     PathResolutionWorkspace& paths = *ctx.paths;
     D3DRenderer* const wrap = ctx.wrap;
     mdl::ModelRecord** const slots = ctx.slots;
     char* const text = ctx.text;
     wchar_t* const widePath = ctx.widePath;
-    wchar_t* const ofnFile = ctx.ofnFile;
-    wchar_t* const ofnTitle = ctx.ofnTitle;
     unsigned char slotByte = 0;
     Rd(fd, &slotByte, 1); // 0x4504C2
     if (slotByte >= kModelSlotCount) {
@@ -947,60 +1024,16 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
                       workspace.sourceName);
         else
             sprintf_s(s->state.statusText, 0x100, kJpQuoted, workspace.modelName);
-        const INT_PTR r =
-            DialogBoxParamA(hInst,
-                            MAKEINTRESOURCEA(s->EnglishUI() != 0 ? MDS_DLG_PMM_MISSING_MODEL_EN
-                                                                 : MDS_DLG_PMM_MISSING_MODEL_JP),
-                            main, PmmMigrationDialogProc, 0);
-        if (r == IDCANCEL || r == 4) {
+        const auto action = AskModelAction(ctx, ModelProblem::MissingFile);
+        if (action == ModelAction::Abort ||
+            (action == ModelAction::Locate && !LocateAndLoadModel(ctx, model))) {
             AbortV2Load(s, fd, workspaces, modelCount);
             return false;
-        } // 0x45426C
-        if (r == IDOK) { // 0x4506FD
-            SetCurrentDirectoryW(reinterpret_cast<const wchar_t*>(s->state.exeDir));
-            ofnFile[0] = L'\0';
-            OPENFILENAMEW ofn;
-            std::memset(&ofn, 0, sizeof(ofn));
-            ofn.lStructSize = sizeof(ofn);
-            ofn.hwndOwner =
-                s->state.floatingWindow ? reinterpret_cast<HWND>(s->state.floatingWindow) : main;
-            ofn.lpstrFilter = kModelFileFilter;
-            ofn.lpstrFile = ofnFile;
-            ofn.nMaxFile = 0x100;
-            ofn.Flags = OFN_FILEMUSTEXIST;
-            ofn.lpstrInitialDir =
-                (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8)
-                    ? reinterpret_cast<LPCWSTR>(s->state.dirModel)
-                    : kWUserModel;
-            ofn.lpstrDefExt = L"pmd;pmx";
-            ofn.nMaxFileTitle = 0x100;
-            ofn.lpstrFileTitle = ofnTitle;
-            ofn.lpstrTitle =
-                s->EnglishUI() != 0 ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-            if (!GetOpenFileNameW(&ofn)) {
-                AbortV2Load(s, fd, workspaces, modelCount);
-                return false;
-            }
-            if (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) {
-                wchar_t* d = ExtractDirFromPath(paths.projectDirectory, ofnFile);
-                wcscpy_s(reinterpret_cast<wchar_t*>(s->state.dirModel), 0x3E8, d);
-            }
-            if (!ModelLoadPMD(model, main, ofnFile, wrap,
-                              static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)),
-                              0, s->EnglishUI(), s->Physics(),
-                              paths)) { // 0x45431A
-                if (s->EnglishUI() != 0)
-                    MessageBoxA(main, "Cannot open the model file", "open file", 0);
-                else
-                    MessageBoxA(main, kJpCannotOpenModel, kJpOpenCaption, 0);
-                AbortV2Load(s, fd, workspaces, modelCount);
-                return false;
-            }
-        } else if (r == 3) {
+        }
+        if (action == ModelAction::Skip) {
             SkipModelRecord(fd, slots[slotByte], workspace, text, ModelRecordPosition::GroupCount);
             return true;
         }
-        // other results fall through to the success path
     }
 
     Rd(fd, &workspace.boneGroupCount, 1);
@@ -1165,29 +1198,19 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
             if (workspace.morphsMatch != 0 && workspace.bonesMatch != 0)
                 break;
 
-            const INT_PTR r = DialogBoxParamA(hInst,
-                                              MAKEINTRESOURCEA(s->EnglishUI() != 0
-                                                                   ? MDS_DLG_PMM_MODEL_MISMATCH_EN
-                                                                   : MDS_DLG_PMM_MODEL_MISMATCH_JP),
-                                              main, PmmMigrationDialogProc, 0);
-            // x64 dispatch table (0x7FF7CB49AA72..0x7FF7CB49BB78):
-            //   r==2/r==5 -> abort loading (0x49AA88 jnz 0x49D73F)
-            //   r==3      -> discard the current model and open a file dialog to reload (0x49AA8E)
-            //   r==4      -> skip this model (0x49B29D cmp 4)
-            //   other     -> 0x49B2A1 jnz 0x49BB78, the same exit as when both matches succeed
-            //                (jz at 0x49AA2F): continue loading state
-            if (r == IDCANCEL || r == 5) {
+            const auto action = AskModelAction(ctx, ModelProblem::StructureMismatch);
+            if (action == ModelAction::Abort) {
                 AbortV2Load(s, fd, workspaces, modelCount);
                 return false;
             }
-            if (r == 4) {
+            if (action == ModelAction::Skip) {
                 SkipModelRecord(fd, slots[slotByte], workspace, text,
                                 ModelRecordPosition::DisplayOrder);
                 return true;
             }
-            if (r != 3)
-                break; // Neither 3 nor 4: proceed directly to state loading without reloading
-            // r == 3: re-load a different file
+            if (action == ModelAction::Continue)
+                break;
+
             auto replacement = std::make_unique<mdl::ModelRecord>();
             ModelInitDefaults(replacement.get());
             if (model != nullptr) {
@@ -1196,45 +1219,7 @@ static bool LoadSceneV2_ModelBlock(PmmV2LoadContext& ctx, int fd, PmmModelLoadWo
             }
             slots[slotByte] = replacement.release();
             model = slots[slotByte];
-            SetCurrentDirectoryW(reinterpret_cast<const wchar_t*>(s->state.exeDir));
-            ofnFile[0] = L'\0';
-            {
-                OPENFILENAMEW ofn;
-                std::memset(&ofn, 0, sizeof(ofn));
-                ofn.lStructSize = sizeof(ofn);
-                ofn.hwndOwner = s->state.floatingWindow
-                                    ? reinterpret_cast<HWND>(s->state.floatingWindow)
-                                    : main;
-                ofn.lpstrFilter = kModelFileFilter;
-                ofn.lpstrFile = ofnFile;
-                ofn.nMaxFile = 0x100;
-                ofn.Flags = OFN_FILEMUSTEXIST;
-                ofn.lpstrInitialDir =
-                    (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8)
-                        ? reinterpret_cast<LPCWSTR>(s->state.dirModel)
-                        : kWUserModel;
-                ofn.lpstrDefExt = L"pmd;pmx";
-                ofn.nMaxFileTitle = 0x100;
-                ofn.lpstrFileTitle = ofnTitle;
-                ofn.lpstrTitle =
-                    s->EnglishUI() != 0 ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-                if (!GetOpenFileNameW(&ofn)) {
-                    AbortV2Load(s, fd, workspaces, modelCount);
-                    return false;
-                }
-                if (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) {
-                    wchar_t* d = ExtractDirFromPath(paths.projectDirectory, ofnFile);
-                    wcscpy_s(reinterpret_cast<wchar_t*>(s->state.dirModel), 0x3E8, d);
-                }
-            }
-            if (!ModelLoadPMD(model, main, ofnFile, wrap,
-                              static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)),
-                              0, s->EnglishUI(), s->Physics(),
-                              paths)) { // 0x4544FD
-                if (s->EnglishUI() != 0)
-                    MessageBoxA(main, "Cannot open the model file", "open file", 0);
-                else
-                    MessageBoxA(main, kJpCannotOpenModel, kJpOpenCaption, 0);
+            if (!LocateAndLoadModel(ctx, model)) {
                 AbortV2Load(s, fd, workspaces, modelCount);
                 return false;
             }
