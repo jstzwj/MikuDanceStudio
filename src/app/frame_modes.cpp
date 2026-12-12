@@ -440,7 +440,7 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
         } else {
             const int target = app->state.coordinateSystem;
             if (target == 2)
-                SelectAccessoryTimelineTrack(app->state.selectedObjectSlot);
+                SelectAccessoryTimelineTrack(app->state.selectedAccessorySlot);
             else
                 SelectTimelineTrack(GlobalTimelineTrack::Camera);
             app->state.a06B5 = 1;
@@ -754,7 +754,7 @@ void ModeCameraAdjust(MMDApp* app, int axis) {
     else
         scale = kPositionDragNormal;
     if (target == 2 && app->CameraMode() != 0) {
-        auto* accessory = app->AccessorySlot(app->state.selectedObjectSlot);
+        auto* accessory = app->AccessorySlot(app->state.selectedAccessorySlot);
         if (accessory != nullptr) {
             float& value = accessory->position[axis];
             value = static_cast<float>(static_cast<PanelDragScalar>(value) -
@@ -805,7 +805,7 @@ void ModeAngleAdjust(MMDApp* app, int axis) {
     // Unlike position dragging, the angle target does not depend on the
     // camera radio flag (x64 456788/456933/456A78; x86 479153).
     if (target == 2) {
-        auto* accessory = app->AccessorySlot(app->state.selectedObjectSlot);
+        auto* accessory = app->AccessorySlot(app->state.selectedAccessorySlot);
         if (accessory != nullptr) {
             float& value = accessory->rotation[axis];
             value = static_cast<float>(static_cast<PanelDragScalar>(value) +

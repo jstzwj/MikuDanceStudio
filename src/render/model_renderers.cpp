@@ -833,7 +833,7 @@ void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, b
                 // material; texture cascade and toon setup follow
                 // (ConfigureMaterialStages); the draw branches below carry
                 // the original CULLMODE semantics:
-                //   postLoadFlag2 != 0 -> additive two-pass transparents
+                //   additiveBlend != 0 -> additive two-pass transparents
                 //                          (DESTBLEND=ONE, back faces with
                 //                          CULL_CW first, then CULL_CCW)
                 //   alpha < 1          -> single pass with CULL_NONE
@@ -858,7 +858,7 @@ void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, b
                 // which carries the 0.5 displayState override - not the
                 // raw record value.
                 const float alpha = d3dMaterial.Diffuse.a;
-                if (state.postLoadFlag2 != 0) {
+                if (state.additiveBlend != 0) {
                     // 0x4921D1..0x49237A
                     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
                     device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
@@ -914,7 +914,7 @@ void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, b
                                            record.diffuse[3] >= 1.0f || model->physicsMode == 2
                                                ? D3DCULL_CCW
                                                : D3DCULL_NONE);
-                    device->SetRenderState(D3DRS_DESTBLEND, state.postLoadFlag2 != 0
+                    device->SetRenderState(D3DRS_DESTBLEND, state.additiveBlend != 0
                                                                 ? D3DBLEND_ONE
                                                                 : D3DBLEND_INVSRCALPHA);
                     if (model->physicsMode == 2 && (record.flags & 1) != 0)
@@ -1151,7 +1151,7 @@ void DrawModelOutlines(MMDApp* app, bool effectEdge) {
         if (model == nullptr)
             continue;
         const mdl::ModelRecord& state = *model;
-        if (state.edgeScale <= 0.0f || state.postLoadFlag2 != 0)
+        if (state.edgeScale <= 0.0f || state.additiveBlend != 0)
             continue;
         const bool cameraGate = app->PlaybackActive() != 0 || app->UsesViewportTool();
         if (!cameraGate)
@@ -1430,7 +1430,7 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 
-    // x64 twin sub_7FF7CB4C1E60+0x4C3570..0x4C36D0 (toonFlag dispatch at
+    // x64 twin sub_7FF7CB4C1E60+0x4C3570..0x4C36D0 (shadowEnabled dispatch at
     // model+0x3B68): order and slot both run to 0xFF (cmp edi,0FFh
     // @0x4C36CA / cmp edx,0FFh @0x4C359C).
     for (int order = 0; order < kModelSlotCount; ++order) {
@@ -1441,7 +1441,7 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
             if (app->ModelNonDisplayMode() != 0)
                 break;
             app->ActiveRenderObject() = model;
-            if (model->toonFlag != 0) {
+            if (model->shadowEnabled != 0) {
                 app->ActiveRenderPass() = AccessoryRenderPass::Effect;
                 device->SetTexture(0, sub->hdrTexture);
                 DrawModelMaterials(app, model, true, false);
@@ -1551,7 +1551,7 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     const float slope = -direction[2];
     const float edge = 1.0f - std::fabs(slope);
     const float base = app->ShadowDistance();
-    const bool modeOne = app->ShadowMode() == 1;
+    const bool modeOne = app->SelfShadowMode() == 1;
     float scale;
     int part;
     if (modeOne) {
@@ -1629,7 +1629,7 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
         // the two loops, and only then does the model slot walk run
         // (0x7FF7CB4C1CB5..0x7FF7CB4C1CF4, sub_7FF7CB4D8520; 255-count
         // do/while over app+0xBE8, mov r13d,0FFh @0x4C198C / dec r13/jnz,
-        // toonFlag read at model+0x3B68).
+        // shadowEnabled read at model+0x3B68).
         RenderAccessoriesShadow(app);
         fx::SetMatrix(effect, "matLightViewProj", &shadowMatrix);
         Matrix wvp;
@@ -1639,7 +1639,7 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
         fx::SetMatrix(effect, "matWorldViewProj", &wvp);
         for (int slot = 0; slot < kModelSlotCount; ++slot) {
             auto* model = app->ModelSlot(slot);
-            if (model == nullptr || model->toonFlag == 0)
+            if (model == nullptr || model->shadowEnabled == 0)
                 continue;
             app->ActiveRenderObject() = model;
             DrawModelMaterials(app, model, true, true);

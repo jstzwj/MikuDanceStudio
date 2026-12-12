@@ -231,13 +231,9 @@ struct MMDAppState {
     std::int32_t displayObjectListScrollPosition;
     std::int32_t displayObjectListMatchCount;
     std::int32_t jointLineMap[200]; // x64 pin 648480
-    // 255-entry display-object list (was buf9ddx): AccessoryRecord slots
-    // plus model-timeline-selected objects (x64 pin 649280)
-    mdl::AccessoryRecord* objectSlots[mdl::kAccessorySlotCount];
+    mdl::AccessoryRecord* accessorySlots[mdl::kAccessorySlotCount];
     std::uint32_t lastRegisteredFrame; // x64 pin 651320
-    // shared accessory/model-display list selection byte (was
-    // selLightAccSlotOrUint32)
-    unsigned char selectedObjectSlot;
+    unsigned char selectedAccessorySlot;
     RawPad<3> pad115;
     // Retired PMM light direction (+0x9E174); live values are in RenderRuntimeState.
     float reservedLightDirection[3];

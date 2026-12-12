@@ -64,7 +64,7 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
     app.GroundGridEnabled() = 0;
     app.GroundShadowEnabled() = 0;
     app.ShadowDistance() = .01125f;
-    app.ShadowMode() = 1;
+    app.SelfShadowMode() = 1;
     app.ViewOffsetX() = 0;
     app.ViewOffsetY() = model.physicsMode == 2 ? 10.0f : .5f;
     app.CameraDistance() = 0;
@@ -76,7 +76,7 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
     SetPhysicsMode(&model, 0, app.ModelSlots(), 0);
     SetPhysicsMode(&model, 1, app.ModelSlots(), 0);
     SaveRenderModel(output, "port_pose", model);
-    model.toonFlag = 1;
+    model.shadowEnabled = 1;
     D3DXMATRIX world, view, projection;
     D3DXMatrixIdentity(&world);
     std::memcpy(&app.ViewRotationTransform(), &world, sizeof world);
@@ -109,7 +109,7 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
         original->Pose();
         SaveRenderModel(output, "original_pose", *original->model);
         SameRenderModel(model, *original->model);
-        original->model->toonFlag = 1;
+        original->model->shadowEnabled = 1;
         original->Skin(app, world);
         for (auto member : {&mdl::ModelRecord::vertexBuffer, &mdl::ModelRecord::vertexBuffer2}) {
             const auto port = Buffer(model.*member);
@@ -144,7 +144,7 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
             if (selectedScenario && scenario != selectedScenario)
                 continue;
             const int mode = scenario == 1 || scenario == 3 ? 1 : 2;
-            app.ShadowMode() = mode;
+            app.SelfShadowMode() = mode;
             app.ResetSceneLight();
             if (scenario == 3 || scenario == 4) {
                 const D3DVECTOR direction{1, -1, scenario == 3 ? -20.0f : 20.0f};

@@ -1,12 +1,4 @@
-// ===========================================================================
-// Left frame-editor refresh and single-frame stepping helpers.
-//   0x00430F20 / 0x004312E0  StepFrame(app, true/false) - one frame forward /
-//                             back plus the full apply/refresh chain
-//   0x00432FA0  RefreshAfterFrameApply - re-apply the current frame to every
-//                             model/accessory track and refresh the panels
-// (0x0040D070 is ported once, as InvalidateSelectionReadouts in ui_view_refresh.cpp;
-//  the 0x40D070 twin that used to live here was that same function.)
-// ===========================================================================
+// Frame stepping and direct timeline navigation.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -18,6 +10,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/timeline_selection_grid.hpp"
 
 namespace mikudancestudio {
 
@@ -105,7 +98,10 @@ void RefreshFrameContext(MMDApp* app) {
     EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
 }
 
-void RefreshTimeline(MMDApp* app, bool forward) {
+void ApplyTimelineFrame(MMDApp* app) {
+    SetFrameEditText(app);
+    ApplyFrameToModels(app);
+    RefreshFrameContext(app);
     const std::uint32_t frame = static_cast<std::uint32_t>(app->state.currentFrame);
     const std::uint32_t visible = static_cast<std::uint32_t>((app->SidebarWidth() - 0x54) / 0x1A);
     app->state.timelineStartFrame =
@@ -129,7 +125,29 @@ void RefreshTimeline(MMDApp* app, bool forward) {
             }
         }
     }
+}
 
+} // namespace
+
+void SeekTimelineAtX(MMDApp* app, int x) {
+    SnapshotAndClearPoseEdits(app);
+    app->state.currentFrame =
+        app->state.timelineStartFrame + (x - kTimelineFirstFrameX) / kTimelineFrameColumnWidth;
+    ApplyTimelineFrame(app);
+    if (app->state.aviBackgroundEnabled == 1)
+        AviBgOverlayRefresh(app);
+    app->PhysicsResetPending() = 1;
+}
+
+void StepFrame(MMDApp* app, bool forward) {
+    app->CameraAttachmentTransformSuppressed() = 0;
+    SnapshotAndClearPoseEdits(app);
+    std::int32_t& frame = app->state.currentFrame;
+    if (forward)
+        ++frame;
+    else if (frame != 0)
+        --frame;
+    ApplyTimelineFrame(app);
     if (forward) {
         app->PhysicsResetPending() = app->PlaybackPhysicsMode() == 3 ? 1 : 0;
         if (app->state.aviBackgroundEnabled == 1)
@@ -140,29 +158,6 @@ void RefreshTimeline(MMDApp* app, bool forward) {
         if (app->PlaybackPhysicsMode() == 3)
             app->PhysicsResetPending() = 1;
     }
-}
-
-} // namespace
-
-// Advance / move back one frame and run the full apply/refresh chain.  The
-// original x86 pair 0x00430F20 (frame +1, command 419) / 0x004312E0
-// (frame -1, command 418) differed only in the frame delta (and the 0-guard
-// on the way back), so both are covered by this one parameterized step.
-// VA 0x00430F20 / 0x4312E0, VA 0x004312E0 - the one-line
-// forwarding wrappers this used to be reached through were removed; callers
-// pass the direction flag directly.
-void StepFrame(MMDApp* app, bool forward) {
-    app->CameraAttachmentTransformSuppressed() = 0;
-    SnapshotAndClearPoseEdits(app);
-    std::int32_t& frame = app->state.currentFrame;
-    if (forward)
-        ++frame;
-    else if (frame != 0)
-        --frame;
-    SetFrameEditText(app);
-    ApplyFrameToModels(app);
-    RefreshFrameContext(app);
-    RefreshTimeline(app, forward);
 }
 
 // VA 0x00432FA0 - re-apply the current frame to every model

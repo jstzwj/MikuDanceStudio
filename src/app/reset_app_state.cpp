@@ -130,7 +130,7 @@ void ResetAppState(MMDApp* app) {
     // ---- AVI background teardown ------------------------------------------
     PGETFRAME getFrame = static_cast<PGETFRAME>(app->AviFrameReader());
     app->ShadowDistance() = 0.01125f;
-    app->ShadowMode() = 1;
+    app->SelfShadowMode() = 1;
     app->state.modelOutlineColorRed = 0;
     app->state.modelOutlineColorGreen = 0;
     app->state.modelOutlineColorBlue = 0;

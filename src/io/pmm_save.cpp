@@ -595,13 +595,13 @@ void pmm_io::WritePmmModelBlocks(int fd, const D3DRenderer* renderer,
         }
         {
             const unsigned char b = // 0x41C91A
-                model->postLoadFlag2 != 0;
+                model->additiveBlend != 0;
             W(fd, &b, 1);
         }
         W(fd, &model->edgeScale, sizeof(model->edgeScale)); // 0x41C939
         {
             const unsigned char b = // 0x41C963
-                model->toonFlag != 0;
+                model->shadowEnabled != 0;
             W(fd, &b, 1);
         }
         const unsigned char displayOrder = model->comboSelIndex2;

@@ -3,9 +3,20 @@
 // ===========================================================================
 #pragma once
 
+#include "mikudancestudio/global_key_layout.hpp"
+#include <cstring>
+#include <new>
+
 namespace mikudancestudio {
 
 class MMDApp;
+
+template <typename Key> Key* NewZeroedTrack() {
+    constexpr std::size_t bytes = mdl::kTimelineKeyCapacity * sizeof(Key);
+    auto* keys = static_cast<Key*>(::operator new(bytes));
+    std::memset(keys, 0, bytes);
+    return keys;
+}
 
 // Preserve the reference executable's release order.  These are raw,
 // zero-initialized blocks allocated with operator new and released with operator delete.

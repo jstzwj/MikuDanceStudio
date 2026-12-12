@@ -262,7 +262,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     app.PlaybackActive() = 1;
     app.CameraFov() = 30;
     app.ShadowDistance() = .01125f;
-    app.ShadowMode() = 2;
+    app.SelfShadowMode() = 2;
     app.CameraDistance() = 0;
     app.state.selfShadowEnabled = 1;
     app.SetSelectedModelSlot(0);
@@ -271,7 +271,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     ModelApplyMorphs(&model);
     SetPhysicsMode(&model, 0, app.ModelSlots(), 0);
     SetPhysicsMode(&model, 1, app.ModelSlots(), 0);
-    model.toonFlag = 1;
+    model.shadowEnabled = 1;
     D3DXMATRIX world, view, projection;
     D3DXMatrixIdentity(&world);
     std::memcpy(&app.ViewRotationTransform(), &world, sizeof world);
@@ -438,7 +438,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     ModelApplyMorphs(&model);
     SetPhysicsMode(&model, 0, app.ModelSlots(), 0);
     SetPhysicsMode(&model, 1, app.ModelSlots(), 0);
-    model.toonFlag = 1;
+    model.shadowEnabled = 1;
     UpdateModelVertexBuffers(&app, &model, &world._11);
     Check(model.vertexBuffer != previousGeometry.p, "replacement must have new geometry");
     SameImage(baseline, sample("atomic_model_replaced"),
@@ -458,7 +458,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     ModelApplyMorphs(&replacement);
     SetPhysicsMode(&replacement, 0, app.ModelSlots(), 0);
     SetPhysicsMode(&replacement, 1, app.ModelSlots(), 0);
-    replacement.toonFlag = 1;
+    replacement.shadowEnabled = 1;
     UpdateModelVertexBuffers(&app, &replacement, &world._11);
     sample("model_loaded");
     recording.offscreen = nullptr;

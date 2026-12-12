@@ -389,16 +389,7 @@ void HandleMouseMove(std::uint32_t lParam, int mouseY) {
                                  app->TimelineSelectionRecords(TimelineSelectionBand::Accessory)),
                              app->TimelineSelectionCount(TimelineSelectionBand::Accessory), row);
                 PanelPaint(app);             // 0x445837
-                ReloadModels(app);           // 0x44583E
-                RefreshLightPanel(app);      // 0x445845
-                RefreshSelfShadowPanel(app); // 0x44584C
-                ApplyGravityTrack(app);      // 0x445853
-                // per-slot refresh for every set flag (0x445858..0x445879)
-                for (int i = 0; i < 255; ++i) {
-                    if (app->ObjectSlot(i) != nullptr)
-                        ApplyAccessoryTrack(app, i);
-                }
-                SyncAccessoryEditPanel(app); // 0x44587D
+                RefreshGlobalTracks(app);
             }
         } else if (app->SelectionBoxDragging() != 0) {
             // ---- 5. hover highlight (0x44606F..0x446A2C) ------------------

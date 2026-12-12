@@ -402,11 +402,11 @@ inline void SelectAccessoryEditTarget(MMDApp* app, int idx) { // 0x43974F
     auto* accessory = app->AccessorySlot(idx);
     accessory->rowSelected = 1;
     HWND hwnd = app->MainWindow();
-    app->SelectedObjectSlot() = static_cast<unsigned char>(idx); // 0x43975D
+    app->SelectedAccessorySlot() = static_cast<unsigned char>(idx); // 0x43975D
     const WPARAM wp = accessory->order;                          // 0x439771
     SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_SETCURSEL, wp, 0);
     SyncAccessoryEditPanel(app); // 0x43978C
-    ScrollAccessoryTimelineRowIntoView(app, app->SelectedObjectSlot());
+    ScrollAccessoryTimelineRowIntoView(app, app->SelectedAccessorySlot());
     RebuildTimelineTrackPanel(app); // 0x4397A2
     InvalidateSelectionReadouts(app);
 }
@@ -454,11 +454,11 @@ void SelectPrevEditTarget(MMDApp* app) {
 
     // No global track selected: previous accessory by display order.
     ClearAccessoryTimelineRows(app);
-    const unsigned char curSlot = app->SelectedObjectSlot(); // 0x4393FB
+    const unsigned char curSlot = app->SelectedAccessorySlot(); // 0x4393FB
     app->ClearGlobalTimelineTrackSelection();
     const auto* current = app->AccessorySlot(curSlot);
     if (current == nullptr) { // 0x439425
-        app->SelectedObjectSlot() = 0;
+        app->SelectedAccessorySlot() = 0;
         app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
         RebuildTimelineTrackPanel(app); // 0x43950D
         InvalidateSelectionReadouts(app);
@@ -536,11 +536,11 @@ void SelectNextEditTarget(MMDApp* app) {
 
     // No global track selected: next accessory by display order.
     ClearAccessoryTimelineRows(app);
-    const unsigned char curSlot = app->SelectedObjectSlot(); // 0x4397F8 tail
+    const unsigned char curSlot = app->SelectedAccessorySlot(); // 0x4397F8 tail
     auto* current = app->AccessorySlot(curSlot);             // v30 @0x439824
     app->ClearGlobalTimelineTrackSelection();
     if (current == nullptr) { // 0x439822
-        app->SelectedObjectSlot() = 0;
+        app->SelectedAccessorySlot() = 0;
         app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
         RebuildTimelineTrackPanel(app); // 0x439891
         InvalidateSelectionReadouts(app);

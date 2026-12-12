@@ -255,11 +255,8 @@ public:
 
     mdl::AccessoryRecord*& AccessorySlot(int index) { return AccessorySlots()[index]; }
     mdl::AccessoryRecord* AccessorySlot(int index) const { return AccessorySlots()[index]; }
-    mdl::AccessoryRecord** AccessorySlots() { return state.objectSlots; }
-    mdl::AccessoryRecord* const* AccessorySlots() const { return state.objectSlots; }
-    // Legacy display-object spelling for the same accessory slots.
-    mdl::AccessoryRecord*& ObjectSlot(int index) { return AccessorySlot(index); }
-    const mdl::AccessoryRecord* ObjectSlot(int index) const { return AccessorySlot(index); }
+    mdl::AccessoryRecord** AccessorySlots() { return state.accessorySlots; }
+    mdl::AccessoryRecord* const* AccessorySlots() const { return state.accessorySlots; }
     mdl::ModelRecord*& ModelSlot(int index) { return ModelSlots()[index]; }
     mdl::ModelRecord* ModelSlot(int index) const { return ModelSlots()[index]; }
     mdl::ModelRecord** ModelSlots() { return state.modelSlots; }
@@ -539,11 +536,8 @@ public:
         // Generated field is uint32_t; preserve the signed accessor view.
         return reinterpret_cast<std::int32_t&>(state.accessoryRenderSplitOrder);
     }
-    std::uint8_t& SelectedAccessorySlot() { return state.selectedObjectSlot; }
-    // The accessory and model-display lists share this historical selection
-    // byte.  Use this neutral name outside accessory-specific code.
-    std::uint8_t& SelectedObjectSlot() { return SelectedAccessorySlot(); }
-    std::uint8_t SelectedObjectSlot() const { return state.selectedObjectSlot; }
+    std::uint8_t& SelectedAccessorySlot() { return state.selectedAccessorySlot; }
+    std::uint8_t SelectedAccessorySlot() const { return state.selectedAccessorySlot; }
     std::int32_t& DisplayObjectListScrollPosition() {
         return state.displayObjectListScrollPosition;
     }
@@ -753,7 +747,6 @@ public:
     }
     D3DMATRIX& ViewRotationTransform() { return m_runtime.render.viewRotation; }
     const D3DMATRIX& ViewRotationTransform() const { return m_runtime.render.viewRotation; }
-    std::int32_t& ShadowMode() { return state.selfShadowMode; }
     float& ShadowDistance() { return state.selfShadowDistance; }
     float* GravityDirection() { return &GravityX(); }
     std::int32_t& GravityNoise() { return reinterpret_cast<std::int32_t&>(state.gravityNoise); }

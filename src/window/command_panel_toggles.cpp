@@ -264,11 +264,11 @@ static void DeleteSelectedAccessory(MMDApp* app, HWND hwnd) {
         }
     }
     if (firstFree == 0x100) {
-        app->state.selectedObjectSlot = 0;
+        app->state.selectedAccessorySlot = 0;
         SendMessageA(GetDlgItem(hwnd, panel::kMainComboGround), CB_SETCURSEL, -1, 0);
     } else {
         SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_SETCURSEL, 0, 0);
-        app->state.selectedObjectSlot = static_cast<std::uint8_t>(firstFree);
+        app->state.selectedAccessorySlot = static_cast<std::uint8_t>(firstFree);
         SyncAccessoryEditPanel(app);
     }
     SendMessageA(GetDlgItem(hwnd, panel::kAttachBoneCombo), CB_RESETCONTENT, 0, 0);
@@ -486,7 +486,7 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
     // BM_SETCHECK into checkbox 0x1DC, Refresh(byte 0x9E170).
     // ------------------------------------------------------------------
     case panel::kAccessoryVisibleCheckbox: {
-        const std::uint8_t idx = app->state.selectedObjectSlot;
+        const std::uint8_t idx = app->state.selectedAccessorySlot;
         mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
         if (acc == nullptr) {
             break;
@@ -508,7 +508,7 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
     // default note) - equivalent to break here.
     // ------------------------------------------------------------------
     case panel::kAccessoryAddBlendCheckbox: {
-        const std::uint8_t idx = app->state.selectedObjectSlot;
+        const std::uint8_t idx = app->state.selectedAccessorySlot;
         mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
         if (acc == nullptr) {
             break;
@@ -522,7 +522,7 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
     // BM_SETCHECK into checkbox 0x1E6, Refresh(byte 0x9E170).
     // ------------------------------------------------------------------
     case panel::kAccessoryShadowCheckbox: {
-        const std::uint8_t idx = app->state.selectedObjectSlot;
+        const std::uint8_t idx = app->state.selectedAccessorySlot;
         mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
         if (acc == nullptr) {
             break;
@@ -548,7 +548,7 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
             CommitEditControl(app, GetDlgItem(hwnd, ctl));
         }
         app->SceneModified() = 1;
-        const std::uint8_t idx = app->state.selectedObjectSlot;
+        const std::uint8_t idx = app->state.selectedAccessorySlot;
         if (app->AccessorySlot(idx) == nullptr) {
             break;
         }

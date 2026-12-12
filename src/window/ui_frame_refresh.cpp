@@ -210,7 +210,7 @@ void RefreshSelfShadowPanel(MMDApp* app) {
 void SyncAccessoryEditPanel(MMDApp* app) {
     if (app == nullptr)
         return;
-    const std::uint8_t selected = app->state.selectedObjectSlot;
+    const std::uint8_t selected = app->state.selectedAccessorySlot;
     mdl::AccessoryRecord* accessory = app->AccessorySlot(selected);
     if (accessory == nullptr)
         return;

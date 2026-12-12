@@ -165,7 +165,7 @@ LRESULT HandleNotify(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
         const std::uint8_t idx = app->SelectedModelSlot();
         const mdl::ModelRecord& model = *app->ModelSlot(idx);
         // Blue iff the model's byte +0x37C0 (14272) is non-zero.
-        if (model.toonFlag == 0)
+        if (model.shadowEnabled == 0)
             return DefWindowProcA(hwnd, message, wParam, lParam);
         SetTextColor(customDraw->hdc, 0xC86400);
         DrawControlText(app, customDraw->hwndFrom, customDraw->hdc, customDraw->rc);
@@ -178,7 +178,7 @@ LRESULT HandleNotify(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
         const std::uint8_t idx = app->SelectedModelSlot();
         const mdl::ModelRecord& model = *app->ModelSlot(idx);
         // Blue iff the model's byte +0x31BE (12734) is non-zero.
-        if (model.postLoadFlag2 == 0)
+        if (model.additiveBlend == 0)
             return DefWindowProcA(hwnd, message, wParam, lParam);
         SetTextColor(customDraw->hdc, 0xC86400);
         DrawControlText(app, customDraw->hwndFrom, customDraw->hdc, customDraw->rc);

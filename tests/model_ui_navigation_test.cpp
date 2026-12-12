@@ -282,7 +282,7 @@ void TestAccessoryParent() {
     accessory.parentBone = 4;
     accessory.scale = 1;
     f.app->AccessorySlot(17) = &accessory;
-    f.app->state.selectedObjectSlot = 17;
+    f.app->state.selectedAccessorySlot = 17;
     f.model->comboSelIndex = 2;
     HWND modelCombo = Child(f.window, mds::panel::kMainComboGround, "COMBOBOX", CBS_DROPDOWNLIST);
     HWND boneCombo = Child(f.window, mds::panel::kAttachBoneCombo, "COMBOBOX", CBS_DROPDOWNLIST);

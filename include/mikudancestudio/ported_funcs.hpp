@@ -289,6 +289,7 @@ void RefreshSelectNavDisplay(MMDApp*, HWND);                  // VA 0x004250C0
 void ApplyBoneAttach(MMDApp*, HWND);                          // VA 0x0043D610
 void ResetModelSelection(MMDApp*);                            // VA 0x004256C0
 void StepFrame(MMDApp* app, bool forward);                    // VA 0x00430F20 / 0x004312E0
+void SeekTimelineAtX(MMDApp* app, int x);
 void PostDeviceReset(MMDApp*);                                // VA 0x00440DB0
 void UpdateBoneFrames(MMDApp*);                               // VA 0x00433A40
 void RenderFrameScene(MMDApp*);                               // VA 0x0046DC00..0x0046E787

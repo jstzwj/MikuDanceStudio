@@ -1403,7 +1403,7 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         mdl::ModelRecord* model = ActiveModel(app);
         if (model != nullptr) {
             mdl::ModelRecord& record = *model;
-            record.toonFlag = record.toonFlag == 0 ? 1 : 0;
+            record.shadowEnabled = record.shadowEnabled == 0 ? 1 : 0;
         }
         break;
     }
@@ -1411,7 +1411,7 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         mdl::ModelRecord* model = ActiveModel(app);
         if (model != nullptr) {
             mdl::ModelRecord& record = *model;
-            record.postLoadFlag2 = record.postLoadFlag2 == 0 ? 1 : 0;
+            record.additiveBlend = record.additiveBlend == 0 ? 1 : 0;
         }
         break;
     }

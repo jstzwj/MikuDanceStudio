@@ -516,12 +516,16 @@ void ClearsUnloadedBackgroundPaths(Fixture& f) {
           "loading resets the previous AVI background");
 }
 
-void SkippedModel(Fixture& f) {
+void ModelMigration(Fixture& f) {
     const auto path = f.directory / L"complex.pmx";
     WriteComplexModel(path);
     auto& first = f.LoadModelFile(path, 0, 1);
     auto& second = f.LoadModel(7, 2);
     strcpy_s(first.boneTable[1].name, "old-hip");
+    std::swap(first.boneTable[2].name, first.boneTable[3].name);
+    std::swap(first.morphs[1].name, first.morphs[2].name);
+    first.selectedBone = 2;
+    first.morphKeys[1].value = .375f;
     Check(first.ikChainCount && first.boneOrderCount, "fixture has IK and parent selectors");
     first.displayKeys[0].next = 2;
     auto& key = first.displayKeys[2];
@@ -534,16 +538,27 @@ void SkippedModel(Fixture& f) {
     second.displayKeys[3].allocated = 1;
     mdl::SelectorStates(second.displayKeys[3])[0] = {7, 1};
     second.frameRegistrationSelection = 4;
+    mdl::SelectorStates(second.displayKeys[0])[0] = {0, 1};
     f.app->CameraMode() = 1;
     f.app->CameraKeys()[0].distance = -27;
+    f.app->CameraKeys()[0].parentModel = 0;
+    f.app->CameraKeys()[0].parentBone = 2;
     f.Save(L"skip.pmm");
 
     const auto backup = f.directory / L"stored.pmx";
     std::filesystem::rename(path, backup);
-    constexpr int skipMissing = 0x2B0, skipMismatch = 0x2B1;
+    constexpr int fit = 687, skipMissing = 688, cancelMissing = 689;
+    constexpr int skipMismatch = 689, cancelMismatch = 690;
     for (int button : {skipMissing, skipMismatch}) {
         if (button == skipMismatch)
             std::filesystem::rename(backup, path);
+        reply = {button == skipMissing ? cancelMissing : cancelMismatch};
+        wcscpy_s(f.app->EnvFileName(), 256, (f.directory / L"skip.pmm").c_str());
+        LoadSceneFile();
+        Check(reply.visits == 1 && !f.app->ModelSlot(0) && !f.app->ModelSlot(7) &&
+                  f.app->CameraKeys() && f.app->CameraKeys()[0].parentModel == -1,
+              "cancel migration resets the scene before loading the next model");
+
         reply = {button};
         f.Reload(L"skip.pmm");
         Check(reply.visits == 1 && !f.app->ModelSlot(0) && f.app->ModelSlot(7),
@@ -556,7 +571,25 @@ void SkippedModel(Fixture& f) {
               "read the surviving model's sparse display key and parent");
         Check(survivor.frameRegistrationSelection == 4, "read registration for surviving slot");
         Near(f.app->CameraKeys()[0].distance, -27, "read camera track after skipped model");
+        Check(f.app->CameraKeys()[0].parentModel == -1 &&
+                  mdl::SelectorStates(survivor.displayKeys[0])[0].modelIndex == -1,
+              "skipping removes camera and external parent references");
     }
+
+    reply = {fit};
+    f.Reload(L"skip.pmm");
+    Check(reply.visits == 1 && f.app->ModelSlot(0) && f.app->ModelSlot(7),
+          "fit the saved animation to the replacement model");
+    const auto& fitted = *f.app->ModelSlot(0);
+    Check(fitted.selectedBone == 3 && f.app->CameraKeys()[0].parentModel == 0 &&
+              f.app->CameraKeys()[0].parentBone == 3,
+          "fit remaps the selected bone and the camera by name");
+    Near(fitted.morphKeys[2].value, .375f, "fit remaps morph keys by name");
+    const auto& missing = mdl::SelectorStates(f.app->ModelSlot(7)->displayKeys[0])[0];
+    Check(missing.modelIndex == 0 && missing.boneIndex == 0,
+          "a removed parent bone falls back to the root");
+    Check(fitted.displayKeys[0].next == 2 && !mdl::IkStates(fitted.displayKeys[2])[0],
+          "fit preserves sparse IK switches");
 }
 
 std::wstring MessageBoxText(const wchar_t* japanese) {
@@ -713,7 +746,7 @@ int wmain(int argc, wchar_t** argv) {
         f.app->HInstance() = resources;
         RegisterTypedSelfShadowDistance(f);
         ClearsUnloadedBackgroundPaths(f);
-        SkippedModel(f);
+        ModelMigration(f);
         LegacyChainRecovery(f);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

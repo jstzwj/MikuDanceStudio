@@ -37,6 +37,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
+#include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/image_resources.hpp"
 #include <cstdio>
 #include "mikudancestudio/ported_funcs.hpp"
@@ -55,15 +56,6 @@ static int EvalPos(const ui::PosExpr& e, int sidebar) {
     default:
         return e.off; // fixed literal
     }
-}
-
-// j_??2@YAPAXI@Z - the VC9 throwing operator new(uint) used for the track
-// key arrays, followed by the original's immediate memset-zero.
-template <typename Key> static Key* NewZeroedTrack() {
-    constexpr std::size_t bytes = mdl::kTimelineKeyCapacity * sizeof(Key);
-    auto* p = static_cast<Key*>(::operator new(bytes));
-    std::memset(p, 0, bytes);
-    return p;
 }
 
 // Porting-era trace under MIKUDANCESTUDIO_PMM_TRACE_DIR (CMake option

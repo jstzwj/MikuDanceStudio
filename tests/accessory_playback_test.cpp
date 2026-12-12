@@ -19,7 +19,7 @@ static_assert(std::extent_v<decltype(AppRuntimeState::accessoryTrackActive)> ==
 static_assert(std::extent_v<decltype(MMDAppState::accessoryTrackCursor)> ==
               mdl::kAccessorySlotCount);
 static_assert(std::extent_v<decltype(MMDAppState::accKeyTracks)> == mdl::kAccessorySlotCount);
-static_assert(std::extent_v<decltype(MMDAppState::objectSlots)> == mdl::kAccessorySlotCount);
+static_assert(std::extent_v<decltype(MMDAppState::accessorySlots)> == mdl::kAccessorySlotCount);
 
 namespace {
 int failures = 0;

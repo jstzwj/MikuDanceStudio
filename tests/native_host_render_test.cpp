@@ -58,7 +58,7 @@ int Run(const std::filesystem::path& executable, const std::filesystem::path& ha
     app.PlaybackActive() = 1;
     app.CameraFov() = 30;
     app.ShadowDistance() = .01125f;
-    app.ShadowMode() = 2;
+    app.SelfShadowMode() = 2;
     app.CameraDistance() = 0;
     app.state.selfShadowEnabled = 1;
     EnableWindow(GetDlgItem(f.window, panel::kCurrentFrameEdit), FALSE);

@@ -1285,11 +1285,11 @@ static void LoadSceneV1_ReadGatedTail(PmmV1LoadContext& ctx, int fd) {
             if (slots[i] != nullptr) {
                 unsigned char b = 0;
                 Rd(fd, &b, 1); // 0x45D2EA
-                slots[i]->postLoadFlag2 = (b == 1) ? 1 : 0;
+                slots[i]->additiveBlend = (b == 1) ? 1 : 0;
             }
         }
         if (slots[s->SelectedModelSlot()] != nullptr &&
-            slots[s->SelectedModelSlot()]->postLoadFlag2 != 0 && s->CameraMode() == 0)
+            slots[s->SelectedModelSlot()]->additiveBlend != 0 && s->CameraMode() == 0)
             SendMessageA(GetDlgItem(main, panel::kAddBlendCheckbox), BM_SETCHECK, 1,
                          0); // 0x45D360
         for (int i = 0; i < 255; ++i) {
@@ -1397,7 +1397,7 @@ static void LoadSceneV1_ReadGatedTail(PmmV1LoadContext& ctx, int fd) {
                                 if (slots[i] != nullptr) {
                                     unsigned char b = 0;
                                     Rd(fd, &b, 1); // 0x45D7BB
-                                    slots[i]->toonFlag = (b == 1) ? 1 : 0;
+                                    slots[i]->shadowEnabled = (b == 1) ? 1 : 0;
                                 }
                             }
                             unsigned char selfShadowKeysPresent = 0;
@@ -1628,7 +1628,7 @@ static void LoadSceneV1_SuccessTail(PmmV1LoadContext& ctx) {
     }
     CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_SELF_SHADOW,
                   s->state.selfShadowEnabled != 0 ? 8 : 0);
-    if (slots[s->SelectedModelSlot()] != nullptr && slots[s->SelectedModelSlot()]->toonFlag != 0 &&
+    if (slots[s->SelectedModelSlot()] != nullptr && slots[s->SelectedModelSlot()]->shadowEnabled != 0 &&
         s->CameraMode() == 0)
         SendMessageA(GetDlgItem(main, panel::kShadowCheckbox), BM_SETCHECK, 1, 0); // 0x45E1C1
     { // light direction into the physics scene (0x45E1EF..0x45E286)

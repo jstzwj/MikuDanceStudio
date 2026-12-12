@@ -231,7 +231,7 @@ void CompareAccessorySeek(const OriginalPhysicsModule& image, MMDApp& app) {
     app.AccessoryKeys(slot) = keys;
     app.AccessorySlot(slot) = &actual;
     auto original = std::make_unique<MMDAppState>(app.state);
-    original->objectSlots[slot] = &expected;
+    original->accessorySlots[slot] = &expected;
     using Seek = void(__thiscall*)(MMDAppState*, int);
     const auto seek = image.Function<Seek>(Rva(0x13120, 0x5e150));
     for (int frame = 0; frame <= 25; ++frame) {

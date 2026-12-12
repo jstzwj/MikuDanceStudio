@@ -14,7 +14,7 @@ int main() {
     app->state.coordinateSystem = 2;
     app->CameraMode() = 1;
     app->state.cameraParentModel = -1;
-    app->state.selectedObjectSlot = 1;
+    app->state.selectedAccessorySlot = 1;
 
     mdl::AccessoryRecord initial{};
     for (wchar_t& character : initial.directory) character = L'Q';

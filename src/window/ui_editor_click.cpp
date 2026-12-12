@@ -60,26 +60,6 @@
 
 namespace mikudancestudio {
 
-// Forward declarations for functions ported in this wave whose bodies live
-// in other translation units (not yet registered in ported_funcs.hpp;
-// declared here with their original VAs).
-void PanelPaint(MMDApp* app);                       // VA 0x00414610
-void RebuildTimelineTrackPanel(MMDApp* app);        // VA 0x0042F1E0
-void TimelineDrawTicks(int frameOffset, int width); // VA 0x004C2A00
-void SetFrameNormalized(int frame);                 // VA 0x004C2B80
-
-// Shared panel and track refresh entry points.
-void RefreshLightPanel(MMDApp* app);            // VA 0x00411070
-void RefreshSelfShadowPanel(MMDApp* app);       // VA 0x00411B90
-void ApplyGravityTrack(MMDApp* app);            // VA 0x00412330
-void SyncAccessoryEditPanel(MMDApp* app);       // VA 0x004134E0
-void ApplyAccessoryTrack(MMDApp* app, int idx); // VA 0x00413120
-void AviBgOverlayRefresh(MMDApp* app);          // VA 0x004168D0
-void InvalidateSelectionReadouts(MMDApp* app);  // VA 0x0040D070 (ui_view_refresh.cpp);
-                                                // was declared here as 0x40D070 - same
-                                                // function, the local twin was removed
-void SelectionReeval(MMDApp* app);              // VA 0x00430510
-
 // ---- file-local helpers (extracted from sub_446A70, original VAs in the
 //      comments) -----------------------------------------------------------
 
@@ -406,10 +386,10 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd, std::int32_t
             // clear the accessory-row selection flag of all 255 accessory
             // slots (the original walks it unrolled, five 4-byte pointers
             // per 0x14 step; on x64 the pointer array is indexed directly
-            // through ObjectSlot)
+            // through AccessorySlot)
             for (int i = 0; i < 255; ++i) {
                 mdl::AccessoryRecord* accessory =
-                    static_cast<mdl::AccessoryRecord*>(app->ObjectSlot(i));
+                    static_cast<mdl::AccessoryRecord*>(app->AccessorySlot(i));
                 if (accessory != nullptr)
                     accessory->rowSelected = 0;
             }
@@ -442,14 +422,14 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd, std::int32_t
             const std::int32_t jidx = app->state.jointLineMap[jrow];
             if (jidx >= 0) {
                 mdl::AccessoryRecord* accessory =
-                    static_cast<mdl::AccessoryRecord*>(app->ObjectSlot(jidx));
+                    static_cast<mdl::AccessoryRecord*>(app->AccessorySlot(jidx));
                 if (accessory->rowSelected != 0) {
                     accessory->rowSelected = 0;
                     RebuildTimelineTrackPanel(app);
                     InvalidateSelectionReadouts(app);
                 } else {
                     accessory->rowSelected = 1;
-                    app->state.selectedObjectSlot = static_cast<std::uint8_t>(jidx);
+                    app->state.selectedAccessorySlot = static_cast<std::uint8_t>(jidx);
                     RebuildTimelineTrackPanel(app);
                     SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_SETCURSEL,
                                  accessory->order, 0);
@@ -723,140 +703,6 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd, std::int32
     }
 }
 
-// ---- S7 (VA 0x44A468-0x44A850): frame header strip (y in (144,160)) ---------
-// Reached when the main-area gate fails; the strip gate in the original is
-// (x < sidebar-0x12) && y in (0x90, 0xA0) && x > 0x64.  Snapshots edited
-// bones, seeks every model to the clicked frame, then repaints and resyncs
-// physics/audio.
-static void HandleLButtonDown_FrameStripHit(MMDApp* app, HWND hwnd, std::int32_t x, std::int32_t y,
-                                            std::int32_t sidebar) {
-    if (app->PlaybackActive() != 0)
-        return;
-    app->CameraAttachmentTransformSuppressed() = 0;
-    // Snapshot every model with edited bones, then clear its edit flags.
-    for (int i = 0; i < kModelSlotCount; ++i) {
-        mdl::ModelRecord* model = ModelAtSlot(app, i);
-        if (model == nullptr)
-            continue;
-        mdl::ModelRecord* modelRecord = model;
-        const std::int32_t n = static_cast<std::int32_t>(modelRecord->boneCount);
-        if (n <= 0)
-            continue;
-        unsigned char* flags = modelRecord->bonePhysicsState;
-        int j = 0;
-        for (; j < n; ++j)
-            if (flags[j] != 0)
-                break;
-        if (j < n) {
-            // original: sub_4A0080(ecx = model, frame = app+0x980)
-            SnapshotPoseBeforeFrameChange(model, app->state.currentFrame);
-            modelRecord = model;
-            flags = modelRecord->bonePhysicsState;
-            for (j = 0; j < n; ++j)
-                flags[j] = 0;
-        }
-    }
-    // scrollbar 0x1A1 sync (0x44A520-0x44A5BA): frame =
-    // (x-100)/13 + scroll offset; EM_SETSEL (0xB1) to the end of the old
-    // text, then WM_SETTEXT (0xC2) with the new frame
-    app->state.currentFrame =
-        FrameColumnFromDelta(x - kTimelineFirstFrameX) + app->state.timelineStartFrame;
-    const LRESULT textLen = GetWindowTextLengthA(GetDlgItem(hwnd, panel::kCurrentFrameEdit));
-    SendMessageA(GetDlgItem(hwnd, panel::kCurrentFrameEdit), EM_SETSEL, 0, textLen);
-    char frameText[0x100];
-    sprintf_s(frameText, 0x100u, "%d", app->state.currentFrame);
-    SendMessageA(GetDlgItem(hwnd, panel::kCurrentFrameEdit), EM_REPLACESEL, 0,
-                 reinterpret_cast<LPARAM>(frameText));
-    // per-slot frame apply + active-slot panel sync (0x44A5C8-0x44A606)
-    for (int i = 0; i < kModelSlotCount; ++i) {
-        mdl::ModelRecord* model = ModelAtSlot(app, i);
-        if (model == nullptr)
-            continue;
-        // original: sub_4B4260(ecx = model, frame = app+0x980,
-        //            app+0xA0CC4)
-        SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
-        if (i == static_cast<int>(app->SelectedModelSlot())) {
-            SyncModelEditControls(model);
-        }
-    }
-    // mode branch (0x44A608-0x44A72B)
-    if (app->CameraMode() != 0) {    // 760 (0x2F8)
-        ReloadModels(app);           // 0x42E640
-        RefreshLightPanel(app);      // 0x411070
-        RefreshSelfShadowPanel(app); // 0x411B90
-        ApplyGravityTrack(app);      // 0x412330
-        for (int i = 0; i < 0xFF; ++i) {
-            if (app->ObjectSlot(i) != nullptr)
-                ApplyAccessoryTrack(app, i); // 0x413120
-        }
-        SyncAccessoryEditPanel(app);                  // 0x4134E0
-    } else if (app->state.followCameraEnabled != 0) { // 650648
-        app->ViewOffsetX() = 0.0f;
-        app->ViewOffsetY() = 0.0f;
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (int i = 0; i < 0xFF; ++i) {
-            if (app->ObjectSlot(i) != nullptr)
-                ApplyAccessoryTrack(app, i);
-        }
-        SyncAccessoryEditPanel(app);
-        const std::int32_t sel = app->CameraParentModel();
-        if (sel >= 0) {
-            mdl::ModelRecord* selModel = app->ModelSlot(sel);
-            // original: sub_4970B0(ecx = model at slot sel)
-            ModelApplyMorphs(selModel); // 0x4970B0
-            SetPhysicsMode(selModel, 0, app->ModelSlots(),
-                           app->PlaybackPhysicsMode()); // 0x4A9220
-        }
-        PostModelReload(app); // 0x41A650
-    } else {
-        EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);  // 400
-        EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE); // 401
-    }
-    // scroll clamp + panel repaint (0x44A72D-0x44A766):
-    // 0x97C = max(0, 0x980 - (sidebar-0x54)/26) with an unsigned compare
-    const std::int32_t pages = (sidebar - 0x54) / 26;
-    const std::uint32_t frameU = static_cast<std::uint32_t>(app->state.currentFrame);
-    if (frameU <= static_cast<std::uint32_t>(pages)) // unsigned compare (jbe)
-        app->state.timelineStartFrame = 0;
-    else
-        app->state.timelineStartFrame =
-            static_cast<std::int32_t>(frameU - static_cast<std::uint32_t>(pages));
-    PanelPaint(app); // 0x414610
-    // timeline strip redraw + physics sync (0x44A768-0x44A850)
-    if (app->state.waveEnabled != 0) { // 657100 (0xA06CC)
-        TimelineDrawTicks(app->state.timelineStartFrame, app->SidebarWidth());
-        RECT rc2;
-        rc2.left = 6;
-        rc2.top = 95;
-        rc2.right = sidebar - 3;
-        rc2.bottom = 146;
-        InvalidateRect(hwnd, &rc2, 0);
-        if (app->state.wavPlaysOnFrameMove != 0) { // 655766 (0xA0196)
-            // gate flag read BEFORE the 0xA02B6 store (asm zf capture)
-            const bool gate = app->state.automaticFrameAdvanceEnabled == 0; // 656361 (0xA03E9)
-            app->AudioSeekReady() = 1;                                      // 656054 (0xA02B6)
-            if (gate) {
-                SetFrameNormalized(app->FrameNormalization()); // 0x4C2B80
-                const std::int32_t frameMinus1 = app->state.currentFrame - 1;
-                // fild + (negative ? fadd 2^32f) + fdiv 30.0 ==
-                // (double)(unsigned)frameMinus1 / 30.0
-                double t = static_cast<double>(static_cast<std::uint32_t>(frameMinus1)) / 30.0;
-                if (t < 0.0) // fldz/fcom clamp
-                    t = 0.0;
-                // original: sub_4C3530(ecx = app+0xCC subsystem, t)
-                WaveRestartAt(app->Audio(), t);
-            }
-        }
-    }
-    if (app->state.aviBackgroundEnabled == 1) // 2332 (0x91C)
-        AviBgOverlayRefresh(app);             // 0x4168D0
-    app->PhysicsResetPending() = 1;
-    return;
-}
-
 // ---- S7b (VA 0x44A855-0x44A97D): interpolation control-point hits ------------
 // First control point: X in (9DA05+3, 9DA05+13), Y in (9DA06+bottom-0x8C,
 // 9DA06+bottom-0x82), gated on byte 9DA04; keyframe insert (0x4A1510)
@@ -944,7 +790,10 @@ void HandleLButtonDown(MMDApp* app) {
 
     // ---- S7: header strip (y in (144,160))
     if (x < sidebar - 0x12 && y > 0x90 && y < 0xA0 && x > 0x64) {
-        HandleLButtonDown_FrameStripHit(app, hwnd, x, y, sidebar);
+        if (!app->PlaybackActive()) {
+            app->CameraAttachmentTransformSuppressed() = 0;
+            SeekTimelineAtX(app, x);
+        }
         return;
     }
 

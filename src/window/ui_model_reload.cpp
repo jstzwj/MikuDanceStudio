@@ -300,15 +300,7 @@ void RebuildModelModePanel(MMDApp* app) { // 0x44D610
     if (app->state.followCameraEnabled != 0) {
         app->ViewOffsetX() = 0.0f;
         app->ViewOffsetY() = 0.0f;
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (int index = 0; index < 255; ++index) {
-            if (app->ObjectSlot(index) != nullptr)
-                ApplyAccessoryTrack(app, index);
-        }
-        SyncAccessoryEditPanel(app);
+        RefreshGlobalTracks(app);
     }
 
     app->CameraAttachmentTransformSuppressed() = 0;
@@ -361,15 +353,7 @@ void RebuildCameraModePanel(MMDApp* app) { // 0x44D780
     app->ViewOffsetX() = 0.0f;
     app->ViewOffsetY() = 0.0f;
     SelectionReeval(app);
-    ReloadModels(app);
-    RefreshLightPanel(app);
-    RefreshSelfShadowPanel(app);
-    ApplyGravityTrack(app);
-    for (int slot = 0; slot < 255; ++slot) {
-        if (app->ObjectSlot(slot) != nullptr)
-            ApplyAccessoryTrack(app, slot);
-    }
-    SyncAccessoryEditPanel(app);
+    RefreshGlobalTracks(app);
 
     // 0xA0438 is the four-by-four selection/reference basis.  The original
     // writes all sixteen floats individually; the resulting value is identity.

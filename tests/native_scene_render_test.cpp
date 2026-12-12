@@ -343,7 +343,7 @@ int RunScene(const std::filesystem::path& executable, const std::filesystem::pat
     app.CameraMode() = app.PlaybackActive() = 1;
     app.CameraFov() = 30;
     app.ShadowDistance() = .01125f;
-    app.ShadowMode() = 2;
+    app.SelfShadowMode() = 2;
     f.renderer->shaderModelCaps = caps.MaxAnisotropy;
     app.CameraDistance() = 0;
     const bool pmx = model.physicsMode == 2;
@@ -368,11 +368,11 @@ int RunScene(const std::filesystem::path& executable, const std::filesystem::pat
     ModelApplyMorphs(&model);
     SetPhysicsMode(&model, 0, app.ModelSlots(), 0);
     SetPhysicsMode(&model, 1, app.ModelSlots(), 0);
-    model.toonFlag = 1;
+    model.shadowEnabled = 1;
     UpdateModelVertexBuffers(&app, &model, &world._11);
     original.Pose();
     original.model->comboSelIndex = original.model->comboSelIndex2 = 1;
-    original.model->toonFlag = 1;
+    original.model->shadowEnabled = 1;
     original.Skin(app, world);
     SameRenderModel(model, *original.model);
     if (pmx) {
@@ -624,7 +624,7 @@ technique Shadowed < string MMDPass="object_ss"; > {
             SeedRenderMorphs(*original.model);
             original.Pose();
             original.model->comboSelIndex = original.model->comboSelIndex2 = 1;
-            original.model->toonFlag = 1;
+            original.model->shadowEnabled = 1;
             original.Skin(app, world);
             mmh->RegisterModel(*original.model);
         } else {
@@ -636,7 +636,7 @@ technique Shadowed < string MMDPass="object_ss"; > {
             ModelApplyMorphs(&loaded);
             SetPhysicsMode(&loaded, 0, app.ModelSlots(), 0);
             SetPhysicsMode(&loaded, 1, app.ModelSlots(), 0);
-            loaded.toonFlag = 1;
+            loaded.shadowEnabled = 1;
             UpdateModelVertexBuffers(&app, &loaded, &world._11);
             activePortModel = restore.model = &loaded;
             ModelDispose(previous);

@@ -288,7 +288,7 @@ void TestDraws() {
     f.model->materialCount = 1;
     f.materials[0].faceVertexCount = 3;
     f.materials[0].diffuse[3] = 0.5f;
-    f.model->postLoadFlag2 = 1;
+    f.model->additiveBlend = 1;
     f.Body();
     Check(f.device.draws.size() == 2 && f.device.draws[0].cull == D3DCULL_CW &&
               f.device.draws[1].cull == D3DCULL_CCW && f.device.draws[0].dest == D3DBLEND_ONE &&

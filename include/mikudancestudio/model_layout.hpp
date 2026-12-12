@@ -174,7 +174,7 @@ struct ModelRecord {
     std::uint32_t undoState[2];          // 12724: current / latest undo-ring cursors
     unsigned char undoDirty;             // 12732  (undo snapshot pending)
     unsigned char redoDirty;             // 12733  (redo snapshot pending)
-    unsigned char postLoadFlag2;         // 12734
+    unsigned char additiveBlend;         // 12734
     float edgeScale;                     // 12736  (model_skinning/render)
     std::uint8_t englishUI; // 12740 (per-model UI language, synchronized by localization)
     RigidRecord* rigidTable;             // 12744  (172/192-byte records; x64 0x3568)
@@ -186,7 +186,7 @@ struct ModelRecord {
     // the formerly opaque 1512-byte region on both ABIs.
     wchar_t modelDirectory[256];    // 12760..13272
     char pmdToonFileNames[10][100]; // 13272..14272
-    unsigned char toonFlag;         // 14272  (post_load_init)
+    unsigned char shadowEnabled;         // 14272  (post_load_init)
     std::uint32_t currentMaterial;  // active material cursor; UINT32_MAX outside material draws
     SkeletonJoints currentJoints;
     RawPad<12> skeletonReserved;
@@ -294,7 +294,7 @@ static_assert(offsetof(ModelRecord, maxFrame) == 12720, "maxFrame x86");
 static_assert(offsetof(ModelRecord, undoState) == 12724, "undoState x86");
 static_assert(offsetof(ModelRecord, undoDirty) == 12732, "undoDirty x86");
 static_assert(offsetof(ModelRecord, redoDirty) == 12733, "redoDirty x86");
-static_assert(offsetof(ModelRecord, postLoadFlag2) == 12734, "postLoadFlag2 x86");
+static_assert(offsetof(ModelRecord, additiveBlend) == 12734, "additiveBlend x86");
 static_assert(offsetof(ModelRecord, edgeScale) == 12736, "edgeScale x86");
 static_assert(offsetof(ModelRecord, englishUI) == 12740, "englishUI x86");
 static_assert(offsetof(ModelRecord, rigidTable) == 12744, "rigidTable x86");
@@ -303,7 +303,7 @@ static_assert(offsetof(ModelRecord, rigidCount) == 12752, "rigidCount x86");
 static_assert(offsetof(ModelRecord, jointCount) == 12756, "jointCount x86");
 static_assert(offsetof(ModelRecord, modelDirectory) == 12760, "modelDirectory x86");
 static_assert(offsetof(ModelRecord, pmdToonFileNames) == 13272, "pmdToonFileNames x86");
-static_assert(offsetof(ModelRecord, toonFlag) == 14272, "toonFlag x86");
+static_assert(offsetof(ModelRecord, shadowEnabled) == 14272, "shadowEnabled x86");
 static_assert(offsetof(ModelRecord, currentMaterial) == 14276, "currentMaterial x86");
 static_assert(offsetof(ModelRecord, skeletonCalibration) == 14568, "skeletonCalibration x86");
 static_assert(offsetof(ModelRecord, skeletonCalibration) +
@@ -376,6 +376,8 @@ static_assert(offsetof(ModelRecord, undoState) == 13648,
               "undoState x64 (0x3550, ring depth 30, 0x7FF7CB4470A0)");
 static_assert(offsetof(ModelRecord, undoDirty) == 13656, "undoDirty x64 (0x3558, 0x7FF7CB447074)");
 static_assert(offsetof(ModelRecord, redoDirty) == 13657, "redoDirty x64 (0x3559, 0x7FF7CB44708A)");
+static_assert(offsetof(ModelRecord, additiveBlend) == 0x355A);
+static_assert(offsetof(ModelRecord, shadowEnabled) == 0x3B68);
 static_assert(offsetof(ModelRecord, selectedBone) == 0x311C, "selectedBone x64");
 static_assert(offsetof(ModelRecord, selectedMorphs) == 0x3130, "selectedMorphs x64");
 static_assert(offsetof(ModelRecord, keyVisitMap) == 0x3CAC, "keyVisitMap x64");

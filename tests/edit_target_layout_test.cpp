@@ -77,6 +77,9 @@ void CreateUiFont(MMDApp*, HWND) {
 void ApplyUiFontToControl(MMDApp*, HWND, int) {
     std::abort();
 }
+void SetSelfShadowDistanceControls(HWND, float) {
+    std::abort();
+}
 bool InitToonTextures(MMDApp*) {
     std::abort();
 }
@@ -175,7 +178,7 @@ void TestEditTargetNavigation(mds::MMDApp& app, HWND combo) {
               "Global targets clear accessory row selection");
     };
     const auto checkAccessory = [&](int slot, int order) {
-        Check(app.SelectedObjectSlot() == slot,
+        Check(app.SelectedAccessorySlot() == slot,
               "Navigation selects the slot with the adjacent order");
         Check(first.rowSelected == (&first == app.AccessorySlot(slot)) &&
                   second.rowSelected == (&second == app.AccessorySlot(slot)) &&
@@ -219,11 +222,11 @@ void TestEditTargetNavigation(mds::MMDApp& app, HWND combo) {
     }
     for (bool next : {false, true}) {
         app.ClearGlobalTimelineTrackSelection();
-        app.SelectedObjectSlot() = 50;
+        app.SelectedAccessorySlot() = 50;
         first.rowSelected = second.rowSelected = third.rowSelected = 1;
         navigate(next);
         checkTrack(mds::GlobalTimelineTrack::Camera);
-        Check(app.SelectedObjectSlot() == 0, "Missing current accessory resets the slot");
+        Check(app.SelectedAccessorySlot() == 0, "Missing current accessory resets the slot");
     }
 
     first.order = 4;
@@ -237,27 +240,27 @@ void TestEditTargetNavigation(mds::MMDApp& app, HWND combo) {
     // An absent adjacent order is not skipped. The original previous path
     // leaves rows clear; the next path restores the current row.
     app.ClearGlobalTimelineTrackSelection();
-    app.SelectedObjectSlot() = 128;
+    app.SelectedAccessorySlot() = 128;
     second.order = 6;
     navigate(false);
-    Check(app.SelectedObjectSlot() == 128 && !first.rowSelected && !second.rowSelected &&
+    Check(app.SelectedAccessorySlot() == 128 && !first.rowSelected && !second.rowSelected &&
               !third.rowSelected,
           "Missing previous order leaves accessory rows clear");
-    app.SelectedObjectSlot() = 254;
+    app.SelectedAccessorySlot() = 254;
     navigate(true);
     checkAccessory(254, 0);
 
     // The comparison adds in int: order 255 must not wrap to order zero.
     second.order = 255;
-    app.SelectedObjectSlot() = 3;
+    app.SelectedAccessorySlot() = 3;
     navigate(true);
-    Check(app.SelectedObjectSlot() == 3 && second.rowSelected && !first.rowSelected,
+    Check(app.SelectedAccessorySlot() == 3 && second.rowSelected && !first.rowSelected,
           "Next order comparison does not wrap a byte at 255");
 
     first.order = 9;
     second.order = 10;
     third.order = 11;
-    app.SelectedObjectSlot() = 254;
+    app.SelectedAccessorySlot() = 254;
     app.DisplayObjectListScrollPosition() = 0;
     RECT client{};
     GetClientRect(static_cast<HWND>(app.Hwnd()), &client);
@@ -265,7 +268,7 @@ void TestEditTargetNavigation(mds::MMDApp& app, HWND combo) {
     const int down = 2 - ((client.bottom - 452) / 14 - 10);
     Check(scrollDown == (down > 0 ? down : 0) && scrollUp == 0,
           "Accessory row scroll uses the original visible-row budget");
-    app.SelectedObjectSlot() = 254;
+    app.SelectedAccessorySlot() = 254;
     app.DisplayObjectListScrollPosition() = 20;
     navigate(true);
     Check(scrollUp == 10 && scrollDown == 0,

@@ -206,7 +206,7 @@ void InitGlobalTracks(MMDApp* app, float frame) {
         SeekTypedTrackEnd(app->ShadowKeys(), app->ShadowTrackCursor(), frame, ended);
     if (ended) {
         app->ShadowTrackActive() = 0;
-        app->ShadowMode() = static_cast<std::int8_t>(shadowKey->mode);
+        app->SelfShadowMode() = static_cast<std::int8_t>(shadowKey->mode);
         app->ShadowDistance() = shadowKey->distance;
     }
 

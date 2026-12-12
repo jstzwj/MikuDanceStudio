@@ -948,7 +948,7 @@ void ApplyAccessorySettingsDialog(MMDApp* app, int count, HWND hDlg) { // VA 0x0
     const HWND list = GetDlgItem(hDlg, panel::kOrderListBox);
     // x64 sub_7FF7CB4A9760 resolves each slot through the accessory table;
     // the selected object is the first slot, never a byte of the object.
-    s.SelectedObjectSlot() = ApplyAccessoryOrderIndices(
+    s.SelectedAccessorySlot() = ApplyAccessoryOrderIndices(
         order, count, [app](int slot) { return app->AccessorySlot(slot); },
         [&](int index, mdl::AccessoryRecord& accessory) {
             SendMessageA(list, LB_GETTEXT, index, reinterpret_cast<LPARAM>(text));
@@ -961,7 +961,7 @@ void ApplyAccessorySettingsDialog(MMDApp* app, int count, HWND hDlg) { // VA 0x0
             acc->rowSelected = 0; // 0x439DC7
     }
     {
-        mdl::AccessoryRecord* selected = app->AccessorySlot(s.SelectedObjectSlot());
+        mdl::AccessoryRecord* selected = app->AccessorySlot(s.SelectedAccessorySlot());
         if (selected != nullptr)
             selected->rowSelected = 1; // 0x439E34
     }
@@ -1466,7 +1466,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             break;
         }
         // ---------------- accessary paste (0x4854B5) ----------------
-        const std::uint8_t slotIdx = app->SelectedObjectSlot();
+        const std::uint8_t slotIdx = app->SelectedAccessorySlot();
         if (app->AccessorySlot(slotIdx) == nullptr) {
             MessageBoxA(MainHwnd(app),
                         app->EnglishUI() != 0 ? "Please select accessary." : kMsgSelectAccJp, cap,
@@ -1497,16 +1497,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         }
         PanelPaint(app);
         SelectionReeval(app);
-        ReloadModels(app);
-        RefreshLightPanel(app);
-        RefreshSelfShadowPanel(app);
-        ApplyGravityTrack(app);
-        for (std::int32_t i = 0; i < mdl::kAccessorySlotCount; ++i) {
-            if (app->AccessorySlot(i) != nullptr) {
-                ApplyAccessoryTrack(app, i);
-            }
-        }
-        SyncAccessoryEditPanel(app);
+        RefreshGlobalTracks(app);
         break;
     }
 
@@ -1646,16 +1637,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_CAMERA_TRACKING, MF_CHECKED);
             SendMessageA(GetDlgItem(MainHwnd(app), panel::kFollowCameraCheckbox), BM_SETCHECK, 1,
                          0);
-            ReloadModels(app);           // 0x42E640
-            RefreshLightPanel(app);      // 0x411070
-            RefreshSelfShadowPanel(app); // 0x411B90
-            ApplyGravityTrack(app);      // 0x412330
-            for (std::int32_t i = 0; i < mdl::kAccessorySlotCount; ++i) {
-                if (app->AccessorySlot(i) != nullptr) {
-                    ApplyAccessoryTrack(app, i); // 0x413120
-                }
-            }
-            SyncAccessoryEditPanel(app);  // 0x4134E0
+            RefreshGlobalTracks(app);
             if (app->CameraMode() == 0) { // 0x2F8
                 app->CameraAttachmentTransformSuppressed() = 0;
                 PostModelReload(app); // 0x41A650

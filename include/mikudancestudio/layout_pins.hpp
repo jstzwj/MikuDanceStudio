@@ -151,9 +151,9 @@ MIKUDANCESTUDIO_APP_OFF(reservedClipboardCounts.accessories, 645700);
 MIKUDANCESTUDIO_APP_OFF(displayObjectListScrollPosition, 645704);
 MIKUDANCESTUDIO_APP_OFF(displayObjectListMatchCount, 645708);
 MIKUDANCESTUDIO_APP_OFF(jointLineMap, 645712);
-MIKUDANCESTUDIO_APP_OFF(objectSlots, 646512);
+MIKUDANCESTUDIO_APP_OFF(accessorySlots, 646512);
 MIKUDANCESTUDIO_APP_OFF(lastRegisteredFrame, 647532);
-MIKUDANCESTUDIO_APP_OFF(selectedObjectSlot, 647536);
+MIKUDANCESTUDIO_APP_OFF(selectedAccessorySlot, 647536);
 MIKUDANCESTUDIO_APP_OFF(reservedLightDirection, 647540);
 MIKUDANCESTUDIO_APP_OFF(reservedLightDirection[1], 647544);
 MIKUDANCESTUDIO_APP_OFF(reservedLightDirection[2], 647548);
@@ -490,8 +490,9 @@ MIKUDANCESTUDIO_APP_OFF64(rowHitBand2, 486804);
 MIKUDANCESTUDIO_APP_OFF64(rowHitBand3, 487604);
 MIKUDANCESTUDIO_APP_OFF64(rowHitAcc, 488404);
 MIKUDANCESTUDIO_APP_OFF64(jointLineMap, 648480);
-MIKUDANCESTUDIO_APP_OFF64(objectSlots, 649280);
+MIKUDANCESTUDIO_APP_OFF64(accessorySlots, 649280);
 MIKUDANCESTUDIO_APP_OFF64(lastRegisteredFrame, 651320);
+MIKUDANCESTUDIO_APP_OFF64(selectedAccessorySlot, 0x9F03C);
 // ---- x64 tail wall (0x9F038..0xA55E0), recovered field-by-field from the
 // original binary's init (sub_7FF7CB42C550), the frame pump
 // (sub_7FF7CB4474F0), the AVI open/close pair (sub_7FF7CB487A20/A0), the

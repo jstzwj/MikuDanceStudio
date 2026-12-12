@@ -71,7 +71,7 @@ void ModelInitDefaults(mdl::ModelRecord* record) { // 0x4A8DC0
     model.maxFrame = 0;
     model.UndoCursor() = 0;
     model.LatestUndoCursor() = 0;
-    model.postLoadFlag2 = 0;
+    model.additiveBlend = 0;
     std::memset(model.undoRings, 0, sizeof(model.undoRings));
     model.undoDirty = 0;
     model.redoDirty = 0;
@@ -81,7 +81,7 @@ void ModelInitDefaults(mdl::ModelRecord* record) { // 0x4A8DC0
     model.jointCount = 0;
     model.jointTable = nullptr;
     model.indexBuffer = nullptr;
-    model.toonFlag = 1;
+    model.shadowEnabled = 1;
     model.currentMaterial = 0xFFFFFFFFu;
     model.displayKeyframesPresent = 0;
     model.boneCount = 0;

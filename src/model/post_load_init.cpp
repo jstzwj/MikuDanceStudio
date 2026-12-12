@@ -157,8 +157,8 @@ void PostLoadInit(mdl::ModelRecord* model) {
     SendMessage(Dlg(model, panel::kModelVisibleCheckbox), BM_SETCHECK,
                 model->loadComplete != 0 ? 1 : 0, 0);
     SendMessage(Dlg(model, panel::kAddBlendCheckbox), BM_SETCHECK,
-                model->postLoadFlag2 != 0 ? 1 : 0, 0);
-    SendMessage(Dlg(model, panel::kShadowCheckbox), BM_SETCHECK, model->toonFlag != 0 ? 1 : 0, 0);
+                model->additiveBlend != 0 ? 1 : 0, 0);
+    SendMessage(Dlg(model, panel::kShadowCheckbox), BM_SETCHECK, model->shadowEnabled != 0 ? 1 : 0, 0);
 
     // ---- four morph groups --------------------------------------------------
     RefreshMorphGroup(model, mdl::MorphPanel::eyebrow, panel::kMorphCombo0, panel::kMorphSlider0,
