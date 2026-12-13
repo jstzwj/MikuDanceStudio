@@ -1,0 +1,257 @@
+#include "scene_fixture.hpp"
+#include <cmath>
+#include <float.h>
+#include "original_physics_module.hpp"
+
+namespace {
+using namespace mikudancestudio;
+
+struct Animation {
+    std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
+    mdl::BoneRecord bone{};
+    mdl::BoneKey keys[4]{};
+    mdl::MorphRecord morph{};
+    mdl::MorphKey morphKeys[4]{};
+    mdl::DisplayKey display[4]{};
+    mdl::IkChain chain{};
+    mdl::BoneOrderEntry order{};
+    mdl::BoneReference parents[4]{};
+    std::uint8_t flags[4]{1, 0, 1, 1};
+    std::uint8_t boneActive{}, morphActive{};
+    std::uint32_t boneCursor{}, morphCursor{};
+
+    explicit Animation(bool attached) {
+        model->boneCount = model->morphCount = model->ikChainCount = 1;
+        model->boneTable = &bone;
+        model->boneKeys = keys;
+        model->boneTrackActive = &boneActive;
+        model->boneKeyCursors = &boneCursor;
+        model->morphs = &morph;
+        model->morphKeys = morphKeys;
+        model->morphTrackActive = &morphActive;
+        model->morphKeyCursors = &morphCursor;
+        model->displayKeys = display;
+        model->ikChains = &chain;
+        model->boneOrderTable = &order;
+        model->boneOrderCount = 1;
+        bone.hasRigidBody = 1;
+        bone.slotIndex = attached ? 0 : -1;
+        bone.rigidIdx = -1;
+        bone.ikBackup[0] = 0.75f;
+        bone.ikBackup[6] = 1;
+        for (int i = 0; i < 4; ++i) {
+            auto& key = keys[i];
+            key.frame = morphKeys[i].frame = i * 6;
+            display[i].frame = i * 4;
+            key.previous = morphKeys[i].previous = display[i].previous = i ? i - 1 : 0;
+            key.next = morphKeys[i].next = display[i].next = i == 3 ? 0 : i + 1;
+            key.position[0] = i * 2.3f - 1;
+            key.position[2] = 7 - i * 0.7f;
+            key.rotation[1] = std::sin(0.35f * i);
+            key.rotation[3] = std::cos(0.35f * i);
+            if (i == 2) {
+                key.rotation[1] *= -1;
+                key.rotation[3] *= -1;
+                key.physicsDisabled = 1;
+            }
+            for (int ch = 0; ch < 4; ++ch) {
+                key.interpolation[ch] = 9 + ch;
+                key.interpolation[ch + 4] = 49;
+                key.interpolation[ch + 8] = 73;
+                key.interpolation[ch + 12] = 116 - ch;
+            }
+            morphKeys[i].value = i * .17f;
+            display[i].visible = flags[i];
+            display[i].ikStates = &flags[i];
+            display[i].selectorStates = &parents[i];
+            parents[i].boneIndex = i < 2 ? 0 : 1;
+            parents[i].modelIndex = i < 3 ? 1 : 2;
+        }
+    }
+};
+
+void Compare(const Animation& a, const Animation& b, float frame, int mode, const char* stage) {
+    auto equal = [&](const char* field, double x, double y, double tolerance = 0) {
+        if (std::abs(x - y) <= tolerance)
+            return;
+        std::fprintf(stderr, "%s mode %d frame %.9g %s port %.9g original %.9g\n", stage, mode,
+                     frame, field, x, y);
+        throw std::runtime_error("model playback mismatch");
+    };
+    equal("display cursor", a.model->displayKeyCursor, b.model->displayKeyCursor);
+    equal("display active", a.model->displayTrackActive, b.model->displayTrackActive);
+    equal("visible", a.model->loadComplete, b.model->loadComplete);
+    equal("IK", a.chain.enabled, b.chain.enabled);
+    equal("parent", a.order.linkedModel, b.order.linkedModel);
+    equal("parent bone", a.order.linkedBone, b.order.linkedBone);
+    equal("window start", a.order.windowStart, b.order.windowStart);
+    equal("window end", a.order.windowEnd, b.order.windowEnd);
+    equal("morph cursor", a.morphCursor, b.morphCursor);
+    equal("morph active", a.morphActive, b.morphActive);
+    equal("morph", a.morph.value, b.morph.value, 1e-6);
+    equal("bone cursor", a.boneCursor, b.boneCursor);
+    equal("bone active", a.boneActive, b.boneActive);
+    equal("physics", a.bone.physicsDisabled, b.bone.physicsDisabled);
+    equal("transition", a.bone.rigidIdx, b.bone.rigidIdx);
+    for (int i = 0; i < 3; ++i) {
+        equal("position", a.bone.trans[i], b.bone.trans[i], 2e-6);
+        equal("saved position", a.bone.ikWorkingPos[i], b.bone.ikWorkingPos[i]);
+    }
+    for (int i = 0; i < 4; ++i) {
+        equal("rotation", a.bone.rotQuat[i], b.bone.rotQuat[i], 2e-6);
+        equal("saved rotation", a.bone.ikWorkingQuat[i], b.bone.ikWorkingQuat[i]);
+    }
+}
+
+void Run(const OriginalPhysicsModule& binary, int mode, bool attached) {
+    using Play = void(__thiscall*)(mdl::ModelRecord*, float, int);
+    using Seek = void(__thiscall*)(mdl::ModelRecord*, int, int);
+    constexpr bool x64 = sizeof(void*) == 8;
+    const auto init = binary.Function<Play>(x64 ? 0xD0320 : 0xA2CD0);
+    const auto advance = binary.Function<Play>(x64 ? 0xD08C0 : 0xA31D0);
+    const auto seek = binary.Function<Seek>(x64 ? 0xCBD90 : 0xB4260);
+    Animation port(attached), original(attached);
+    for (int frame : {0, 1, 6, 7, 10, 12, 17, 18, 19, 9, 3, 0}) {
+        SeekModelFrame(*port.model, frame, mode);
+        seek(original.model.get(), frame, mode);
+        Compare(port, original, static_cast<float>(frame), mode, "seek");
+    }
+    for (float start : {0.0f, 0.1f, 0.2f, 0.4f, 0.6f, 0.7f}) {
+        InitModelTrackCursors(port.model.get(), start, mode);
+        init(original.model.get(), start, mode);
+        Compare(port, original, start * 30, mode, "start");
+        for (int tick = 0; tick <= 80; ++tick) {
+            const float seconds = start + tick / 120.0f;
+            AdvanceModelKeyframes(port.model.get(), seconds, mode);
+            advance(original.model.get(), seconds, mode);
+            Compare(port, original, seconds * 30, mode, "advance");
+        }
+    }
+}
+
+void CheckScenePlayback(const OriginalPhysicsModule& binary) {
+    Fixture fixture(true);
+    Check(fixture.ready, "create timeline fixture");
+    auto& app = *fixture.app;
+    app.CameraMode() = 1;
+    app.PlaybackPhysicsMode() = 3;
+    app.state.playbackAlwaysOnOffMode = 1;
+    app.PlaybackCursorSeconds() = 0;
+    for (int i = 0; i < 3; ++i) {
+        auto& camera = app.CameraKeys()[i];
+        auto& light = app.LightKeys()[i];
+        auto& shadow = app.ShadowKeys()[i];
+        auto& gravity = app.GravityKeys()[i];
+        const auto link = [i](auto& key) {
+            key.frame = i == 2 ? 7 : i * 6;
+            key.previous = i ? i - 1 : 0;
+            key.next = i == 2 ? 0 : i + 1;
+        };
+        link(camera);
+        link(light);
+        link(shadow);
+        link(gravity);
+        camera.parentModel = i;
+        camera.parentBone = 10 + i;
+        camera.perspective = i % 2;
+        camera.distance = -40 + i * 5;
+        camera.fov = 25 + i * 15;
+        for (int c = 0; c < 6; ++c) {
+            camera.interpolation[0][c] = 11 + c;
+            camera.interpolation[1][c] = 49;
+            camera.interpolation[2][c] = 76;
+            camera.interpolation[3][c] = 114 - c;
+        }
+        for (int axis = 0; axis < 3; ++axis) {
+            camera.eye[axis] = (axis + 1) * i * 2.5f;
+            camera.target[axis] = (axis + 1) * i * 0.125f;
+            light.direction[axis] = .1f * (axis + i);
+            light.color[axis] = .2f * (axis + i);
+            gravity.direction[axis] = -1.0f + .2f * (axis + i);
+        }
+        shadow.mode = i;
+        shadow.distance = i * 0.125f;
+        gravity.noiseEnabled = i % 2;
+        gravity.noise = 8 - i * 3;
+        gravity.acceleration = 9.8f + i;
+    }
+
+    auto expected = std::make_unique<MMDApp>();
+    expected->state = app.state;
+    constexpr bool x64 = sizeof(void*) == 8;
+    using Start = void(__thiscall*)(MMDAppState*);
+    using Advance = void(__thiscall*)(MMDAppState*, int);
+    const auto start = binary.Function<Start>(x64 ? 0x69210 : 0x33A40);
+    const auto advance = binary.Function<Advance>(x64 ? 0x69A20 : 0x175A0);
+    UpdateBoneFrames(&app);
+    start(&expected->state);
+    Check(app.PlaybackPhysicsMode() == expected->PlaybackPhysicsMode() &&
+              app.SavedPlaybackPhysicsMode() == expected->SavedPlaybackPhysicsMode() &&
+              app.PhysicsResetPending() == expected->PhysicsResetPending(),
+          "start physics state");
+
+    for (int tick = 0; tick <= 36; ++tick) {
+        app.PlaybackCursorSeconds() = expected->PlaybackCursorSeconds() = tick / 120.0f;
+        const int substep = tick % 5 == 3;
+        PlaybackPoseAdvance(&app, substep);
+        advance(&expected->state, substep);
+        const auto equal = [&](const char* name, double a, double b, double tolerance = 0) {
+            if (std::abs(a - b) <= tolerance)
+                return;
+            std::fprintf(stderr, "scene tick %d %s port %.9g original %.9g\n", tick, name, a, b);
+            throw std::runtime_error("scene playback mismatch");
+        };
+        equal("CameraTrackCursor", app.CameraTrackCursor(), expected->CameraTrackCursor());
+        equal("CameraTrackActive", app.CameraTrackActive(), expected->CameraTrackActive());
+        equal("CameraParentModel", app.CameraParentModel(), expected->CameraParentModel());
+        equal("CameraParentBone", app.CameraParentBone(), expected->CameraParentBone());
+        equal("CameraPerspective", app.CameraPerspective(), expected->CameraPerspective());
+        equal("LightTrackCursor", app.LightTrackCursor(), expected->LightTrackCursor());
+        equal("LightTrackActive", app.LightTrackActive(), expected->LightTrackActive());
+        equal("ShadowTrackCursor", app.ShadowTrackCursor(), expected->ShadowTrackCursor());
+        equal("ShadowTrackActive", app.ShadowTrackActive(), expected->ShadowTrackActive());
+        equal("SelfShadowMode", app.SelfShadowMode(), expected->SelfShadowMode());
+        equal("GravityTrackCursor", app.GravityTrackCursor(), expected->GravityTrackCursor());
+        equal("GravityTrackActive", app.GravityTrackActive(), expected->GravityTrackActive());
+        equal("GravityNoiseEnabled", app.GravityNoiseEnabled(), expected->GravityNoiseEnabled());
+        equal("GravityNoise", app.GravityNoise(), expected->GravityNoise());
+        equal("CameraDistance", app.CameraDistance(), expected->CameraDistance(), 5e-6);
+        equal("CameraFov", app.CameraFov(), expected->CameraFov(), 5e-6);
+        equal("ShadowDistance", app.ShadowDistance(), expected->ShadowDistance(), 5e-6);
+        equal("GravityMagnitude", app.GravityMagnitude(), expected->GravityMagnitude(), 5e-6);
+        for (int axis = 0; axis < 3; ++axis) {
+            equal("CameraPosition", app.CameraPosition()[axis], expected->CameraPosition()[axis],
+                  2e-6);
+            equal("CameraRotation", app.CameraRotation()[axis], expected->CameraRotation()[axis],
+                  2e-6);
+            equal("LightDirection", app.LightDirection()[axis],
+                  expected->state.reservedLightDirection[axis], 2e-6);
+            equal("LightColor", app.LightColor()[axis], expected->state.reservedLightColor[axis],
+                  2e-6);
+            equal("GravityDirection", app.GravityDirection()[axis],
+                  expected->GravityDirection()[axis], 2e-6);
+        }
+    }
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        Check(argc == 3, "expected --original executable");
+        OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
+#if defined(_M_IX86)
+        unsigned control;
+        _controlfp_s(&control, _PC_24, _MCW_PC);
+#endif
+        for (int mode = 0; mode <= 3; ++mode) {
+            Run(binary, mode, false);
+            Run(binary, mode, true);
+        }
+        CheckScenePlayback(binary);
+        std::puts("Original model and scene playback matched");
+        return 0;
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+}

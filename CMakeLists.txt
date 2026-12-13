@@ -109,6 +109,7 @@ add_library(mikudancestudio_core STATIC
     src/model/path_resolve.cpp
     src/model/pmd_load.cpp
     src/model/bone_transform.cpp
+    src/model/model_keyframe.cpp
     src/model/model_keyframe_advance.cpp
     src/model/model_keyframe_edit.cpp
     src/model/model_key_reduction.cpp
@@ -410,7 +411,7 @@ if(BUILD_TESTING)
     add_dependencies(mmdxshow_protocol_test MMDxShow)
     add_test(NAME mmdxshow_protocol COMMAND mmdxshow_protocol_test $<TARGET_FILE:MMDxShow>)
     add_executable(model_frame_seek_test tests/model_frame_seek_test.cpp
-        src/model/model_frame_seek.cpp)
+        src/model/model_frame_seek.cpp src/model/model_keyframe.cpp)
     target_include_directories(model_frame_seek_test PRIVATE include)
     add_test(NAME model_frame_seek COMMAND model_frame_seek_test)
     add_executable(model_playback_physics_test tests/model_playback_physics_test.cpp)
@@ -516,9 +517,12 @@ if(BUILD_TESTING)
         add_executable(global_key_reference_test tests/global_key_reference_test.cpp)
         target_link_libraries(global_key_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         add_executable(bone_transform_reference_test tests/bone_transform_reference_test.cpp)
+        add_executable(model_playback_reference_test tests/model_playback_reference_test.cpp)
+        target_link_libraries(model_playback_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         target_link_libraries(bone_transform_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
             target_link_options(bone_transform_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(model_playback_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(draw_glyph_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(global_key_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             list(APPEND original_mmd_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
@@ -526,6 +530,9 @@ if(BUILD_TESTING)
         add_test(NAME draw_glyph_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:draw_glyph_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME global_key_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(global_key_native PROPERTIES TIMEOUT 60)
+        add_test(NAME model_playback_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:model_playback_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(model_playback_native PROPERTIES TIMEOUT 60)
         add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(background_picture_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)

@@ -655,10 +655,6 @@ void SeekSelectedModelToCurrentFrame(MMDApp* app) {
     SeekModelFrame(*app->SelectedModel(), app->CurrentFrame(), app->PlaybackPhysicsMode());
     app->RecordedFrameCountByte1() = 1;
 }
-void ReloadModels(MMDApp*) {
-}
-void ApplyGravityTrack(MMDApp*) {
-}
 }
 int main() {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
