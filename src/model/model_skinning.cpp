@@ -1,18 +1,3 @@
-// ===========================================================================
-// VA 0x004B0C50 / 0x004A9400 - per-frame model VB deformation
-// ===========================================================================
-// 0x4B0C50 restores and accumulates vertex morphs, locks model+8/model+12,
-// and dispatches one of the 0x4A9400-family OpenMP skinning workers. This
-// file implements the PMD path and the x64 PMX twin family:
-// the five stride workers selected by the additional-UV count (x64
-// RVA 0x11F3A0 / 0x120D20 / 0x122720 / 0x124150 / 0x125BF0),
-// the per-frame PMX vertex/UV morph restore+apply pass that feeds them
-// (x64 RVA 0xC1415..0xC2670), and the SDEF quaternion blend helper
-// (x64 RVA 0xC2D20). Binary identity and address verification are recorded
-// in reports/fix21_source_evidence.md. The PMD arithmetic keeps its VC9 rounding parity
-// branch; PMX uses the corresponding architecture's arithmetic. In particular,
-// x86 outline expansion retains x87 intermediates until the final float store.
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #if defined(_M_IX86)
@@ -29,6 +14,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "vertex_layout.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
@@ -71,7 +57,7 @@ void WriteBytes(const char* path, const void* bytes, DWORD size) {
 }
 
 void DumpModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model,
-                            const mdl::SkinnedVertexBase* mainVertices,
+                            const void* mainVertices,
                             const mdl::EdgeVertex* edgeVertices, std::uint32_t count,
                             std::uint32_t mainStride) {
     char directory[MAX_PATH]{};
@@ -112,28 +98,19 @@ void DumpModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model,
     WriteBytes(path, metadata, static_cast<DWORD>(chars));
 }
 #else
-inline void DumpModelVertexBuffers(MMDApp*, mdl::ModelRecord*, const mdl::SkinnedVertexBase*,
+inline void DumpModelVertexBuffers(MMDApp*, mdl::ModelRecord*, const void*,
                                    const mdl::EdgeVertex*, std::uint32_t, std::uint32_t) {
 }
 #endif
 
-void TransformPosition(float out[3], const float in[3], const float* m) {
-    out[0] = in[0] * m[0] + in[1] * m[4] + in[2] * m[8] + m[12];
-    out[1] = in[0] * m[1] + in[1] * m[5] + in[2] * m[9] + m[13];
-    out[2] = in[0] * m[2] + in[1] * m[6] + in[2] * m[10] + m[14];
-}
-
-void TransformNormal(float out[3], const float in[3], const float* m) {
-    out[0] = in[0] * m[0] + in[1] * m[4] + in[2] * m[8];
-    out[1] = in[0] * m[1] + in[1] * m[5] + in[2] * m[9];
-    out[2] = in[0] * m[2] + in[1] * m[6] + in[2] * m[10];
-}
-
-void Blend3(float out[3], const float a[3], const float b[3], float wa) {
-    const float wb = 1.0f - wa;
-    out[0] = a[0] * wa + b[0] * wb;
-    out[1] = a[1] * wa + b[1] * wb;
-    out[2] = a[2] * wa + b[2] * wb;
+float TransformComponent(const float input[3], const float matrix[16], int component,
+                         bool position) {
+    float value = input[0] * matrix[component];
+    value += input[1] * matrix[component + 4];
+    value += input[2] * matrix[component + 8];
+    if (position)
+        value += matrix[component + 12];
+    return value;
 }
 
 float EdgeComponent(float position, float normal, float amount) {
@@ -156,25 +133,18 @@ float PmxEdgeComponent(float position, float normal, float frameScale, float ver
 #endif
 }
 
-// x64 fetches one matInit per referenced bone and only tests the sign of
-// the index; a negative reference contributes an all-zero matrix, not an
-// identity. The upper bound is a port-side guard against corrupt files -
-// every loader-produced index is inside the table.
-constexpr float kPmxZeroMatrix[16] = {
-    0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
-};
-
-const float* PmxSkinMatrix(const mdl::BoneRecord* bones, int boneCount, std::int32_t boneIndex) {
-    return boneIndex >= 0 && boneIndex < boneCount ? bones[boneIndex].matInit : kPmxZeroMatrix;
+const float* SkinMatrix(const mdl::BoneRecord* bones, int boneCount, int index) {
+    static constexpr float zero[16]{};
+    return index >= 0 && index < boneCount ? bones[index].matInit : zero;
 }
 
-// x64 PMX worker RVA 0x11F991: BDEF1 transforms position with the full
-// matrix and normal without translation into the 32-byte base record.
 void SkinPmxBdef1(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int boneCount,
                   mdl::SkinnedVertexBase& destination) {
-    const float* matrix = PmxSkinMatrix(bones, boneCount, source.bone[0]);
-    TransformPosition(destination.position, source.position, matrix);
-    TransformNormal(destination.normal, source.normal, matrix);
+    const float* matrix = SkinMatrix(bones, boneCount, source.bone[0]);
+    for (int c = 0; c < 3; ++c) {
+        destination.position[c] = TransformComponent(source.position, matrix, c, true);
+        destination.normal[c] = TransformComponent(source.normal, matrix, c, false);
+    }
 }
 
 float BlendTransformComponent(const float* input, const float* matrix0, const float* matrix1,
@@ -183,23 +153,17 @@ float BlendTransformComponent(const float* input, const float* matrix0, const fl
     return mikudancestudio::mmd_math::blendTransformComponent(input, matrix0, matrix1, component, weight0,
                                               position);
 #else
-    const float weight1 = 1.0f - weight0;
-    const float a = input[0] * matrix0[component] + input[1] * matrix0[component + 4] +
-                    input[2] * matrix0[component + 8] + (position ? matrix0[component + 12] : 0.0f);
-    const float b = input[0] * matrix1[component] + input[1] * matrix1[component + 4] +
-                    input[2] * matrix1[component + 8] + (position ? matrix1[component + 12] : 0.0f);
-    return b * weight1 + a * weight0;
+    const float a = TransformComponent(input, matrix0, component, position);
+    const float b = TransformComponent(input, matrix1, component, position);
+    return b * (1.0f - weight0) + a * weight0;
 #endif
 }
 
-// x64 PMX worker RVA 0x11F513: BDEF2 uses bone 1 first with (1-weight),
-// then adds bone 0 scaled by weight. BlendTransformComponent preserves that
-// source order on the x64 path (and bit-exactly on the x87 path).
-void SkinPmxBdef2(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int boneCount,
-                  mdl::SkinnedVertexBase& destination) {
-    const float* matrix0 = PmxSkinMatrix(bones, boneCount, source.bone[0]);
-    const float* matrix1 = PmxSkinMatrix(bones, boneCount, source.bone[1]);
-    const float weight0 = source.weight[0];
+template <typename Vertex>
+void SkinTwoBones(const Vertex& source, const mdl::BoneRecord* bones, int boneCount,
+                  float weight0, mdl::SkinnedVertexBase& destination) {
+    const float* matrix0 = SkinMatrix(bones, boneCount, source.bone[0]);
+    const float* matrix1 = SkinMatrix(bones, boneCount, source.bone[1]);
     for (int component = 0; component < 3; ++component) {
         destination.position[component] =
             BlendTransformComponent(source.position, matrix0, matrix1, component, weight0, true);
@@ -208,28 +172,13 @@ void SkinPmxBdef2(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, in
     }
 }
 
-float TransformComponent(const float input[3], const float matrix[16], int component,
-                         bool position) {
-    float value = input[0] * matrix[component];
-    value += input[1] * matrix[component + 4];
-    value += input[2] * matrix[component + 8];
-    if (position)
-        value += matrix[component + 12];
-    return value;
-}
-
-// x64 PMX worker RVA 0x11FB7F: BDEF4 retrieves all four matrices with the
-// same negative-index zero fallback. The scalar chains are ordered
-// differently for positions and normals in the original: the position
-// accumulates bone 1 first and then bones 0, 2 and 3, while the normal
-// starts from bone 0. Float addition does not associate, so both orders
-// are spelled out instead of being hidden in one generic loop.
+// Keep the original accumulation order for positions and normals.
 void SkinPmxBdef4(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int boneCount,
                   mdl::SkinnedVertexBase& destination) {
-    const float* matrix0 = PmxSkinMatrix(bones, boneCount, source.bone[0]);
-    const float* matrix1 = PmxSkinMatrix(bones, boneCount, source.bone[1]);
-    const float* matrix2 = PmxSkinMatrix(bones, boneCount, source.bone[2]);
-    const float* matrix3 = PmxSkinMatrix(bones, boneCount, source.bone[3]);
+    const float* matrix0 = SkinMatrix(bones, boneCount, source.bone[0]);
+    const float* matrix1 = SkinMatrix(bones, boneCount, source.bone[1]);
+    const float* matrix2 = SkinMatrix(bones, boneCount, source.bone[2]);
+    const float* matrix3 = SkinMatrix(bones, boneCount, source.bone[3]);
     for (int component = 0; component < 3; ++component) {
         float position =
             TransformComponent(source.position, matrix1, component, true) * source.weight[1];
@@ -300,8 +249,8 @@ void BlendSdefQuaternions(float out[4], const float from[4], const float to[4], 
 // even degenerate zero-matrix references produce identical bits.
 void SkinPmxSdef(const mdl::PmxVertex& source, const mdl::BoneRecord* bones,
                  int boneCount, mdl::SkinnedVertexBase& destination) {
-    const float* matrix0 = PmxSkinMatrix(bones, boneCount, source.bone[0]);
-    const float* matrix1 = PmxSkinMatrix(bones, boneCount, source.bone[1]);
+    const float* matrix0 = SkinMatrix(bones, boneCount, source.bone[0]);
+    const float* matrix1 = SkinMatrix(bones, boneCount, source.bone[1]);
     const float weight0 = source.weight[0];
     const float weight1 = 1.0f - weight0;
     const float* center = source.sdef.center;
@@ -349,19 +298,6 @@ std::uint32_t PackPmxEdgeColor(const mdl::ModelMaterialRecord& material, bool op
     const std::uint32_t blue = channel(material.edgeColor[2]);
     const std::uint32_t alpha = opaqueAlpha ? 0xFFu : channel(material.edgeColor[3]);
     return (alpha << 24) | (red << 16) | (green << 8) | blue;
-}
-
-// The x64 worker ladder uses a 32-byte base record plus one contiguous
-// float4 for every PMX additional UV set, transposed out of the loader's
-// component-first source storage.
-template <std::size_t AdditionalUvCount>
-void CopyPmxAdditionalUvs(const mdl::PmxVertex& source,
-                          mdl::SkinnedVertex<AdditionalUvCount>& destination) {
-    destination.base.uv[0] = source.uv[0];
-    destination.base.uv[1] = source.uv[1];
-    for (std::size_t uv = 0; uv < AdditionalUvCount; ++uv)
-        for (std::size_t component = 0; component < 4; ++component)
-            destination.additionalUv[uv][component] = source.additionalUvByComponent[component][uv];
 }
 
 // One PMX morph's vertex/UV contribution (the x64 direct ladder at
@@ -500,97 +436,50 @@ void ApplyPmdVertexMorphs(mdl::ModelRecord* model) {
     }
 }
 
-float PmdEdgeDistance(MMDApp* app, const mdl::ModelRecord* model, const float frameWorld[16]) {
-    const mdl::ModelRecord& record = *model;
-    auto* bones = model->boneTable;
-    const int boneCount = record.boneCount;
-    float modelPoint[3]{};
-    if (bones != nullptr && boneCount > 0) {
-        mikudancestudio::mdl::BoneRecord* bone = &bones[(boneCount > 1 ? 1 : 0)];
-        const float bind[3] = {bone->position[0], bone->position[1], bone->position[2]};
-        TransformPosition(modelPoint, bind, bone->matInit);
+float ModelEdgeDistance(MMDApp* app, const mdl::ModelRecord& model, const float world[16]) {
+    float point[4] = {0, 0, 0, 1};
+    if (model.boneTable && model.boneCount) {
+        const auto& anchor = model.boneTable[model.boneCount > 1 ? 1 : 0];
+        for (int c = 0; c < 4; ++c)
+            point[c] = TransformComponent(anchor.position, anchor.matInit, c, true);
     }
-    float worldPoint[3];
-    TransformPosition(worldPoint, modelPoint, frameWorld);
-    // WORLD already incorporates the camera focus and rotation. The native
-    // callers measure against the fixed-view eye (x64 RVA 0x2A223..0x2A254,
-    // x86 VA 0x46DB93..0x46DBE9), not the world-space camera focus.
-    const float camera[3] = {app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};
-    // x64 0x7FF7CB4E29C2..0x7FF7CB4E2A56 is single-precision throughout:
-    // subss deltas, mulss squares, call sqrtf, then distance *
-    // 4.5e-05f * (fov * 0.6f + 1.0f) * edgeScale (the two constants are
-    // the .rdata floats 0x383CBE62 / 0x3F19999A - no double bit patterns).
-    const float dx = worldPoint[0] - camera[0];
-    const float dy = worldPoint[1] - camera[1];
-    const float dz = worldPoint[2] - camera[2];
+
+    const auto worldCoordinate = [&](int c) {
+        return TransformComponent(point, world, c, false) + point[3] * world[c + 12];
+    };
+    const float dx = worldCoordinate(0) - app->ViewOffsetX();
+    const float dy = worldCoordinate(1) - app->ViewOffsetY();
+    const float dz = worldCoordinate(2) - app->CameraDistance();
     const float distance = std::sqrt(dx * dx + dy * dy + dz * dz);
 #if defined(_M_IX86)
-    return mikudancestudio::mmd_math::edgeDistanceScale(distance, app->CameraFov(), record.edgeScale);
+    return mmd_math::edgeDistanceScale(distance, app->CameraFov(), model.edgeScale);
 #else
-    return distance * 0.00004500000068219379f * (app->CameraFov() * 0.6000000238418579f + 1.0f) *
-           record.edgeScale;
+    return distance * 0.000045f * (app->CameraFov() * 0.6f + 1.0f) * model.edgeScale;
 #endif
 }
 
 void SkinPmd(const mdl::ModelRecord* model, float edgeDistance, mdl::EdgeVertex* edgeVertices,
              mdl::SkinnedVertexBase* mainVertices) {
-    const mdl::ModelRecord& record = *model;
-    const std::uint32_t vertexCount = record.vertexCount;
-    auto* vertices = record.rawVertices;
-    auto* bones = model->boneTable;
-    const int boneCount = record.boneCount;
+    const auto* vertices = model->rawVertices;
+    const auto* bones = model->boneTable;
     if (vertices == nullptr || bones == nullptr)
         return;
 
-    // The original x64 worker (RVA 0x11F3A0) partitions PMD vertices with
-    // the same default static OpenMP schedule as PMX. Inputs are read-only;
-    // each iteration owns its main/edge output pair. MSVC OpenMP requires
-    // a signed induction variable. Keep the unverified x86 schedule intact.
-#if defined(_M_X64)
 #pragma omp parallel for
-    for (int i = 0; i < static_cast<int>(vertexCount); ++i) {
-#else
-    for (std::uint32_t i = 0; i < vertexCount; ++i) {
-#endif
+    for (int i = 0; i < static_cast<int>(model->vertexCount); ++i) {
         const mdl::PmdVertex& src = vertices[i];
         mdl::SkinnedVertexBase& main = mainVertices[i];
         mdl::EdgeVertex& edge = edgeVertices[i];
-        const float* position = src.position;
-        const float* normal = src.normal;
-        const int bone0 = src.bone[0];
-        const int bone1 = src.bone[1];
-        const float weight0 = static_cast<float>(src.weightPercent) * 0.009999999776482582f;
-        const float* matrix0 = bone0 >= 0 && bone0 < boneCount ? bones[bone0].matInit : nullptr;
-        const float* matrix1 = bone1 >= 0 && bone1 < boneCount ? bones[bone1].matInit : nullptr;
-        static const float zero[16]{};
-        if (matrix0 == nullptr)
-            matrix0 = zero;
-        if (matrix1 == nullptr)
-            matrix1 = zero;
-
-        for (int component = 0; component < 3; ++component) {
-            main.position[component] =
-                BlendTransformComponent(position, matrix0, matrix1, component, weight0, true);
-            main.normal[component] =
-                BlendTransformComponent(normal, matrix0, matrix1, component, weight0, false);
-        }
+        SkinTwoBones(src, bones, model->boneCount, src.weightPercent * 0.01f, main);
         main.uv[0] = src.uv[0];
         main.uv[1] = src.uv[1];
 
-        const float amount = src.edgeDisabled != 0 ? -0.004999999888241291f : edgeDistance;
-        edge.position[0] = EdgeComponent(main.position[0], main.normal[0], amount);
-        edge.position[1] = EdgeComponent(main.position[1], main.normal[1], amount);
-        edge.position[2] = EdgeComponent(main.position[2], main.normal[2], amount);
-        // edge.diffuse is the load-time 0xFF000000 and is intentionally retained.
+        const float amount = src.edgeDisabled ? -0.005f : edgeDistance;
+        for (int c = 0; c < 3; ++c)
+            edge.position[c] = EdgeComponent(main.position[c], main.normal[c], amount);
     }
 }
 
-// The x64 stride workers share one per-vertex shape: dispatch on the weight
-// type (QDEF and any unknown type leave position/normal untouched, only the
-// common tail runs), then copy UVs, pack the edge color and expand the
-// outline. The vertex marker at +172 picks between the material-driven
-// expansion normal * frame scale * vertex scale * material size and the
-// fixed 0.005 shrink.
 template <std::size_t AdditionalUvCount>
 void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
              mdl::EdgeVertex* edgeVertices, mdl::SkinnedVertex<AdditionalUvCount>* mainVertices) {
@@ -614,7 +503,7 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
         mdl::EdgeVertex& edge = edgeVertices[i];
         switch (source.weightType) {
         case mdl::PmxWeightType::bdef2:
-            SkinPmxBdef2(source, bones, boneCount, main.base);
+            SkinTwoBones(source, bones, boneCount, source.weight[0], main.base);
             break;
         case mdl::PmxWeightType::bdef1:
             SkinPmxBdef1(source, bones, boneCount, main.base);
@@ -628,7 +517,7 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
         default:
             break;
         }
-        CopyPmxAdditionalUvs(source, main);
+        mdl::CopyPmxUvs(source, main);
 
         const mdl::ModelMaterialRecord& material = materials[source.materialIndex];
         edge.diffuse = PackPmxEdgeColor(material, opaqueEdge);
@@ -636,7 +525,7 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
             for (int component = 0; component < 3; ++component)
                 edge.position[component] =
                     EdgeComponent(main.base.position[component], main.base.normal[component],
-                                  -0.004999999888241291f);
+                                  -0.005f);
         } else {
             for (int component = 0; component < 3; ++component) {
                 edge.position[component] =
@@ -647,101 +536,48 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
     }
 }
 
-// x64 RVA 0xC2A5F..0xC2CEC: the PMX branch locks the main buffer with
-// 32 + 16 * additionalUvCount bytes per vertex and the edge buffer with 16,
-// then dispatches the stride worker selected by the additional-UV count.
-// A count above four matches no worker and the original leaves both
-// buffers untouched that frame. The frame edge scale is the same
-// camera-distance value the PMD path uses (x64 computes it once for both).
-void UpdatePmxModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float frameWorld[16]) {
-    mdl::ModelRecord& state = *model;
-    ApplyPmxVertexMorphs(model);
-
-    const unsigned int additionalUv = state.pmxAdditionalUvCount;
-    if (additionalUv > 4)
-        return;
-    auto* mainVb = state.vertexBuffer;
-    auto* edgeVb = state.vertexBuffer2;
-    if (mainVb == nullptr || edgeVb == nullptr)
-        return;
-
-    const UINT count = state.vertexCount;
-    const UINT stride = 32 + 16 * additionalUv;
-    mdl::SkinnedVertexBase* mainVertices = nullptr;
-    mdl::EdgeVertex* edgeVertices = nullptr;
-    if (FAILED(mainVb->Lock(0, stride * count, reinterpret_cast<void**>(&mainVertices), 0)))
-        return;
-    if (FAILED(edgeVb->Lock(0, 16 * count, reinterpret_cast<void**>(&edgeVertices), 0))) {
-        mainVb->Unlock();
-        return;
-    }
-
-    const float edgeDistance = PmdEdgeDistance(app, model, frameWorld);
-    const bool opaqueEdge = app->state.selfShadowEnabled != 0;
-    switch (additionalUv) {
-    case 0:
-        SkinPmx<0>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<0>*>(mainVertices));
-        break;
-    case 1:
-        SkinPmx<1>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<1>*>(mainVertices));
-        break;
-    case 2:
-        SkinPmx<2>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<2>*>(mainVertices));
-        break;
-    case 3:
-        SkinPmx<3>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<3>*>(mainVertices));
-        break;
-    default:
-        SkinPmx<4>(model, edgeDistance, opaqueEdge, edgeVertices,
-                   reinterpret_cast<mdl::SkinnedVertex<4>*>(mainVertices));
-        break;
-    }
-    DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, stride);
-    mainVb->Unlock();
-    edgeVb->Unlock();
-}
-
 } // namespace
 
 void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float frameWorld[16]) {
-    if (app == nullptr || model == nullptr || frameWorld == nullptr)
-        return;
-    mdl::ModelRecord& state = *model;
-    if (state.loadComplete == 0 || state.vertexCount == 0)
+    if (!app || !model || !frameWorld || !model->loadComplete || !model->vertexCount)
         return;
 
-    // The PMX twin (x64 RVA 0xC13C0) runs its own restore+morph pass and
-    // dispatches the additional-UV stride workers; PMD uses its own
-    // morph pass and the matching per-vertex worker below.
-    if (state.physicsMode == 2) {
-        UpdatePmxModelVertexBuffers(app, model, frameWorld);
+    const bool pmx = model->physicsMode == 2;
+    if (pmx)
+        ApplyPmxVertexMorphs(model);
+    else
+        ApplyPmdVertexMorphs(model);
+
+    auto* mainBuffer = model->vertexBuffer;
+    auto* edgeBuffer = model->vertexBuffer2;
+    const unsigned additionalUvs = pmx ? model->pmxAdditionalUvCount : 0;
+    if (!mainBuffer || !edgeBuffer || additionalUvs > mdl::kMaxAdditionalUvs)
+        return;
+
+    const float edgeDistance = ModelEdgeDistance(app, *model, frameWorld);
+    const auto format = mdl::ModelVertexFormat(additionalUvs);
+    const UINT count = model->vertexCount;
+    void* vertices = nullptr;
+    void* edges = nullptr;
+    if (FAILED(mainBuffer->Lock(0, format.stride * count, &vertices, 0)))
+        return;
+    if (FAILED(edgeBuffer->Lock(0, mdl::kEdgeFormat.stride * count, &edges, 0))) {
+        mainBuffer->Unlock();
         return;
     }
 
-    ApplyPmdVertexMorphs(model);
-    auto* mainVb = state.vertexBuffer;
-    auto* edgeVb = state.vertexBuffer2;
-    if (mainVb == nullptr || edgeVb == nullptr)
-        return;
-
-    const UINT count = state.vertexCount;
-    mdl::SkinnedVertexBase* mainVertices = nullptr;
-    mdl::EdgeVertex* edgeVertices = nullptr;
-    if (FAILED(mainVb->Lock(0, 32 * count, reinterpret_cast<void**>(&mainVertices), 0)))
-        return;
-    if (FAILED(edgeVb->Lock(0, 16 * count, reinterpret_cast<void**>(&edgeVertices), 0))) {
-        mainVb->Unlock();
-        return;
+    auto* edgeVertices = static_cast<mdl::EdgeVertex*>(edges);
+    if (pmx) {
+        const bool opaque = app->state.selfShadowEnabled != 0;
+        mdl::WritePmxVertices(additionalUvs, vertices, [&](auto* output) {
+            SkinPmx(model, edgeDistance, opaque, edgeVertices, output);
+        });
+    } else {
+        SkinPmd(model, edgeDistance, edgeVertices, static_cast<mdl::SkinnedVertexBase*>(vertices));
     }
-
-    SkinPmd(model, PmdEdgeDistance(app, model, frameWorld), edgeVertices, mainVertices);
-    DumpModelVertexBuffers(app, model, mainVertices, edgeVertices, count, 32);
-    mainVb->Unlock();
-    edgeVb->Unlock();
+    DumpModelVertexBuffers(app, model, vertices, edgeVertices, count, format.stride);
+    mainBuffer->Unlock();
+    edgeBuffer->Unlock();
 }
 
 } // namespace mikudancestudio

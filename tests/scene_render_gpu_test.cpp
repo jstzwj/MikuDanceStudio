@@ -159,7 +159,7 @@ int Run(const std::filesystem::path& modelPath, const std::filesystem::path& ori
                 if (oracle)
                     reference->Materials(app);
                 else
-                    DrawModelMaterials(&app, &model, false, false);
+                    DrawModelMaterials(&app, &model);
                 if (scale > 0) {
                     Hr(f.device->SetRenderState(D3DRS_LIGHTING, FALSE), "edge lighting");
                     Hr(f.device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW), "edge cull");

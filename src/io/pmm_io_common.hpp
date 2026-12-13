@@ -1,32 +1,16 @@
-// ===========================================================================
-// pmm_io_common.hpp - shared record readers / strings for the PMM IO bodies
-// ===========================================================================
-// LoadSceneV1 (pmm_load_v1.cpp, VA 0x0045916D) and LoadSceneV2
-// (pmm_load_v2.cpp, VA 0x00450000) parse the same record family through the
-// same _read helper; this header holds the byte-identical halves once.  The
-// two stream dialects differ in exactly two record shapes, expressed as
-// template parameters (no duplicated readers):
-//   * BoneKey - the v1 (".pmm 0001") stream stops at the allocated flag byte;
-//     the v2 (".pmm 0002") stream appends one physics-disabled byte.
-//   * CameraKey - the v1 stream stops after the 0x28-byte head (no
-//     parent-model/bone dwords); v2 reads the two parent dwords between the
-//     head and the interpolation table.
-// Morph / light / self-shadow / gravity / accessory records and the whole
-// wide UI string table are byte-identical between the dialects.
-//
-// Layout locks: every field the readers touch is pinned by static_assert in
-// its layout header (model.hpp / global_key_layout.hpp /
-// accessory_layout.hpp), all included here; the v2 workspace locks
-// (NameMapping / IndexMapping, pmm_load_v2.cpp) are unaffected.
-// ===========================================================================
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <io.h>
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/model.hpp"
+
+namespace mikudancestudio {
+class MMDApp;
+}
 
 namespace mikudancestudio::pmm_io {
 
@@ -36,11 +20,52 @@ enum class PmmStream {
     V2
 };
 
-// _read thunk shape shared by both loader bodies (v1 0x4593F9-region /
-// v2 0x450208-region call pattern); the result is only tested by the v1
-// read-gated tail and the load shell.
+enum class SceneReadResult { Loaded, Cancelled, AccessoryLoadFailed };
+
+SceneReadResult ReadSceneTracks(MMDApp& app, int fd, PmmStream version);
+void RestoreSceneEnvironment(MMDApp& app);
+void RepairKeyChains(MMDApp& app);
+void RestoreEditorControls(MMDApp& app, const int* lastFrame);
+void RefreshLoadedScene(MMDApp& app, PmmStream version);
+void ResetFailedScene(MMDApp& app, SceneReadResult result);
+
 inline int Rd(int fd, void* buf, unsigned int count) {
     return _read(fd, buf, count);
+}
+
+// The saved index is a storage slot, independent of the frame number in the key.
+template <class ReadSlot>
+bool ReadTrackSlots(int fd, std::size_t roots, ReadSlot readSlot) {
+    for (std::size_t i = 0; i < roots; ++i) {
+        if (!readSlot(i))
+            return false;
+    }
+    std::int32_t count = 0;
+    if (Rd(fd, &count, sizeof count) != sizeof count || count < 0)
+        return false;
+    for (int i = 0; i < count; ++i) {
+        std::uint32_t slot = 0;
+        if (Rd(fd, &slot, sizeof slot) != sizeof slot || !readSlot(slot))
+            return false;
+    }
+    return true;
+}
+
+template <class Key, class ReadKey>
+bool ReadKeyTrack(int fd, Key* keys, std::size_t roots, std::size_t capacity, ReadKey readKey) {
+    if (roots > capacity)
+        return false;
+    return ReadTrackSlots(fd, roots, [&](std::size_t slot) {
+        if (!keys || slot >= capacity)
+            return false;
+        readKey(fd, keys[slot]);
+        return true;
+    });
+}
+
+template <class Key>
+bool ReadGlobalTrack(int fd, Key* keys, void (*readKey)(int, Key&)) {
+    return ReadKeyTrack(fd, keys, 1, mdl::kTimelineKeyCapacity, readKey);
 }
 
 // ---- record readers (stream byte order is the original's) -----------------
@@ -166,18 +191,6 @@ inline void ReadPmmAccessoryKey(int fd, mdl::AccessoryKey& key) {
     key.shadowEnabled = (b == 1) ? 1 : 0;
     Rd(fd, &b, 1);
     key.selected = (b == 1) ? 1 : 0;
-}
-
-// v2 skip-path consumption (a missing model still owns its stream bytes);
-// the discard readers keep those sizes tied to the load readers above.
-inline void DiscardPmmBoneKey(int fd) {
-    mdl::BoneKey ignored{};
-    ReadPmmBoneKey<PmmStream::V2>(fd, ignored);
-}
-
-inline void DiscardPmmMorphKey(int fd) {
-    mdl::MorphKey ignored{};
-    ReadPmmMorphKey(fd, ignored);
 }
 
 // AVIFIL32 imports used by both loader teardowns.

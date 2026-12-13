@@ -31,11 +31,7 @@
 #include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
-// Shared PMM record readers, the Rd helper and the byte-identical halves of
-// the loader string tables live here (see the header comment for the
-// v1/v2 parameterization points).
 #include "pmm_io_common.hpp"
-#include "pmm_key_chain.hpp"
 #include "pmm_playback_options.hpp"
 
 #pragma comment(lib, "avifil32.lib")
@@ -58,7 +54,7 @@ static_assert(__builtin_bit_cast(std::uint32_t, kSelfShadowDistanceDefault) == 0
 struct NameMapping {
     char name[256]{};
     std::int32_t mappedIndex = -1;
-    std::int32_t frameOffset = 0;
+    std::uint32_t firstKey = 0;
 };
 
 struct IndexMapping {
@@ -172,22 +168,8 @@ const char kJpStructFmt[] = // 0x52DBB8
     "\x82\xE0\x70\x6D\x6D\x95\xDB\x91\xB6\x8E\x9E\x82\xCC\x22\x25\x73"
     "\x22\x82\xCC\x82\xE0\x82\xCC\x82\xC6\x88\xD9\x82\xC8\x82\xE8"
     "\x82\xDC\x82\xB7";
-const char kJpCannotOpenAcc[] = // 0x52DAE0
-    "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x83\x74\x83\x40\x83\x43"
-    "\x83\x8B\x28\x25\x73\x29\x82\xAA\x8C\xA9\x82\xC2\x82\xA9\x82\xE8"
-    "\x82\xDC\x82\xB9\x82\xF1\x0A\x0A\x25\x73\x82\xCC\x8F\xEA\x8F\x8A"
-    "\x82\xF0\x8E\x77\x92\xE8\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2"
-    "\x28\x91\xE3\x91\xD6\x89\xC2\x29";
 constexpr std::size_t kGlobalKeyCapacity = mdl::kTimelineKeyCapacity;
 
-} // namespace
-
-namespace {
-
-// Per-load frame shared by the LoadSceneV2 segment functions: the
-// original keeps every one of these in sub_450000's single stack frame;
-// the split passes them as one context (the PmmModelLoadWorkspace
-// pattern extended).
 struct PmmV2LoadContext {
     MMDApp* s;
     HWND main;
@@ -202,16 +184,10 @@ struct PmmV2LoadContext {
     char text[0x100];        // name/EM_REPLACESEL scratch
     char mbPath[0x100];      // accessory/background path scratch
     wchar_t widePath[0x100]; // model path
-    wchar_t wideTmp[0x100];  // accessory path
     wchar_t ofnFile[0x100];  // GetOpenFileName buffer
     wchar_t ofnTitle[0x100];
-    wchar_t wndText[0x100]; // window-title sprintf target
     char lbText[0x100];     // CB_GETLBTEXT buffer
     // the four re-allocated global tracks (0x454C9A segment)
-    mdl::CameraKey* cameraKeys = nullptr;
-    mdl::LightKey* lightKeys = nullptr;
-    mdl::SelfShadowKey* selfShadowKeys = nullptr;
-    mdl::GravityKey* gravityKeys = nullptr;
     std::int32_t maxFrame = 0; // 0x458098 read, success-tail frame edit
 
     explicit PmmV2LoadContext(MMDApp* app)
@@ -220,8 +196,6 @@ struct PmmV2LoadContext {
           wrap(app->Renderer()), slots(app->ModelSlots()), accs(app->AccessorySlots()),
           accTracks(app->AccessoryKeyTracks()) {}
 };
-
-enum class SceneReadResult { Loaded, Cancelled, AccessoryLoadFailed };
 
 // ---- 0x450040..0x45044C: dispose + scene-state reset + menu/checkbox
 // reset + AVI teardown + header-field reads + UI clear run -------------
@@ -317,9 +291,10 @@ static void LoadSceneV2_DisposeAndHeader(PmmV2LoadContext& ctx, int fd) {
     EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, 1);          // 0x45044C
 }
 
-static void ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace,
-                                 mdl::DisplayKey* keys) {
-    const auto readKey = [&](std::int32_t index) {
+bool ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace, mdl::DisplayKey* keys) {
+    return ReadTrackSlots(fd, 1, [&](std::size_t index) {
+        if (keys && index >= mdl::kDisplayKeyCapacity)
+            return false;
         mdl::DisplayKey discarded{};
         mdl::DisplayKey& key = keys ? keys[index] : discarded;
         Rd(fd, &key.frame, 4);
@@ -348,18 +323,8 @@ static void ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace,
         }
         Rd(fd, &flag, 1);
         key.allocated = flag == 1;
-    };
-
-    readKey(0);
-    std::int32_t count = 0;
-    Rd(fd, &count, 4);
-    if (keys)
-        LogPmmModelStage(fd, "sparse-physics-count", count, workspace.selectorCount, keys);
-    for (std::int32_t i = 0; i < count; ++i) {
-        std::int32_t index = 0;
-        Rd(fd, &index, 4);
-        readKey(index);
-    }
+        return true;
+    });
 }
 
 bool ReadModelName(int fd, char (&name)[256]) {
@@ -404,7 +369,7 @@ bool ReadModelStructure(int fd, PmmModelLoadWorkspace& saved) {
            ReadMappingTable(fd, saved.selectorCount, saved.selectorIndexMap, saved.skipped);
 }
 
-static void SkipModelState(int fd, PmmModelLoadWorkspace& workspace) {
+bool SkipModelState(int fd, PmmModelLoadWorkspace& workspace) {
     Rd(fd, &workspace.displayOrder, 1);
     {
         unsigned char b = 0;
@@ -419,31 +384,20 @@ static void SkipModelState(int fd, PmmModelLoadWorkspace& workspace) {
         Rd(fd, &v, 4); // 0x450B2F
         Rd(fd, &v, 4);
     }
-    for (std::int32_t i = 0; i < workspace.boneCount; ++i) {
-        DiscardPmmBoneKey(fd);
-    }
-    {
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x450C6A
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t discardedKeyIndex = 0;
-            Rd(fd, &discardedKeyIndex, 4);
-            DiscardPmmBoneKey(fd);
-        }
-    }
-    for (std::int32_t i = 0; i < workspace.morphCount; ++i) {
-        DiscardPmmMorphKey(fd);
-    }
-    {
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x450E02
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t discardedKeyIndex = 0;
-            Rd(fd, &discardedKeyIndex, 4);
-            DiscardPmmMorphKey(fd);
-        }
-    }
-    ReadModelDisplayKeys(fd, workspace, nullptr);
+    mdl::BoneKey bone{};
+    mdl::MorphKey morph{};
+    if (!ReadTrackSlots(fd, workspace.boneCount, [&](std::size_t) {
+            ReadPmmBoneKey<PmmStream::V2>(fd, bone);
+            return true;
+        }))
+        return false;
+    if (!ReadTrackSlots(fd, workspace.morphCount, [&](std::size_t) {
+            ReadPmmMorphKey(fd, morph);
+            return true;
+        }))
+        return false;
+    if (!ReadModelDisplayKeys(fd, workspace, nullptr))
+        return false;
     for (std::int32_t i = 0; i < workspace.boneCount; ++i) {
         std::int32_t v = 0;
         unsigned char b = 0;
@@ -480,11 +434,79 @@ static void SkipModelState(int fd, PmmModelLoadWorkspace& workspace) {
         // feeds the success-tail comboSelIndex2 decrement.
         Rd(fd, &workspace.previousDisplayOrder, 1);
     }
+    return true;
 }
 
-// ---- 0x452A77..0x45410A: full state load into a (re)loaded model ----
-static void ReadModelState(PmmV2LoadContext& ctx, int fd, mdl::ModelRecord* model,
-                           PmmModelLoadWorkspace& workspace) {
+void ResetRemovedKey(mdl::BoneKey& key) {
+    key.frame = key.previous = key.next = 0;
+    key.allocated = 0;
+    key.position[0] = key.position[1] = key.position[2] = 0.0f;
+    key.rotation[0] = key.rotation[1] = key.rotation[2] = 0.0f;
+    key.rotation[3] = 1.0f;
+}
+
+void ResetRemovedKey(mdl::MorphKey& key) {
+    key.frame = key.previous = key.next = 0;
+    key.allocated = 0;
+    key.value = 0.0f;
+}
+
+template <class Key>
+bool ReadMappedTrack(int fd, Key* keys, std::size_t capacity, std::uint32_t currentCount,
+                     NameMapping* names, std::uint32_t savedCount, bool identical,
+                     void (*readKey)(int, Key&)) {
+    if (identical)
+        return ReadKeyTrack(fd, keys, savedCount, capacity, readKey);
+    if (currentCount > capacity || (!keys && currentCount))
+        return false;
+
+    // Each name owns one root. The rest of the keys move together after the new roots.
+    const std::int64_t shift = static_cast<std::int64_t>(currentCount) - savedCount;
+    const auto readSlot = [&](std::size_t slot) {
+        if (slot < savedCount) {
+            auto& name = names[slot];
+            Key discarded{};
+            auto& root = name.mappedIndex < 0 ? discarded : keys[name.mappedIndex];
+            readKey(fd, root);
+            if (root.next)
+                root.next = static_cast<std::uint32_t>(root.next + shift);
+            name.firstKey = root.next;
+            return true;
+        }
+        const auto index = static_cast<std::int64_t>(slot) + shift;
+        if (!keys || index < 0 || static_cast<std::size_t>(index) >= capacity)
+            return false;
+        auto& key = keys[index];
+        readKey(fd, key);
+        if (key.previous >= savedCount)
+            key.previous = static_cast<std::uint32_t>(key.previous + shift);
+        if (key.next)
+            key.next = static_cast<std::uint32_t>(key.next + shift);
+        return true;
+    };
+    if (!ReadTrackSlots(fd, savedCount, readSlot))
+        return false;
+
+    for (std::uint32_t i = 0; i < savedCount; ++i) {
+        const auto& name = names[i];
+        if (name.mappedIndex >= 0) {
+            const auto head = keys[name.mappedIndex].next;
+            if (head < capacity)
+                keys[head].previous = name.mappedIndex;
+            continue;
+        }
+        auto slot = name.firstKey;
+        while (slot && slot < capacity) {
+            auto& key = keys[slot];
+            slot = key.next;
+            ResetRemovedKey(key);
+        }
+    }
+    return true;
+}
+
+bool ReadModelState(PmmV2LoadContext& ctx, int fd, mdl::ModelRecord* model,
+                    PmmModelLoadWorkspace& workspace) {
     auto* const s = ctx.s;
     HWND const main = ctx.main;
     LogPmmModelStage(fd, "state-load", 0, 0, model);
@@ -513,168 +535,27 @@ static void ReadModelState(PmmV2LoadContext& ctx, int fd, mdl::ModelRecord* mode
         if (workspace.morphsMatch != 0)
             selectedMorph = v;
     }
-    {
-        unsigned char b = 0;
-        Rd(fd, &b, 1); // 0x452BAD
-        LogPmmModelStage(fd, "bone-flags", workspace.boneGroupCount, workspace.boneGroupsMatch,
-                         model->displayGroups);
-        if (workspace.boneGroupsMatch != 0) {
-            for (int i = 0; i < workspace.boneGroupCount; ++i) {
-                Rd(fd, &b, 1); // 0x452BD9
-                model->displayGroups[i].flags = (b == 1) ? 1 : 0;
-            }
-        } else {
-            for (int i = 0; i < workspace.boneGroupCount; ++i)
-                Rd(fd, &b, 1);
-        }
+    unsigned char groupCount = 0;
+    Rd(fd, &groupCount, 1);
+    for (int i = 0; i < workspace.boneGroupCount; ++i) {
+        unsigned char flag = 0;
+        Rd(fd, &flag, 1);
+        if (workspace.boneGroupsMatch)
+            model->displayGroups[i].flags = flag == 1;
     }
-    Rd(fd, &model->boneListPos,
-       sizeof model->boneListPos); // 0x452C77
-    Rd(fd, &model->maxFrame,
-       sizeof model->maxFrame); // 0x452C92
-    LogPmmModelStage(fd, "display-keys", model->boneListPos, model->maxFrame, model->boneKeys);
-    // dense display-frame keys with remap (0x452C97..0x453086)
-    const std::int32_t extraDisp =
-        static_cast<std::int32_t>(model->boneCount) - workspace.boneCount;
-    for (std::int32_t i = 0; i < workspace.boneCount; ++i) {
-        mdl::BoneKey* keys = model->boneKeys;
-        NameMapping& mapping = boneMappings[i];
-        LogPmmModelStage(fd, "display-key-item", i, workspace.bonesMatch, &keys[i]);
-        if (workspace.bonesMatch != 0) {
-            ReadPmmBoneKey<PmmStream::V2>(fd, keys[i]);
-        } else {
-            const std::int32_t m = mapping.mappedIndex;
-            if (m < 0) {
-                mdl::BoneKey discardedKey{};
-                ReadPmmBoneKey<PmmStream::V2>(fd, discardedKey);
-                mapping.frameOffset = static_cast<std::int32_t>(discardedKey.next);
-                if (mapping.frameOffset != 0)
-                    mapping.frameOffset += extraDisp;
-            } else {
-                ReadPmmBoneKey<PmmStream::V2>(fd, keys[m]);
-                if (keys[m].next != 0)
-                    keys[m].next += extraDisp;
-            }
-        }
-        LogPmmModelStage(fd, "display-key-done", i, workspace.bonesMatch, &keys[i]);
-    }
-    // sparse display-frame keys (0x453087..0x453265)
-    {
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4);
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t frame = 0;
-            Rd(fd, &frame, 4);
-            frame += extraDisp;
-            mdl::BoneKey* keys = model->boneKeys;
-            LogPmmModelStage(fd, "sparse-display-item", i, frame, &keys[frame]);
-            ReadPmmBoneKey<PmmStream::V2>(fd, keys[frame]);
-            if (keys[frame].previous >= static_cast<std::uint32_t>(workspace.boneCount))
-                keys[frame].previous += extraDisp;
-            if (keys[frame].next != 0)
-                keys[frame].next += extraDisp;
-            LogPmmModelStage(fd, "sparse-display-done", i, frame, &keys[frame]);
-        }
-    }
-    LogPmmModelStage(fd, "display-section-complete", 0, 0, model->boneKeys);
-    // chain-head fixups when the table did not match
-    if (workspace.bonesMatch == 0) { // 0x45326F
-        mdl::BoneKey* keys = model->boneKeys;
-        for (std::int32_t i = 0; i < workspace.boneCount; ++i) {
-            const NameMapping& mapping = boneMappings[i];
-            const std::int32_t m = mapping.mappedIndex;
-            if (m < 0) {
-                for (std::int32_t j = mapping.frameOffset; j != 0;) {
-                    const std::int32_t next = keys[j].next;
-                    // x64 0x7FF7CB49C470..0x7FF7CB49C563:
-                    // the dead-key sweep also zeroes next
-                    // (+8) and seeds rotation w with the
-                    // 0x3F800000 literal; only then is the
-                    // saved next used to advance.
-                    keys[j].frame = 0;
-                    keys[j].previous = 0;
-                    keys[j].next = 0;
-                    keys[j].allocated = 0;
-                    keys[j].position[0] = keys[j].position[1] = keys[j].position[2] = 0.0f;
-                    keys[j].rotation[0] = keys[j].rotation[1] = keys[j].rotation[2] = 0.0f;
-                    keys[j].rotation[3] = 1.0f;
-                    j = next;
-                }
-            } else {
-                keys[keys[m].next].previous = m;
-            }
-        }
-    }
-    // dense morph keys (0x453427..0x4535B6) + sparse (0x4535C2..)
-    const std::int32_t extraMorph =
-        static_cast<std::int32_t>(model->morphCount) - workspace.morphCount;
-    for (std::int32_t i = 0; i < workspace.morphCount; ++i) {
-        mdl::MorphKey* keys = model->morphKeys;
-        NameMapping& mapping = morphMappings[i];
-        if (workspace.morphsMatch != 0) {
-            ReadPmmMorphKey(fd, keys[i]);
-        } else {
-            const std::int32_t m = mapping.mappedIndex;
-            if (m < 0) {
-                mdl::MorphKey discardedKey{};
-                ReadPmmMorphKey(fd, discardedKey);
-                mapping.frameOffset = static_cast<std::int32_t>(discardedKey.next);
-                if (mapping.frameOffset != 0)
-                    mapping.frameOffset += extraMorph;
-            } else {
-                ReadPmmMorphKey(fd, keys[m]);
-                if (keys[m].next != 0)
-                    keys[m].next += extraMorph;
-            }
-        }
-    }
-    {
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x4535C2
-        LogPmmModelStage(fd, "sparse-morph-count", cnt, workspace.morphCount, model->morphKeys);
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t frame = 0;
-            Rd(fd, &frame, 4);
-            frame += extraMorph;
-            mdl::MorphKey* keys = model->morphKeys;
-            ReadPmmMorphKey(fd, keys[frame]);
-            if (keys[frame].previous >= static_cast<std::uint32_t>(workspace.morphCount))
-                keys[frame].previous += extraMorph;
-            if (keys[frame].next != 0)
-                keys[frame].next += extraMorph;
-        }
-    }
-    if (workspace.morphsMatch == 0) { // 0x45369C
-        mdl::MorphKey* keys = model->morphKeys;
-        for (std::int32_t i = 0; i < workspace.morphCount; ++i) {
-            const NameMapping& mapping = morphMappings[i];
-            const std::int32_t m = mapping.mappedIndex;
-            if (m < 0) {
-                for (std::int32_t j = mapping.frameOffset; j != 0;) {
-                    const std::int32_t next = keys[j].next;
-                    // x64 0x7FF7CB49C8A1..0x7FF7CB49C8E8:
-                    // frame/previous/next (+0/+4/+8), the
-                    // value dword (+12) and the allocated
-                    // byte (+16) are all cleared.
-                    keys[j].frame = 0;
-                    keys[j].previous = 0;
-                    keys[j].next = 0;
-                    keys[j].allocated = 0;
-                    keys[j].value = 0.0f;
-                    j = next;
-                }
-            } else {
-                keys[keys[m].next].previous = m;
-            }
-        }
-    }
-    LogPmmModelStage(fd, "morph-section-complete", 0, 0, model->morphKeys);
-    // Display/IK/external-parent key record 0 + sparse (0x4537D6..0x453B57)
-    LogPmmModelStage(fd, "physics-section", workspace.ikCount, workspace.selectorCount,
-                     model->displayKeys);
-    ReadModelDisplayKeys(fd, workspace, model->displayKeys);
-    LogPmmModelStage(fd, "physics-section-complete", 0, 0, model->displayKeys);
-    // current pose: per display frame (0x453B72..0x453E15)
+    Rd(fd, &model->boneListPos, sizeof model->boneListPos);
+    Rd(fd, &model->maxFrame, sizeof model->maxFrame);
+
+    if (!ReadMappedTrack(fd, model->boneKeys, mdl::kBoneKeyCapacity, model->boneCount,
+                         boneMappings.get(), workspace.boneCount, workspace.bonesMatch,
+                         ReadPmmBoneKey<PmmStream::V2>))
+        return false;
+    if (!ReadMappedTrack(fd, model->morphKeys, mdl::kMorphKeyCapacity, model->morphCount,
+                         morphMappings.get(), workspace.morphCount, workspace.morphsMatch,
+                         ReadPmmMorphKey))
+        return false;
+    if (!ReadModelDisplayKeys(fd, workspace, model->displayKeys))
+        return false;
     {
         LogPmmModelStage(fd, "pose-display", workspace.boneCount,
                          static_cast<std::int32_t>(model->boneCount), model->boneTable);
@@ -765,6 +646,7 @@ static void ReadModelState(PmmV2LoadContext& ctx, int fd, mdl::ModelRecord* mode
     Rd(fd, &model->comboSelIndex2, sizeof(std::uint8_t));
     LogPmmModelStage(fd, "model-state-complete", workspace.modelSlot, 0, model);
     LogPmmHeapState(fd, "after-model-state");
+    return true;
 }
 
 enum class ModelProblem { MissingFile, StructureMismatch };
@@ -978,8 +860,7 @@ bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved)
         LogPmmModelStage(fd, "mapping-complete", saved.boneCount, model->boneCount, model);
         switch (CheckModelStructure(ctx, saved, replacement)) {
         case ModelAction::Continue:
-            ReadModelState(ctx, fd, model, saved);
-            return true;
+            return ReadModelState(ctx, fd, model, saved);
         case ModelAction::Locate:
             ClearModelSlot(model);
             CreateModelInSlot(model);
@@ -995,8 +876,7 @@ bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved)
             return false;
         }
     }
-    SkipModelState(fd, saved);
-    return true;
+    return SkipModelState(fd, saved);
 }
 
 // ---- 0x454127..0x454213: post-loop quirk + free/NULL the four tracks
@@ -1131,266 +1011,6 @@ static void LoadSceneV2_ResetCombos(PmmV2LoadContext& ctx) {
         PostLoadInit(slots[s->SelectedModelSlot()]);
     }
     SendMessageA(GetDlgItem(main, panel::kInterpCurveCombo), CB_SETCURSEL, 3, 0); // 0x454C8A
-}
-
-// ---- 0x454C9A..0x454DFB: track re-allocation + defaults + 255
-// accessory tracks ------------------------------------------------------
-static void LoadSceneV2_ReallocateTracks(PmmV2LoadContext& ctx) {
-    auto* const s = ctx.s;
-    D3DRenderer* const wrap = ctx.wrap;
-    mdl::AccessoryRecord** const accs = ctx.accs;
-    mdl::AccessoryKey** const accTracks = ctx.accTracks;
-    // ---- track re-allocation (0x454C95..0x454DFB) -------------------------
-    ctx.cameraKeys = s->CameraKeys() = NewZeroedTrack<mdl::CameraKey>();
-    ctx.lightKeys = s->LightKeys() = NewZeroedTrack<mdl::LightKey>();
-    ctx.selfShadowKeys = s->ShadowKeys() = NewZeroedTrack<mdl::SelfShadowKey>();
-    ctx.gravityKeys = s->GravityKeys() = NewZeroedTrack<mdl::GravityKey>();
-    ctx.selfShadowKeys[0].mode = wrap->postProcessEnabled ? 1 : 0; // 0x454D0D
-    ctx.selfShadowKeys[0].distance = 0.01125f;                     // flt_52A1D8
-    s->state.selfShadowMode = 1;                                   // 0x454D3B
-    s->state.selfShadowEnabled = 0;
-    ctx.gravityKeys[0].noise = 10;
-    ctx.gravityKeys[0].acceleration = 9.8000002f;
-    ctx.gravityKeys[0].direction[1] = -1.0f;
-    for (std::size_t i = 0; i < kGlobalKeyCapacity; ++i) // 0x454D92
-        ctx.cameraKeys[i].parentModel = -1;
-    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-        auto* const keys = NewZeroedTrack<mdl::AccessoryKey>();
-        accTracks[i] = keys;
-        keys[0].visible = 1;
-        keys[0].parentModel = -1;
-        keys[0].scale = 1.0f;
-        keys[0].opacity = 1.0f;
-        accs[i] = nullptr;
-    }
-}
-
-// ---- 0x454E07..0x455286: camera track read + camera misc + frame UI --
-static void LoadSceneV2_CameraTrack(PmmV2LoadContext& ctx, int fd) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    char* const text = ctx.text;
-    mdl::CameraKey* const cameraKeys = ctx.cameraKeys;
-    // ---- camera track read (0x454E07..0x455286) ---------------------------
-    {
-        // Record shape (0x28 head + parent dwords + interpolation + tail)
-        // lives in pmm_io_common.hpp ReadPmmCameraKey.
-        ReadPmmCameraKey<PmmStream::V2>(fd, cameraKeys[0]);
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x454F23
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t frame = 0;
-            Rd(fd, &frame, 4);
-            ReadPmmCameraKey<PmmStream::V2>(fd, cameraKeys[frame]);
-        }
-    }
-    // camera misc (0x4550F5..0x45518C)
-    Rd(fd, &s->state.cameraPosition[0], 4);
-    Rd(fd, &s->state.cameraPosition[1], 4);
-    Rd(fd, &s->state.cameraPosition[2], 4);
-    Rd(fd, &s->state.viewOffsetX, 4);
-    Rd(fd, &s->state.viewOffsetY, 4);
-    Rd(fd, &s->state.cameraDistance, 4);
-    Rd(fd, &s->state.cameraPitch, 4);
-    Rd(fd, &s->state.cameraYaw, 4);
-    Rd(fd, &s->state.cameraRoll, 4);
-    {
-        unsigned char b = 0;
-        Rd(fd, &b, 1);
-        s->state.cameraPerspective = (b == 1) ? 1 : 0;
-    }
-    // frame UI (0x4551AD..0x455276)
-    {
-        const int frame = static_cast<int>(s->state.cameraFov); // 0x9E1E8
-        // 0x405 = TBM_SETPOS (0x4551B0: wParam 1 = redraw, lParam frame).
-        SendMessageA(GetDlgItem(main, panel::kFovSlider), TBM_SETPOS, 1, frame);
-        SendMessageA(GetDlgItem(main, panel::kFovEdit), EM_SETSEL, 0,
-                     GetWindowTextLengthA(GetDlgItem(main, panel::kFovEdit)));
-        sprintf_s(text, 0x100, "%3d", frame);
-        SendMessageA(GetDlgItem(main, panel::kFovEdit), EM_REPLACESEL, 0,
-                     reinterpret_cast<LPARAM>(text));
-        SendMessageA(GetDlgItem(main, panel::kPerspectiveCheckbox), BM_SETCHECK,
-                     s->state.cameraPerspective != 0 ? 1 : 0, 0);
-    }
-}
-
-// ---- 0x455286..0x45593E: light track read + light misc + rgb/direction
-// slider UI --------------------------------------------------------------
-static void LoadSceneV2_LightTrack(PmmV2LoadContext& ctx, int fd) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    char* const text = ctx.text;
-    mdl::LightKey* const lightKeys = ctx.lightKeys;
-    // ---- light track read (0x455286..0x4554D3) ----------------------------
-    {
-        // Record shape (37 stream bytes) lives in pmm_io_common.hpp
-        // ReadPmmLightKey - byte-identical to the v1 reader.
-        ReadPmmLightKey(fd, lightKeys[0]);
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x455353
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t frame = 0;
-            Rd(fd, &frame, 4);
-            ReadPmmLightKey(fd, lightKeys[frame]);
-        }
-    }
-    // light misc + rgb/direction UI (0x4554D3..0x45592E)
-    Rd(fd, s->LightColor() + 0, sizeof(float));
-    Rd(fd, s->LightColor() + 1, sizeof(float));
-    Rd(fd, s->LightColor() + 2, sizeof(float));
-    Rd(fd, s->LightDirection() + 0, sizeof(float));
-    Rd(fd, s->LightDirection() + 1, sizeof(float));
-    Rd(fd, s->LightDirection() + 2, sizeof(float));
-    {
-        const int sliderIds[] = {panel::kLightColorSliderR, panel::kLightColorSliderG,
-                                 panel::kLightColorSliderB, panel::kLightDirSliderX,
-                                 panel::kLightDirSliderY,   panel::kLightDirSliderZ};
-        const int editIds[] = {panel::kLightColorEditR, panel::kLightColorEditG,
-                               panel::kLightColorEditB, panel::kLightDirEditX,
-                               panel::kLightDirEditY,   panel::kLightDirEditZ};
-        const float values[] = {s->LightColor()[0],     s->LightColor()[1],
-                                s->LightColor()[2],     s->LightDirection()[0],
-                                s->LightDirection()[1], s->LightDirection()[2]};
-        for (int k = 0; k < 6; ++k) {
-            const double scale = k < 3 ? 256.0 : 100.0;
-            // 0x405 = TBM_SETPOS, same shape as the frame slider.
-            SendMessageA(GetDlgItem(main, sliderIds[k]), TBM_SETPOS, 1,
-                         static_cast<int>(values[k] * scale));
-            HWND item = GetDlgItem(main, editIds[k]);
-            SendMessageA(item, EM_SETSEL, 0, GetWindowTextLengthA(item));
-            if (k < 3)
-                sprintf_s(text, 0x100, "%3d", static_cast<int>(values[k] * 256.0));
-            else
-                sprintf_s(text, 0x100, "%+3.1f", values[k]);
-            SendMessageA(item, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
-        }
-    }
-}
-
-// ---- 0x45593E..0x456617: accessory-shadow name list + accessory block
-// (locate-and-retry dialog; the two abort paths return false) -----------
-static SceneReadResult ReadSceneAccessories(PmmV2LoadContext& ctx, int fd) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    PathResolutionWorkspace& paths = *ctx.paths;
-    D3DRenderer* const wrap = ctx.wrap;
-    mdl::AccessoryRecord** const accs = ctx.accs;
-    mdl::AccessoryKey** const accTracks = ctx.accTracks;
-    char* const text = ctx.text;
-    char* const mbPath = ctx.mbPath;
-    wchar_t* const wideTmp = ctx.wideTmp;
-    wchar_t* const ofnFile = ctx.ofnFile;
-    wchar_t* const ofnTitle = ctx.ofnTitle;
-    // ---- light-misc tail (0x45593E..0x45595E) -----------------------------
-    Rd(fd, &s->SelectedAccessorySlot(), 1);
-    Rd(fd, &s->DisplayObjectListScrollPosition(), 4);
-    if (s->SelectedAccessorySlot() >= mdl::kAccessorySlotCount)
-        return SceneReadResult::Cancelled;
-
-    // ---- accessory block (0x455955..0x456617) ------------------------------
-    SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_RESETCONTENT, 0, 0);
-    SendMessageA(GetDlgItem(main, panel::kAttachBoneCombo), CB_RESETCONTENT, 0, 0);
-    unsigned char accCount = 0;
-    Rd(fd, &accCount, 1); // 0x455999
-    EnableMenuItem(GetMenu(main), MDS_CMD_ACCESSORY_SETTINGS, accCount == 0 ? 1 : 0);
-    LogPmmModelStage(fd, "accessory-count", accCount, 0, s->OverlayVertices());
-    for (unsigned char i = 0; i < accCount; ++i) {
-        Rd(fd, text, 0x64); // 0x4559EB
-        SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(text));
-    }
-    char accName[0x64];
-    for (unsigned char i = 0; i < accCount; ++i) {
-        unsigned char accSlot = 0;
-        Rd(fd, &accSlot, 1); // 0x455A3F
-        if (accSlot >= mdl::kAccessorySlotCount || accs[accSlot])
-            return SceneReadResult::Cancelled;
-        accs[accSlot] = new mdl::AccessoryRecord{};
-        InitAccessoryRecord(accs[accSlot]); // 0x4C4760
-        Rd(fd, accName, 0x64);              // 0x455ABE
-        Rd(fd, mbPath, 0x100);              // 0x455AD1
-        ResolveAnsiUserFile(wrap, mbPath, wideTmp, 0x100, paths);
-        if (!LoadAccessoryObject(s, accs[accSlot], wideTmp)) { // 0x4C5F40
-            if (s->EnglishUI() != 0)
-                sprintf_s(text, 0x100,
-                          "Cannot open file:%s.\n\nPlease select accessory "
-                          "of %s.",
-                          accName, accName);
-            else
-                sprintf_s(text, 0x100, kJpCannotOpenAcc, accName, accName);
-            MessageBoxA(main, text, s->EnglishUI() != 0 ? "open file" : kJpOpenCaption, 0);
-            SetCurrentDirectoryW(reinterpret_cast<const wchar_t*>(s->state.exeDir));
-            ofnFile[0] = L'\0';
-            OPENFILENAMEW ofn;
-            std::memset(&ofn, 0, sizeof(ofn));
-            ofn.lStructSize = sizeof(ofn);
-            ofn.hwndOwner =
-                s->state.floatingWindow ? reinterpret_cast<HWND>(s->state.floatingWindow) : main;
-            ofn.lpstrFilter = s->EnglishUI() ? kMissingAccessoryFilterEn : kAccessoryFilterJp;
-            ofn.lpstrFile = ofnFile;
-            ofn.nMaxFile = 0x100;
-            ofn.Flags = OFN_FILEMUSTEXIST;
-            ofn.lpstrInitialDir =
-                (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8)
-                    ? reinterpret_cast<LPCWSTR>(s->state.dirAccs)
-                    : kWUserAcc; // 0x7FF7CB49F294
-            ofn.lpstrDefExt = L"x";
-            ofn.nMaxFileTitle = 0x100;
-            ofn.lpstrFileTitle = ofnTitle;
-            ofn.lpstrTitle =
-                s->EnglishUI() != 0 ? L"open file" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-            if (!GetOpenFileNameW(&ofn))
-                return SceneReadResult::Cancelled;
-            if (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) {
-                wchar_t* d = ExtractDirFromPath(paths.projectDirectory, ofnFile);
-                wcscpy_s(reinterpret_cast<wchar_t*>(s->state.dirAccs), 0x3E8, d); // 0x7FF7CB49F33C
-            }
-            if (!LoadAccessoryObject(s, accs[accSlot], ofnFile))
-                return SceneReadResult::AccessoryLoadFailed;
-        }
-        mdl::AccessoryRecord& accessory = *mdl::Accessory(accs[accSlot]);
-        Rd(fd, &accessory.order, 1); // 0x455D93
-        strcpy_s(accessory.name, sizeof accessory.name, accName);
-        // accessory track record 0 + sparse keys (0x455DCA..0x4562E5);
-        // record shape (55 stream bytes, transparency quirk included) lives
-        // in pmm_io_common.hpp ReadPmmAccessoryKey - byte-identical to v1.
-        auto* const accessoryKeys = reinterpret_cast<mdl::AccessoryKey*>(accTracks[accSlot]);
-        ReadPmmAccessoryKey(fd, accessoryKeys[0]);
-        {
-            std::int32_t cnt = 0;
-            Rd(fd, &cnt, 4); // 0x455FC6
-            for (std::int32_t k = 0; k < cnt; ++k) {
-                std::int32_t frame = 0;
-                Rd(fd, &frame, 4);
-                ReadPmmAccessoryKey(fd, accessoryKeys[frame]);
-            }
-        }
-        {
-            unsigned char b = 0; // 0x4562E5
-            Rd(fd, &b, 1);
-            accessory.visible = b & 1;
-            accessory.opacity = static_cast<float>(100 - (b >> 1)) / 100.0f;
-        }
-        Rd(fd, &accessory.parentModel, 4);
-        Rd(fd, &accessory.parentBone, 4);
-        Rd(fd, &accessory.rotation[0], 4);
-        Rd(fd, &accessory.rotation[1], 4);
-        Rd(fd, &accessory.rotation[2], 4);
-        Rd(fd, &accessory.scale, 4);
-        Rd(fd, &accessory.position[0], 4);
-        Rd(fd, &accessory.position[1], 4);
-        Rd(fd, &accessory.position[2], 4);
-        {
-            unsigned char b = 0;
-            Rd(fd, &b, 1);
-            accessory.shadowEnabled = (b == 1) ? 1 : 0;
-            Rd(fd, &b, 1);
-            accessory.additiveBlend = (b == 1) ? 1 : 0;
-        }
-        LogPmmModelStage(fd, "accessory-record-complete", i, accSlot, s->OverlayVertices());
-    }
-    RestoreLoadedAccessorySelection(*s);
-    return SceneReadResult::Loaded;
 }
 
 static void RestoreSceneTimeline(PmmV2LoadContext& ctx, int fd) {
@@ -1718,32 +1338,14 @@ static void RestoreSceneConfiguration(PmmV2LoadContext& ctx, int fd) {
     RestoreScenePhysics(ctx, fd, displayByte);
 }
 
-static void ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char modelCount) {
+static bool ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char modelCount) {
     auto* const s = ctx.s;
     HWND const main = ctx.main;
     mdl::ModelRecord** const slots = ctx.slots;
     char* const lbText = ctx.lbText;
-    mdl::GravityKey* const gravityKeys = ctx.gravityKeys;
-    mdl::SelfShadowKey* const selfShadowKeys = ctx.selfShadowKeys;
-    // gravity/physics track read (0x45777C..0x4579FA).  This is the
-    // 36-byte app+0x380 table; using the 24-byte app+0x37C
-    // self-shadow table) cross-contaminates both tracks and overruns its
-    // record shape.
-    {
-        LogPmmModelStage(fd, "selection-track", 0, 0, gravityKeys);
-        // Record shape (34 stream bytes) lives in pmm_io_common.hpp
-        // ReadPmmGravityKey (v2-only track).
-        ReadPmmGravityKey(fd, gravityKeys[0]);
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x457861
-        LogPmmModelStage(fd, "selection-count", cnt, 0, gravityKeys);
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t frame = 0;
-            Rd(fd, &frame, 4);
-            LogPmmModelStage(fd, "selection-frame", i, frame, &gravityKeys[frame]);
-            ReadPmmGravityKey(fd, gravityKeys[frame]);
-        }
-    }
+    auto* const selfShadowKeys = s->ShadowKeys();
+    if (!ReadGlobalTrack(fd, s->GravityKeys(), ReadPmmGravityKey))
+        return false;
     {
         unsigned char b = 0; // 0x4579FA
         Rd(fd, &b, 1);
@@ -1753,18 +1355,8 @@ static void ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char model
     Rd(fd, &s->state.selfShadowDistance, 4); // 0x457A22
     selfShadowKeys[0].mode = static_cast<unsigned char>(s->state.selfShadowMode);
     selfShadowKeys[0].distance = s->state.selfShadowDistance;
-    // self-shadow track read (0x457A4F..0x457BDE), 24-byte app+0x37C;
-    // record shape lives in pmm_io_common.hpp ReadPmmSelfShadowKey.
-    {
-        ReadPmmSelfShadowKey(fd, selfShadowKeys[0]);
-        std::int32_t cnt = 0;
-        Rd(fd, &cnt, 4); // 0x457AD4
-        for (std::int32_t i = 0; i < cnt; ++i) {
-            std::int32_t frame = 0;
-            Rd(fd, &frame, 4);
-            ReadPmmSelfShadowKey(fd, selfShadowKeys[frame]);
-        }
-    }
+    if (!ReadGlobalTrack(fd, selfShadowKeys, ReadPmmSelfShadowKey))
+        return false;
     // model color sweep (0x457BEE..0x457C76)
     Rd(fd, &s->state.modelOutlineColorRed, 4);
     Rd(fd, &s->state.modelOutlineColorGreen, 4);
@@ -1848,44 +1440,7 @@ static void ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char model
             }
         }
     }
-}
-
-static void RestoreSceneEnvironment(PmmV2LoadContext& ctx) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    D3DRenderer* const wrap = ctx.wrap;
-    mdl::ModelRecord** const slots = ctx.slots;
-    wchar_t* const wndText = ctx.wndText;
-    if (wrap->postProcessEnabled != 0) {
-        RefreshSelfShadowPanel(s); // 0x45813E
-    } else {
-        s->state.selfShadowEnabled = 0;
-        s->state.selfShadowMode = 0;
-    }
-    CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_SELF_SHADOW,
-                  s->state.selfShadowEnabled != 0 ? 8 : 0);
-    {
-        mdl::ModelRecord* m = slots[s->SelectedModelSlot()];
-        if (m != nullptr && s->CameraMode() == 0 && m->shadowEnabled != 0)
-            SendMessageA(GetDlgItem(main, panel::kShadowCheckbox), BM_SETCHECK, 1, 0);
-    }
-    { // light direction into the physics scene (0x4581D1..0x4582B6)
-        float dir[3] = {s->state.gravityX, s->state.gravityY, s->state.gravityZ};
-        // Preserve the imported runtime's normalization rounding.
-        d3dx::Api::vec3Normalize(dir, dir);
-        const float mag = s->state.gravityMagnitude;
-        const float v[4] = {dir[0] * mag * 10.0f, dir[1] * mag * 10.0f, dir[2] * mag * 10.0f, 0.0f};
-        PhysicsScene* const physics = s->Physics();
-        if (physics != nullptr && physics->world != nullptr) {
-            physics->world->setGravity(btVector3(v[0], v[1], v[2]));
-        }
-    }
-    swprintf_s(wndText, 0x100, kAppTitleFormat,
-               reinterpret_cast<const wchar_t*>(s->state.envFileName));
-    SetWindowTextW(main, wndText);
-
-    // Embedded MMEffect: notify successful scene loading (automatic EMM loading).
-    mme::NotifyPmmLoaded(s);
+    return true;
 }
 
 static void RestoreModelReferences(PmmV2LoadContext& ctx,
@@ -1896,7 +1451,7 @@ static void RestoreModelReferences(PmmV2LoadContext& ctx,
     auto** const accs = ctx.accs;
     auto** const accTracks = ctx.accTracks;
     char* const lbText = ctx.lbText;
-    auto* const cameraKeys = ctx.cameraKeys;
+    auto* const cameraKeys = s->CameraKeys();
     for (const auto& workspace : models) {
         if (!workspace.skipped) {
             if (workspace.bonesMatch != 0)
@@ -2031,152 +1586,6 @@ static void RestoreModelReferences(PmmV2LoadContext& ctx,
     }
 }
 
-static void RepairKeyChains(PmmV2LoadContext& ctx) {
-    HWND const main = ctx.main;
-    auto** const slots = ctx.slots;
-    for (int mi = 0; mi < kModelSlotCount; ++mi) {
-        mdl::ModelRecord* m = slots[mi];
-        if (m == nullptr)
-            continue;
-        mdl::DisplayKey* keys = m->displayKeys;
-        keys[0].previous = 0;
-        std::int32_t cur = static_cast<std::int32_t>(keys[0].next);
-        if (cur != 0) {
-            std::int32_t prev = 0;
-            bool done = false;
-            while (static_cast<std::int32_t>(keys[cur].previous) == prev) {
-                prev = cur;
-                cur = static_cast<std::int32_t>(keys[cur].next);
-                if (cur == 0) {
-                    done = true;
-                    break;
-                }
-            }
-            if (!done) {
-                WarnBrokenDisplayKeyChain(main, m->name, keys[prev].frame);
-                keys[prev].next = 0;
-            }
-        }
-    }
-    for (int mi = 0; mi < kModelSlotCount; ++mi) {
-        mdl::ModelRecord* m = slots[mi];
-        if (m == nullptr)
-            continue;
-        if (m->boneCount == 0)
-            continue;
-        mdl::BoneKey* keys = m->boneKeys;
-        for (std::uint32_t b = 0; b < m->boneCount; ++b) {
-            keys[b].previous = 0;
-            std::int32_t cur = static_cast<std::int32_t>(keys[b].next);
-            if (cur == 0)
-                continue;
-            // 0x458B80 reloads EAX from the bone-loop index before advancing
-            // to the next root, so a root's first sparse key points to b.
-            std::int32_t prev = b;
-            bool done = false;
-            while (static_cast<std::int32_t>(keys[cur].previous) == prev) {
-                prev = cur;
-                cur = static_cast<std::int32_t>(keys[cur].next);
-                if (cur == 0) {
-                    done = true;
-                    break;
-                }
-            }
-            if (!done) {
-                LogPmmModelStage(-1, "display-chain-error", b, cur,
-                                 reinterpret_cast<void*>(static_cast<std::uintptr_t>(prev)));
-                LogPmmModelStage(
-                    -1, "display-chain-links", keys[cur].previous, keys[cur].next,
-                    reinterpret_cast<void*>(static_cast<std::uintptr_t>(keys[cur].frame)));
-                WarnBrokenBoneKeyChain(main, m->name, m->boneTable[b].name, keys[prev].frame);
-                keys[prev].next = 0;
-            }
-        }
-    }
-}
-
-static void RestoreEditorControls(PmmV2LoadContext& ctx) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    auto** const slots = ctx.slots;
-    char* const text = ctx.text;
-    char* const lbText = ctx.lbText;
-    {
-        const LRESULT sel =
-            SendMessageA(GetDlgItem(main, panel::kMainComboModel), CB_GETCURSEL, 0, 0);
-        SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_RESETCONTENT, 0, 0);
-        if (sel == 0) {
-            if (s->EnglishUI() != 0) {
-                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>("camera"));
-                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>("light"));
-                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>("s shadow"));
-                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>("gravity"));
-            } else {
-                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>(kWCamera));
-                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>(kWLight));
-                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>(kWSelfSh));
-                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>(kWGravity));
-            }
-            const LRESULT n =
-                SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_GETCOUNT, 0, 0);
-            for (LRESULT i = 0; i < n; ++i) {
-                SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_GETLBTEXT,
-                             static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(lbText));
-                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                             reinterpret_cast<LPARAM>(lbText));
-            }
-            SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_SETCURSEL, 0, 0);
-        } else {
-            int found = 0;
-            while (found < kModelSlotCount &&
-                   (slots[found] == nullptr ||
-                    slots[found]->comboSelIndex != static_cast<unsigned char>(sel)))
-                ++found;
-            if (found < kModelSlotCount) {
-                s->SetSelectedModelSlot(static_cast<unsigned char>(found));
-                PostLoadInit(slots[found]); // 0x49C850
-            }
-        }
-    }
-    // child window refresh + frame edit (0x458DF7..0x458E86)
-    if (s->state.floatingWindow != 0) {
-        RefreshSeparateWindowViewport(s); // 0x4290F0
-        InvalidateRect(reinterpret_cast<HWND>(s->state.floatingWindow), nullptr, FALSE);
-    }
-    {
-        sprintf_s(text, 0x100, "%d", ctx.maxFrame);
-        SetWindowTextA(GetDlgItem(s->state.floatingWindow
-                                      ? reinterpret_cast<HWND>(s->state.floatingWindow)
-                                      : main,
-                                  panel::kGotoFrameEdit),
-                       text);
-    }
-    if (s->CameraMode() != 0) {
-        RefreshLightPanel(s); // 0x411070
-        PanelPaint(s);        // 0x414610
-    }
-}
-
-static void RefreshLoadedScene(MMDApp* s) {
-    HWND const main = s->MainWindow();
-    InvalidateRect(main, nullptr, FALSE); // 0x458F36
-    RelayoutSidebarControls(s);           // 0x442EB0
-    s->PhysicsResetPending() = 1;         // 0x458F43
-    s->state.windowLayoutReady = 1;       // 0x458F4C
-
-    s->ApplyTimelineLightState();
-    TraceSceneLightState(s, "pmm-load-tail");
-    PostViewRefresh(s); // 0x40D130
-}
-
 SceneReadResult ReadScene(PmmV2LoadContext& ctx, int fd,
                           std::vector<PmmModelLoadWorkspace>& models) {
     auto& app = *ctx.s;
@@ -2195,15 +1604,12 @@ SceneReadResult ReadScene(PmmV2LoadContext& ctx, int fd,
 
     ReleaseSceneTracks(ctx, fd);
     LoadSceneV2_ResetCombos(ctx);
-    LoadSceneV2_ReallocateTracks(ctx);
-    LoadSceneV2_CameraTrack(ctx, fd);
-    LoadSceneV2_LightTrack(ctx, fd);
-    const auto result = ReadSceneAccessories(ctx, fd);
+    const auto result = ReadSceneTracks(app, fd, PmmStream::V2);
     if (result != SceneReadResult::Loaded)
         return result;
     RestoreSceneConfiguration(ctx, fd);
-    ReadPhysicsTracks(ctx, fd, modelCount);
-    return SceneReadResult::Loaded;
+    return ReadPhysicsTracks(ctx, fd, modelCount) ? SceneReadResult::Loaded
+                                                 : SceneReadResult::Cancelled;
 }
 
 } // namespace
@@ -2216,20 +1622,17 @@ void LoadSceneV2(MMDApp* app, int fd) {
         result = ReadScene(ctx, fd, models);
         _close(fd);
         if (result == SceneReadResult::Loaded) {
-            RestoreSceneEnvironment(ctx);
+            RestoreSceneEnvironment(*app);
+            mme::NotifyPmmLoaded(app);
             RestoreModelReferences(ctx, models);
-            RepairKeyChains(ctx);
-            RestoreEditorControls(ctx);
+            RepairKeyChains(*app);
+            RestoreEditorControls(*app, &ctx.maxFrame);
         }
     }
-    if (result == SceneReadResult::Loaded) {
-        RefreshLoadedScene(app);
-        return;
-    }
-
-    ResetAppState(app);
-    // Cancelling the accessory picker also relayouts the window. A failed replacement does not.
-    if (result != SceneReadResult::AccessoryLoadFailed)
+    if (result == SceneReadResult::Loaded)
+        RefreshLoadedScene(*app, PmmStream::V2);
+    else
+        ResetFailedScene(*app, result);
         HandleWindowSize(app);
 }
 

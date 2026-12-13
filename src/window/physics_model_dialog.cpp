@@ -289,14 +289,6 @@ void RemovePhysRigidBody(PhysicsScene* scene, btRigidBody* body) {
     delete body;
 }
 
-// out = m * point (row-vector convention of the D3DX-style matrices).
-void TransformPoint(float out[3], const float point[3], const float m[16]) {
-    for (int column = 0; column < 3; ++column) {
-        out[column] = point[0] * m[column] + point[1] * m[4 + column] + point[2] * m[8 + column] +
-                      m[12 + column];
-    }
-}
-
 // ---- edit-box float commits (subclass proc 0x41EC50 / collect paths) ------
 void ReadEditFloat(HWND hWnd, float& field) {
     char text[256];
@@ -1235,60 +1227,7 @@ void CommitPhysicsEdits(HWND hDlg) { // VA 0x004220F0
         Joint& dst = model->jointTable[jointIndex];
         std::memcpy(&dst, &ed, sizeof(Joint));
 
-        const Rigid& rbA = model->rigidTable[ed.rigidA];
-        const Rigid& rbB = model->rigidTable[ed.rigidB];
-
-        // joint anchors through both bodies' inverse transforms
-        float pivotA[3], pivotB[3];
-        TransformPoint(pivotA, ed.position, rbA.invTransform);
-        TransformPoint(pivotB, ed.position, rbB.invTransform);
-        const float distA =
-            std::sqrt(pivotA[0] * pivotA[0] + pivotA[1] * pivotA[1] + pivotA[2] * pivotA[2]);
-        const float distB =
-            std::sqrt(pivotB[0] * pivotB[0] + pivotB[1] * pivotB[1] + pivotB[2] * pivotB[2]);
-        dst.radiusBound = distA + distB;
-
-        // limit radius: per-axis max of |linear upper| / |linear lower|
-        float maxAbs[3];
-        for (int axis = 0; axis < 3; ++axis) {
-            float upper = std::fabs(ed.limits[axis]);
-            const float lower = std::fabs(ed.limits[3 + axis]);
-            if (lower > upper)
-                upper = lower;
-            maxAbs[axis] = upper;
-        }
-        dst.radiusBound +=
-            std::sqrt(maxAbs[0] * maxAbs[0] + maxAbs[1] * maxAbs[1] + maxAbs[2] * maxAbs[2]);
-
-        // frame orientations: joint rotation composed with the negated
-        // body rotation, one quaternion per side
-        float qa[4], qb[4];
-        for (int side = 0; side < 2; ++side) {
-            const Rigid& rb = side == 0 ? rbA : rbB;
-            D3DXMATRIXF rot, r2;
-            d3dx::Api::rotZ(&rot, ed.rotation[2]);
-            d3dx::Api::rotX(&r2, ed.rotation[0]);
-            d3dx::Api::multiply(&rot, &rot, &r2);
-            d3dx::Api::rotY(&r2, ed.rotation[1]);
-            d3dx::Api::multiply(&rot, &rot, &r2);
-            d3dx::Api::rotY(&r2, -rb.rotation[1]);
-            d3dx::Api::multiply(&rot, &rot, &r2);
-            d3dx::Api::rotX(&r2, -rb.rotation[0]);
-            d3dx::Api::multiply(&rot, &rot, &r2);
-            d3dx::Api::rotZ(&r2, -rb.rotation[2]);
-            d3dx::Api::multiply(&rot, &rot, &r2);
-            if (side == 0)
-                d3dx::Api::quatFromMatrix(qa, &rot);
-            else
-                d3dx::Api::quatFromMatrix(qb, &rot);
-        }
-
-        dst.constraint = CreatePhysJoint(
-            scene, rbA.body, rbB.body, pivotA[0], pivotA[1], pivotA[2], qa[0], qa[1], qa[2], qa[3],
-            pivotB[0], pivotB[1], pivotB[2], qb[0], qb[1], qb[2], qb[3], ed.limits[0], ed.limits[1],
-            ed.limits[2], ed.limits[3], ed.limits[4], ed.limits[5], ed.limits[6], ed.limits[7],
-            ed.limits[8], ed.limits[9], ed.limits[10], ed.limits[11], ed.springs[0], ed.springs[1],
-            ed.springs[2], ed.springs[3], ed.springs[4], ed.springs[5]);
+        CreatePhysJoint(scene, *model, dst);
         ++jointIndex;
     }
 }

@@ -413,7 +413,7 @@ inline void DumpFrameEntryState(MMDApp* app, const char* fileName = "frame_state
                              bone.parent, bone.tailBone, bone.tailIdx, bone.layer,
                              unsigned(bone.type), unsigned(bone.hasRigidBody),
                              unsigned(bone.physicsDisabled), unsigned(bone.flags),
-                             unsigned(bone.hasFlag), bone.slotIndex);
+                             unsigned(bone.recomputeAfterIk), bone.slotIndex);
                 for (int i = 0; i < 16; ++i) {
                     if (i != 0)
                         std::fputs(",", stream);

@@ -516,6 +516,19 @@ void ClearsUnloadedBackgroundPaths(Fixture& f) {
           "loading resets the previous AVI background");
 }
 
+void CameraPerspective(Fixture& f) {
+    for (unsigned char disabled : {0, 1}) {
+        f.app->state.cameraPerspective = disabled;
+        f.app->CameraKeys()[0].perspective = disabled;
+        f.Save(L"perspective.pmm");
+        CheckDlgButton(f.window, panel::kPerspectiveCheckbox, disabled);
+        f.Reload(L"perspective.pmm");
+        Check(f.app->state.cameraPerspective == disabled &&
+                  IsDlgButtonChecked(f.window, panel::kPerspectiveCheckbox) == !disabled,
+              "PMM perspective checkbox is checked when the stored flag is zero");
+    }
+}
+
 void ModelMigration(Fixture& f) {
     const auto path = f.directory / L"complex.pmx";
     WriteComplexModel(path);
@@ -746,6 +759,7 @@ int wmain(int argc, wchar_t** argv) {
         f.app->HInstance() = resources;
         RegisterTypedSelfShadowDistance(f);
         ClearsUnloadedBackgroundPaths(f);
+        CameraPerspective(f);
         ModelMigration(f);
         LegacyChainRecovery(f);
     } catch (const std::exception& e) {

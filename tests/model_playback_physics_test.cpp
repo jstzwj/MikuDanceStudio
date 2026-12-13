@@ -4,12 +4,16 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/physics_scene.hpp"
+#include "mikudancestudio/physics_world.hpp"
+#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/physics/physics_step.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 namespace mikudancestudio {
 void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
@@ -278,6 +282,99 @@ bool CheckBoneMorphComposition() {
                  "a group applies both weights before composing with the direct morph");
 }
 
+bool CheckPhysicsTiming() {
+    struct RecordingWorld : PhysicsWorld {
+        using PhysicsWorld::PhysicsWorld;
+        std::vector<float> steps;
+        bool fixedStep = true;
+        int stepSimulation(float elapsed, int limit, float step) override {
+            fixedStep &= limit == 10 && step == 1.0f / 60.0f;
+            steps.push_back(elapsed);
+            return PhysicsWorld::stepSimulation(elapsed, limit, step);
+        }
+    };
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    RecordingWorld world(&dispatcher, &broadphase, &solver, &config);
+    PhysicsScene scene{};
+    scene.world = &world;
+    auto app = std::make_unique<MMDApp>();
+    std::memset(&app->state, 0, sizeof(app->state));
+    app->Physics() = &scene;
+    app->state.messageSeen = 1;
+    app->state.aviStereoOutput = 1;
+    app->FrameStepPlayback() = 1;
+    app->PlaybackActive() = 1;
+    app->PlaybackPhysicsMode() = 1;
+    app->AviRecordFps() = 30;
+    app->AviRecordEndFrame() = 60;
+    constexpr float step = 1.0f / 60.0f;
+    PlaybackCatchup(app.get(), 0);
+    if (!Check(world.steps == std::vector<float>{step} && g_CatchupDtBudget == step &&
+                   app->PlaybackCursorSeconds() == 2 * step,
+               "30 fps recording leaves one fixed interval for the frame pass"))
+        return false;
+    app->PhysicsResetPending() = 1;
+    PhysicsFrame(app.get(), 0);
+    if (!Check(world.steps == std::vector<float>(5, step) && !app->PhysicsResetPending(),
+               "reset consumes the main interval and three settling steps"))
+        return false;
+
+    world.steps.clear();
+    app->FrameStepPlayback() = 0;
+    app->PlaybackActive() = 0;
+    app->PlaybackPhysicsMode() = 3;
+    g_CatchupDtBudget = step / 2;
+    PhysicsFrame(app.get(), 0);
+    if (!Check(world.steps.empty(), "trace mode idles while stopped"))
+        return false;
+    app->state.physicsBodiesMoved = 1;
+    PhysicsFrame(app.get(), 0);
+    if (!Check(world.steps == std::vector<float>(2, step) && !app->state.physicsBodiesMoved,
+               "moving bodies in trace mode forces two fixed steps"))
+        return false;
+
+    world.steps.clear();
+    app->PlaybackPhysicsMode() = 2;
+    PhysicsFrame(app.get(), 0);
+    return Check(world.fixedStep && world.steps == std::vector<float>{step / 2},
+                 "normal frames pass fractional elapsed time to the Bullet accumulator");
+}
+
+bool CheckPoseOrder() {
+    auto app = std::make_unique<MMDApp>();
+    app->ClearModelSlots();
+    auto models = std::make_unique<mdl::ModelRecord[]>(3);
+    mdl::BoneRecord bones[3]{};
+    mdl::BoneOrderEntry selectors[3]{};
+    for (int i = 0; i < 3; ++i) {
+        app->ModelSlots()[i + 2] = &models[i];
+        models[i].comboSelIndex2 = i == 2 ? 1 : 0;
+        models[i].boneTable = &bones[i];
+        models[i].boneCount = 1;
+        models[i].boneOrderTable = &selectors[i];
+        selectors[i].linkedModel = -1;
+        bones[i].parent = bones[i].slotIndex = -1;
+        bones[i].rotQuat[3] = 1.0f;
+        bones[i].trans[0] = static_cast<float>(i + 1);
+    }
+    EvaluateModelPoses(*app, false, 0, 2);
+    if (!Check(bones[0].physicsOffset[0] == 0 && bones[1].physicsOffset[0] == 0 &&
+                   bones[2].physicsOffset[0] == 3,
+               "skipping a selected model consumes its evaluation order"))
+        return false;
+    EvaluateModelPoses(*app, false, 0);
+    if (!Check(bones[0].physicsOffset[0] == 1 && bones[1].physicsOffset[0] == 0,
+               "only the first matching slot supplies a pose"))
+        return false;
+    bones[0].trans[0] = 4;
+    EvaluateModelPoses(*app, true, 0);
+    return Check(bones[0].physicsOffset[0] == 4 && bones[1].physicsOffset[0] == 0,
+                 "both pose passes resolve duplicate orders the same way");
+}
+
 bool CheckRigidSynchronization() {
     auto model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bone{};
@@ -337,6 +434,46 @@ bool CheckRigidSynchronization() {
                  "dynamic readback restores bone world and backup poses");
 }
 
+bool CheckStretchCorrection() {
+    auto model = std::make_unique<mdl::ModelRecord>();
+    mdl::RigidRecord rigids[2]{};
+    mdl::JointRecord joint{};
+    joint.rigidB = 1;
+    joint.radiusBound = 3.0f;
+    model->rigidTable = rigids;
+    model->rigidCount = 2;
+    model->jointTable = &joint;
+    model->jointCount = 1;
+
+    btSphereShape shape(1);
+    btRigidBody a(1, nullptr, &shape), b(1, nullptr, &shape);
+    rigids[0].body = &a;
+    rigids[1].body = &b;
+    rigids[1].mode = 1;
+    rigids[1].boneIndex = -1;
+    const btVector3 linear(1, 2, 3), angular(4, 5, 6);
+    b.setLinearVelocity(linear);
+    b.setAngularVelocity(angular);
+    b.setInterpolationLinearVelocity(linear);
+    b.setInterpolationAngularVelocity(angular);
+    a.getWorldTransform().setOrigin(btVector3(1, 0, 0));
+    b.getWorldTransform().setOrigin(btVector3(5.99f, 0, 0));
+    ModelPhysicsReadback(model.get());
+    if (!Check(b.getWorldTransform().getOrigin().x() == 5.99f && b.getLinearVelocity() == linear,
+               "stretch below two units leaves the body alone"))
+        return false;
+
+    b.getWorldTransform().setOrigin(btVector3(6, 0, 0));
+    ModelPhysicsReadback(model.get());
+    return Check(a.getWorldTransform().getOrigin().x() == 1 &&
+                     b.getWorldTransform().getOrigin().x() == 4 &&
+                     b.getLinearVelocity() == btVector3(0, 0, 0) &&
+                     b.getAngularVelocity() == btVector3(0, 0, 0) &&
+                     b.getInterpolationLinearVelocity() == linear &&
+                     b.getInterpolationAngularVelocity() == angular,
+                 "two units of stretch stop body B at the limit and keep interpolation velocities");
+}
+
 bool CheckRigidCreation() {
     btDefaultCollisionConfiguration config;
     btCollisionDispatcher dispatcher(&config);
@@ -368,6 +505,7 @@ bool CheckRigidCreation() {
 
 bool CheckPhysicsMenuModes() {
     auto app = std::make_unique<MMDApp>();
+    app->ClearModelSlots();
     auto model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bones[2]{};
     mdl::RigidRecord rigids[2]{};
@@ -417,7 +555,9 @@ bool CheckPhysicsMenuModes() {
 int main() {
     return CheckPlayback() && CheckGravityPlayback() && CheckCursorRounding() &&
                    CheckMorphAndPoseSources() && CheckBoneMorphComposition() &&
-                   CheckRigidSynchronization() && CheckRigidCreation() && CheckPhysicsMenuModes()
+                   CheckPhysicsTiming() && CheckPoseOrder() &&
+                   CheckRigidSynchronization() && CheckStretchCorrection() && CheckRigidCreation() &&
+                   CheckPhysicsMenuModes()
                ? 0
                : 1;
 }

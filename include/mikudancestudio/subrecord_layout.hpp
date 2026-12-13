@@ -207,6 +207,10 @@ template <std::size_t AdditionalUvCount> struct SkinnedVertex {
     SkinnedVertexBase base;
     float additionalUv[AdditionalUvCount][4];
 };
+template <> struct SkinnedVertex<0> {
+    SkinnedVertexBase base;
+};
+static_assert(sizeof(SkinnedVertex<0>) == sizeof(SkinnedVertexBase), "base PMX vertex ABI");
 static_assert(sizeof(SkinnedVertex<1>) == 48, "one additional UV GPU ABI");
 static_assert(sizeof(SkinnedVertex<2>) == 64, "two additional UV GPU ABI");
 static_assert(sizeof(SkinnedVertex<3>) == 80, "three additional UV GPU ABI");

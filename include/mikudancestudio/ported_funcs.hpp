@@ -28,6 +28,7 @@ enum class GlobalTimelineTrack : std::uint8_t;
 namespace mdl {
 struct AccessoryRecord;
 struct ModelRecord;
+struct JointRecord;
 struct BoneClipboardRecord;
 struct BonePoseSnapshot;
 struct MorphClipboardRecord;
@@ -166,18 +167,7 @@ void CreateRigidBody(PhysicsScene* scene, RigidBodyCreationResult& out, int shap
                      float sy, float sz, const float* matrix, int mode, float mass, float dampLin,
                      float dampRot, float restitution, float friction, char group,
                      std::uint16_t mask); // VA 0x004064F0
-int CreatePhysJoint(PhysicsScene* scene, btRigidBody* bodyA, btRigidBody* bodyB, float ax, float ay,
-                    float az, float aq0, float aq1, float aq2, float aq3, float bx, float by,
-                    float bz, float bq0, float bq1, float bq2, float bq3, float linUpper0,
-                    float linUpper1, float linUpper2, float linLower0, float linLower1,
-                    float linLower2, float angUpper0, float angUpper1, float angUpper2,
-                    float angLower0, float angLower1, float angLower2, float spring0, float spring1,
-                    float spring2, float spring3, float spring4,
-                    float spring5); // VA 0x00406010
-void TransformJointPointOriginal(float out[3], const float point[3], const float matrix[16]);
-// Joint limit-sphere radius bound shared by the PMD/PMX loaders (returns
-// distA + distB + the limit norm; see physics_create.cpp for the x64 anchors).
-float JointRadiusBound(const float limits[6], float distA, float distB);
+void CreatePhysJoint(PhysicsScene* scene, const mdl::ModelRecord& model, mdl::JointRecord& joint);
 void BoneFrameTransform(mdl::ModelRecord* model, unsigned char afterPhysics, int layer,
                         mdl::ModelRecord* const* modelSlots,
                         int physicsMode); // VA 0x00493A60 (per-layer bone transform/IK update)

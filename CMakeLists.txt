@@ -84,6 +84,7 @@ add_library(mikudancestudio_core STATIC
     src/app/key_ladder.cpp
     src/app/pump_edit_keys.cpp
     src/app/pump_navigation.cpp
+    src/physics/model_physics.cpp
     src/physics/physics_create.cpp
     src/physics/physics_frame.cpp
     src/physics/scene_create.cpp
@@ -138,6 +139,7 @@ add_library(mikudancestudio_core STATIC
     src/io/vpd_file.cpp
     src/io/vmd_save.cpp
     src/io/pmm_load_dispatch.cpp
+    src/io/pmm_scene.cpp
     src/io/pmm_load_v2.cpp
     src/io/pmm_playback_options.cpp
     src/io/pmm_load_v1.cpp
@@ -513,7 +515,10 @@ if(BUILD_TESTING)
         set(original_mmd_launcher)
         add_executable(global_key_reference_test tests/global_key_reference_test.cpp)
         target_link_libraries(global_key_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        add_executable(bone_transform_reference_test tests/bone_transform_reference_test.cpp)
+        target_link_libraries(bone_transform_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(bone_transform_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(draw_glyph_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(global_key_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             list(APPEND original_mmd_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
@@ -521,6 +526,7 @@ if(BUILD_TESTING)
         add_test(NAME draw_glyph_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:draw_glyph_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME global_key_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(global_key_native PROPERTIES TIMEOUT 60)
+        add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(background_picture_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     endif()
@@ -649,6 +655,15 @@ if(BUILD_TESTING)
     set_tests_properties(scene_reset PROPERTIES TIMEOUT 90)
     add_executable(physics_trajectory_test tests/physics_trajectory_test.cpp)
     target_link_libraries(physics_trajectory_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+    if(MDS_ORIGINAL_MMD_EXE)
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(physics_trajectory_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        endif()
+        add_test(NAME physics_sync_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:physics_trajectory_test> --original ${MDS_ORIGINAL_MMD_EXE} --sync 1)
+        set_tests_properties(physics_sync_native PROPERTIES
+            SKIP_RETURN_CODE 77 TIMEOUT 180 LABELS physics_reference)
+    endif()
     add_executable(physics_tolerance_test tests/physics_tolerance_test.cpp)
     add_test(NAME physics_tolerance COMMAND physics_tolerance_test)
     add_test(NAME physics_trajectory COMMAND physics_trajectory_test --reference-prefix 0)

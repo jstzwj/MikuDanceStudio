@@ -152,11 +152,11 @@ struct BoneRecord {
     RawPad<4> gap3; // x64 572..576 (align slide)
 #endif
     PmxIkLinkRecord* ikLinks;  // 564  (x64 anchor 576)
-    unsigned char twistEnable; // 568  (pmx2 twist-limit solver gate (link[568], x64 584))
+    unsigned char ikLimitsEnabled;
     RawPad<3> gap4;            // 569..572 (unrecovered)
     float ikLimitMin[3];       // 572  (ClampEuler lower bounds (x64 588))
     float ikLimitMax[3];       // 584  (ClampEuler upper bounds)
-    unsigned char hasFlag;     // 596  (x64 anchor 612)
+    unsigned char recomputeAfterIk;
     RawPad<3> gap5;            // 597..600 (unrecovered)
     std::int32_t slotIndex;    // 600  (-1 init; x64 anchor 616 (sub_1400A9AC0 [r14+rax-8]))
 #if defined(_M_X64)
@@ -206,10 +206,10 @@ static_assert(offsetof(BoneRecord, ikLoop) == 552, "ikLoop x86");
 static_assert(offsetof(BoneRecord, ikAngle) == 556, "ikAngle x86");
 static_assert(offsetof(BoneRecord, ikLinkCount) == 560, "ikLinkCount x86");
 static_assert(offsetof(BoneRecord, ikLinks) == 564, "ikLinks x86");
-static_assert(offsetof(BoneRecord, twistEnable) == 568, "twistEnable x86");
+static_assert(offsetof(BoneRecord, ikLimitsEnabled) == 568, "ikLimitsEnabled x86");
 static_assert(offsetof(BoneRecord, ikLimitMin) == 572, "ikLimitMin x86");
 static_assert(offsetof(BoneRecord, ikLimitMax) == 584, "ikLimitMax x86");
-static_assert(offsetof(BoneRecord, hasFlag) == 596, "hasFlag x86");
+static_assert(offsetof(BoneRecord, recomputeAfterIk) == 596, "recomputeAfterIk x86");
 static_assert(offsetof(BoneRecord, slotIndex) == 600, "slotIndex x86");
 static_assert(sizeof(BoneRecord) == 604, "bone record x86 size");
 #else
@@ -224,7 +224,7 @@ static_assert(offsetof(BoneRecord, rigidIdx) == 428, "rigidIdx x64");
 static_assert(offsetof(BoneRecord, type) == 492, "type x64");
 static_assert(offsetof(BoneRecord, flags) == 508, "flags x64");
 static_assert(offsetof(BoneRecord, ikLinks) == 576, "ikLinks x64");
-static_assert(offsetof(BoneRecord, hasFlag) == 612, "hasFlag x64");
+static_assert(offsetof(BoneRecord, recomputeAfterIk) == 612, "recomputeAfterIk x64");
 static_assert(offsetof(BoneRecord, slotIndex) == 616, "slotIndex x64");
 static_assert(sizeof(BoneRecord) == 624, "bone record x64 size");
 #endif

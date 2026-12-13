@@ -64,6 +64,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/model.hpp"
+#include "vertex_layout.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "model_load_storage.hpp"
@@ -132,17 +133,6 @@ IDirect3DDevice9* DevOf(D3DRenderer* renderer) {
     return renderer->device; // wrapper + 120032
 }
 
-void InitializePmxMainVertices(const mdl::PmxVertex* source, std::int32_t count,
-                               mdl::SkinnedVertexBase* destination) {
-    for (std::int32_t i = 0; i < count; ++i) {
-        const mdl::PmxVertex& vertex = source[i];
-        mdl::SkinnedVertexBase& output = destination[i];
-        std::memcpy(output.position, vertex.position, sizeof(output.position));
-        std::memcpy(output.normal, vertex.normal, sizeof(output.normal));
-        std::memcpy(output.uv, vertex.uv, sizeof(output.uv));
-    }
-}
-
 template <std::size_t AdditionalUvCount>
 void InitializePmxMainVertices(const mdl::PmxVertex* source, std::int32_t count,
                                mdl::SkinnedVertex<AdditionalUvCount>* destination) {
@@ -151,10 +141,7 @@ void InitializePmxMainVertices(const mdl::PmxVertex* source, std::int32_t count,
         mdl::SkinnedVertex<AdditionalUvCount>& output = destination[i];
         std::memcpy(output.base.position, vertex.position, sizeof(output.base.position));
         std::memcpy(output.base.normal, vertex.normal, sizeof(output.base.normal));
-        std::memcpy(output.base.uv, vertex.uv, sizeof(output.base.uv));
-        for (std::size_t uv = 0; uv < AdditionalUvCount; ++uv)
-            for (std::size_t component = 0; component < 4; ++component)
-                output.additionalUv[uv][component] = vertex.additionalUvByComponent[component][uv];
+        mdl::CopyPmxUvs(vertex, output);
     }
 }
 
@@ -298,31 +285,21 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     const std::int32_t vertCount = static_cast<std::int32_t>(model.vertexCount);
     if (vertCount != 0) {
         IDirect3DDevice9* dev = DevOf(renderer);
-        struct VbSpec {
-            std::uint32_t stride, fvf;
-        };
-        static const VbSpec kSpec[5] = {
-            {32, 274}, {48, 524818}, {64, 2622226}, {80, 11011090}, {96, 44565778}};
-        // Valid additional-UV counts are 0..4; malformed counts 5..7 fall back to mode 0 (the original
-        // default also uses 32/274; the mask itself invokes original UB, whose out-of-bounds read is not copied).
-        const std::uint32_t uvLadder =
-            model.pmxAdditionalUvCount < 5 ? model.pmxAdditionalUvCount : 0;
-        const VbSpec& s = kSpec[uvLadder];
-        IDirect3DVertexBuffer9*& vb = model.vertexBuffer;
-        // pool = D3DPOOL_MANAGED: every addl-UV ladder branch writes the
-        // 5th argument slot with 1 (x64 0x7FF7CB4CA1CF)
-        if (dev->CreateVertexBuffer(s.stride * vertCount, 8, s.fvf, D3DPOOL_MANAGED, &vb,
-                                    nullptr) != D3D_OK) {
+        if (!dev)
+            return false;
+        const auto format = mdl::ModelVertexFormat(model.pmxAdditionalUvCount);
+        auto*& vb = model.vertexBuffer;
+        if (dev->CreateVertexBuffer(format.stride * vertCount, D3DUSAGE_WRITEONLY, format.fvf,
+                                    D3DPOOL_MANAGED, &vb, nullptr) != D3D_OK) {
             sprintf_s(text, 0x100,
                       enData ? "The performance of the graphics card doesn't suffice."
                              : kMsgNoPerfJp);
             MessageBoxA(hwnd, text, enData ? "open file" : kTitleOpenFailJp, 0);
             return false;
         }
-        IDirect3DVertexBuffer9*& vb2 = model.vertexBuffer2;
-        // edge VB: pool = 1 too (x64 0x7FF7CB4CA272)
-        if (dev->CreateVertexBuffer(16 * vertCount, 8, 66, D3DPOOL_MANAGED, &vb2, nullptr) !=
-            D3D_OK) {
+        auto*& vb2 = model.vertexBuffer2;
+        if (dev->CreateVertexBuffer(mdl::kEdgeFormat.stride * vertCount, D3DUSAGE_WRITEONLY,
+                                    mdl::kEdgeFormat.fvf, D3DPOOL_MANAGED, &vb2, nullptr) != D3D_OK) {
             sprintf_s(text, 0x100,
                       enData ? "The performance of the graphics card doesn't suffice."
                              : kMsgNoPerfJp);
@@ -408,51 +385,13 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             rec.hasPmxEdgeData = 1;
         }
 
-        // Main VB fill: the loader stores additional UVs component-first,
-        // whereas the GPU records keep each float4 contiguous.
-        switch (model.pmxAdditionalUvCount) {
-        case 0: {
-            mdl::SkinnedVertexBase* output = nullptr;
-            if (SUCCEEDED(vb->Lock(0, 0, reinterpret_cast<void**>(&output), 0))) {
+        void* data = nullptr;
+        if (model.pmxAdditionalUvCount <= mdl::kMaxAdditionalUvs &&
+            SUCCEEDED(vb->Lock(0, 0, &data, 0))) {
+            mdl::WritePmxVertices(model.pmxAdditionalUvCount, data, [&](auto* output) {
                 InitializePmxMainVertices(verts, vertCount, output);
-                vb->Unlock();
-            }
-            break;
-        }
-        case 1: {
-            mdl::SkinnedVertex<1>* output = nullptr;
-            if (SUCCEEDED(vb->Lock(0, 0, reinterpret_cast<void**>(&output), 0))) {
-                InitializePmxMainVertices(verts, vertCount, output);
-                vb->Unlock();
-            }
-            break;
-        }
-        case 2: {
-            mdl::SkinnedVertex<2>* output = nullptr;
-            if (SUCCEEDED(vb->Lock(0, 0, reinterpret_cast<void**>(&output), 0))) {
-                InitializePmxMainVertices(verts, vertCount, output);
-                vb->Unlock();
-            }
-            break;
-        }
-        case 3: {
-            mdl::SkinnedVertex<3>* output = nullptr;
-            if (SUCCEEDED(vb->Lock(0, 0, reinterpret_cast<void**>(&output), 0))) {
-                InitializePmxMainVertices(verts, vertCount, output);
-                vb->Unlock();
-            }
-            break;
-        }
-        case 4: {
-            mdl::SkinnedVertex<4>* output = nullptr;
-            if (SUCCEEDED(vb->Lock(0, 0, reinterpret_cast<void**>(&output), 0))) {
-                InitializePmxMainVertices(verts, vertCount, output);
-                vb->Unlock();
-            }
-            break;
-        }
-        default:
-            break; // PMX 2.0 header only permits zero through four sets.
+            });
+            vb->Unlock();
         }
 
         // Edge VB fill (position + opaque black diffuse).
@@ -816,7 +755,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                         ch.links[l] = static_cast<std::uint16_t>(link.boneIndex);
                         if (link.hasLimits == 1) {
                             mikudancestudio::mdl::BoneRecord* lb = &bones[link.boneIndex];
-                            lb->twistEnable = 1;
+                            lb->ikLimitsEnabled = 1;
                             std::memcpy(lb->ikLimitMin, link.minimum, sizeof(lb->ikLimitMin));
                             std::memcpy(lb->ikLimitMax, link.maximum, sizeof(lb->ikLimitMax));
                         }
@@ -826,19 +765,17 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             }
         }
 
-        // transform-layer inheritance pass (&bone->hasFlag flag, +496 layers) ------
         for (std::int32_t i = 0; i < boneCount; ++i) {
-            mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-            bone->hasFlag = 0;
-            const std::int32_t parent = bone->parent;
-            if (parent >= 0 && bones[parent].hasFlag) {
-                bone->hasFlag = 1;
-            } else if ((bone->type == mdl::BoneType::RotateGrant ||
-                        ((bone->flags & mdl::kBoneFlagInheritMask) != 0 &&
-                         model.physicsMode == 2)) &&
-                       bones[bone->tailIdx].type == mdl::BoneType::UnderIk) {
-                bone->hasFlag = 1;
-            } else if (parent >= 0) {
+            auto* bone = &bones[i];
+            const int parent = bone->parent;
+            const bool inherits = bone->type == mdl::BoneType::RotateGrant ||
+                                  (model.physicsMode == 2 && (bone->flags & mdl::kBoneFlagInheritMask));
+            bone->recomputeAfterIk =
+                (parent >= 0 && bones[parent].recomputeAfterIk) ||
+                (inherits && bones[bone->tailIdx].type == mdl::BoneType::UnderIk);
+            if (bone->recomputeAfterIk)
+                continue;
+            if (parent >= 0) {
                 const std::int32_t pl = bones[parent].layer;
                 if (bone->layer < pl)
                     bone->layer = pl;
@@ -1496,60 +1433,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 _read(fileHandle, &jt.limits[9], 3 * sizeof(float));
                 _read(fileHandle, &jt.limits[6], 3 * sizeof(float));
                 _read(fileHandle, jt.springs, sizeof(jt.springs));
-                {
-                    using d3dx::D3DXMATRIXF;
-                    const std::int32_t a = jt.rigidA;
-                    const std::int32_t b = jt.rigidB;
-                    mdl::RigidRecord& rigidA = model.rigidTable[a];
-                    mdl::RigidRecord& rigidB = model.rigidTable[b];
-                    D3DXMATRIXF ma, mb;
-                    std::memcpy(&ma, rigidA.invTransform, sizeof(ma));
-                    std::memcpy(&mb, rigidB.invTransform, sizeof(mb));
-                    const float* point = jt.position;
-                    float pivotA[3], pivotB[3];
-                    TransformJointPointOriginal(pivotA, point, &ma.m[0][0]);
-                    TransformJointPointOriginal(pivotB, point, &mb.m[0][0]);
-                    const float ax = pivotA[0], ay = pivotA[1], az = pivotA[2];
-                    const float bx = pivotB[0], by = pivotB[1], bz = pivotB[2];
-                    const float distA = std::sqrt(ax * ax + ay * ay + az * az);
-                    const float distB = std::sqrt(bx * bx + by * by + bz * bz);
-                    // Overstretch limit radius: limit norm plus the distances to both anchors
-                    // (x64 at 0x7FF7CB4D1B8A..0x4D1C4A; see JointRadiusBound)
-                    jt.radiusBound = JointRadiusBound(jt.limits, distA, distB);
-                    D3DXMATRIXF rot, t2;
-                    float qa[4], qb[4];
-                    d3dx::Api::rotZ(&rot, jt.rotation[2]);
-                    d3dx::Api::rotX(&t2, jt.rotation[0]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotY(&t2, jt.rotation[1]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotY(&t2, -rigidA.rotation[1]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotX(&t2, -rigidA.rotation[0]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotZ(&t2, -rigidA.rotation[2]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::quatFromMatrix(qa, &rot);
-                    d3dx::Api::rotZ(&rot, jt.rotation[2]);
-                    d3dx::Api::rotX(&t2, jt.rotation[0]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotY(&t2, jt.rotation[1]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotY(&t2, -rigidB.rotation[1]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotX(&t2, -rigidB.rotation[0]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::rotZ(&t2, -rigidB.rotation[2]);
-                    d3dx::Api::multiply(&rot, &rot, &t2);
-                    d3dx::Api::quatFromMatrix(qb, &rot);
-                    jt.constraint = CreatePhysJoint(
-                        physScene, rigidA.body, rigidB.body, ax, ay, az, qa[0], qa[1], qa[2], qa[3],
-                        bx, by, bz, qb[0], qb[1], qb[2], qb[3], jt.limits[0], jt.limits[1],
-                        jt.limits[2], jt.limits[3], jt.limits[4], jt.limits[5], jt.limits[6],
-                        jt.limits[7], jt.limits[8], jt.limits[9], jt.limits[10], jt.limits[11],
-                        jt.springs[0], jt.springs[1], jt.springs[2], jt.springs[3], jt.springs[4],
-                        jt.springs[5]);
-                }
+                CreatePhysJoint(physScene, model, jt);
                 TracePmxOffset(fileHandle, "joint-record-end", i, jcount);
             }
         }

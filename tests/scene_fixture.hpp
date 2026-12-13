@@ -635,8 +635,10 @@ struct Fixture {
                                (id >= panel::kMorphCombo0 && id <= panel::kMorphCombo3);
             const bool button = id == panel::kRegisterFrameButton || id == panel::kUndoButton ||
                                 id == panel::kRedoButton || id == panel::kDeleteFramesButton;
-            Check(CreateWindowExA(0, combo ? "COMBOBOX" : (button ? "BUTTON" : "EDIT"), "0",
-                                  WS_CHILD | (combo ? CBS_DROPDOWNLIST : 0), 0, 0, 80, 80, window,
+            const bool perspective = id == panel::kPerspectiveCheckbox;
+            const char* type = combo ? "COMBOBOX" : (button || perspective ? "BUTTON" : "EDIT");
+            const DWORD style = combo ? CBS_DROPDOWNLIST : (perspective ? BS_CHECKBOX : 0);
+            Check(CreateWindowExA(0, type, "0", WS_CHILD | style, 0, 0, 80, 80, window,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                   GetModuleHandleW(nullptr), nullptr) != nullptr,
                   "create scene control");

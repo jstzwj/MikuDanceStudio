@@ -318,6 +318,7 @@ void RenderFrameScene(MMDApp* app) {
     PrepareFrameSpriteOverlay(app); // 0x46BD79, after transform setup
     D3DMATRIX frameWorld{};
     device->GetTransform(D3DTS_WORLD, &frameWorld);
+    const float* world = &frameWorld.m[0][0];
 
     // 0x46DB41: the whole block - per-model VB update (inner gate
     // app+0xA0665 == 0) AND the Clear - runs only when app+0xA0D6C
@@ -328,7 +329,7 @@ void RenderFrameScene(MMDApp* app) {
         for (int slot = 0; slot < kModelSlotCount; ++slot) {
             auto* model = app->ModelSlot(slot);
             if (model != nullptr)
-                UpdateModelVertexBuffers(app, model, reinterpret_cast<const float*>(&frameWorld));
+                UpdateModelVertexBuffers(app, model, world);
         }
     }
 
@@ -346,16 +347,14 @@ void RenderFrameScene(MMDApp* app) {
     if (FAILED(mme::BeginScene(app, device)))
         return;
 
-    const bool effectRenderer = UseEffectModelRenderer(app);
-    if (effectRenderer)
-        RenderShadowMap(app, reinterpret_cast<const float*>(&frameWorld));
+    if (UseEffectModelRenderer(app))
+        RenderShadowMap(app, world);
 
-    // 0x46DDF6..0x46DE5F is deliberately a loop: render callbacks may add
-    // another pass by incrementing A0270 while a pass is in progress.
+    // A callback can request another pass and change the renderer between passes.
     while (app->state.renderPassCount > 0) {
         --app->state.renderPassCount;
-        if (effectRenderer)
-            RenderModelsEffect(app, reinterpret_cast<const float*>(&frameWorld));
+        if (UseEffectModelRenderer(app))
+            RenderModelsEffect(app, world);
         else
             RenderModelsFixed(app);
     }
@@ -398,8 +397,7 @@ void RenderFrameScene(MMDApp* app) {
     // 0x46E556..0x46E592: selected-bone local/global operation axis.
     if (app->CameraMode() == 0 && app->PlaybackActive() == 0 &&
         app->FrameCopyOrPhysicsDialog() == 0) {
-        DrawBoneOperationAxis(app, app->SelectedModel(),
-                              reinterpret_cast<const float*>(&frameWorld));
+        DrawBoneOperationAxis(app, app->SelectedModel(), world);
     }
 
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);

@@ -162,7 +162,7 @@ int main() {
         REQUIRE(device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE));
         REQUIRE(device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFF000000, 1, 0));
         REQUIRE(device->BeginScene());
-        DrawModelMaterials(app.get(), model.get(), false, false);
+        DrawModelMaterials(app.get(), model.get());
         REQUIRE(device->EndScene());
         pixel(0xFF0000);
     }

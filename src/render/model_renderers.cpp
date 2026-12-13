@@ -1,6 +1,3 @@
-// ===========================================================================
-// VA 0x00425D20 / 0x00426CD0 / 0x004277E0 - model and shadow render passes
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #if defined(_M_IX86)
@@ -21,7 +18,9 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/vertex_layout.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "shadow_resources.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -289,34 +288,6 @@ void CachedTextureColor(D3DRenderer* sub, const wchar_t* path, float out[4]) {
             out[2] = tag[2] * (1.0f / 256.0f);
             return;
         }
-    }
-}
-
-void ModelVertexFormat(const mdl::ModelRecord* model, DWORD* fvf, UINT* stride) {
-    switch (model->pmxAdditionalUvCount) {
-    case 1:
-        *fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX2 | D3DFVF_TEXCOORDSIZE4(1);
-        *stride = sizeof(mdl::SkinnedVertex<1>);
-        break;
-    case 2:
-        *fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX3 | D3DFVF_TEXCOORDSIZE4(1) |
-               D3DFVF_TEXCOORDSIZE4(2);
-        *stride = sizeof(mdl::SkinnedVertex<2>);
-        break;
-    case 3:
-        *fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX4 | D3DFVF_TEXCOORDSIZE4(1) |
-               D3DFVF_TEXCOORDSIZE4(2) | D3DFVF_TEXCOORDSIZE4(3);
-        *stride = sizeof(mdl::SkinnedVertex<3>);
-        break;
-    case 4:
-        *fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX5 | D3DFVF_TEXCOORDSIZE4(1) |
-               D3DFVF_TEXCOORDSIZE4(2) | D3DFVF_TEXCOORDSIZE4(3) | D3DFVF_TEXCOORDSIZE4(4);
-        *stride = sizeof(mdl::SkinnedVertex<4>);
-        break;
-    default:
-        *fvf = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1;
-        *stride = sizeof(mdl::SkinnedVertexBase);
-        break;
     }
 }
 
@@ -769,264 +740,210 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
     }
 }
 
+bool HasModelGeometry(const mdl::ModelRecord* model) {
+    return model && model->loadComplete && model->materials && model->vertexBuffer &&
+           model->indexBuffer;
+}
+
+template <typename Draw> void ForEachMaterial(mdl::ModelRecord& model, Draw draw) {
+    UINT firstIndex = 0;
+    for (UINT i = 0; i < model.materialCount; ++i) {
+        const auto& material = model.materials[i];
+        const UINT count = material.faceVertexCount;
+        model.currentMaterial = i;
+        if (count != 0)
+            draw(material, firstIndex, count / 3);
+        firstIndex += count;
+    }
+    model.currentMaterial = UINT32_MAX;
+}
+
+void DrawSurface(IDirect3DDevice9* device, const mdl::ModelRecord& model, UINT firstIndex,
+                 UINT primitiveCount) {
+    const auto format = mdl::ModelVertexFormat(model.pmxAdditionalUvCount);
+    device->SetFVF(format.fvf);
+    device->SetStreamSource(0, model.vertexBuffer, 0, format.stride);
+    device->SetIndices(model.indexBuffer);
+    mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, model.vertexCount, firstIndex,
+                              primitiveCount);
+}
+
+void SetAlphaBlend(IDirect3DDevice9* device) {
+    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
+    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+}
+
 } // namespace
 
-void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model, bool effectPass, bool shadowOnly) {
-    if (model == nullptr || model->loadComplete == 0)
-        return;
-    mdl::ModelRecord& state = *model;
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    auto* effect = sub->effect;
-    auto* materials = model->materials;
-    auto* vertices = model->vertexBuffer;
-    auto* indices = model->indexBuffer;
-    if (device == nullptr || materials == nullptr || vertices == nullptr || indices == nullptr)
+void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model) {
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
+    if (!device || !HasModelGeometry(model))
         return;
 
-    DWORD fvf;
-    UINT stride;
-    ModelVertexFormat(model, &fvf, &stride);
-    if (!effectPass && !shadowOnly) {
-        // x64 sub_7FF7CB4D6D70 per-model header, before the material loop:
-        // 0x7FF7CB4D6DC5 re-enables LIGHTING(137) and 0x7FF7CB4D6E0A binds
-        // the half-texel matrix to TEXTURE1 as the standing default for
-        // every sphere cascade that sets TTF=COUNT2 without touching the
-        // transform itself (PMD ".sph"/".spa" main textures most notably).
-        // Without this reset the PMX sphere-promoted case 3 identity matrix
-        // would leak into the next model's stage 1.
-        device->SetRenderState(D3DRS_LIGHTING, TRUE);
-        const Matrix halfTexel = HalfTexelMatrix();
-        device->SetTransform(D3DTS_TEXTURE1, reinterpret_cast<const D3DMATRIX*>(&halfTexel));
-    }
-    UINT firstIndex = 0;
-    state.currentMaterial = static_cast<std::uint32_t>(-1);
-    for (UINT i = 0; i < state.materialCount; ++i) {
-        const mdl::ModelMaterialRecord& record = materials[i];
-        const UINT indexCount = static_cast<UINT>(record.faceVertexCount);
-        ++state.currentMaterial;
-        if (indexCount == 0)
-            continue;
+    const auto format = mdl::ModelVertexFormat(model->pmxAdditionalUvCount);
+    device->SetRenderState(D3DRS_LIGHTING, TRUE);
+    const Matrix halfTexel = HalfTexelMatrix();
+    device->SetTransform(D3DTS_TEXTURE1, reinterpret_cast<const D3DMATRIX*>(&halfTexel));
 
-        bool draw = true;
-        if (shadowOnly) {
-            // 0x4D8593: the gate reads edgeColor[3] (mat+1208, the same
-            // float EgColor uploads as its 4th component), not edgeSize.
-            if (model->physicsMode == 2 && record.edgeColor[3] <= 0.0f)
-                draw = false;
-            if (record.diffuse[3] == 0.9800000190734863f)
-                draw = false;
-            // 0x492925: PMX shadow-cast disable bit (bit 2 of material+2240)
-            // skips the material in the shadow map when clear (PMX mode only).
-            if (model->physicsMode == 2 && (record.flags >> 2 & 1) == 0)
-                draw = false;
-        }
-        if (draw) {
-            D3DMATERIAL9 d3dMaterial{};
-            std::memcpy(&d3dMaterial, &record, sizeof(d3dMaterial));
-            if (state.displayState != 0)
-                d3dMaterial.Diffuse.a = 0.5f;
+    ForEachMaterial(*model, [&](const mdl::ModelMaterialRecord& record, UINT firstIndex,
+                                UINT primitiveCount) {
+        D3DMATERIAL9 material;
+        std::memcpy(&material, &record, sizeof(material));
+        if (model->displayState != 0)
+            material.Diffuse.a = 0.5f;
 
-            if (!effectPass && !shadowOnly) {
-                // Fixed-function model pass, transcribed from sub_4912F0.
-                // Blend-state prefix (0x491470..0x49149A) runs for every
-                // material; texture cascade and toon setup follow
-                // (ConfigureMaterialStages); the draw branches below carry
-                // the original CULLMODE semantics:
-                //   additiveBlend != 0 -> additive two-pass transparents
-                //                          (DESTBLEND=ONE, back faces with
-                //                          CULL_CW first, then CULL_CCW)
-                //   alpha < 1          -> single pass with CULL_NONE
-                //   opaque             -> cull untouched
-                device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-                device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-                device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-                ConfigureMaterialStages(app, sub, device, model, record);
-                device->SetFVF(fvf);
-                bool stateDumped = false;
-                const auto issueDraw = [&]() {
-                    device->SetStreamSource(0, vertices, 0, stride);
-                    device->SetIndices(indices);
-                    if (!stateDumped) {
-                        DumpMaterialState(app, device, model, record, i, firstIndex);
-                        stateDumped = true;
-                    }
-                    mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
-                                              firstIndex, indexCount / 3);
-                };
-                // 0x492203 compares the COPY's Diffuse.a (esp+0x138),
-                // which carries the 0.5 displayState override - not the
-                // raw record value.
-                const float alpha = d3dMaterial.Diffuse.a;
-                if (state.additiveBlend != 0) {
-                    // 0x4921D1..0x49237A
-                    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-                    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
-                    device->SetMaterial(&d3dMaterial);
-                    if (alpha < 1.0f) {
-                        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
-                        issueDraw();
-                        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
-                    }
-                    issueDraw();
-                    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-                } else if (alpha < 1.0f || (model->physicsMode == 2 && (record.flags & 1) != 0)) {
-                    // 0x4923D5..0x4924CE
-                    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-                    device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-                    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-                    device->SetMaterial(&d3dMaterial);
-                    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-                    issueDraw();
-                    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
-                } else {
-                    device->SetMaterial(&d3dMaterial);
-                    issueDraw();
-                }
-                ResetSphereStageAfterDraw(device, record);
-            } else {
-                if (shadowOnly) {
-                    // 0x492938..0x492952: per-material CULLMODE - the
-                    // doubleSided flag (material+0x4A9) selects CCW(3) when
-                    // clear, NONE(1) when set.  No SetMaterial here: the
-                    // original shadow loop does not set one.
-                    device->SetRenderState(D3DRS_CULLMODE,
-                                           record.doubleSided == 0 ? D3DCULL_CCW : D3DCULL_NONE);
-                    // 0x492954: BeginPass(effect, 0) per material; the
-                    // enclosing fx::Begin was issued by RenderShadowMap
-                    // before the model loop (its fx::End closes it).
-                    if (effectPass && effect != nullptr)
-                        fx::BeginPass(effect, 0);
-                } else {
-                    // x64 sub_7FF7CB4D87C0 (effect-frame material loop)
-                    // never calls SetMaterial - its whole device surface is
-                    // SetRenderState/SetTexture/SetFVF/SetStreamSource/
-                    // SetIndices/DrawIndexedPrimitive only (SetMaterial
-                    // vtable slot 0x188 appears zero times; the three
-                    // fixed-function sites live in sub_7FF7CB4D6D70).  The
-                    // device therefore keeps the stale material the
-                    // fixed-function frame last set, which is exactly what
-                    // MME's live GetMaterial EgColor/SpcColor/DifColor
-                    // synthesis (material_bind.cpp) reads at draw time.
-                }
-                if (effectPass && effect != nullptr && !shadowOnly) {
-                    device->SetRenderState(D3DRS_CULLMODE,
-                                           record.diffuse[3] >= 1.0f || model->physicsMode == 2
-                                               ? D3DCULL_CCW
-                                               : D3DCULL_NONE);
-                    device->SetRenderState(D3DRS_DESTBLEND, state.additiveBlend != 0
-                                                                ? D3DBLEND_ONE
-                                                                : D3DBLEND_INVSRCALPHA);
-                    if (model->physicsMode == 2 && (record.flags & 1) != 0)
-                        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-                    ConfigureEffectMaterial(app, sub, device, effect, model, record, i);
-                    UINT passes = 0;
-                    fx::Begin(effect, &passes);
-                    device->SetTexture(0, model->physicsMode == 2 && (record.flags & 8) == 0
-                                              ? sub->spriteTexture
-                                              : sub->hdrTexture);
-                    fx::BeginPass(effect, 0);
-                }
-                device->SetFVF(fvf);
-                device->SetStreamSource(0, vertices, 0, stride);
-                device->SetIndices(indices);
-                mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
-                                          firstIndex, indexCount / 3);
-                if (effectPass && effect != nullptr) {
-                    fx::EndPass(effect);
-                    if (!shadowOnly) {
-                        fx::End(effect);
-                        if (model->physicsMode == 2 && (record.flags & 1) != 0)
-                            device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
-                    }
-                }
+        SetAlphaBlend(device);
+        ConfigureMaterialStages(app, renderer, device, model, record);
+        device->SetFVF(format.fvf);
+        bool captured = false;
+        const auto draw = [&]() {
+            device->SetStreamSource(0, model->vertexBuffer, 0, format.stride);
+            device->SetIndices(model->indexBuffer);
+            if (!captured) {
+                DumpMaterialState(app, device, model, record, model->currentMaterial, firstIndex);
+                captured = true;
             }
+            mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, model->vertexCount,
+                                      firstIndex, primitiveCount);
+        };
+
+        const bool transparent = material.Diffuse.a < 1.0f;
+        if (model->additiveBlend != 0) {
+            device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+            device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_ONE);
+            device->SetMaterial(&material);
+            if (transparent) {
+                device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
+                draw();
+                device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+            }
+            draw();
+            device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
+        } else if (transparent || (model->physicsMode == 2 && (record.flags & 1) != 0)) {
+            SetAlphaBlend(device);
+            device->SetMaterial(&material);
+            device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+            draw();
+            device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+        } else {
+            device->SetMaterial(&material);
+            draw();
         }
-        firstIndex += indexCount;
-    }
-    state.currentMaterial = static_cast<std::uint32_t>(-1);
-    // 0x4925FD..0x49261D: terminate the fixed-function texture cascade at
-    // stage 1 before outlines, accessories, or the next model are submitted.
+        ResetSphereStageAfterDraw(device, record);
+    });
     device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
 }
 
-void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedShadow) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    ID3DXEffect* effect = sub->effect;
-    if (model == nullptr || model->loadComplete == 0 || model->displayState != 0)
-        return;
-    mdl::ModelRecord& state = *model;
-    auto* vb = model->vertexBuffer2;
-    auto* ib = model->indexBuffer;
-    auto* materials = model->materials;
-    if (vb == nullptr || ib == nullptr || materials == nullptr)
+void DrawModelEffectMaterials(MMDApp* app, mdl::ModelRecord* model) {
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
+    auto* effect = renderer->effect;
+    if (!device || !effect || !HasModelGeometry(model))
         return;
 
-    UINT firstIndex = 0;
-    state.currentMaterial = static_cast<std::uint32_t>(-1);
-    for (UINT i = 0; i < state.materialCount; ++i) {
-        const mdl::ModelMaterialRecord& record = materials[i];
-        ++state.currentMaterial;
-        const UINT count = static_cast<UINT>(record.faceVertexCount);
-        bool draw = count != 0;
-        if (!projectedShadow && record.doubleSided == 0)
-            draw = false;
-        const bool pmx = model->physicsMode == 2;
-        if (pmx && projectedShadow && (record.flags & 2) == 0)
-            draw = false;
-        // 0x4D839E: same gate field as the shadow map - edgeColor[3]
-        // (mat+1208), not edgeSize.
-        if (pmx && projectedShadow && sub->postProcessEnabled != 0 && record.edgeColor[3] <= 0.0f)
-            draw = false;
-        if (draw) {
-            // x64 0x7FF7CB4D83AD gate: (physicsMode == 2) &&
-            // *(renderer+240196) && a3 == 0.  renderer+240196 (+0x3AA44) is
-            // the one-shot "HDR texture + dds9 effect created" flag written
-            // only during D3D init (0x7FF7CB428147 sets 1 before the HDR
-            // block; the HDR-surface and effect failure paths
-            // 0x7FF7CB42829F/0x7FF7CB4283CD clear it) - NOT an effect-frame
-            // selector.  The fixed frame's outline call (0x7FF7CB4C0A66,
-            // a3=0) therefore takes this branch too whenever the
-            // post-process pipeline initialised, and so does the effect
-            // frame's (0x7FF7CB4C38D5); only the projected calls (a3=1,
-            // 0x4C0766/0x4C3376) stay out.  postProcessEnabled != 0 implies
-            // effect != nullptr (d3d_init clears both together), and
-            // EndPass/BeginPass without an active Begin just return an
-            // error the original ignores.
-            if (pmx && !projectedShadow && sub->postProcessEnabled != 0) {
-                fx::EndPass(effect);
-                fx::SetFloatArray(effect, "EgColor", record.edgeColor, 4);
-                fx::BeginPass(effect, 0);
+    const bool pmx = model->physicsMode == 2;
+    ForEachMaterial(
+        *model, [&](const mdl::ModelMaterialRecord& record, UINT firstIndex, UINT primitiveCount) {
+            const bool doubleSided = pmx && (record.flags & 1) != 0;
+            device->SetRenderState(D3DRS_CULLMODE,
+                                   record.diffuse[3] >= 1.0f || pmx ? D3DCULL_CCW : D3DCULL_NONE);
+            device->SetRenderState(D3DRS_DESTBLEND,
+                                   model->additiveBlend ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
+            if (doubleSided)
+                device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+
+            // MME reads the last fixed-function material while the effect supplies its own colors.
+            ConfigureEffectMaterial(app, renderer, device, effect, model, record,
+                                    model->currentMaterial);
+            UINT passes = 0;
+            fx::Begin(effect, &passes);
+            const bool receivesShadow = !pmx || (record.flags & 8) != 0;
+            device->SetTexture(0, receivesShadow ? renderer->hdrTexture : renderer->spriteTexture);
+            fx::BeginPass(effect, 0);
+            DrawSurface(device, *model, firstIndex, primitiveCount);
+            fx::EndPass(effect);
+            fx::End(effect);
+            if (doubleSided)
+                device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+        });
+}
+
+void DrawModelShadowCasters(MMDApp* app, mdl::ModelRecord* model) {
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
+    auto* effect = renderer->effect;
+    if (!device || !effect || !HasModelGeometry(model))
+        return;
+
+    const bool pmx = model->physicsMode == 2;
+    ForEachMaterial(
+        *model, [&](const mdl::ModelMaterialRecord& record, UINT firstIndex, UINT primitiveCount) {
+            if (pmx && (record.edgeColor[3] <= 0.0f || (record.flags & 4) == 0))
+                return;
+            if (record.diffuse[3] == 0.98f)
+                return;
+
+            device->SetRenderState(D3DRS_CULLMODE, record.doubleSided ? D3DCULL_NONE : D3DCULL_CCW);
+            fx::BeginPass(effect, 0);
+            DrawSurface(device, *model, firstIndex, primitiveCount);
+            fx::EndPass(effect);
+        });
+}
+
+void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedShadow) {
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
+    if (!device || !model || !model->loadComplete || model->displayState != 0 ||
+        !model->vertexBuffer2 || !model->indexBuffer || !model->materials)
+        return;
+
+    const bool pmx = model->physicsMode == 2;
+    const bool useEdgeColor = pmx && renderer->postProcessEnabled;
+    ForEachMaterial(
+        *model, [&](const mdl::ModelMaterialRecord& record, UINT firstIndex, UINT primitiveCount) {
+            if (projectedShadow) {
+                if (pmx && (record.flags & 2) == 0)
+                    return;
+                if (useEdgeColor && record.edgeColor[3] <= 0.0f)
+                    return;
+            } else {
+                if (!record.doubleSided)
+                    return;
+                if (useEdgeColor) {
+                    fx::EndPass(renderer->effect);
+                    fx::SetFloatArray(renderer->effect, "EgColor", record.edgeColor, 4);
+                    fx::BeginPass(renderer->effect, 0);
+                }
             }
-            device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
-            device->SetStreamSource(0, vb, 0, sizeof(mdl::EdgeVertex));
-            device->SetIndices(ib);
-            mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, state.vertexCount,
-                                      firstIndex, count / 3);
-        }
-        firstIndex += count;
-    }
-    state.currentMaterial = static_cast<std::uint32_t>(-1);
+            device->SetFVF(mdl::kEdgeFormat.fvf);
+            device->SetStreamSource(0, model->vertexBuffer2, 0, mdl::kEdgeFormat.stride);
+            device->SetIndices(model->indexBuffer);
+            mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, model->vertexCount,
+                                      firstIndex, primitiveCount);
+        });
 }
 
 namespace {
 
+mdl::ModelRecord* ModelInDrawOrder(MMDApp* app, int order) {
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        auto* model = app->ModelSlot(slot);
+        if (model && model->comboSelIndex == order)
+            return model;
+    }
+    return nullptr;
+}
+
 void DrawModelsProjectedShadow(MMDApp* app) {
-    // x64 inlined twin sub_7FF7CB4BFB20+0x4C0710..0x4C077A - the silhouette
-    // walk inside the ground-shadow matrix block (per-order call of the edge
-    // draw sub_7FF7CB4D82A0 with flag 1 at 0x4C0766): both loops run to 0xFF
-    // (cmp edx,0FFh @0x4C073C / cmp edi,0FFh @0x4C0774) - kModelSlotCount wide.
     for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = app->ModelSlot(slot);
-            if (model == nullptr || model->comboSelIndex != order)
-                continue;
-            app->ActiveRenderObject() = model;
-            DrawModelEdgeGeometry(app, model, true);
-            app->ActiveRenderObject() = nullptr;
-            break;
-        }
+        auto* model = ModelInDrawOrder(app, order);
+        if (!model)
+            continue;
+        app->ActiveRenderObject() = model;
+        DrawModelEdgeGeometry(app, model, true);
+        app->ActiveRenderObject() = nullptr;
     }
 }
 
@@ -1131,32 +1048,13 @@ void DrawModelOutlines(MMDApp* app, bool effectEdge) {
         fx::SetTechnique(effect, "ColorRenderTec");
         fx::Begin(effect, &passes);
     }
-    // x64 inlines this walk into both callers with 0xFF bounds: fixed pass
-    // sub_7FF7CB4BFB20+0x4C09E0 (cmp edi,0FFh @0x4C0A74 / cmp r8d,0FFh
-    // @0x4C0A0D), effect pass sub_7FF7CB4C1E60+0x4C37A0 (@0x4C38FE /
-    // @0x4C37CE).  The outline-suppression byte (app+0xA1105) is checked
-    // only by the effect frame's copy (0x7FF7CB4C3815, after the
-    // edgeScale/postLoad/camera gates); the fixed frame's copy has no
-    // reference to it anywhere in sub_7FF7CB4BFB20.
-    const bool suppressed = effectEdge && app->ModelNonDisplayMode() != 0;
     for (int order = 0; order < kModelSlotCount; ++order) {
-        mdl::ModelRecord* model = nullptr;
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* candidate = app->ModelSlot(slot);
-            if (candidate != nullptr && candidate->comboSelIndex == order) {
-                model = candidate;
-                break;
-            }
-        }
-        if (model == nullptr)
+        auto* model = ModelInDrawOrder(app, order);
+        if (!model || model->edgeScale <= 0.0f || model->additiveBlend != 0)
             continue;
-        const mdl::ModelRecord& state = *model;
-        if (state.edgeScale <= 0.0f || state.additiveBlend != 0)
+        if (!app->PlaybackActive() && !app->UsesViewportTool())
             continue;
-        const bool cameraGate = app->PlaybackActive() != 0 || app->UsesViewportTool();
-        if (!cameraGate)
-            continue;
-        if (suppressed)
+        if (effectEdge && app->ModelNonDisplayMode() != 0)
             continue;
         app->ActiveRenderObject() = model;
         if (effectEdge) {
@@ -1186,8 +1084,8 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
     if (vb != nullptr && ib != nullptr) {
         device->SetRenderState(D3DRS_LIGHTING, FALSE);
         device->SetTexture(0, nullptr);
-        device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
-        device->SetStreamSource(0, vb, 0, sizeof(mdl::EdgeVertex));
+        device->SetFVF(mdl::kEdgeFormat.fvf);
+        device->SetStreamSource(0, vb, 0, mdl::kEdgeFormat.stride);
         device->SetIndices(ib);
         mme::DrawIndexedPrimitive(device, D3DPT_LINELIST, 0, 0, 90, 0, 45);
     }
@@ -1233,22 +1131,11 @@ void DrawPreModelQuads(MMDApp* app, IDirect3DDevice9* device) {
     }
 }
 
-bool EffectRenderEnabled(const MMDApp* app) {
-    // x64 gate 0x7FF7CB44A427..0x7FF7CB44A459 (cmp/setnl/setnle/test):
-    //   ([13E4]=editMode >= 2 signed || [368]=playbackActive != 0)
-    //   && [A1DD0]=selfShadowMode > 0 && [A10F8]=selfShadowEnabled != 0.
-    // The >= 2 comparison matters: editMode 1 (BoneBox) keeps the
-    // fixed-function renderer, and UsesViewportTool implements exactly
-    // "EditMode() >= ViewportEditMode::None (= 2)".
-    const bool cameraGate = app->PlaybackActive() != 0 || app->UsesViewportTool();
-    return cameraGate && app->state.selfShadowMode > 0 && // 0xA1DD0
-           app->state.selfShadowEnabled != 0;             // 0xA10F8
-}
-
 } // namespace
 
 bool UseEffectModelRenderer(MMDApp* app) {
-    return EffectRenderEnabled(app);
+    return (app->PlaybackActive() || app->UsesViewportTool()) &&
+           app->state.selfShadowMode > 0 && app->state.selfShadowEnabled;
 }
 
 void RenderModelsFixed(MMDApp* app) { // 0x425D20
@@ -1282,21 +1169,14 @@ void RenderModelsFixed(MMDApp* app) { // 0x425D20
     RestoreModelMaterialPass(app, sub, device);
 
     const bool materialCapture = BeginMaterialStateCapture();
-    // x64 twin sub_7FF7CB4BFB20+0x4C0880..0x4C0916 - the main body walk
-    // calling sub_7FF7CB4D6D70 at 0x4C0902 (gated by model loadComplete
-    // @0x4C08E7): order and slot both run to 0xFF (cmp edi,0FFh @0x4C0910 /
-    // cmp edx,0FFh @0x4C08AC).
     for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = app->ModelSlot(slot);
-            if (model == nullptr || model->comboSelIndex != order)
-                continue;
-            app->ActiveRenderObject() = model;
-            app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-            DrawModelMaterials(app, model, false, false);
-            app->ActiveRenderObject() = nullptr;
-            break;
-        }
+        auto* model = ModelInDrawOrder(app, order);
+        if (!model)
+            continue;
+        app->ActiveRenderObject() = model;
+        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+        DrawModelMaterials(app, model);
+        app->ActiveRenderObject() = nullptr;
     }
     if (materialCapture)
         EndMaterialStateCapture();
@@ -1345,34 +1225,8 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
         return;
     }
 
-    Matrix view;
-    Matrix projection;
-    Matrix worldView;
-    Matrix wvp;
-    const Matrix frame = *reinterpret_cast<const Matrix*>(frameMatrix);
-    device->GetTransform(D3DTS_VIEW, reinterpret_cast<D3DMATRIX*>(&view));
-    device->GetTransform(D3DTS_PROJECTION, reinterpret_cast<D3DMATRIX*>(&projection));
-    // 0x4275F9..0x42764B prepares app+A0228 as
-    // (frame world * D3DTS_VIEW) * D3DTS_PROJECTION.  The previous port
-    // skipped VIEW, so the effect vertex shader emitted clip-space geometry
-    // as giant black/cyan triangles while fixed-function rendering remained
-    // correct.
-    Multiply(&worldView, &frame, &view);
-    Multiply(&wvp, &worldView, &projection);
-    std::memcpy(&app->WorldViewProjection(), &wvp, sizeof(wvp));
-    // x64 twin sub_7FF7CB4C1E60 submits the background before any frame
-    // render state: picture quad 0x7FF7CB4C1F36..0x7FF7CB4C1F61 (gate
-    // app+0x9F310, ZENABLE(7) off/on around the quad), AVI quad
-    // 0x7FF7CB4C200C..0x7FF7CB4C20DC (gate app+0x13EC == 1), then the ground
-    // 0x7FF7CB4C20E2..0x7FF7CB4C2133 (gate app+0x355).  Only afterwards come
-    // the LightDir/Place/matrix fx::Sets (0x7FF7CB4C2193..0x7FF7CB4C22FD) and
-    // the ALPHABLENDENABLE/FILLMODE/LIGHTING triple
-    // (0x7FF7CB4C231D..0x7FF7CB4C236C) - the same quads -> ground -> RS(8)
-    // shape the fixed frame gained in the FILLMODE round, so wireframe mode
-    // never rasterises the background or the ground here either.  The head
-    // also binds nothing to stage 0: the first stage-0 write after the
-    // matrices is the projected-pass preamble's null (0x7FF7CB4C301B); every
-    // accessory path rebinds stage 0 itself.
+    Matrix frame;
+    std::memcpy(&frame, frameMatrix, sizeof(frame));
     DrawPreModelQuads(app, device);
     DrawGroundGeometry(app, device);
 
@@ -1430,28 +1284,19 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 
-    // x64 twin sub_7FF7CB4C1E60+0x4C3570..0x4C36D0 (shadowEnabled dispatch at
-    // model+0x3B68): order and slot both run to 0xFF (cmp edi,0FFh
-    // @0x4C36CA / cmp edx,0FFh @0x4C359C).
     for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = app->ModelSlot(slot);
-            if (model == nullptr || model->comboSelIndex != order)
-                continue;
-            if (app->ModelNonDisplayMode() != 0)
-                break;
-            app->ActiveRenderObject() = model;
-            if (model->shadowEnabled != 0) {
-                app->ActiveRenderPass() = AccessoryRenderPass::Effect;
-                device->SetTexture(0, sub->hdrTexture);
-                DrawModelMaterials(app, model, true, false);
-            } else {
-                app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-                DrawModelMaterials(app, model, false, false);
-            }
-            app->ActiveRenderObject() = nullptr;
-            break;
+        auto* model = ModelInDrawOrder(app, order);
+        if (!model || app->ModelNonDisplayMode() != 0)
+            continue;
+        app->ActiveRenderObject() = model;
+        if (model->shadowEnabled) {
+            app->ActiveRenderPass() = AccessoryRenderPass::Effect;
+            DrawModelEffectMaterials(app, model);
+        } else {
+            app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+            DrawModelMaterials(app, model);
         }
+        app->ActiveRenderObject() = nullptr;
     }
     fx::SetBool(effect, "transp", 0);
     // x64 sub_7FF7CB4C1E60 @0x7FF7CB4C3711: ALPHABLENDENABLE=TRUE is set
@@ -1495,49 +1340,17 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
     app->ActiveRenderPass() = AccessoryRenderPass::None;
 }
 
-void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    ID3DXEffect* effect = sub->effect;
-    if (device == nullptr || effect == nullptr)
-        return;
+namespace {
 
-    auto*& texture = sub->hdrTexture;
-    auto*& surface = sub->shadowSurface;
-    auto*& depth = sub->shadowDepthSurface;
-    const UINT width = static_cast<UINT>(sub->renderTargetWidth);
-    const UINT height = static_cast<UINT>(sub->renderTargetHeight);
-    if (texture == nullptr &&
-        SUCCEEDED(d3dx::Api::createTexture(device, width, height, 1, D3DUSAGE_RENDERTARGET,
-                                    static_cast<D3DFORMAT>(114), D3DPOOL_DEFAULT, &texture)))
-        texture->GetSurfaceLevel(0, &surface);
-    if (depth == nullptr)
-        device->CreateDepthStencilSurface(width, height, static_cast<D3DFORMAT>(77),
-                                          D3DMULTISAMPLE_NONE, 0, FALSE, &depth, nullptr);
-    if (sub->backbufferSurface == nullptr) {
-        device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &sub->backbufferSurface);
-        device->GetDepthStencilSurface(&sub->depthStencilSurface);
-    }
-    if (surface == nullptr || depth == nullptr)
-        return;
-
-    D3DVIEWPORT9 oldViewport;
-    Matrix view;
-    Matrix projection;
+Matrix WorldViewProjection(const Matrix& world, const Matrix& view, const Matrix& projection) {
     Matrix worldView;
-    device->GetTransform(D3DTS_VIEW, reinterpret_cast<D3DMATRIX*>(&view));
-    device->GetViewport(&oldViewport);
-    device->GetTransform(D3DTS_PROJECTION, reinterpret_cast<D3DMATRIX*>(&projection));
-    fx::SetTechnique(effect, "ZValuePlotTec");
-    device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 2);
-    device->SetRenderTarget(0, surface);
-    device->SetDepthStencilSurface(depth);
-    device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFFFFFFFFu, 1.0f, 0);
-    device->SetTexture(0, nullptr);
-    D3DVIEWPORT9 shadowViewport{0, 0, width, height, 0.0f, 1.0f};
-    device->SetViewport(&shadowViewport);
+    Matrix result;
+    Multiply(&worldView, &world, &view);
+    Multiply(&result, &worldView, &projection);
+    return result;
+}
 
+Matrix BuildLightViewProjection(MMDApp* app, const Matrix& world, ID3DXEffect* effect) {
     float target[3] = {app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};
     const D3DVECTOR& lightDirection = app->SceneLight().Direction;
     float eye[3] = {target[0] - lightDirection.x * 50.0f, target[1] - lightDirection.y * 50.0f,
@@ -1580,12 +1393,9 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     Matrix shadowProjection{};
     shadowProjection.m[0][0] = scale;
     shadowProjection.m[1][1] = scale;
-    shadowProjection.m[2][2] = base * 0.1500000059604645f;
+    shadowProjection.m[2][2] = base * 0.15f;
     shadowProjection.m[3][3] = 1.0f;
-    Matrix shadowMatrix;
-    Matrix temp;
-    Multiply(&temp, reinterpret_cast<const Matrix*>(frameMatrix), &lightView);
-    Multiply(&shadowMatrix, &temp, &shadowProjection);
+    Matrix shadowMatrix = WorldViewProjection(world, lightView, shadowProjection);
     Matrix transform;
     d3dx::Api::scaling(&transform, 1.0f, 1.0f, 2.0f);
     Multiply(&shadowMatrix, &shadowMatrix, &transform);
@@ -1616,33 +1426,75 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     Multiply(&shadowMatrix, &shadowMatrix, &transform);
     d3dx::Api::scaling(&transform, 1.0f, 1.0f, 0.5f);
     Multiply(&shadowMatrix, &shadowMatrix, &transform);
+    return shadowMatrix;
+}
+
+bool PrepareShadowTargets(D3DRenderer& renderer) {
+    if (!EnsureShadowTexture(renderer) || !EnsureShadowSurfaces(renderer))
+        return false;
+    auto* device = renderer.device;
+    if (!renderer.backbufferSurface &&
+        FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &renderer.backbufferSurface)))
+        return false;
+    if (!renderer.depthStencilSurface &&
+        FAILED(device->GetDepthStencilSurface(&renderer.depthStencilSurface)))
+        return false;
+    return true;
+}
+
+} // namespace
+
+void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) {
+    auto* sub = app->Renderer();
+    auto* device = sub->device;
+    auto* effect = sub->effect;
+    if (!device || !effect || !PrepareShadowTargets(*sub))
+        return;
+
+    Matrix frame;
+    std::memcpy(&frame, frameMatrix, sizeof(frame));
+    Matrix view;
+    D3DVIEWPORT9 oldViewport;
+    if (FAILED(device->GetTransform(D3DTS_VIEW, reinterpret_cast<D3DMATRIX*>(&view))) ||
+        FAILED(device->GetViewport(&oldViewport)))
+        return;
+    const UINT width = sub->renderTargetWidth;
+    const UINT height = sub->renderTargetHeight;
+    fx::SetTechnique(effect, "ZValuePlotTec");
+    device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
+    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 2);
+    if (FAILED(device->SetRenderTarget(0, sub->shadowSurface)))
+        return;
+    if (FAILED(device->SetDepthStencilSurface(sub->shadowDepthSurface))) {
+        device->SetRenderTarget(0, sub->backbufferSurface);
+        device->SetViewport(&oldViewport);
+        return;
+    }
+    device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, 0xFFFFFFFFu, 1.0f, 0);
+    device->SetTexture(0, nullptr);
+    D3DVIEWPORT9 shadowViewport{0, 0, width, height, 0.0f, 1.0f};
+    device->SetViewport(&shadowViewport);
+
+    Matrix projection{};
+    device->GetTransform(D3DTS_PROJECTION, reinterpret_cast<D3DMATRIX*>(&projection));
+    const Matrix shadowMatrix = BuildLightViewProjection(app, frame, effect);
     std::memcpy(&app->LightViewProjection(), &shadowMatrix, sizeof(shadowMatrix));
 
     UINT passes = 0;
     app->ActiveRenderPass() = AccessoryRenderPass::ModelEffect;
     if (SUCCEEDED(fx::Begin(effect, &passes))) {
-        // x64 sub_7FF7CB4C1030 order inside the Begin/End block: the
-        // accessory shadow casters come first (0x7FF7CB4C1992..0x7FF7CB4C1BD4,
-        // sub_7FF7CB4FDCB0 per slot), then matLightViewProj is set
-        // (0x7FF7CB4C1BF9), then matWorldViewProj is computed from
-        // frame*view*proj and set (0x7FF7CB4C1C0E..0x7FF7CB4C1C86) between
-        // the two loops, and only then does the model slot walk run
-        // (0x7FF7CB4C1CB5..0x7FF7CB4C1CF4, sub_7FF7CB4D8520; 255-count
-        // do/while over app+0xBE8, mov r13d,0FFh @0x4C198C / dec r13/jnz,
-        // shadowEnabled read at model+0x3B68).
         RenderAccessoriesShadow(app);
         fx::SetMatrix(effect, "matLightViewProj", &shadowMatrix);
-        Matrix wvp;
-        Multiply(&worldView, reinterpret_cast<const Matrix*>(frameMatrix), &view);
-        Multiply(&wvp, &worldView, &projection);
+        const Matrix wvp = WorldViewProjection(frame, view, projection);
         std::memcpy(&app->WorldViewProjection(), &wvp, sizeof(wvp));
         fx::SetMatrix(effect, "matWorldViewProj", &wvp);
+        // Shadow casters follow slot order, including models with duplicate display indices.
         for (int slot = 0; slot < kModelSlotCount; ++slot) {
             auto* model = app->ModelSlot(slot);
             if (model == nullptr || model->shadowEnabled == 0)
                 continue;
             app->ActiveRenderObject() = model;
-            DrawModelMaterials(app, model, true, true);
+            DrawModelShadowCasters(app, model);
             app->ActiveRenderObject() = nullptr;
         }
         fx::End(effect);
@@ -1658,8 +1510,6 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) { // 0x426CD0
     device->SetDepthStencilSurface(sub->depthStencilSurface);
     device->SetViewport(&oldViewport);
     device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
-    // x64 sub_7FF7CB4C1030 tail @0x7FF7CB4C1E1D/0x7FF7CB4C1E43:
-    // ALPHABLENDENABLE(27)=TRUE, then CULLMODE(22)=CCW(3).
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
 }

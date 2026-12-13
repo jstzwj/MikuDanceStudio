@@ -45,6 +45,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/model.hpp"
+#include "vertex_layout.hpp"
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -187,14 +188,16 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         if (dev == nullptr) {
             return false;
         }
-        if (dev->CreateVertexBuffer(32 * vertCount, 8, 274 /*FVF*/, D3DPOOL_MANAGED,
-                                    &model.vertexBuffer, nullptr) != D3D_OK) {
+        constexpr auto format = mdl::ModelVertexFormat(0);
+        if (dev->CreateVertexBuffer(format.stride * vertCount, D3DUSAGE_WRITEONLY, format.fvf,
+                                    D3DPOOL_MANAGED, &model.vertexBuffer, nullptr) != D3D_OK) {
             FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
                     kMsgNoPerfJp, "open file", kTitleOpenFailJp);
             return false;
         }
-        if (dev->CreateVertexBuffer(16 * vertCount, 8, 66 /*FVF*/, D3DPOOL_MANAGED,
-                                    &model.vertexBuffer2, nullptr) != D3D_OK) {
+        if (dev->CreateVertexBuffer(mdl::kEdgeFormat.stride * vertCount, D3DUSAGE_WRITEONLY,
+                                    mdl::kEdgeFormat.fvf, D3DPOOL_MANAGED, &model.vertexBuffer2,
+                                    nullptr) != D3D_OK) {
             FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
                     kMsgNoPerfJp, "open file", kTitleLoad2Jp);
             return false;
@@ -350,22 +353,17 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
     }
 
-    // physics-driven bone sweep (0x4C0258, C precedence kept verbatim:
-    // (parent flagged) || ((RotateGrant || (inherit-flags && physMode==2))
-    // && tail is Ik/UnderIk) - RotateGrant is NOT gated by physMode)
     for (std::uint32_t i = 0; i < boneCount; ++i) {
-        mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-        bone->hasFlag = 0;
-        const std::int32_t parent = bone->parent;
-        const std::int32_t tail = bone->tailIdx;
-        const mikudancestudio::mdl::BoneType tailType = bones[tail].type;
-        const bool arm1 = parent >= 0 && model.boneTable[parent].hasFlag != 0;
-        const bool arm2 = (bone->type == mikudancestudio::mdl::BoneType::RotateGrant ||
-                           ((bone->flags & mikudancestudio::mdl::kBoneFlagInheritMask) != 0 &&
-                            model.physicsMode == 2)) &&
-                          (tailType == mikudancestudio::mdl::BoneType::Ik ||
-                           tailType == mikudancestudio::mdl::BoneType::UnderIk);
-        bone->hasFlag = (arm1 || arm2) ? 1 : 0;
+        auto& bone = bones[i];
+        const bool parentUpdated = bone.parent >= 0 && bones[bone.parent].recomputeAfterIk;
+        const bool inherits = bone.type == mdl::BoneType::RotateGrant ||
+                              (model.physicsMode == 2 && (bone.flags & mdl::kBoneFlagInheritMask));
+        bone.recomputeAfterIk = parentUpdated;
+        if (inherits) {
+            const auto source = bones[bone.tailIdx].type;
+            if (source == mdl::BoneType::Ik || source == mdl::BoneType::UnderIk)
+                bone.recomputeAfterIk = 1;
+        }
     }
     InitBoneSortOrder(modelRecord); // x86 0x490070; bone_sort.cpp
 
@@ -654,64 +652,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             _read(fh, &joint.limits[9], 3 * sizeof(float));
             _read(fh, &joint.limits[6], 3 * sizeof(float));
             _read(fh, joint.springs, sizeof(joint.springs));
-            {
-                using d3dx::D3DXMATRIXF;
-                mdl::RigidRecord* rigids2 = model.rigidTable;
-                const std::int32_t a = joint.rigidA;
-                const std::int32_t b = joint.rigidB;
-                mdl::RigidRecord& rigidA = rigids2[a];
-                mdl::RigidRecord& rigidB = rigids2[b];
-                D3DXMATRIXF ma, mb, rot;
-                std::memcpy(&ma, rigidA.invTransform, sizeof(ma));
-                std::memcpy(&mb, rigidB.invTransform, sizeof(mb));
-                // pivot A
-                const float* point = joint.position;
-                float pivotA[3], pivotB[3];
-                TransformJointPointOriginal(pivotA, point, &ma.m[0][0]);
-                TransformJointPointOriginal(pivotB, point, &mb.m[0][0]);
-                const float ax = pivotA[0], ay = pivotA[1], az = pivotA[2];
-                const float bx = pivotB[0], by = pivotB[1], bz = pivotB[2];
-                const float distA = std::sqrt(ax * ax + ay * ay + az * az);
-                const float distB = std::sqrt(bx * bx + by * by + bz * bz);
-                // Overstretch limit radius: limit norm plus the distances to both anchors
-                // (x64 at 0x7FF7CB4D51B0..0x4D526D; see JointRadiusBound)
-                joint.radiusBound = JointRadiusBound(joint.limits, distA, distB);
-                d3dx::Api::rotZ(&rot, joint.rotation[2]);
-                D3DXMATRIXF t2;
-                d3dx::Api::rotX(&t2, joint.rotation[0]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotY(&t2, joint.rotation[1]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotY(&t2, -rigidA.rotation[1]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotX(&t2, -rigidA.rotation[0]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotZ(&t2, -rigidA.rotation[2]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                float qa[4];
-                d3dx::Api::quatFromMatrix(qa, &rot);
-                d3dx::Api::rotZ(&rot, joint.rotation[2]);
-                d3dx::Api::rotX(&t2, joint.rotation[0]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotY(&t2, joint.rotation[1]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotY(&t2, -rigidB.rotation[1]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotX(&t2, -rigidB.rotation[0]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                d3dx::Api::rotZ(&t2, -rigidB.rotation[2]);
-                d3dx::Api::multiply(&rot, &rot, &t2);
-                float qb[4];
-                d3dx::Api::quatFromMatrix(qb, &rot);
-                joint.constraint = CreatePhysJoint(
-                    physScene, rigidA.body, rigidB.body, ax, ay, az, qa[0], qa[1], qa[2], qa[3], bx,
-                    by, bz, qb[0], qb[1], qb[2], qb[3], joint.limits[0], joint.limits[1],
-                    joint.limits[2], joint.limits[3], joint.limits[4], joint.limits[5],
-                    joint.limits[6], joint.limits[7], joint.limits[8], joint.limits[9],
-                    joint.limits[10], joint.limits[11], joint.springs[0], joint.springs[1],
-                    joint.springs[2], joint.springs[3], joint.springs[4],
-                    joint.springs[5]); // 0x406010
-            }
+            CreatePhysJoint(physScene, model, joint);
         }
     }
 

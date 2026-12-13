@@ -182,13 +182,17 @@ struct Buffer {
     std::array<mdl::EdgeVertex, 6> vertices{};
     unsigned locks = 0, unlocks = 0;
     UINT bytes = 0;
+    bool failLock = false;
+    void* memory = nullptr;
 };
 HRESULT WINAPI Lock(void* p, UINT offset, UINT bytes, void** out, DWORD flags) {
     auto& b = *static_cast<Buffer*>(p);
-    Check(offset == 0 && flags == 0, "model color locks the whole auxiliary range");
+    Check(offset == 0 && flags == 0, "vertex update starts at the beginning of the buffer");
     b.bytes = bytes;
     ++b.locks;
-    *out = b.vertices.data();
+    if (b.failLock)
+        return D3DERR_INVALIDCALL;
+    *out = b.memory ? b.memory : b.vertices.data();
     return S_OK;
 }
 HRESULT WINAPI Unlock(void* p) {
@@ -262,9 +266,9 @@ struct Fixture {
         renderer->resourcePool[1].comObject = reinterpret_cast<IUnknown*>(&effect);
     }
     ~Fixture() { g_Block = nullptr; }
-    void Body(bool effectPass = false, bool shadow = false) {
+    void Body() {
         device.draws.clear();
-        DrawModelMaterials(app.get(), model.get(), effectPass, shadow);
+        DrawModelMaterials(app.get(), model.get());
     }
 };
 void TestDraws() {
@@ -353,13 +357,16 @@ void TestEffectAndShadows() {
     wcscpy_s(m.texturePath, f.mainPath);
     wcscpy_s(m.spherePath, f.spherePath);
     m.sphereMode = 2;
-    f.Body(true);
+    f.device.stages[1][D3DTSS_COLOROP] = D3DTOP_ADD;
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.device.stages[1][D3DTSS_COLOROP] == D3DTOP_ADD,
+          "effect drawing preserves the fixed-function texture cascade");
     Check(f.effect.technique == "BShadowSphiaTextureTec" && f.effect.additive &&
               f.effect.begins == 1 && f.effect.ends == 1 && f.effect.passes == 1 &&
               f.effect.passEnds == 1 && f.device.draws.size() == 1,
           "effect material selects combined sphere technique with paired pass boundaries");
     m.sphereMode = 3;
-    f.Body(true);
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
     Check(f.effect.technique == "BShadowTextureTexCd2Tec",
           "PMX additional-UV sphere uses its distinct effect technique");
     f.model->materialCount = 4;
@@ -367,7 +374,12 @@ void TestEffectAndShadows() {
     f.materials[1].diffuse[3] = 0.9800000190734863f;
     f.materials[2].edgeColor[3] = 0;
     f.materials[3].doubleSided = 1;
-    f.Body(true, true);
+    f.device.draws.clear();
+    DrawModelShadowCasters(f.app.get(), f.model.get());
+    Check(f.device.stages[1][D3DTSS_COLOROP] == D3DTOP_ADD &&
+              f.effect.begins == 2 && f.effect.ends == 2 &&
+              f.effect.passes == 3 && f.effect.passEnds == 3,
+          "shadow casters use the frame's effect and preserve the texture cascade");
     Check(f.device.draws.size() == 1 && f.device.draws[0].start == 9 &&
               f.device.draws[0].material == 3 && f.device.draws[0].cull == D3DCULL_NONE,
           "shadow map gates flags, special alpha and edge alpha without losing index ranges");
@@ -382,6 +394,40 @@ void TestEffectAndShadows() {
     Check(f.device.draws.size() == 3 && f.device.draws[0].start == 3,
           "projected shadow uses its separate PMX flag and includes non-outline materials");
 }
+void TestSkinningBuffers() {
+    Fixture f;
+    mdl::SkinnedVertexBase output{};
+    Buffer main{f.bufferTable.data()};
+    main.memory = &output;
+    f.model->vertexBuffer = reinterpret_cast<IDirect3DVertexBuffer9*>(&main);
+    f.model->vertexCount = 1;
+    f.model->edgeScale = 1;
+    mdl::PmdVertex source{};
+    source.normal[0] = 1;
+    source.weightPercent = 100;
+    f.model->rawVertices = &source;
+    mdl::BoneRecord bone{};
+    bone.matInit[0] = bone.matInit[5] = bone.matInit[10] = 1;
+    bone.matInit[15] = 2;
+    f.model->boneTable = &bone;
+    f.model->boneCount = 1;
+    float world[16]{};
+    world[0] = world[5] = world[10] = world[15] = 1;
+    world[12] = 4;
+
+    f.buffer.failLock = true;
+    UpdateModelVertexBuffers(f.app.get(), f.model.get(), world);
+    Check(main.locks == 1 && main.unlocks == 1 && f.buffer.locks == 1 && !f.buffer.unlocks,
+          "edge lock failure releases only the main buffer");
+    f.buffer.failLock = false;
+    UpdateModelVertexBuffers(f.app.get(), f.model.get(), world);
+    Check(main.unlocks == 2 && f.buffer.unlocks == 1 && main.bytes == sizeof(output) &&
+              f.buffer.bytes == sizeof(mdl::EdgeVertex),
+          "the next frame updates and releases both buffers");
+    Check(f.buffer.vertices[0].position[0] == 8.0f * 0.000045f,
+          "world translation is scaled by the anchor's homogeneous coordinate");
+}
+
 void TestColorAndOrder() {
     Fixture f;
     f.buffer.vertices[1].position[0] = 7;
@@ -405,6 +451,12 @@ void TestColorAndOrder() {
               f.device.states[D3DRS_FILLMODE] == D3DFILL_SOLID &&
               f.device.states[D3DRS_ZFUNC] == D3DCMP_LESSEQUAL,
           "frame sorts sparse slots by draw order and publishes/restores object and states");
+    other->comboSelIndex = f.model->comboSelIndex;
+    other->loadComplete = 0;
+    f.device.draws.clear();
+    RenderModelsFixed(f.app.get());
+    Check(f.device.draws.empty() && !f.app->ActiveRenderObject(),
+          "an unloaded first match still occupies its display order");
 }
 void TestAccessoryEffectInputs() {
     Fixture f;
@@ -463,6 +515,7 @@ int main() {
     TestDraws();
     TestTextureStages();
     TestEffectAndShadows();
+    TestSkinningBuffers();
     TestColorAndOrder();
     TestAccessoryEffectInputs();
     return failures ? 1 : 0;

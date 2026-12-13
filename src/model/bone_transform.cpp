@@ -1,62 +1,3 @@
-// ===========================================================================
-// VA 0x00493A60 - BoneFrameTransform  (original: sub_493A60, 0x364D bytes)
-// ===========================================================================
-// The per-frame bone transform updater, __thiscall on the model block.
-// Called once per bone transform layer by SetPhysicsMode:
-//
-//   BoneFrameTransform(model, afterPhysics(a2), layer(a3),
-//                        modelSlots(a4), physicsMode(a5))
-//     afterPhysics  channel router: 0 -> bones WITHOUT flag 0x1000 (before
-//                    physics), 1 -> bones WITH flag 0x1000 (after physics)
-//     layer          frame/layer selector - compared against bone+496
-//     modelSlots     model-slot array (app storage+1920); used for external-
-//                    parent cross-model chains (model+314596 table).  Null
-//                    at plain loads.
-//     physicsMode    selector, same value as 0x4A9220's physicsMode:
-//                    1 = kinematic-all, >=2 = per-bone gate via bone+493.
-//
-// Five phases (original addresses):
-//   A 0x493A85  local matrix for physics-swept bones (+596 flag set):
-//     inherit 0x100 from bone+488's +116, own quat +376, 0x200 translation
-//     inherit -> bone+116 = T(-rest308) * R * T(off364) * T(rest308).
-//   B 0x493E71  local matrix for the rest: type 4 resets scale +348..360,
-//     type 9 axis-angle from tail(+460) quat x rate(int)(+488)/100,
-//     type 5 quat = parent(+488)quat * own, 0x100 inherit; after the
-//     sandwich, 0x200 bones add the inherited translation to +364.
-//   C 0x49455F  world pass: external parent (bone+600 -> model+314596
-//     table {slot@+12, bone@+16}) chains the OTHER model's bone+244;
-//     else +52 = +116 * parent(+48)+52; +180 = parent world rotation-only
-//     mirror; root keeps +52 = +116 and +180 = identity.  +244 copy gate
-//     ((physicsMode==1 || (physicsMode>=2 && bone493==0)) & bone492) == 0.
-//   D 0x494A56  CCD IK per 24-byte chain at model+9920
-//     {+0 effector, +4 root, +8 links, +12 child*, +16 loops, +18 enabled,
-//      +20 angle}: effector/root/link world pos from +52 rows, rotation
-//     axis = normalize(link-root) x normalize(link-effector), half-angle
-//     acos(dot)*0.5*axisAlignment clamped to +-2*chainAngle*(linkIdx+1),
-//     accumulated in quat +348 (prepended with +376 on iteration 0).
-//     PMX (model+14590==2) link limits via bone+568 flag and +572..592
-//     planes (X/Y/Z-primacy decompositions); PMD constrains the axis by
-//     projection on bone+180 rows, and left/right knees get the hinge
-//     flip (negate m12/m21 and quat.x when m21 < 0).  After each link the
-//     chain's world matrices are recomputed bottom-up.
-//   E 0x496881  post-IK pass for +596 bones (type != 4): type 9/5 take
-//     the source quat from tail(+460)/parent(+488) using +348 when that
-//     source bone is type 4 (IK-touched), rebuild +116 and world +52.
-//
-// Fresh PMD loads run with all pose quats zeroed; the D3DX rotation
-// formulas degenerate zero quats to identity, so the model stays in bind
-//
-// Layout: the five passes live in file-local functions at the original
-// phase boundaries; BoneFrameTransform computes the shared locals and
-// calls them in order (the two gate lambdas of the original body became
-// ChannelPass/CopyGate with the captured parameters explicit):
-//   BoneTransform_PhysicsSweptLocals  A 0x493A85
-//   BoneTransform_StandardLocals      B 0x493E71
-//   BoneTransform_WorldPass           C 0x49455F
-//   BoneTransform_CcdIk               D 0x494A56
-//   BoneTransform_PostIkPass          E 0x496881
-// pose exactly like the original.
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #if defined(_M_IX86)
@@ -64,6 +5,8 @@
 #endif
 #include <Windows.h>
 
+#include <algorithm>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -71,10 +14,16 @@
 
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/model.hpp"
+#include "bone_rotation.hpp"
 
 namespace mikudancestudio {
 namespace {
 
+using bone_rotation::GrantUnit;
+using bone_rotation::LoadRotation;
+using bone_rotation::RotationProduct;
+using bone_rotation::ScaledRotation;
+using bone_rotation::StoreRotation;
 using d3dx::LoadMatrix;
 using d3dx::StoreMatrix;
 
@@ -183,16 +132,6 @@ void WriteIkPrecheck(const mdl::ModelRecord* model, int chainIndex, int iteratio
 
 #endif // MIKUDANCESTUDIO_DIAG
 
-// The original's truncated "pi": 0x4048F5C3 (x64 dword_7FF7CB552B90,
-// 3.1400001f - NOT float(pi), the mantissa-truncated constant both
-// binaries carry).
-constexpr float kPiF = 3.140000104904175f;
-constexpr float kEps = 1.1920929e-7f;         // 0x493BF7 FLT_EPSILON
-constexpr float kHalfPi = 1.570796012878418f; // 0x495947 (float pi/2)
-constexpr float kKneeClamp = 1.535889f;       // 0x4959CC
-
-// Left knee / right knee (SJIS), 6-byte compares at 0x4955F1/0x495620 and
-// 0x496468/0x496483; string constants 0x530F60 / 0x530F58.
 const char kNameKneeLJp[7] = "\x8d\xb6\x82\xd0\x82\xb4";
 const char kNameKneeRJp[7] = "\x89\x45\x82\xd0\x82\xb4";
 
@@ -201,111 +140,151 @@ bool IsKnee(const mdl::BoneRecord& bone) {
            std::strncmp(bone.name, kNameKneeRJp, 6) == 0;
 }
 
-// D3DX imports preserve the runtime's floating-point behavior.
-
-void MatRotQuat(D3DXMATRIX* out, const float q[4]) {
-    const D3DXQUATERNION rotation{q[0], q[1], q[2], q[3]};
-    D3DXMatrixRotationQuaternion(out, &rotation);
+D3DXMATRIX RotationMatrix(const D3DXQUATERNION& rotation) {
+    D3DXMATRIX result;
+    D3DXMatrixRotationQuaternion(&result, &rotation);
+    return result;
 }
 
-void MatRotQuat(float out[16], const float q[4]) {
-    D3DXMATRIX rotation;
-    MatRotQuat(&rotation, q);
-    StoreMatrix(out, rotation);
+void SetLocalTransform(mdl::BoneRecord& bone, D3DXMATRIX rotation) {
+    const auto& pivot = bone.position;
+    const auto& offset = bone.physicsOffset;
+    D3DXMATRIX translation;
+    D3DXMatrixTranslation(&translation, -pivot[0], -pivot[1], -pivot[2]);
+    D3DXMatrixMultiply(&rotation, &translation, &rotation);
+    D3DXMatrixTranslation(&translation, offset[0], offset[1], offset[2]);
+    D3DXMatrixMultiply(&rotation, &rotation, &translation);
+    D3DXMatrixTranslation(&translation, pivot[0], pivot[1], pivot[2]);
+    D3DXMatrixMultiply(&rotation, &rotation, &translation);
+    StoreMatrix(bone.matLocal, rotation);
 }
 
-void Vec3Norm(float out[3], const float in[3]) {
-    d3dx::Api::vec3Normalize(out, in);
+enum class LocalPass {
+    BeforeIk,
+    Standard,
+    AfterIk
+};
+
+D3DXQUATERNION GrantSource(const mdl::BoneRecord& source, LocalPass pass) {
+    if (pass == LocalPass::AfterIk && source.type == mdl::BoneType::UnderIk)
+        return LoadRotation(source.rotQuat2);
+    return LoadRotation(source.physicsQuat);
 }
 
-// D3DXQuaternionMultiply semantics: out = q2 * q1.
-void QuatMul(float out[4], const float q1[4], const float q2[4]) {
-    d3dx::Api::quatMultiply(out, q1, q2);
-}
+void UpdateLocal(mdl::BoneRecord& bone, const mdl::BoneRecord* bones, LocalPass pass) {
+    if (pass == LocalPass::Standard && bone.type == mdl::BoneType::UnderIk)
+        StoreRotation(bone.rotQuat2, {0, 0, 0, 1});
 
-void MultiplyInto(float out[16], const D3DXMATRIX* left, const D3DXMATRIX* right) {
-    D3DXMATRIX product;
-    D3DXMatrixMultiply(&product, left, right);
-    StoreMatrix(out, product);
-}
-
-void QuaternionFromMatrix(float out[4], const D3DXMATRIX* matrix) {
-    D3DXQUATERNION rotation;
-    D3DXQuaternionRotationMatrix(&rotation, matrix);
-    out[0] = rotation.x;
-    out[1] = rotation.y;
-    out[2] = rotation.z;
-    out[3] = rotation.w;
-}
-
-// ---- shared pieces --------------------------------------------------------
-
-// quat of the source bone's +116 matrix scaled about its own axis by
-// `rate`, post-multiplied onto q (0x493B12..0x493CA4 pattern).
-// x64 (0x7FF7CB4DA373..0x7FF7CB4DA476): acosf/sqrtf/sinf/cosf and a
-// divss sin/len - single precision end to end; kPiF is the float image
-// 0x4048F5C3 (dword_7FF7CB552B90).
-void InheritRotQuat(float q[4], const mdl::BoneRecord* bones, int srcIdx, float rate) {
-    const D3DXMATRIX rot = LoadMatrix(bones[srcIdx].matLocal);
-    float sq[4];
-    QuaternionFromMatrix(sq, &rot);
-    if (sq[3] <= 1.0f) {
-        if (sq[3] < -1.0f)
-            sq[3] = -1.0f;
-    } else {
-        sq[3] = 1.0f;
+    auto rotation = LoadRotation(bone.physicsQuat);
+    if (pass != LocalPass::BeforeIk) {
+        if (bone.type == mdl::BoneType::CoRotate) {
+            rotation = ScaledRotation(GrantSource(bones[bone.tailBone], pass),
+                                      static_cast<float>(bone.tailIdx), GrantUnit::Percent);
+            StoreRotation(bone.physicsQuat, rotation);
+        } else if (bone.type == mdl::BoneType::RotateGrant) {
+            rotation = RotationProduct(GrantSource(bones[bone.tailIdx], pass), rotation);
+        }
     }
-    float angle = std::acos(sq[3]);
-    if (sq[3] < 0.0f)
-        angle -= kPiF;
-    const float len = std::sqrt(sq[0] * sq[0] + sq[1] * sq[1] + sq[2] * sq[2]);
-    float part[4];
-    if (angle == 0.0f || len < kEps) {
-        part[0] = 0.0f;
-        part[1] = 0.0f;
-        part[2] = 0.0f;
-        part[3] = 1.0f;
-    } else {
-        const float scaled = angle * rate;
-        const float s = std::sin(scaled) / len;
-        part[0] = s * sq[0];
-        part[1] = s * sq[1];
-        part[2] = s * sq[2];
-        part[3] = std::cos(scaled);
+
+    if (bone.flags & mdl::kBoneFlagRotInherit) {
+        const auto source = LoadMatrix(bones[bone.tailIdx].matLocal);
+        D3DXQUATERNION inherited;
+        D3DXQuaternionRotationMatrix(&inherited, &source);
+        rotation = RotationProduct(
+            ScaledRotation(inherited, bone.inheritRatio, GrantUnit::Fraction), rotation);
     }
-    float out[4];
-    QuatMul(out, part, q);
-    q[0] = out[0];
-    q[1] = out[1];
-    q[2] = out[2];
-    q[3] = out[3];
+
+    auto local = RotationMatrix(rotation);
+    if (!(bone.flags & mdl::kBoneFlagTransInherit)) {
+        SetLocalTransform(bone, local);
+        return;
+    }
+
+    const auto& source = bones[bone.tailIdx].physicsOffset;
+    const float x = source[0] * bone.inheritRatio;
+    const float y = source[1] * bone.inheritRatio;
+    const float z = source[2] * bone.inheritRatio;
+    D3DXMATRIX translation;
+    D3DXMatrixTranslation(&translation, x, y, z);
+    D3DXMatrixMultiply(&local, &local, &translation);
+    SetLocalTransform(bone, local);
+    // Deferred bones use a provisional transform until their IK sources have settled.
+    if (pass != LocalPass::BeforeIk) {
+        bone.physicsOffset[0] += x;
+        bone.physicsOffset[1] += y;
+        bone.physicsOffset[2] += z;
+    }
 }
 
-// world = local * parentWorld; matWorld is the parent rotation-only mirror.
-void WorldFromParent(mdl::BoneRecord& bone, const mdl::BoneRecord& parent) {
-    const D3DXMATRIX local = LoadMatrix(bone.matLocal);
-    D3DXMATRIX t = LoadMatrix(parent.matInit);
-    MultiplyInto(bone.matInit, &local, &t);
-    t.m[3][0] = t.m[3][1] = t.m[3][2] = 0.0f;
-    t.m[3][3] = 1.0f;
-    std::memcpy(bone.matWorld, &t, sizeof(t));
+bool PhysicsControlsBone(const mdl::BoneRecord& bone, int physicsMode) {
+    return (bone.hasRigidBody & 1) &&
+           (physicsMode == 1 || (physicsMode >= 2 && !bone.physicsDisabled));
 }
 
-// World position of `bone`: the matrix at +52 applied to the rest position
-// at +308.  The original v63[13]/[17]/[21]/[25] indices were relative to
-// the bone record; `mw` is already rebased to +52, so they become 0/4/8/12.
+void PublishTransform(mdl::BoneRecord& bone, int physicsMode) {
+    if (!PhysicsControlsBone(bone, physicsMode))
+        std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
+}
+
+void ApplyParent(mdl::BoneRecord& bone, D3DXMATRIX parent) {
+    const auto local = LoadMatrix(bone.matLocal);
+    D3DXMATRIX world;
+    D3DXMatrixMultiply(&world, &local, &parent);
+    StoreMatrix(bone.matInit, world);
+    parent._41 = parent._42 = parent._43 = 0;
+    parent._44 = 1;
+    StoreMatrix(bone.matWorld, parent);
+}
+
+void UseLocalAsWorld(mdl::BoneRecord& bone) {
+    std::memcpy(bone.matInit, bone.matLocal, sizeof(bone.matInit));
+    D3DXMATRIX identity;
+    D3DXMatrixIdentity(&identity);
+    StoreMatrix(bone.matWorld, identity);
+}
+
+void UpdateWorld(mdl::BoneRecord& bone, const mdl::BoneRecord* bones) {
+    if (bone.parent >= 0)
+        ApplyParent(bone, LoadMatrix(bones[bone.parent].matInit));
+    else
+        UseLocalAsWorld(bone);
+}
+
+void ResolveParent(mdl::BoneRecord& bone, const mdl::ModelRecord& model,
+                   mdl::ModelRecord* const* slots) {
+    const auto* parents = model.boneOrderTable;
+    const auto* binding = parents && bone.slotIndex >= 0 ? &parents[bone.slotIndex] : nullptr;
+    if (binding && binding->linkedModel < -1) {
+        UseLocalAsWorld(bone);
+        return;
+    }
+    const bool perBone = binding && binding->linkedModel >= 0;
+    if (!perBone && bone.parent < 0)
+        binding = parents;
+    if (!binding || binding->linkedModel < 0 || !slots || !slots[binding->linkedModel]) {
+        UpdateWorld(bone, model.boneTable);
+        return;
+    }
+
+    const auto& source = slots[binding->linkedModel]->boneTable[binding->linkedBone];
+    auto parent = LoadMatrix(source.matExtra);
+    D3DXMATRIX translation;
+    D3DXMatrixTranslation(&translation, source.position[0], source.position[1], source.position[2]);
+    D3DXMatrixMultiply(&parent, &translation, &parent);
+    if (perBone) {
+        D3DXMatrixTranslation(&translation, -bone.position[0], -bone.position[1],
+                              -bone.position[2]);
+        D3DXMatrixMultiply(&parent, &translation, &parent);
+    }
+    ApplyParent(bone, parent);
+}
+
 void WorldPos(float dst[3], const mdl::BoneRecord& bone) {
     const float* mw = bone.matInit;
     const float* rest = bone.position;
-    // 0x494B5D..0x494BD1 and 0x494D3A..0x494E4C use x87 and keep
-    // each multiply/add chain in extended precision until the final fstp.
-    // The isolated numeric helper retains that evaluation model; a
-    // few ULP here become visible after many CCD iterations.
 #if defined(_M_IX86)
     mikudancestudio::mmd_math::transformPoint(dst, rest, mw);
 #else
-    // x64 original: same source compiled for SSE2 - every multiply/add
-    // rounds to float, which the plain float expression reproduces.
     dst[0] = mw[0] * rest[0] + mw[4] * rest[1] + mw[8] * rest[2] + mw[12];
     dst[1] = mw[1] * rest[0] + mw[5] * rest[1] + mw[9] * rest[2] + mw[13];
     dst[2] = mw[2] * rest[0] + mw[6] * rest[1] + mw[10] * rest[2] + mw[14];
@@ -320,10 +299,6 @@ float Dot3(const float a[3], const float b[3]) {
 #endif
 }
 
-// x64 0x7FF7CB4DB862..0x7FF7CB4DB88A: the CCD alignment test subtracts,
-// squares and accumulates in SINGLE precision (subss/mulss/addss, the
-// y term first, then x, then z) and compares against comiss 1e-7f
-// (dword_7FF7CB552C48).
 float SquaredDistance3(const float a[3], const float b[3]) {
 #if defined(_M_IX86)
     return mikudancestudio::mmd_math::squaredDistance3(a, b);
@@ -345,674 +320,202 @@ void Cross3(float dst[3], const float a[3], const float b[3]) {
 #endif
 }
 
-// axis = transpose(bone+180 rotation) * axis, normalized (LABEL_135)
 void ProjectAxisOnLocal(float axis[3], const mdl::BoneRecord& bone) {
     const float* r = bone.matWorld;
     float out[3];
     out[0] = Dot3(r, axis);
     out[1] = Dot3(r + 4, axis);
     out[2] = Dot3(r + 8, axis);
-    Vec3Norm(axis, out);
+    d3dx::Api::vec3Normalize(axis, out);
 }
 
-// reflect-clamp one euler angle into [lo, hi]; `twist` disables the
-// reflection and pins to the bound (0x495A91 pattern).
-void ClampEuler(float& a, float lo, float hi, bool twist) {
-    if (lo > a) {
-        const float refl = 2.0f * lo - a;
-        a = (hi < refl || twist) ? lo : refl;
+void SetHingeAxis(float axis[3], const mdl::BoneRecord& link, int component) {
+    const float* basis = link.matWorld + component * 4;
+    const float direction = basis[0] * axis[0] + basis[1] * axis[1] + basis[2] * axis[2];
+    axis[0] = axis[1] = axis[2] = 0;
+    axis[component] = direction < 0.0f ? -1.0f : 1.0f;
+}
+
+float SelectIkAxis(float axis[3], const mdl::BoneRecord& link, bool pmx, bool firstHalf) {
+    if (!pmx && IsKnee(link)) {
+        SetHingeAxis(axis, link, 0);
+        return 1.0f;
     }
-    if (hi < a) {
-        const float refl = 2.0f * hi - a;
-        a = (lo > refl || twist) ? hi : refl;
-    }
-}
-
-// ---- BoneFrameTransform phase passes --------------------------------------
-
-// Channel router (BoneFrameTransform a2): 0 -> bones WITHOUT flag 0x1000
-// (before physics), 1 -> bones WITH flag 0x1000 (after physics).
-bool ChannelPass(const mdl::BoneRecord& bone, unsigned char afterPhysics) {
-    const bool has = (bone.flags & mdl::kBoneFlagAfterPhysics) != 0;
-    return afterPhysics ? has : !has;
-}
-
-// +244 copy gate (LABEL_83): ((physicsMode==1 || (physicsMode>=2 &&
-// bone+493==0)) & bone+492) == 0.
-bool CopyGate(const mdl::BoneRecord& bone, int physicsMode) {
-    return ((physicsMode == 1 || (physicsMode >= 2 && bone.physicsDisabled == 0)) &
-            bone.hasRigidBody) == 0;
-}
-
-// phase A (0x493A85): local matrix for physics-swept bones (+596 flag
-// set): inherit 0x100 from bone+488's +116, own quat +376, 0x200
-// translation inherit -> bone+116 = T(-rest308) * R * T(off364) *
-// T(rest308).
-void BoneTransform_PhysicsSweptLocals(mdl::BoneRecord* boneRecords, int boneCount,
-                                      unsigned char afterPhysics, int layer) {
-    for (int i = 0; i < boneCount; ++i) {
-        mdl::BoneRecord& bone = boneRecords[i];
-        if (!ChannelPass(bone, afterPhysics))
-            continue;
-        if (bone.layer != layer || bone.hasFlag == 0)
-            continue;
-        float q[4] = {bone.physicsQuat[0], bone.physicsQuat[1], bone.physicsQuat[2],
-                      bone.physicsQuat[3]};
-        if (bone.flags & mdl::kBoneFlagRotInherit)
-            InheritRotQuat(q, boneRecords, bone.tailIdx, bone.inheritRatio);
-        MatRotQuat(bone.matLocal, q);
-        if (bone.flags & mdl::kBoneFlagTransInherit) {
-            mdl::BoneRecord& src = boneRecords[bone.tailIdx];
-            const float r = bone.inheritRatio;
-            D3DXMATRIX tmp, cur;
-            D3DXMatrixTranslation(&tmp, src.physicsOffset[0] * r, src.physicsOffset[1] * r,
-                           src.physicsOffset[2] * r);
-            std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            MultiplyInto(bone.matLocal, &cur, &tmp);
-        }
-        D3DXMATRIX tmp, cur;
-        D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        D3DXMatrixMultiply(&cur, &tmp, &cur);
-        D3DXMatrixTranslation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        MultiplyInto(bone.matLocal, &cur, &tmp);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        D3DXMatrixTranslation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
-        MultiplyInto(bone.matLocal, &cur, &tmp);
-    }
-}
-
-// phase B (0x493E71): local matrix for the rest: type 4 resets scale
-// +348..360, type 9 axis-angle from tail(+460) quat x rate(int)(+488)
-// /100, type 5 quat = parent(+488)quat * own, 0x100 inherit; after the
-// sandwich, 0x200 bones add the inherited translation to +364.
-void BoneTransform_StandardLocals(mdl::BoneRecord* boneRecords, int boneCount,
-                                  unsigned char afterPhysics, int layer) {
-    for (int i = 0; i < boneCount; ++i) {
-        mdl::BoneRecord& bone = boneRecords[i];
-        if (!ChannelPass(bone, afterPhysics))
-            continue;
-        if (bone.layer != layer || bone.hasFlag != 0)
-            continue;
-        if (bone.type == mdl::BoneType::UnderIk) { // 0x493EDC
-            bone.rotQuat2[0] = bone.rotQuat2[1] = bone.rotQuat2[2] = 0.0f;
-            bone.rotQuat2[3] = 1.0f;
-        }
-        if (bone.type == mdl::BoneType::CoRotate) { // 0x493F1F
-            // x64 0x7FF7CB4DD069..0x7FF7CB4DD18A: acosf/sqrtf/sinf/cosf,
-            // ((float)rate * angle) / 100.0f (divss), single precision.
-            const mdl::BoneRecord& tail = boneRecords[bone.tailBone];
-            float sq[4] = {tail.physicsQuat[0], tail.physicsQuat[1], tail.physicsQuat[2],
-                           tail.physicsQuat[3]};
-            if (sq[3] <= 1.0f) {
-                if (sq[3] < -1.0f)
-                    sq[3] = -1.0f;
-            } else {
-                sq[3] = 1.0f;
-            }
-            float angle = std::acos(sq[3]);
-            if (sq[3] < 0.0f)
-                angle -= kPiF;
-            const float len = std::sqrt(sq[0] * sq[0] + sq[1] * sq[1] + sq[2] * sq[2]);
-            if (angle == 0.0f || len < kEps) {
-                bone.physicsQuat[0] = bone.physicsQuat[1] = bone.physicsQuat[2] = 0.0f;
-                bone.physicsQuat[3] = 1.0f;
-            } else {
-                const float scaled = (static_cast<float>(bone.tailIdx) * angle) / 100.0f;
-                const float s = std::sin(scaled) / len;
-                bone.physicsQuat[0] = s * sq[0];
-                bone.physicsQuat[1] = s * sq[1];
-                bone.physicsQuat[2] = s * sq[2];
-                bone.physicsQuat[3] = std::cos(scaled);
+    if (pmx && firstHalf && link.ikLimitsEnabled) {
+        const auto locked = [&](int i) {
+            return link.ikLimitMin[i] == 0 && link.ikLimitMax[i] == 0;
+        };
+        for (int i = 0; i < 3; ++i) {
+            if (locked((i + 1) % 3) && locked((i + 2) % 3)) {
+                SetHingeAxis(axis, link, i);
+                return 1.0f;
             }
         }
-        float q[4] = {bone.physicsQuat[0], bone.physicsQuat[1], bone.physicsQuat[2],
-                      bone.physicsQuat[3]};
-        if (bone.type == mdl::BoneType::RotateGrant) { // 0x49412F
-            const mdl::BoneRecord& src = boneRecords[bone.tailIdx];
-            float sq[4] = {src.physicsQuat[0], src.physicsQuat[1], src.physicsQuat[2],
-                           src.physicsQuat[3]};
-            float out[4];
-            QuatMul(out, sq, q);
-            q[0] = out[0];
-            q[1] = out[1];
-            q[2] = out[2];
-            q[3] = out[3];
-        }
-        if (bone.flags & mdl::kBoneFlagRotInherit)
-            InheritRotQuat(q, boneRecords, bone.tailIdx, bone.inheritRatio);
-        MatRotQuat(bone.matLocal, q);
-        float inhX = 0.0f, inhY = 0.0f, inhZ = 0.0f;
-        if (bone.flags & mdl::kBoneFlagTransInherit) {
-            const mdl::BoneRecord& src = boneRecords[bone.tailIdx];
-            const float r = bone.inheritRatio;
-            inhX = src.physicsOffset[0] * r;
-            inhY = src.physicsOffset[1] * r;
-            inhZ = src.physicsOffset[2] * r;
-            D3DXMATRIX tmp, cur;
-            D3DXMatrixTranslation(&tmp, inhX, inhY, inhZ);
-            std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            MultiplyInto(bone.matLocal, &cur, &tmp);
-        }
-        D3DXMATRIX tmp, cur;
-        D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        D3DXMatrixMultiply(&cur, &tmp, &cur);
-        D3DXMatrixTranslation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        MultiplyInto(bone.matLocal, &cur, &tmp);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        D3DXMatrixTranslation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
-        MultiplyInto(bone.matLocal, &cur, &tmp);
-        if (bone.flags & mdl::kBoneFlagTransInherit) { // 0x4944F0
-            bone.physicsOffset[0] += inhX;
-            bone.physicsOffset[1] += inhY;
-            bone.physicsOffset[2] += inhZ;
-        }
     }
+
+    ProjectAxisOnLocal(axis, link);
+    if (!pmx || !(link.flags & mdl::kBoneFlagFixedAxis))
+        return 1.0f;
+    const auto& fixed = link.axis;
+    const float alignment = fixed[1] * axis[1] + fixed[0] * axis[0] + fixed[2] * axis[2];
+    std::memcpy(axis, fixed, 3 * sizeof(float));
+    return alignment;
 }
 
-// phase C (0x49455F): world pass: external parent (bone+600 ->
-// model+314596 table {slot@+12, bone@+16}) chains the OTHER model's
-// bone+244; else +52 = +116 * parent(+48)+52; +180 = parent world
-// rotation-only mirror; root keeps +52 = +116 and +180 = identity.
-// +244 copy gate per CopyGate.
-void BoneTransform_WorldPass(mdl::BoneRecord* boneRecords, int boneCount,
-                             mdl::BoneOrderEntry* extTable, mdl::ModelRecord* const* modelSlots,
-                             unsigned char afterPhysics, int layer, int physicsMode) {
-    for (int i = 0; i < boneCount; ++i) {
-        mdl::BoneRecord& bone = boneRecords[i];
-        if (!ChannelPass(bone, afterPhysics))
-            continue;
-        if (bone.layer != layer)
-            continue;
-        const std::int32_t parent = bone.parent;
-        const std::int32_t extIdx = bone.slotIndex;
-        bool handled = false;
-        bool viaGlobalExt = false;
-        if (extIdx >= 0) {
-            const std::int32_t slot = extTable[extIdx].linkedModel;
-            if (slot >= 0) { // 0x4945FE
-                const mdl::ModelRecord* model2 = modelSlots[slot];
-                mdl::BoneRecord* bones2 = model2->boneTable;
-                const std::int32_t extBone = extTable[extIdx].linkedBone;
-                const mdl::BoneRecord& src = bones2[extBone];
-                D3DXMATRIX ext, tmp, local;
-                std::memcpy(&ext, src.matExtra, sizeof(ext));
-                D3DXMatrixTranslation(&tmp, src.position[0], src.position[1], src.position[2]);
-                D3DXMatrixMultiply(&ext, &tmp, &ext);
-                D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
-                D3DXMatrixMultiply(&ext, &tmp, &ext);
-                std::memcpy(&local, bone.matLocal, sizeof(local));
-                MultiplyInto(bone.matInit, &local, &ext);
-                ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
-                ext.m[3][3] = 1.0f;
-                std::memcpy(bone.matWorld, &ext, sizeof(ext));
-                handled = true;
-            } else if (slot == -1) {
-                if (parent >= 0) {
-                    WorldFromParent(bone, boneRecords[parent]);
-                    handled = true;
-                } else {
-                    viaGlobalExt = true;
-                }
-            }
-        } else if (parent >= 0) {
-            WorldFromParent(bone, boneRecords[parent]);
-            handled = true;
-        } else {
-            viaGlobalExt = true;
-        }
-        if (viaGlobalExt) {
-            // LABEL_80 (0x49488F): global external parent from the table.
-            // x64: both the extIdx<0,parent<0 route (0x7FF7CB4DB0CD) and the
-            // slot==-1,parent<0 route (0x7FF7CB4DB015) converge on the same
-            // extTable[0].linkedModel test at 0x7FF7CB4DB0D8.
-            if (extTable[0].linkedModel >= 0) {
-                const mdl::ModelRecord* model2 = modelSlots[extTable[0].linkedModel];
-                mdl::BoneRecord* bones2 = model2->boneTable;
-                const mdl::BoneRecord& src = bones2[extTable[0].linkedBone];
-                D3DXMATRIX ext, tmp, local;
-                std::memcpy(&ext, src.matExtra, sizeof(ext));
-                D3DXMatrixTranslation(&tmp, src.position[0], src.position[1], src.position[2]);
-                D3DXMatrixMultiply(&ext, &tmp, &ext);
-                std::memcpy(&local, bone.matLocal, sizeof(local));
-                MultiplyInto(bone.matInit, &local, &ext);
-                ext.m[3][0] = ext.m[3][1] = ext.m[3][2] = 0.0f;
-                ext.m[3][3] = 1.0f;
-                std::memcpy(bone.matWorld, &ext, sizeof(ext));
-                handled = true;
-            }
-        }
-        if (!handled) { // 0x494999 root
-            std::memcpy(bone.matInit, bone.matLocal, sizeof(bone.matInit));
-            D3DXMATRIX id;
-            std::memset(&id, 0, sizeof(id));
-            id.m[0][0] = id.m[1][1] = id.m[2][2] = id.m[3][3] = 1.0f;
-            std::memcpy(bone.matWorld, &id, sizeof(id));
-        }
-        if (CopyGate(bone, physicsMode)) // LABEL_83
-            std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
+float LimitAngle(float angle, float low, float high, bool firstHalf) {
+    if (angle < low) {
+        const float reflected = 2.0f * low - angle;
+        return firstHalf && reflected <= high ? reflected : low;
     }
+    if (angle > high) {
+        const float reflected = 2.0f * high - angle;
+        return firstHalf && reflected >= low ? reflected : high;
+    }
+    return angle;
 }
 
-// phase D (0x494A56): CCD IK per 24-byte chain at model+9920 {+0
-// effector, +4 root, +8 links, +12 child*, +16 loops, +18 enabled,
-// +20 angle}; PMX limit planes, PMD axis projection and the knee hinge
-// flip per the file header.  The floating-point sequence is ported
-// verbatim (x87 fidelity notes included) - do not reorder.
-void BoneTransform_CcdIk(const mdl::ModelRecord* m, mdl::BoneRecord* boneRecords,
-                         mdl::IkChain* iks, int ikCount, unsigned char afterPhysics, int layer,
-                         int physicsMode, bool pmx2) {
-    for (int ci = 0; ci < ikCount; ++ci) {
-        mdl::IkChain& ik = iks[ci];
-        mdl::BoneRecord& target = boneRecords[ik.boneIndex];
-        if (!ChannelPass(target, afterPhysics))
+float MiddleAngle(float sine) {
+    constexpr float limit = 1.535889f;
+    const float angle = std::asin(sine);
+    return std::clamp(angle, -limit, limit);
+}
+
+void LimitPmxRotation(D3DXMATRIX& rotation, mdl::BoneRecord& link, bool firstHalf) {
+    const auto& low = link.ikLimitMin;
+    const auto& high = link.ikLimitMax;
+    const auto& m = rotation.m;
+    constexpr float halfPi = 1.570796f;
+    enum class Order {
+        ZXY,
+        XYZ,
+        YZX
+    };
+    Order order;
+    float x, y, z;
+    if (low[0] > -halfPi && high[0] < halfPi) {
+        order = Order::ZXY;
+        x = MiddleAngle(-m[2][1]);
+        const float c = std::cos(x);
+        y = std::atan2(m[2][0] / c, m[2][2] / c);
+        z = std::atan2(m[0][1] / c, m[1][1] / c);
+    } else if (low[1] > -halfPi && high[1] < halfPi) {
+        order = Order::XYZ;
+        y = MiddleAngle(-m[0][2]);
+        const float c = std::cos(y);
+        x = std::atan2(m[1][2] / c, m[2][2] / c);
+        z = std::atan2(m[0][1] / c, m[0][0] / c);
+    } else {
+        order = Order::YZX;
+        z = MiddleAngle(-m[1][0]);
+        const float c = std::cos(z);
+        x = std::atan2(m[1][2] / c, m[1][1] / c);
+        y = std::atan2(m[2][0] / c, m[0][0] / c);
+    }
+
+    D3DXMATRIX mx, my, mz, partial;
+    D3DXMatrixRotationX(&mx, LimitAngle(x, low[0], high[0], firstHalf));
+    D3DXMatrixRotationY(&my, LimitAngle(y, low[1], high[1], firstHalf));
+    D3DXMatrixRotationZ(&mz, LimitAngle(z, low[2], high[2], firstHalf));
+    switch (order) {
+    case Order::ZXY:
+        D3DXMatrixMultiply(&partial, &mz, &mx);
+        D3DXMatrixMultiply(&rotation, &partial, &my);
+        break;
+    case Order::XYZ:
+        D3DXMatrixMultiply(&partial, &mx, &my);
+        D3DXMatrixMultiply(&rotation, &partial, &mz);
+        break;
+    case Order::YZX:
+        D3DXMatrixMultiply(&partial, &my, &mz);
+        D3DXMatrixMultiply(&rotation, &partial, &mx);
+        break;
+    }
+    D3DXQUATERNION limited;
+    D3DXQuaternionRotationMatrix(&limited, &rotation);
+    StoreRotation(link.rotQuat2, limited);
+}
+
+void RotateIkLink(mdl::BoneRecord& link, const D3DXQUATERNION& step, bool pmx, bool initial,
+                  bool firstHalf) {
+    auto rotation = RotationProduct(LoadRotation(link.rotQuat2), step);
+    if (initial)
+        rotation = RotationProduct(LoadRotation(link.physicsQuat), rotation);
+    StoreRotation(link.rotQuat2, rotation);
+    auto local = RotationMatrix(rotation);
+    if (pmx && link.ikLimitsEnabled) {
+        LimitPmxRotation(local, link, firstHalf);
+    } else if (!pmx && IsKnee(link) && std::atan2(local._32, local._33) < 0.0f) {
+        local._23 = -local._23;
+        local._32 = -local._32;
+        link.rotQuat2[0] = -link.rotQuat2[0];
+    }
+    SetLocalTransform(link, local);
+}
+
+void RefreshIkChain(mdl::BoneRecord* bones, const mdl::IkChain& chain, int index, int physicsMode) {
+    for (int i = index; i >= 0; --i) {
+        auto& link = bones[chain.links[i]];
+        if (physicsMode == 3 && PhysicsControlsBone(link, physicsMode))
             continue;
-        if (target.layer != layer || ik.enabled == 0)
-            continue;
-        mdl::BoneRecord& ikRoot = boneRecords[ik.targetBone];
-        const mdl::BoneRecord& rootParent = boneRecords[ikRoot.parent];
-        if (((physicsMode == 1 || (physicsMode >= 2 && rootParent.physicsDisabled == 0)) &
-             rootParent.hasRigidBody) != 0)
-            continue;
-        float eff[3];
-        WorldPos(eff, target); // 0x494B7F
-        // rebuild the chain root local matrix (0x494BE5)
-        {
-            mdl::BoneRecord& root = ikRoot;
-            float q[4] = {root.physicsQuat[0], root.physicsQuat[1], root.physicsQuat[2],
-                          root.physicsQuat[3]};
-            MatRotQuat(root.matLocal, q);
-            D3DXMATRIX tmp, cur;
-            D3DXMatrixTranslation(&tmp, -root.position[0], -root.position[1], -root.position[2]);
-            std::memcpy(&cur, root.matLocal, sizeof(cur));
-            D3DXMatrixMultiply(&cur, &tmp, &cur);
-            D3DXMatrixTranslation(&tmp, root.physicsOffset[0], root.physicsOffset[1],
-                           root.physicsOffset[2]);
-            MultiplyInto(root.matLocal, &cur, &tmp);
-            std::memcpy(&cur, root.matLocal, sizeof(cur));
-            D3DXMatrixTranslation(&tmp, root.position[0], root.position[1], root.position[2]);
-            MultiplyInto(root.matLocal, &cur, &tmp);
-        }
-        const std::uint16_t* child = ik.links;
-        const int loops = ik.iterations;
-        const float chainAngle = ik.maxAngle;
-        if (ik.linkCount == 0)
-            continue;
-        // 0x494CEE..0x494D08: the original halves the IK iteration count
-        // at +16, not the child-link count at +8.  This threshold selects
-        // the relaxed PMX-limit pass before the constrained iterations.
-        const int twist = loops >> 1; // v341
-        int iter = 0;
-        while (iter < loops) {
-            if (ik.linkCount == 0)
-                break; // LABEL_264 advance
-            bool exitAll = false;
-            for (int li = 0; li < ik.linkCount; ++li) {
-                mdl::BoneRecord& root = ikRoot;
-                float rootPos[3];
-                WorldPos(rootPos, root); // v391..393
-                mdl::BoneRecord& link = boneRecords[child[li]];
-                float linkPos[3];
-                WorldPos(linkPos, link); // v394..396
-                float d1[3] = {linkPos[0] - rootPos[0], linkPos[1] - rootPos[1],
-                               linkPos[2] - rootPos[2]};
-                float d2[3] = {linkPos[0] - eff[0], linkPos[1] - eff[1], linkPos[2] - eff[2]};
-                Vec3Norm(d1, d1);
-                Vec3Norm(d2, d2);
-                const float diff2 = SquaredDistance3(d1, d2);
+        UpdateWorld(link, bones);
+        PublishTransform(link, physicsMode);
+    }
+    auto& effector = bones[chain.targetBone];
+    UpdateWorld(effector, bones);
+    PublishTransform(effector, physicsMode);
+}
+
+void SolveIkChain(mdl::ModelRecord& model, int chainIndex, int physicsMode) {
+    const auto& chain = model.ikChains[chainIndex];
+    auto* bones = model.boneTable;
+    const auto& target = bones[chain.boneIndex];
+    auto& effector = bones[chain.targetBone];
+    if (effector.parent >= 0 && PhysicsControlsBone(bones[effector.parent], physicsMode))
+        return;
+
+    float goal[3];
+    WorldPos(goal, target);
+    SetLocalTransform(effector, RotationMatrix(LoadRotation(effector.physicsQuat)));
+    const bool pmx = model.physicsMode == 2;
+    for (int iteration = 0; iteration < chain.iterations; ++iteration) {
+        const bool firstHalf = iteration < chain.iterations / 2;
+        for (int index = 0; index < chain.linkCount; ++index) {
+            auto& link = bones[chain.links[index]];
+            float end[3], pivot[3], from[3], to[3];
+            WorldPos(end, effector);
+            WorldPos(pivot, link);
+            for (int c = 0; c < 3; ++c) {
+                from[c] = pivot[c] - end[c];
+                to[c] = pivot[c] - goal[c];
+            }
+            d3dx::Api::vec3Normalize(from, from);
+            d3dx::Api::vec3Normalize(to, to);
+            const float difference = SquaredDistance3(from, to);
 #ifdef MIKUDANCESTUDIO_DIAG
-                WriteIkPrecheck(m, ci, iter, li, d1, d2, diff2, target, root, link);
+            WriteIkPrecheck(&model, chainIndex, iteration, index, from, to, difference, target,
+                            effector, link);
 #endif
-                if (diff2 < 1e-7f) { // 0x494F37 / x64 comiss
-                    iter = loops;    // skip all iterations
-                    exitAll = true;
-                    break;
-                }
-                float axis[3];
-                Cross3(axis, d1, d2);
-                float align = 1.0f; // v331
-                const float* r180 = link.matWorld;
-                if (!pmx2) { // 0x4955F7 PMD path
-                    if (IsKnee(link)) {
-                        const float dot1 =
-                            r180[0] * axis[0] + r180[1] * axis[1] + r180[2] * axis[2];
-                        if (dot1 >= 0.0f) {
-                            axis[0] = 1.0f;
-                            axis[1] = 0.0f;
-                            axis[2] = 0.0f;
-                        } else {
-                            axis[0] = -1.0f;
-                            axis[1] = 0.0f;
-                            axis[2] = 0.0f;
-                        }
-                    } else {
-                        ProjectAxisOnLocal(axis, link);
-                    }
-                } else if (link.twistEnable != 0 && iter < twist) {
-                    const float limXlo = link.ikLimitMin[0];
-                    const float limXhi = link.ikLimitMax[0];
-                    const float limYlo = link.ikLimitMin[1];
-                    const float limYhi = link.ikLimitMax[1];
-                    const float limZlo = link.ikLimitMin[2];
-                    const float limZhi = link.ikLimitMax[2];
-                    if (limYlo != 0.0f || limYhi != 0.0f || limZlo != 0.0f || limZhi != 0.0f) {
-                        if (limXlo == 0.0f && limXhi == 0.0f && limZlo == 0.0f && limZhi == 0.0f) {
-                            // X-plane: axis = +-Y by row-2 dot (0x4950E0)
-                            const float dot2 =
-                                r180[4] * axis[0] + r180[5] * axis[1] + r180[6] * axis[2];
-                            axis[0] = 0.0f;
-                            axis[1] = dot2 < 0.0f ? -1.0f : 1.0f;
-                            axis[2] = 0.0f;
-                        } else if (limXlo == 0.0f && limXhi == 0.0f && limYlo == 0.0f &&
-                                   limYhi == 0.0f) {
-                            // Y-plane: axis = +-Z by row-3 dot (0x495187)
-                            const float dot3 =
-                                r180[8] * axis[0] + r180[9] * axis[1] + r180[10] * axis[2];
-                            axis[0] = 0.0f;
-                            axis[1] = 0.0f;
-                            axis[2] = dot3 < 0.0f ? -1.0f : 1.0f;
-                        } else if (link.flags & mdl::kBoneFlagFixedAxis) {
-                            // fixed axis +508..516 (0x4951D7)
-                            ProjectAxisOnLocal(axis, link);
-                            const float fx = link.axis[0];
-                            const float fy = link.axis[1];
-                            const float fz = link.axis[2];
-                            align = fy * axis[1] + fx * axis[0] + fz * axis[2];
-                            axis[0] = fx;
-                            axis[1] = fy;
-                            axis[2] = fz;
-                        } else {
-                            ProjectAxisOnLocal(axis, link);
-                        }
-                    } else {
-                        // hinge: axis = +-X by row-1 dot (0x495038)
-                        const float dot1 =
-                            r180[0] * axis[0] + r180[1] * axis[1] + r180[2] * axis[2];
-                        if (dot1 < 0.0f) {
-                            axis[0] = -1.0f;
-                            axis[1] = 0.0f;
-                            axis[2] = 0.0f;
-                        } else {
-                            axis[0] = 1.0f;
-                            axis[1] = 0.0f;
-                            axis[2] = 0.0f;
-                        }
-                    }
-                } else {
-                    if ((link.flags & mdl::kBoneFlagFixedAxis) == 0) {
-                        ProjectAxisOnLocal(axis, link); // 0x495544 block
-                    } else {                            // 0x4953DF
-                        ProjectAxisOnLocal(axis, link);
-                        const float fx = link.axis[0];
-                        const float fy = link.axis[1];
-                        const float fz = link.axis[2];
-                        align = fy * axis[1] + fx * axis[0] + fz * axis[2];
-                        axis[0] = fx;
-                        axis[1] = fy;
-                        axis[2] = fz;
-                    }
-                }
-                // LABEL_136: half-angle with alignment and weight clamp.
-                // x64 0x7FF7CB4DC0A8..0x7FF7CB4DC194: single precision -
-                // float dot (3x mulss + 2 addss), +-1.0f clamp (comiss
-                // against 1.0f / -1.0f, NOT the slerp's 0.999999), acosf,
-                // half = acos * 0.5f * align (mulss chain), the limit
-                // ((float)(li+1) * chainAngle) * +-2.0f, and rotq built
-                // from sinf(half)/cosf(half) with per-component mulss.
-                float dot = Dot3(d2, d1);
-                if (dot > 1.0f)
-                    dot = 1.0f;
-                else if (dot < -1.0f)
-                    dot = -1.0f;
-                float half = (std::acos(dot) * 0.5f) * align;
-                const float wlim = (static_cast<float>(li + 1) * chainAngle) * 2.0f;
-                if (half >= 0.0f) {
-                    if (wlim < half)
-                        half = wlim;
-                } else {
-                    if (-wlim > half)
-                        half = -wlim;
-                }
-                const float sinHalf = std::sin(half);
-                float rotq[4] = {sinHalf * axis[0], sinHalf * axis[1], sinHalf * axis[2],
-                                 std::cos(half)};
-                float acc[4] = {link.rotQuat2[0], link.rotQuat2[1], link.rotQuat2[2],
-                                link.rotQuat2[3]};
-#ifdef MIKUDANCESTUDIO_DIAG
-                WriteIkProbe(m, ci, iter, li, loops, ik.boneIndex, ik.targetBone, child[li], d1, d2,
-                             axis, dot, static_cast<float>(half), acc, rotq);
-#endif
-                float outq[4];
-                QuatMul(outq, acc, rotq); // acc = rot * acc
-                link.rotQuat2[0] = outq[0];
-                link.rotQuat2[1] = outq[1];
-                link.rotQuat2[2] = outq[2];
-                link.rotQuat2[3] = outq[3];
-                if (iter == 0) { // 0x49489A
-                    float q0[4] = {link.physicsQuat[0], link.physicsQuat[1], link.physicsQuat[2],
-                                   link.physicsQuat[3]};
-                    float linkQuat[4] = {link.rotQuat2[0], link.rotQuat2[1], link.rotQuat2[2],
-                                         link.rotQuat2[3]};
-                    QuatMul(outq, q0, linkQuat); // acc = acc * q376
-                    link.rotQuat2[0] = outq[0];
-                    link.rotQuat2[1] = outq[1];
-                    link.rotQuat2[2] = outq[2];
-                    link.rotQuat2[3] = outq[3];
-                }
-                float lq[4] = {link.rotQuat2[0], link.rotQuat2[1], link.rotQuat2[2],
-                               link.rotQuat2[3]};
-                D3DXMATRIX rotM;
-                MatRotQuat(&rotM, lq);
-                if (pmx2 && link.twistEnable != 0) {
-                    // euler decomposition + limit clamp + rebuild
-                    // (0x495921..0x496429; x64 0x7FF7CB4DC2D3..DC845: the
-                    // off-axis angles come from atan2f(elem/c, elem/c))
-                    float eX = 0.0f, eY = 0.0f, eZ = 0.0f;
-                    D3DXMATRIX final;
-                    if (link.ikLimitMin[0] > -kHalfPi && link.ikLimitMax[0] < kHalfPi) {
-                        float a = std::asin(-rotM.m[2][1]);
-                        float c = std::cos(a);
-                        if (std::fabs(a) > kKneeClamp) {
-                            a = a > 0.0f ? kKneeClamp : -kKneeClamp;
-                            c = std::cos(a);
-                        }
-                        eX = a;
-                        eY = std::atan2(rotM.m[2][0] / c, rotM.m[2][2] / c);
-                        eZ = std::atan2(rotM.m[0][1] / c, rotM.m[1][1] / c);
-                        ClampEuler(eX, link.ikLimitMin[0], link.ikLimitMax[0], iter >= twist);
-                        ClampEuler(eY, link.ikLimitMin[1], link.ikLimitMax[1], iter >= twist);
-                        ClampEuler(eZ, link.ikLimitMin[2], link.ikLimitMax[2], iter >= twist);
-                        D3DXMATRIX mx, my, mz, t1;
-                        D3DXMatrixRotationX(&mx, eX);
-                        D3DXMatrixRotationY(&my, eY);
-                        D3DXMatrixRotationZ(&mz, eZ);
-                        D3DXMatrixMultiply(&t1, &mz, &mx);    // RotZ*RotX
-                        D3DXMatrixMultiply(&final, &t1, &my); // RotZ*RotX*RotY
-                    } else if (link.ikLimitMin[1] > -kHalfPi && link.ikLimitMax[1] < kHalfPi) {
-                        float a = std::asin(-rotM.m[0][2]);
-                        float c = std::cos(a);
-                        if (std::fabs(a) > kKneeClamp) {
-                            a = a > 0.0f ? kKneeClamp : -kKneeClamp;
-                            c = std::cos(a);
-                        }
-                        eY = a;
-                        eX = std::atan2(rotM.m[1][2] / c, rotM.m[2][2] / c);
-                        eZ = std::atan2(rotM.m[0][1] / c, rotM.m[0][0] / c);
-                        ClampEuler(eX, link.ikLimitMin[0], link.ikLimitMax[0], iter >= twist);
-                        ClampEuler(eY, link.ikLimitMin[1], link.ikLimitMax[1], iter >= twist);
-                        ClampEuler(eZ, link.ikLimitMin[2], link.ikLimitMax[2], iter >= twist);
-                        D3DXMATRIX mx, my, mz, t1;
-                        D3DXMatrixRotationX(&mx, eX);
-                        D3DXMatrixRotationY(&my, eY);
-                        D3DXMatrixRotationZ(&mz, eZ);
-                        D3DXMatrixMultiply(&t1, &mx, &my);    // RotX*RotY
-                        D3DXMatrixMultiply(&final, &t1, &mz); // RotX*RotY*RotZ
-                    } else {
-                        // Z-primacy: eZ from m10, eX from m12, eY from m20
-                        float a = std::asin(-rotM.m[1][0]);
-                        float c = std::cos(a);
-                        if (std::fabs(a) > kKneeClamp) {
-                            a = a > 0.0f ? kKneeClamp : -kKneeClamp;
-                            c = std::cos(a);
-                        }
-                        eZ = a;
-                        eX = std::atan2(rotM.m[1][2] / c, rotM.m[1][1] / c);
-                        eY = std::atan2(rotM.m[2][0] / c, rotM.m[0][0] / c);
-                        ClampEuler(eX, link.ikLimitMin[0], link.ikLimitMax[0], iter >= twist);
-                        ClampEuler(eY, link.ikLimitMin[1], link.ikLimitMax[1], iter >= twist);
-                        ClampEuler(eZ, link.ikLimitMin[2], link.ikLimitMax[2], iter >= twist);
-                        D3DXMATRIX mx, my, mz, t1;
-                        D3DXMatrixRotationX(&mx, eX);
-                        D3DXMatrixRotationY(&my, eY);
-                        D3DXMatrixRotationZ(&mz, eZ);
-                        D3DXMatrixMultiply(&t1, &my, &mz);    // RotY*RotZ
-                        D3DXMatrixMultiply(&final, &t1, &mx); // RotY*RotZ*RotX
-                    }
-                    rotM = final;
-                    float nq[4];
-                    QuaternionFromMatrix(nq, &rotM);
-                    link.rotQuat2[0] = nq[0];
-                    link.rotQuat2[1] = nq[1];
-                    link.rotQuat2[2] = nq[2];
-                    link.rotQuat2[3] = nq[3];
-                } else if (!pmx2 && IsKnee(link) && std::atan2(rotM.m[2][1], rotM.m[2][2]) < 0.0f) {
-                    // PMD knee hinge flip (0x4964DD; x64 0x7FF7CB4DCAF2
-                    // gates on the sign of atan2f(m[2][1], m[2][2]))
-                    rotM.m[1][2] = -rotM.m[1][2];
-                    rotM.m[2][1] = -rotM.m[2][1];
-                    link.rotQuat2[0] = -link.rotQuat2[0];
-                }
-                // local matrix + sandwich (0x496510..0x496601)
-                std::memcpy(link.matLocal, &rotM, sizeof(rotM));
-                {
-                    D3DXMATRIX tmp, cur;
-                    D3DXMatrixTranslation(&tmp, -link.position[0], -link.position[1], -link.position[2]);
-                    std::memcpy(&cur, link.matLocal, sizeof(cur));
-                    D3DXMatrixMultiply(&cur, &tmp, &cur);
-                    D3DXMatrixTranslation(&tmp, link.physicsOffset[0], link.physicsOffset[1],
-                                   link.physicsOffset[2]);
-                    MultiplyInto(link.matLocal, &cur, &tmp);
-                    std::memcpy(&cur, link.matLocal, sizeof(cur));
-                    D3DXMatrixTranslation(&tmp, link.position[0], link.position[1], link.position[2]);
-                    MultiplyInto(link.matLocal, &cur, &tmp);
-                }
-                // upward world recompute li..0 (0x496620); the +52 gate
-                // uses the a5==3 form, the +244 copy the LABEL_83 form
-                for (int lj = li; lj >= 0; --lj) {
-                    mdl::BoneRecord& linkedBone = boneRecords[child[lj]];
-                    const bool j3 = (physicsMode == 3);
-                    if ((linkedBone.hasRigidBody & (linkedBone.physicsDisabled == 0 ? 1 : 0) &
-                         (j3 ? 1 : 0)) == 0) {
-                        WorldFromParent(linkedBone, boneRecords[linkedBone.parent]);
-                        if (((physicsMode == 1 ||
-                              (physicsMode >= 2 && linkedBone.physicsDisabled == 0)) &
-                             linkedBone.hasRigidBody) == 0)
-                            std::memcpy(linkedBone.matExtra, linkedBone.matInit,
-                                        sizeof(linkedBone.matExtra));
-                    }
-                }
-                // chain root world recompute (0x496748)
-                {
-                    mdl::BoneRecord& root = ikRoot;
-                    WorldFromParent(root, boneRecords[root.parent]);
-                    if (((physicsMode == 1 || (physicsMode >= 2 && root.physicsDisabled == 0)) &
-                         root.hasRigidBody) == 0)
-                        std::memcpy(root.matExtra, root.matInit, sizeof(root.matExtra));
-                }
-            }
-            if (exitAll)
-                break;
-            ++iter;
-        }
-    }
-}
+            if (difference < 1e-7f)
+                return;
 
-// phase E (0x496881): post-IK pass for +596 bones (type != 4): type 9/5
-// take the source quat from tail(+460)/parent(+488) using +348 when
-// that source bone is type 4 (IK-touched), rebuild +116 and world +52.
-void BoneTransform_PostIkPass(mdl::BoneRecord* boneRecords, int boneCount,
-                              unsigned char afterPhysics, int layer, int physicsMode) {
-    for (int i = 0; i < boneCount; ++i) {
-        mdl::BoneRecord& bone = boneRecords[i];
-        if (!ChannelPass(bone, afterPhysics))
-            continue;
-        if (bone.layer != layer || bone.type == mdl::BoneType::UnderIk || bone.hasFlag == 0)
-            continue;
-        if (bone.type == mdl::BoneType::CoRotate) { // 0x4968F3
-            // x64 twin of the phase-B block (acosf/sqrtf/sinf/cosf).
-            const mdl::BoneRecord& tail = boneRecords[bone.tailBone];
-            const float* sourceQuat =
-                tail.type == mdl::BoneType::UnderIk ? tail.rotQuat2 : tail.physicsQuat;
-            float sq[4] = {sourceQuat[0], sourceQuat[1], sourceQuat[2], sourceQuat[3]};
-            if (sq[3] <= 1.0f) {
-                if (sq[3] < -1.0f)
-                    sq[3] = -1.0f;
-            } else {
-                sq[3] = 1.0f;
-            }
-            float angle = std::acos(sq[3]);
-            if (sq[3] < 0.0f)
-                angle -= kPiF;
-            const float len = std::sqrt(sq[0] * sq[0] + sq[1] * sq[1] + sq[2] * sq[2]);
-            if (angle == 0.0f || len < kEps) {
-                bone.physicsQuat[0] = bone.physicsQuat[1] = bone.physicsQuat[2] = 0.0f;
-                bone.physicsQuat[3] = 1.0f;
-            } else {
-                const float scaled = (static_cast<float>(bone.tailIdx) * angle) / 100.0f;
-                const float s = std::sin(scaled) / len;
-                bone.physicsQuat[0] = s * sq[0];
-                bone.physicsQuat[1] = s * sq[1];
-                bone.physicsQuat[2] = s * sq[2];
-                bone.physicsQuat[3] = std::cos(scaled);
-            }
+            float axis[3];
+            Cross3(axis, from, to);
+            const float alignment = SelectIkAxis(axis, link, pmx, firstHalf);
+            const float dot = std::clamp(Dot3(to, from), -1.0f, 1.0f);
+            const float half = std::acos(dot) * 0.5f * alignment;
+            const float limit = (index + 1) * chain.maxAngle * 2.0f;
+            const float angle = half >= 0.0f ? std::min(half, limit) : std::max(half, -limit);
+            const float sine = std::sin(angle);
+            const D3DXQUATERNION step{sine * axis[0], sine * axis[1], sine * axis[2],
+                                      std::cos(angle)};
+#ifdef MIKUDANCESTUDIO_DIAG
+            WriteIkProbe(&model, chainIndex, iteration, index, chain.iterations, chain.boneIndex,
+                         chain.targetBone, chain.links[index], from, to, axis, dot, angle,
+                         link.rotQuat2, &step.x);
+#endif
+            RotateIkLink(link, step, pmx, iteration == 0, firstHalf);
+            RefreshIkChain(bones, chain, index, physicsMode);
         }
-        float q[4] = {bone.physicsQuat[0], bone.physicsQuat[1], bone.physicsQuat[2],
-                      bone.physicsQuat[3]};
-        if (bone.type == mdl::BoneType::RotateGrant) { // 0x496B53
-            const mdl::BoneRecord& src = boneRecords[bone.tailIdx];
-            const float* sourceQuat =
-                src.type == mdl::BoneType::UnderIk ? src.rotQuat2 : src.physicsQuat;
-            float sq[4] = {sourceQuat[0], sourceQuat[1], sourceQuat[2], sourceQuat[3]};
-            float out[4];
-            QuatMul(out, sq, q);
-            q[0] = out[0];
-            q[1] = out[1];
-            q[2] = out[2];
-            q[3] = out[3];
-        }
-        if (bone.flags & mdl::kBoneFlagRotInherit)
-            InheritRotQuat(q, boneRecords, bone.tailIdx, bone.inheritRatio);
-        MatRotQuat(bone.matLocal, q);
-        float inhX = 0.0f, inhY = 0.0f, inhZ = 0.0f;
-        if (bone.flags & mdl::kBoneFlagTransInherit) {
-            const mdl::BoneRecord& src = boneRecords[bone.tailIdx];
-            const float r = bone.inheritRatio;
-            inhX = src.physicsOffset[0] * r;
-            inhY = src.physicsOffset[1] * r;
-            inhZ = src.physicsOffset[2] * r;
-            D3DXMATRIX tmp, cur;
-            D3DXMatrixTranslation(&tmp, inhX, inhY, inhZ);
-            std::memcpy(&cur, bone.matLocal, sizeof(cur));
-            MultiplyInto(bone.matLocal, &cur, &tmp);
-        }
-        D3DXMATRIX tmp, cur;
-        D3DXMatrixTranslation(&tmp, -bone.position[0], -bone.position[1], -bone.position[2]);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        D3DXMatrixMultiply(&cur, &tmp, &cur);
-        D3DXMatrixTranslation(&tmp, bone.physicsOffset[0], bone.physicsOffset[1], bone.physicsOffset[2]);
-        MultiplyInto(bone.matLocal, &cur, &tmp);
-        std::memcpy(&cur, bone.matLocal, sizeof(cur));
-        D3DXMatrixTranslation(&tmp, bone.position[0], bone.position[1], bone.position[2]);
-        MultiplyInto(bone.matLocal, &cur, &tmp);
-        if (bone.flags & mdl::kBoneFlagTransInherit) {
-            bone.physicsOffset[0] += inhX;
-            bone.physicsOffset[1] += inhY;
-            bone.physicsOffset[2] += inhZ;
-        }
-        WorldFromParent(bone, boneRecords[bone.parent]);
-        if (CopyGate(bone, physicsMode)) // 0x49706F
-            std::memcpy(bone.matExtra, bone.matInit, sizeof(bone.matExtra));
     }
 }
 
@@ -1025,28 +528,45 @@ void ArmBoneTransformIkProbe() {
 #endif
 }
 
-void BoneFrameTransform(mdl::ModelRecord* m, unsigned char afterPhysics, int layer,
-                        mdl::ModelRecord* const* modelSlots,
-                        int physicsMode) { // 0x493A60
-    mdl::ModelRecord& model = *m;
-    const int boneCount = static_cast<int>(model.boneCount);
-    mdl::BoneRecord* boneRecords = model.boneTable;
-    mdl::IkChain* iks = m->ikChains;
-    const int ikCount = static_cast<int>(model.ikChainCount);
-    const bool pmx2 = model.physicsMode == 2;
-    mdl::BoneOrderEntry* extTable = m->boneOrderTable;
+void BoneFrameTransform(mdl::ModelRecord* model, unsigned char afterPhysics, int layer,
+                        mdl::ModelRecord* const* modelSlots, int physicsMode) {
+    auto* bones = model->boneTable;
+    const auto active = [&](const mdl::BoneRecord& bone) {
+        const bool after = (bone.flags & mdl::kBoneFlagAfterPhysics) != 0;
+        return bone.layer == layer && after == (afterPhysics != 0);
+    };
 
-    // five sequential passes at the original phase boundaries (header)
-    BoneTransform_PhysicsSweptLocals(boneRecords, boneCount, afterPhysics,
-                                     layer); // A 0x493A85
-    BoneTransform_StandardLocals(boneRecords, boneCount, afterPhysics,
-                                 layer); // B 0x493E71
-    BoneTransform_WorldPass(boneRecords, boneCount, extTable, modelSlots, afterPhysics, layer,
-                            physicsMode); // C 0x49455F
-    BoneTransform_CcdIk(m, boneRecords, iks, ikCount, afterPhysics, layer, physicsMode,
-                        pmx2); // D 0x494A56
-    BoneTransform_PostIkPass(boneRecords, boneCount, afterPhysics, layer,
-                             physicsMode); // E 0x496881
+    // A grant can read an earlier bone's local matrix even before IK solves its source.
+    for (std::uint32_t i = 0; i < model->boneCount; ++i) {
+        auto& bone = bones[i];
+        if (active(bone) && bone.recomputeAfterIk)
+            UpdateLocal(bone, bones, LocalPass::BeforeIk);
+    }
+    for (std::uint32_t i = 0; i < model->boneCount; ++i) {
+        auto& bone = bones[i];
+        if (active(bone) && !bone.recomputeAfterIk)
+            UpdateLocal(bone, bones, LocalPass::Standard);
+    }
+    for (std::uint32_t i = 0; i < model->boneCount; ++i) {
+        auto& bone = bones[i];
+        if (!active(bone))
+            continue;
+        ResolveParent(bone, *model, modelSlots);
+        PublishTransform(bone, physicsMode);
+    }
+    for (std::uint32_t i = 0; i < model->ikChainCount; ++i) {
+        const auto& chain = model->ikChains[i];
+        if (chain.enabled && active(bones[chain.boneIndex]))
+            SolveIkChain(*model, i, physicsMode);
+    }
+    for (std::uint32_t i = 0; i < model->boneCount; ++i) {
+        auto& bone = bones[i];
+        if (!active(bone) || !bone.recomputeAfterIk || bone.type == mdl::BoneType::UnderIk)
+            continue;
+        UpdateLocal(bone, bones, LocalPass::AfterIk);
+        UpdateWorld(bone, bones);
+        PublishTransform(bone, physicsMode);
+    }
 }
 
 } // namespace mikudancestudio

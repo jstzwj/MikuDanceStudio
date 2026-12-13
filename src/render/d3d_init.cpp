@@ -29,6 +29,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "shadow_resources.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -143,7 +144,55 @@ bool CreateRenderDevice(D3DRenderer& renderer) {
     return false;
 }
 
+bool InitShadowEffect(D3DRenderer& renderer, HMODULE module, bool shaderModel3) {
+    if (!EnsureShadowTexture(renderer))
+        return false;
+
+    HRSRC resource = FindResourceA(module, MAKEINTRESOURCEA(0x67), "PNG");
+    const DWORD size = SizeofResource(nullptr, resource);
+    void* data = LockResource(LoadResource(module, resource));
+    d3dx::Api::fromMemEx(renderer.device, data, size, UINT(-1), UINT(-1), 1, 0, D3DFMT_UNKNOWN,
+                         D3DPOOL_MANAGED, DWORD(-1), DWORD(-1), 0, nullptr, nullptr,
+                         &renderer.spriteTexture);
+    if (!EnsureShadowSurfaces(renderer))
+        return false;
+
+    const auto effectResource = MAKEINTRESOURCEA(shaderModel3 ? 118 : 117);
+    if (d3dx::Api::createEffectFromResA(renderer.device, nullptr, effectResource, nullptr,
+                                       nullptr, 0, nullptr, &renderer.effect, nullptr) != D3D_OK)
+        return false;
+
+    renderer.shaderModel3 = shaderModel3;
+    if (!shaderModel3) {
+        D3DSURFACE_DESC description{};
+        renderer.hdrTexture->GetLevelDesc(0, &description);
+        const bool r32f = description.Format == D3DFMT_R32F;
+        renderer.effect->SetInt("SKII1", r32f ? 600 : 500);
+        renderer.shaderModel3 = r32f;
+    }
+    return true;
+}
+
 } // namespace
+
+bool EnsureShadowTexture(D3DRenderer& renderer) {
+    if (renderer.hdrTexture)
+        return true;
+    return SUCCEEDED(d3dx::Api::createTexture(renderer.device, renderer.renderTargetWidth,
+                                              renderer.renderTargetHeight, 1, D3DUSAGE_RENDERTARGET,
+                                              D3DFMT_R32F, D3DPOOL_DEFAULT, &renderer.hdrTexture));
+}
+
+bool EnsureShadowSurfaces(D3DRenderer& renderer) {
+    if (!renderer.shadowSurface &&
+        FAILED(renderer.hdrTexture->GetSurfaceLevel(0, &renderer.shadowSurface)))
+        return false;
+    if (renderer.shadowDepthSurface)
+        return true;
+    return SUCCEEDED(renderer.device->CreateDepthStencilSurface(
+        renderer.renderTargetWidth, renderer.renderTargetHeight, D3DFMT_D24X8,
+        D3DMULTISAMPLE_NONE, 0, FALSE, &renderer.shadowDepthSurface, nullptr));
+}
 
 bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     D3DRenderer* r = app->Renderer(); // 657092
@@ -253,87 +302,11 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
     const int psMajor = (caps.PixelShaderVersion >> 8) & 0xFF;
 
     if (haveD3dx && vsMajor >= 2 && psMajor >= 2) {
-        r->postProcessEnabled = 1;
-        std::int32_t rtW = maxTexW, rtH = maxTexH;
-        if (rtW > 2048)
-            rtW = 2048;
-        if (rtH > 2048)
-            rtH = 2048;
-        r->renderTargetWidth = rtW;
-        r->renderTargetHeight = rtH;
-
-        if (d3dx::Api::createTexture(device, rtW, rtH, 1, D3DUSAGE_RENDERTARGET /*1*/,
-                                static_cast<D3DFORMAT>(114) /*R32F*/, D3DPOOL_DEFAULT /*0*/,
-                                &r->hdrTexture) != D3D_OK) {
-            r->postProcessEnabled = 0;
-        } else {
-            // sprite texture from the embedded PNG (res 0x67)
-            HRSRC res = FindResourceA(hModule, MAKEINTRESOURCEA(0x67), "PNG");
-            DWORD size = SizeofResource(nullptr, res);
-            HGLOBAL glob = LoadResource(hModule, res);
-            void* data = LockResource(glob);
-            d3dx::Api::fromMemEx(device, data, size, UINT(-1), UINT(-1), 1, 0, D3DFMT_UNKNOWN,
-                            D3DPOOL_MANAGED, DWORD(-1), DWORD(-1), 0, nullptr, nullptr,
-                            &r->spriteTexture);
-            IDirect3DSurface9** spriteSurf = &r->shadowSurface;
-            r->hdrTexture->GetSurfaceLevel(0, spriteSurf);
-
-            IDirect3DSurface9** shadowDepth = &r->shadowDepthSurface;
-            if (device->CreateDepthStencilSurface(rtW, rtH, static_cast<D3DFORMAT>(77) /*D24X8*/,
-                                                  D3DMULTISAMPLE_NONE, 0, FALSE, shadowDepth,
-                                                  nullptr) != D3D_OK) {
-                if (*spriteSurf) {
-                    (*spriteSurf)->Release();
-                    *spriteSurf = nullptr;
-                }
-                if (r->hdrTexture) {
-                    r->hdrTexture->Release();
-                    r->hdrTexture = nullptr;
-                }
-                r->postProcessEnabled = 0;
-            } else {
-                ID3DXEffect** effect = &r->effect;
-                HRESULT effectResult;
-                if (vsMajor >= 3 && psMajor >= 3) {
-                    effectResult =
-                        d3dx::Api::createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(118), nullptr,
-                                                   nullptr, 0, nullptr, effect, nullptr);
-                    r->shaderModel3 = 1; // SM3
-                } else {
-                    effectResult =
-                        d3dx::Api::createEffectFromResA(device, nullptr, MAKEINTRESOURCEA(117), nullptr,
-                                                   nullptr, 0, nullptr, effect, nullptr);
-                    // Level-0 format of the HDR texture decides the integer
-                    // the effect receives under the name "SKII1": 114 ==
-                    // D3DFMT_R32F ('r') -> 600 plus the shader-model-3 flag,
-                    // anything else -> 500.  (In the original this is
-                    // IDirect3DTexture9::GetLevelDesc followed by
-                    // ID3DXBaseEffect::SetInt - x86 vtable bytes 0x44 on the
-                    // texture and 0x68 on the effect.)
-                    D3DSURFACE_DESC levelDesc{};
-                    r->hdrTexture->GetLevelDesc(0, &levelDesc);
-                    const bool r32fTarget = levelDesc.Format == D3DFMT_R32F;
-                    (*effect)->SetInt("SKII1", r32fTarget ? 600 : 500);
-                    r->shaderModel3 = static_cast<std::uint8_t>(r32fTarget);
-                }
-                // x64 RVA 0x8388 tests the HRESULT, not the effect pointer.
-                if (effectResult != D3D_OK) {
-                    if (*spriteSurf) {
-                        (*spriteSurf)->Release();
-                        *spriteSurf = nullptr;
-                    }
-                    if (r->hdrTexture) {
-                        r->hdrTexture->Release();
-                        r->hdrTexture = nullptr;
-                    }
-                    if (*shadowDepth) {
-                        (*shadowDepth)->Release();
-                        *shadowDepth = nullptr;
-                    }
-                    r->postProcessEnabled = 0;
-                }
-            }
-        }
+        r->renderTargetWidth = maxTexW > 2048 ? 2048 : maxTexW;
+        r->renderTargetHeight = maxTexH > 2048 ? 2048 : maxTexH;
+        r->postProcessEnabled = InitShadowEffect(*r, hModule, vsMajor >= 3 && psMajor >= 3);
+        if (!r->postProcessEnabled)
+            ReleaseShadowResources(*r);
     }
     DumpEffectStatus(haveD3dx, vsMajor, psMajor, maxTexW, maxTexH, r);
 

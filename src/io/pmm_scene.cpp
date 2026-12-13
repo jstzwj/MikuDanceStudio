@@ -1,0 +1,384 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+#include <commctrl.h>
+#include <commdlg.h>
+#include <btBulletDynamicsCommon.h>
+#include <cstdio>
+#include <cstring>
+
+#include "mikudancestudio/accessory_file_filters.hpp"
+#include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/menu_commands.h"
+#include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/scene_ownership.hpp"
+#include "pmm_io_common.hpp"
+#include "pmm_key_chain.hpp"
+
+namespace mikudancestudio::pmm_io {
+namespace {
+
+const char kJpCannotOpenAcc[] = "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x83\x74\x83\x40\x83\x43"
+                                "\x83\x8B\x28\x25\x73\x29\x82\xAA\x8C\xA9\x82\xC2\x82\xA9\x82\xE8"
+                                "\x82\xDC\x82\xB9\x82\xF1\x0A\x0A\x25\x73\x82\xCC\x8F\xEA\x8F\x8A"
+                                "\x82\xF0\x8E\x77\x92\xE8\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2"
+                                "\x28\x91\xE3\x91\xD6\x89\xC2\x29";
+
+void AllocateTracks(MMDApp& app) {
+    app.CameraKeys() = NewZeroedTrack<mdl::CameraKey>();
+    app.LightKeys() = NewZeroedTrack<mdl::LightKey>();
+    app.ShadowKeys() = NewZeroedTrack<mdl::SelfShadowKey>();
+    app.GravityKeys() = NewZeroedTrack<mdl::GravityKey>();
+    auto& shadow = app.ShadowKeys()[0];
+    shadow.mode = app.Renderer()->postProcessEnabled ? 1 : 0;
+    shadow.distance = 0.01125f;
+    app.SelfShadowMode() = 1;
+    app.state.selfShadowEnabled = 0;
+    auto& gravity = app.GravityKeys()[0];
+    gravity.noise = 10;
+    gravity.acceleration = 9.8f;
+    gravity.direction[1] = -1.0f;
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
+        app.CameraKeys()[i].parentModel = -1;
+    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
+        auto* keys = NewZeroedTrack<mdl::AccessoryKey>();
+        app.AccessoryKeys(i) = keys;
+        keys[0].visible = 1;
+        keys[0].parentModel = -1;
+        keys[0].scale = 1.0f;
+        keys[0].opacity = 1.0f;
+        app.AccessorySlot(i) = nullptr;
+    }
+}
+
+void ReadCameraState(MMDApp& app, int fd) {
+    auto& camera = app.state;
+    Rd(fd, &camera.cameraPosition[0], 4);
+    Rd(fd, &camera.cameraPosition[1], 4);
+    Rd(fd, &camera.cameraPosition[2], 4);
+    Rd(fd, &camera.viewOffsetX, 4);
+    Rd(fd, &camera.viewOffsetY, 4);
+    Rd(fd, &camera.cameraDistance, 4);
+    Rd(fd, &camera.cameraPitch, 4);
+    Rd(fd, &camera.cameraYaw, 4);
+    Rd(fd, &camera.cameraRoll, 4);
+    unsigned char perspective = 0;
+    Rd(fd, &perspective, 1);
+    camera.cameraPerspective = perspective == 1;
+
+    const HWND main = app.MainWindow();
+    const int fov = static_cast<int>(camera.cameraFov);
+    SendDlgItemMessageA(main, panel::kFovSlider, TBM_SETPOS, TRUE, fov);
+    HWND edit = GetDlgItem(main, panel::kFovEdit);
+    SendMessageA(edit, EM_SETSEL, 0, GetWindowTextLengthA(edit));
+    char text[32];
+    sprintf_s(text, "%3d", fov);
+    SendMessageA(edit, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
+    CheckDlgButton(main, panel::kPerspectiveCheckbox,
+                   camera.cameraPerspective == 0 ? BST_CHECKED : BST_UNCHECKED);
+}
+
+void ReadLightState(MMDApp& app, int fd) {
+    const HWND main = app.MainWindow();
+    for (int i = 0; i < 3; ++i)
+        Rd(fd, app.LightColor() + i, sizeof(float));
+    for (int i = 0; i < 3; ++i)
+        Rd(fd, app.LightDirection() + i, sizeof(float));
+    const int sliderIds[] = {panel::kLightColorSliderR, panel::kLightColorSliderG,
+                             panel::kLightColorSliderB, panel::kLightDirSliderX,
+                             panel::kLightDirSliderY,   panel::kLightDirSliderZ};
+    const int editIds[] = {panel::kLightColorEditR, panel::kLightColorEditG,
+                           panel::kLightColorEditB, panel::kLightDirEditX,
+                           panel::kLightDirEditY,   panel::kLightDirEditZ};
+    const float values[] = {app.LightColor()[0],     app.LightColor()[1],
+                            app.LightColor()[2],     app.LightDirection()[0],
+                            app.LightDirection()[1], app.LightDirection()[2]};
+    for (int k = 0; k < 6; ++k) {
+        char text[256];
+        const double scale = k < 3 ? 256.0 : 100.0;
+        SendMessageA(GetDlgItem(main, sliderIds[k]), TBM_SETPOS, 1,
+                     static_cast<int>(values[k] * scale));
+        HWND item = GetDlgItem(main, editIds[k]);
+        SendMessageA(item, EM_SETSEL, 0, GetWindowTextLengthA(item));
+        if (k < 3)
+            sprintf_s(text, 0x100, "%3d", static_cast<int>(values[k] * 256.0));
+        else
+            sprintf_s(text, 0x100, "%+3.1f", values[k]);
+        SendMessageA(item, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
+    }
+}
+
+SceneReadResult LocateAccessory(MMDApp& app, mdl::AccessoryRecord& accessory, const char* name,
+                                PmmStream version) {
+    const HWND main = app.MainWindow();
+    const bool english = app.EnglishUI() != 0;
+    char text[256];
+    sprintf_s(text,
+              english ? "Cannot open file:%s.\n\nPlease select accessory of %s." : kJpCannotOpenAcc,
+              name, name);
+    MessageBoxA(main, text, english ? "open file" : kJpOpenCaption, MB_OK);
+    const auto rememberFolder = [&] {
+        return (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_BYCOMMAND) &
+                MF_CHECKED) != 0;
+    };
+    SetCurrentDirectoryW(app.ExeDir());
+    wchar_t file[256]{}, title[256]{};
+    auto* folder = reinterpret_cast<wchar_t*>(app.state.dirAccs);
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof dialog;
+    dialog.hwndOwner = app.FloatingWindow() ? app.FloatingWindow() : main;
+    dialog.lpstrFilter = english ? kMissingAccessoryFilterEn : kAccessoryFilterJp;
+    dialog.lpstrFile = file;
+    dialog.nMaxFile = _countof(file);
+    dialog.Flags = OFN_FILEMUSTEXIST;
+    dialog.lpstrInitialDir = rememberFolder() ? folder : kWUserAcc;
+    dialog.lpstrDefExt = L"x";
+    dialog.nMaxFileTitle = _countof(title);
+    dialog.lpstrFileTitle = title;
+    dialog.lpstrTitle = english ? L"open file" : kWOpenFile;
+    if (!GetOpenFileNameW(&dialog))
+        return SceneReadResult::Cancelled;
+    if (rememberFolder()) {
+        auto* directory = version == PmmStream::V1 ? title : app.PathWorkspace().projectDirectory;
+        wcscpy_s(folder, 1000, ExtractDirFromPath(directory, file));
+    }
+    return LoadAccessoryObject(&app, &accessory, file) ? SceneReadResult::Loaded
+                                                       : SceneReadResult::AccessoryLoadFailed;
+}
+
+void ReadAccessoryState(int fd, mdl::AccessoryRecord& accessory, PmmStream version) {
+    unsigned char b = 0;
+    Rd(fd, &b, 1);
+    accessory.visible = b & 1;
+    accessory.opacity = static_cast<float>(100 - (b >> 1)) / 100.0f;
+    Rd(fd, &accessory.parentModel, 4);
+    Rd(fd, &accessory.parentBone, 4);
+    for (float& angle : accessory.rotation)
+        Rd(fd, &angle, sizeof angle);
+    Rd(fd, &accessory.scale, 4);
+    for (float& value : accessory.position)
+        Rd(fd, &value, sizeof value);
+    Rd(fd, &b, 1);
+    accessory.shadowEnabled = (b == 1) ? 1 : 0;
+    if (version == PmmStream::V2) {
+        Rd(fd, &b, 1);
+        accessory.additiveBlend = (b == 1) ? 1 : 0;
+    }
+}
+
+SceneReadResult ReadAccessories(MMDApp& app, int fd, PmmStream version) {
+    const HWND main = app.MainWindow();
+    if (Rd(fd, &app.SelectedAccessorySlot(), 1) != 1 ||
+        Rd(fd, &app.DisplayObjectListScrollPosition(), 4) != 4 ||
+        app.SelectedAccessorySlot() >= mdl::kAccessorySlotCount)
+        return SceneReadResult::Cancelled;
+
+    SendDlgItemMessageA(main, panel::kAccessoryCombo, CB_RESETCONTENT, 0, 0);
+    SendDlgItemMessageA(main, panel::kAttachBoneCombo, CB_RESETCONTENT, 0, 0);
+    unsigned char count = 0;
+    if (Rd(fd, &count, 1) != 1)
+        return SceneReadResult::Cancelled;
+    EnableMenuItem(GetMenu(main), MDS_CMD_ACCESSORY_SETTINGS, count ? MF_ENABLED : MF_GRAYED);
+    char name[101]{};
+    for (int i = 0; i < count; ++i) {
+        if (Rd(fd, name, 100) != 100)
+            return SceneReadResult::Cancelled;
+        SendDlgItemMessageA(main, panel::kAccessoryCombo, CB_ADDSTRING, 0,
+                            reinterpret_cast<LPARAM>(name));
+    }
+    for (int i = 0; i < count; ++i) {
+        unsigned char slot = 0;
+        if (Rd(fd, &slot, 1) != 1 || slot >= mdl::kAccessorySlotCount || app.AccessorySlot(slot))
+            return SceneReadResult::Cancelled;
+        auto*& object = app.AccessorySlot(slot);
+        object = new mdl::AccessoryRecord{};
+        InitAccessoryRecord(object);
+        char path[257]{};
+        wchar_t resolved[256]{};
+        if (Rd(fd, name, 100) != 100 || Rd(fd, path, 256) != 256)
+            return SceneReadResult::Cancelled;
+        ResolveAnsiUserFile(app.Renderer(), path, resolved, _countof(resolved),
+                            app.PathWorkspace());
+        if (!LoadAccessoryObject(&app, object, resolved)) {
+            const auto result = LocateAccessory(app, *object, name, version);
+            if (result != SceneReadResult::Loaded)
+                return result;
+        }
+        Rd(fd, &object->order, 1);
+        strncpy_s(object->name, name, _TRUNCATE);
+        if (!ReadGlobalTrack(fd, app.AccessoryKeys(slot), ReadPmmAccessoryKey))
+            return SceneReadResult::Cancelled;
+        ReadAccessoryState(fd, *object, version);
+    }
+    RestoreLoadedAccessorySelection(app);
+    return SceneReadResult::Loaded;
+}
+
+template <class Key, class Warn>
+void RepairChain(Key* keys, std::uint32_t root, std::size_t capacity, Warn warn) {
+    keys[root].previous = 0;
+    std::uint32_t previous = root;
+    while (const auto next = keys[previous].next) {
+        if (next >= capacity || keys[next].previous != previous || next == root) {
+            warn(keys[previous].frame);
+            keys[previous].next = 0;
+            break;
+        }
+        previous = next;
+    }
+}
+
+} // namespace
+
+SceneReadResult ReadSceneTracks(MMDApp& app, int fd, PmmStream version) {
+    AllocateTracks(app);
+    const auto readCamera = version == PmmStream::V1 ? ReadPmmCameraKey<PmmStream::V1>
+                                                     : ReadPmmCameraKey<PmmStream::V2>;
+    if (!ReadGlobalTrack(fd, app.CameraKeys(), readCamera))
+        return SceneReadResult::Cancelled;
+    ReadCameraState(app, fd);
+    if (!ReadGlobalTrack(fd, app.LightKeys(), ReadPmmLightKey))
+        return SceneReadResult::Cancelled;
+    ReadLightState(app, fd);
+    return ReadAccessories(app, fd, version);
+}
+
+void RepairKeyChains(MMDApp& app) {
+    const HWND main = app.MainWindow();
+    // Both readers report all broken display chains before checking any bone chains.
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (auto* model = app.ModelSlot(slot)) {
+            RepairChain(model->displayKeys, 0, mdl::kDisplayKeyCapacity,
+                        [&](int frame) { WarnBrokenDisplayKeyChain(main, model->name, frame); });
+        }
+    }
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        auto* model = app.ModelSlot(slot);
+        if (!model)
+            continue;
+        for (std::uint32_t bone = 0; bone < model->boneCount; ++bone) {
+            RepairChain(model->boneKeys, bone, mdl::kBoneKeyCapacity, [&](int frame) {
+                WarnBrokenBoneKeyChain(main, model->name, model->boneTable[bone].name, frame);
+            });
+        }
+    }
+}
+
+void RestoreSceneEnvironment(MMDApp& app) {
+    const HWND main = app.MainWindow();
+    wchar_t wndText[256];
+    if (app.Renderer()->postProcessEnabled != 0) {
+        RefreshSelfShadowPanel(&app);
+    } else {
+        app.state.selfShadowEnabled = 0;
+        app.state.selfShadowMode = 0;
+    }
+    CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_SELF_SHADOW,
+                  app.state.selfShadowEnabled != 0 ? 8 : 0);
+    {
+        mdl::ModelRecord* m = app.ModelSlot(app.SelectedModelSlot());
+        if (m != nullptr && app.CameraMode() == 0 && m->shadowEnabled != 0)
+            SendMessageA(GetDlgItem(main, panel::kShadowCheckbox), BM_SETCHECK, 1, 0);
+    }
+    {
+        float dir[3] = {app.state.gravityX, app.state.gravityY, app.state.gravityZ};
+        d3dx::Api::vec3Normalize(dir, dir);
+        const float mag = app.state.gravityMagnitude;
+        const float v[4] = {dir[0] * mag * 10.0f, dir[1] * mag * 10.0f, dir[2] * mag * 10.0f, 0.0f};
+        PhysicsScene* const physics = app.Physics();
+        if (physics && physics->world) {
+            physics->world->setGravity(btVector3(v[0], v[1], v[2]));
+        }
+    }
+    swprintf_s(wndText, 0x100, kAppTitleFormat,
+               reinterpret_cast<const wchar_t*>(app.state.envFileName));
+    SetWindowTextW(main, wndText);
+}
+
+void RestoreEditorControls(MMDApp& app, const int* lastFrame) {
+    const HWND main = app.MainWindow();
+    auto** slots = app.ModelSlots();
+    char lbText[256];
+    {
+        const LRESULT sel =
+            SendMessageA(GetDlgItem(main, panel::kMainComboModel), CB_GETCURSEL, 0, 0);
+        SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_RESETCONTENT, 0, 0);
+        if (sel == 0) {
+            if (app.EnglishUI() != 0) {
+                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>("camera"));
+                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>("light"));
+                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>("s shadow"));
+                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>("gravity"));
+            } else {
+                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(kWCamera));
+                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(kWLight));
+                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(kWSelfSh));
+                SendMessageW(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(kWGravity));
+            }
+            const LRESULT n =
+                SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_GETCOUNT, 0, 0);
+            for (LRESULT i = 0; i < n; ++i) {
+                SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_GETLBTEXT,
+                             static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(lbText));
+                SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
+                             reinterpret_cast<LPARAM>(lbText));
+            }
+            SendMessageA(GetDlgItem(main, panel::kRegisterScopeCombo), CB_SETCURSEL, 0, 0);
+        } else {
+            int found = 0;
+            while (found < kModelSlotCount &&
+                   (slots[found] == nullptr ||
+                    slots[found]->comboSelIndex != static_cast<unsigned char>(sel)))
+                ++found;
+            if (found < kModelSlotCount) {
+                app.SetSelectedModelSlot(static_cast<unsigned char>(found));
+                PostLoadInit(slots[found]);
+            }
+        }
+    }
+    if (app.state.floatingWindow != 0) {
+        RefreshSeparateWindowViewport(&app);
+        InvalidateRect(reinterpret_cast<HWND>(app.state.floatingWindow), nullptr, FALSE);
+    }
+    if (lastFrame) {
+        char text[32];
+        sprintf_s(text, "%d", *lastFrame);
+        SetWindowTextA(GetDlgItem(app.state.floatingWindow
+                                      ? reinterpret_cast<HWND>(app.state.floatingWindow)
+                                      : main,
+                                  panel::kGotoFrameEdit),
+                       text);
+    }
+    if (app.CameraMode() != 0) {
+        RefreshLightPanel(&app);
+        PanelPaint(&app);
+    }
+}
+
+void RefreshLoadedScene(MMDApp& app, PmmStream version) {
+    InvalidateRect(app.MainWindow(), nullptr, FALSE);
+    RelayoutSidebarControls(&app);
+    app.PhysicsResetPending() = 1;
+    app.state.windowLayoutReady = 1;
+    app.ApplyTimelineLightState();
+    TraceSceneLightState(&app, version == PmmStream::V1 ? "pmm-v1-load-tail" : "pmm-load-tail");
+    PostViewRefresh(&app);
+}
+
+void ResetFailedScene(MMDApp& app, SceneReadResult result) {
+    ResetAppState(&app);
+    if (result != SceneReadResult::AccessoryLoadFailed)
+        HandleWindowSize(&app);
+}
+
+} // namespace mikudancestudio::pmm_io
