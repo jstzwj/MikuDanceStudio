@@ -1,35 +1,25 @@
-// ===========================================================================
-// VA 0x0043E970 - model frame-range scale/apply
-// ===========================================================================
-// The dialog supplies an inclusive range [start,end] and a positive scale.
-// Every selected family is rebuilt through the original registrar:
-//   688 bone keys, 689 morph keys, 690 model display/IK keys.
-// Keys inside the range are scaled around start; keys after end are shifted by
-// the range's length delta.  Bone edits use MMD's paired type-4/type-2 undo
-// transaction, while morph/display follow the original no-extra-ring path.
-// Reference: IDA v9.32 disassembly/decompile 0x43E970..0x4403AE.
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
-#include <vector>
+#include <limits>
+#include <type_traits>
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../model/selected_keys.hpp"
+#include "model_frame_records.hpp"
 
 namespace mikudancestudio {
 namespace {
+using editor::ClipboardBuffer;
 
-// Porting-era trace under MIKUDANCESTUDIO_STATE_DUMP_DIR (CMake option
-// MIKUDANCESTUDIO_DIAG, default OFF); the OFF stub keeps the call sites
-// valid and inlines away to nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
 void TraceRange(const char* stage, int value = -1) {
     char directory[MAX_PATH]{};
@@ -53,242 +43,87 @@ inline void TraceRange(const char*, int = -1) {
 }
 #endif
 
-// x64 sub_7FF7CB4BD470 computes both frame maps in SSE single precision:
-//   (int)(float)((float)(int)(frame - start) * (float)scale)
-// i.e. cvtsi2ss -> mulss (round-to-nearest float product) -> cvttss2si.
-// A double product (the x87 shape of the x86 build) diverges by one frame
-// at common values (e.g. scale 1.05, diff 20: float rounds 20.9999990 up
-// to 21.0f and truncates to 21, double truncates to 20), so the multiply
-// and the truncation must both stay in float.
-std::uint32_t ScaledRelativeFrame(std::uint32_t frame, std::uint32_t start, std::uint32_t end,
-                                  double scale) {
-    const float f = static_cast<float>(scale);
-    if (frame <= end) {
-        const float m = static_cast<float>(static_cast<std::int32_t>(frame - start)) * f;
-        return static_cast<std::uint32_t>(static_cast<std::int32_t>(m));
+struct FrameRange {
+    std::uint32_t start;
+    std::uint32_t end;
+    float scale;
+
+    std::uint32_t RelativeFrame(std::uint32_t frame) const {
+        // Keys after the interval move by the change in its length.
+        const auto anchor = std::min(frame, end);
+        const auto distance = static_cast<std::int32_t>(anchor - start);
+        const float scaled = static_cast<float>(distance) * scale;
+        // Integer conversion on overflow produces INT_MIN on both Windows targets.
+        constexpr auto minFrame = std::numeric_limits<std::int32_t>::min();
+        const auto offset =
+            scaled >= static_cast<float>(minFrame) && scaled < -static_cast<float>(minFrame)
+                ? static_cast<std::int32_t>(scaled)
+                : minFrame;
+        return static_cast<std::uint32_t>(offset) + (frame - anchor);
     }
-    const float m = static_cast<float>(static_cast<std::int32_t>(end - start)) * f;
-    return frame + static_cast<std::uint32_t>(static_cast<std::int32_t>(m)) - end;
-}
-
-template <typename Key> int TrackOwner(const Key* keys, int index, int rootCount) {
-    while (index >= rootCount)
-        index = static_cast<int>(keys[index].previous);
-    return index;
-}
-
-void ClearBoneMarks(mdl::BoneKey* keys) {
-    for (int i = 0; i < static_cast<int>(mdl::kBoneKeyCapacity); ++i)
-        keys[i].allocated = 0;
-}
-
-void ClearMorphMarks(mdl::MorphKey* keys) {
-    for (int i = 0; i < static_cast<int>(mdl::kMorphKeyCapacity); ++i)
-        keys[i].allocated = 0;
-}
-
-void ClearDisplayMarks(mdl::DisplayKey* keys) {
-    for (int i = 0; i < static_cast<int>(mdl::kDisplayKeyCapacity); ++i)
-        keys[i].allocated = 0;
-}
-
-struct DisplayCopy {
-    std::uint32_t frame{};
-    unsigned char view{};
-    std::vector<mdl::IkClipboardState> ik;
-    std::vector<mdl::SelectorClipboardState> relations;
 };
 
-void ScaleBoneKeys(MMDApp* app, mdl::ModelRecord* model, HWND hDlg, std::uint32_t start,
-                   std::uint32_t end, double scale) {
-    if (IsDlgButtonChecked(hDlg, panel::kScaleBoneCheckbox) != BST_CHECKED)
-        return;
-
-    mdl::BoneKey* const keys = model->boneKeys;
-    mdl::MorphKey* const morphKeys = model->morphKeys;
-    mdl::DisplayKey* const displayKeys = model->displayKeys;
-    mdl::BoneRecord* const bones = model->boneTable;
-    const int boneCount = static_cast<int>(model->boneCount);
-
-    int count = 0;
-    for (int i = 0; i < static_cast<int>(mdl::kBoneKeyCapacity); ++i) {
-        mdl::BoneKey& key = keys[i];
-        key.allocated = 0;
-        const std::uint32_t frame = key.frame;
-        if ((frame != 0 || i < boneCount) && frame >= start) {
-            key.allocated = 1;
-            ++count;
-        }
-    }
-    if (count == 0)
-        return;
-    TraceRange("bone.count", count);
-
-    ClearMorphMarks(morphKeys);
-    ClearDisplayMarks(displayKeys);
-
-    std::vector<mdl::BoneClipboardRecord> copies(static_cast<std::size_t>(count));
-    int outIndex = 0;
-    for (int i = 0; i < static_cast<int>(mdl::kBoneKeyCapacity); ++i) {
-        const mdl::BoneKey& key = keys[i];
-        if (key.allocated == 0)
-            continue;
-        auto& out = copies[static_cast<std::size_t>(outIndex++)];
-        const int owner = TrackOwner(keys, i, boneCount);
-        strcpy_s(out.name, bones[owner].name);
-        out.frame = ScaledRelativeFrame(key.frame, start, end, scale);
-        std::memcpy(out.rotation, key.rotation, sizeof(key.rotation));
-        std::memcpy(out.position, key.position, sizeof(key.position));
-        out.physicsDisabled = key.physicsDisabled;
-        std::memcpy(out.interpolation, key.interpolation, sizeof(key.interpolation));
-    }
-
-    // Deleting the marked originals creates the first type-2 snapshot.
-    // The inline block turns it into type 4 and opens the paired insertion
-    // snapshot before the registrar starts touching the new records.
-    DeleteMarkedKeyframes(app);
-    TraceRange("bone.deleted");
-    BeginRangeScaleBoneUndo(model, app->CurrentFrame(), count);
-    TraceRange("bone.undo_open");
-    ResetBoneKeyCursor(model);
-    for (auto& copy : copies) {
-        if (!RegisterBoneKey(model, copy, static_cast<int>(start), 0))
+void Reinsert(MMDApp& app, mdl::ModelRecord& model, ClipboardBuffer<mdl::BoneClipboardRecord>& keys,
+              int start) {
+    BeginRangeScaleBoneUndo(&model, app.CurrentFrame(), static_cast<int>(keys.size()));
+    ResetBoneKeyCursor(&model);
+    for (std::uint32_t i = 0; i < keys.size(); ++i) {
+        if (!RegisterBoneKey(&model, keys[i], start, 0))
             break;
     }
-    TraceRange("bone.inserted");
 }
 
-void ScaleMorphKeys(MMDApp* app, mdl::ModelRecord* model, HWND hDlg, std::uint32_t start,
-                    std::uint32_t end, double scale) {
-    if (IsDlgButtonChecked(hDlg, panel::kScaleMorphCheckbox) != BST_CHECKED)
-        return;
-
-    mdl::BoneKey* const boneKeys = model->boneKeys;
-    mdl::MorphKey* const keys = model->morphKeys;
-    mdl::DisplayKey* const displayKeys = model->displayKeys;
-    mdl::MorphRecord* const morphs = model->morphs;
-    const int morphCount = static_cast<int>(model->morphCount);
-
-    int count = 0;
-    for (int i = 0; i < static_cast<int>(mdl::kMorphKeyCapacity); ++i) {
-        mdl::MorphKey& key = keys[i];
-        key.allocated = 0;
-        const std::uint32_t frame = key.frame;
-        if ((frame != 0 || i < morphCount) && frame >= start) {
-            key.allocated = 1;
-            ++count;
-        }
-    }
-    if (count == 0)
-        return;
-    TraceRange("morph.count", count);
-
-    ClearBoneMarks(boneKeys);
-    ClearDisplayMarks(displayKeys);
-
-    std::vector<mdl::MorphClipboardRecord> copies(static_cast<std::size_t>(count));
-    int outIndex = 0;
-    for (int i = 0; i < static_cast<int>(mdl::kMorphKeyCapacity); ++i) {
-        const mdl::MorphKey& key = keys[i];
-        if (key.allocated == 0)
-            continue;
-        auto& out = copies[static_cast<std::size_t>(outIndex++)];
-        const int owner = TrackOwner(keys, i, morphCount);
-        strcpy_s(out.name, morphs[owner].name);
-        out.frame = ScaledRelativeFrame(key.frame, start, end, scale);
-        std::memcpy(&out.value, &key.value, sizeof(out.value));
-    }
-
-    DeleteMarkedKeyframes(app);
-    TraceRange("morph.deleted");
-    ResetMorphKeyCursor(model);
-    for (const auto& copy : copies) {
-        if (!RegisterMorphKeyFromRecord(model, copy, static_cast<int>(start)))
+void Reinsert(MMDApp&, mdl::ModelRecord& model, ClipboardBuffer<mdl::MorphClipboardRecord>& keys,
+              int start) {
+    ResetMorphKeyCursor(&model);
+    for (std::uint32_t i = 0; i < keys.size(); ++i) {
+        if (!RegisterMorphKeyFromRecord(&model, keys[i], start))
             break;
     }
-    TraceRange("morph.inserted");
 }
 
-void ScaleDisplayKeys(MMDApp* app, mdl::ModelRecord* model, HWND hDlg, std::uint32_t start,
-                      std::uint32_t end, double scale) {
-    if (IsDlgButtonChecked(hDlg, panel::kScaleDispIkCheckbox) != BST_CHECKED)
-        return;
-
-    mdl::BoneKey* const boneKeys = model->boneKeys;
-    mdl::MorphKey* const morphKeys = model->morphKeys;
-    mdl::DisplayKey* const keys = model->displayKeys;
-    mdl::BoneRecord* const bones = model->boneTable;
-    mdl::IkChain* const ikChains = model->ikChains;
-    const mdl::BoneOrderEntry* const selectors = model->boneOrderTable;
-    const int ikCount = static_cast<int>(model->ikChainCount);
-    const int relationCount = static_cast<int>(model->boneOrderCount);
-
-    int count = 0;
-    for (int i = 0; i < static_cast<int>(mdl::kDisplayKeyCapacity); ++i) {
-        mdl::DisplayKey& key = keys[i];
-        key.allocated = 0;
-        const std::uint32_t frame = key.frame;
-        if (frame >= start && frame != 0) {
-            key.allocated = 1;
-            ++count;
-        }
-    }
-    if (count == 0)
-        return;
-    TraceRange("display.count", count);
-
-    ClearBoneMarks(boneKeys);
-    ClearMorphMarks(morphKeys);
-
-    std::vector<DisplayCopy> copies;
-    copies.reserve(static_cast<std::size_t>(count));
-    for (int keyIndex = 0; keyIndex < static_cast<int>(mdl::kDisplayKeyCapacity); ++keyIndex) {
-        const mdl::DisplayKey& key = keys[keyIndex];
-        if (key.allocated == 0)
-            continue;
-
-        DisplayCopy copy;
-        copy.frame = ScaledRelativeFrame(key.frame, start, end, scale);
-        copy.view = key.visible;
-        copy.ik.resize(static_cast<std::size_t>(ikCount));
-        const unsigned char* const keyIk = mdl::IkStates(key);
-        for (int i = 0; i < ikCount; ++i) {
-            auto& out = copy.ik[i];
-            const int bone = ikChains[i].boneIndex;
-            strcpy_s(out.boneName, bones[bone].name);
-            out.enabled = keyIk[i];
-        }
-
-        copy.relations.resize(static_cast<std::size_t>(relationCount));
-        const mdl::BoneReference* const keyRelations = mdl::SelectorStates(key);
-        for (int i = 0; i < relationCount; ++i) {
-            auto& out = copy.relations[i];
-            if (i != 0) {
-                const int bone = selectors[i].boneIndex;
-                strcpy_s(out.boneName, bones[bone].name);
-            }
-            out.modelIndex = keyRelations[i].modelIndex;
-            out.boneIndex = keyRelations[i].boneIndex;
-        }
-        copies.push_back(std::move(copy));
-    }
-
-    DeleteMarkedKeyframes(app);
-    TraceRange("display.deleted");
-    ResetDisplayKeyCursor(model);
-    for (const auto& copy : copies) {
-        if (!RegisterDisplayKeyFromRecord(model, static_cast<int>(copy.frame), copy.view, ikCount,
-                                          copy.ik.data(), relationCount, copy.relations.data(),
-                                          static_cast<int>(start)))
+void Reinsert(MMDApp&, mdl::ModelRecord& model, ClipboardBuffer<mdl::DisplayClipboardRecord>& keys,
+              int start) {
+    ResetDisplayKeyCursor(&model);
+    for (std::uint32_t i = 0; i < keys.size(); ++i) {
+        if (!editor::RegisterFrame(model, keys[i], start))
             break;
     }
-    TraceRange("display.inserted");
 }
 
+template <class Record, class Key>
+void ScaleTrack(MMDApp& app, mdl::ModelRecord& model, Key* keys, std::size_t capacity,
+                std::uint32_t roots, const FrameRange& range) {
+    mdl::KeySlots slots;
+    for (std::uint32_t i = 0; i < capacity; ++i) {
+        auto& key = keys[i];
+        key.allocated = (i < roots || key.frame != 0) && key.frame >= range.start;
+        if (key.allocated)
+            slots.push_back(i);
+    }
+    if (slots.empty())
+        return;
+
+    // Delete only this family. A subsequent pass must see the original keys of the others.
+    if constexpr (!std::is_same_v<Key, mdl::BoneKey>)
+        mdl::ClearModelKeyMarks(model.boneKeys, mdl::kBoneKeyCapacity);
+    if constexpr (!std::is_same_v<Key, mdl::MorphKey>)
+        mdl::ClearModelKeyMarks(model.morphKeys, mdl::kMorphKeyCapacity);
+    if constexpr (!std::is_same_v<Key, mdl::DisplayKey>)
+        mdl::ClearModelKeyMarks(model.displayKeys, mdl::kDisplayKeyCapacity);
+
+    ClipboardBuffer<Record> copies(slots.size());
+    for (std::size_t i = 0; i < slots.size(); ++i) {
+        const auto slot = slots[i];
+        if (!editor::CopyFrame(copies[i], model, slot, range.RelativeFrame(keys[slot].frame)))
+            return;
+    }
+
+    DeleteMarkedKeyframes(&app);
+    Reinsert(app, model, copies, static_cast<int>(range.start));
+}
 } // namespace
 
-// VA 0x0043E970 - read the dialog's start/end/scale fields
-// and re-register the selected key families through the scaled range.
 void ApplyFrameRangeScale(HWND hDlg) {
     TraceRange("entered");
     MMDApp* const app = g_Block;
@@ -298,30 +133,34 @@ void ApplyFrameRangeScale(HWND hDlg) {
     if (model == nullptr)
         return;
 
-    char text[256]{};
+    char text[8]{};
     GetWindowTextA(GetDlgItem(hDlg, panel::kScaleFromEdit), text, 8);
     const std::int32_t startSigned = std::atol(text);
     GetWindowTextA(GetDlgItem(hDlg, panel::kScaleToEdit), text, 8);
     const std::int32_t endSigned = std::atol(text);
     TraceRange("start", startSigned);
     TraceRange("end", endSigned);
-    if (endSigned - startSigned <= 0)
+    if (endSigned <= startSigned)
         return;
 
-    // (between modelOffsetZ and morphFrameShift), no state member yet.
     app->FrameRangeStartFrame() = startSigned;
     GetWindowTextA(GetDlgItem(hDlg, panel::kScaleRateEdit), text, 8);
-    const double scale = std::atof(text);
-    TraceRange("scale_x1000", static_cast<int>(scale * 1000.0));
-    if (scale < 0.0000099999997 || scale == 1.0)
+    const float scale = static_cast<float>(std::atof(text));
+    if (!(scale >= 0.00001f) || scale == 1.0f)
         return;
 
-    const std::uint32_t start = static_cast<std::uint32_t>(startSigned);
-    const std::uint32_t end = static_cast<std::uint32_t>(endSigned);
+    const FrameRange range{static_cast<std::uint32_t>(startSigned),
+                           static_cast<std::uint32_t>(endSigned), scale};
     TraceRange("begin");
-    ScaleBoneKeys(app, model, hDlg, start, end, scale);
-    ScaleMorphKeys(app, model, hDlg, start, end, scale);
-    ScaleDisplayKeys(app, model, hDlg, start, end, scale);
+    if (IsDlgButtonChecked(hDlg, panel::kScaleBoneCheckbox) == BST_CHECKED)
+        ScaleTrack<mdl::BoneClipboardRecord>(*app, *model, model->boneKeys, mdl::kBoneKeyCapacity,
+                                             model->boneCount, range);
+    if (IsDlgButtonChecked(hDlg, panel::kScaleMorphCheckbox) == BST_CHECKED)
+        ScaleTrack<mdl::MorphClipboardRecord>(*app, *model, model->morphKeys,
+                                              mdl::kMorphKeyCapacity, model->morphCount, range);
+    if (IsDlgButtonChecked(hDlg, panel::kScaleDispIkCheckbox) == BST_CHECKED)
+        ScaleTrack<mdl::DisplayClipboardRecord>(*app, *model, model->displayKeys,
+                                                mdl::kDisplayKeyCapacity, 0, range);
     TraceRange("families_done");
 
     const std::uint32_t modelMax = model->maxFrame;

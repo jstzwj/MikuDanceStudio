@@ -1,44 +1,4 @@
-// ===========================================================================
-// VA 0x00446A70 - HandleLButtonDown  (original: sub_446A70)
-// ===========================================================================
-// WM_LBUTTONDOWN handler for the model-editor panel (sole caller: WndProc
-// 0x4C3A10 @ 0x4C412D).  The largest UI function (~0x3F27 bytes, 3591
-// instructions).  this+4 / this+8 hold the click X / Y coordinates.
-//
-// Click regions (gates computed once up front):
-//   var_190 = Y > 160 ; var_1A0 = Y < clientBottom - 0xF8 (248)
-//   A. Margin column  X in (4, 20):    row-type display-flag toggle
-//      (model[0x26D0] table, 0x65-stride, flag at +0x64) + RebuildTimelineTrackPanel
-//   B. Name column    X in (20, 95]:  bone/morph row selection + keyframe
-//      insert (0x4A1510) - display-mode sub-branch when byte 0x2F8 set
-//   C. Main area      X in (95, sidebar-18) && Y gates: selection bitmap
-//      clear across all 100 model slots, scrollbar 0x1A1 sync, per-slot
-//      frame apply (0x4B4260 / 0x4A02C0), mode branch on byte 0x2F8,
-//      scroll clamp, PanelPaint (0x414610), timeline strip redraw
-//      (0x4C2A00 + InvalidateRect), physics sync (0x4C2B80 / 0x4C3530)
-//   D. else: interpolation control-point hit test (rects derived from bytes
-//      0x9DA05/0x9DA06 and 0x9DA07/0x9DA08 + client bottom) -> keyframe
-//      snapshot + dragged control point 0x9DA09 = 1 (first) / 2 (second)
-//
-// Every path funnels into the shared tail (dirty flag 0xA0189, click anchor
-// 0xA018C/0xA0190) and the selection-count re-evaluation (0xA03EC region,
-// 0x40 dwords, per-model flag counting + qsort + 0x49D410 feed).
-//
-// Layout: HandleLButtonDown keeps the S1 gates and dispatches to one
-// file-local sub-function per click region; every original `goto L_tail`
-// exit became a plain return, and the L_rowtype forward jump inside the
-// name column is kept verbatim:
-//   HandleLButtonDown_MarginColumnToggle   S2    0x446B01-0x446B9C
-//   HandleLButtonDown_NameColumnHit        S3+S4 0x446BA1-0x44738F
-//   HandleLButtonDown_TimelineAreaHit      S5-S6 0x447390-0x448EEB
-//   HandleLButtonDown_FrameStripHit        S7    0x44A468-0x44A850
-//   HandleLButtonDown_InterpolationControlPointHit       S7b   0x44A855-0x44A97D
-//
-// Reference: ../translated/MikuMikuDance/fcn_00446a70.cpp
-//   NOTE: the translated file is a register-tracking re-render that deviates
-//   in places (coordinate mapping, message ids, helper arg lists); this port
-//   follows the IDA decompilation of MikuMikuDance.exe 0x446A70.
-// =========================================================================//
+// Timeline, track list and interpolation curve mouse input.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -48,7 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new>
+#include "../model/bone_edit_history.hpp"
 
 #include "timeline_selection.hpp"
 #include "slider_position.hpp"
@@ -60,25 +20,14 @@
 
 namespace mikudancestudio {
 
-// ---- file-local helpers (extracted from sub_446A70, original VAs in the
-//      comments) -----------------------------------------------------------
-
-// Signed division by 13 (original magic 0x4EC4EC4F, sar 2) - used for the
-// (coord - 100) / 13 row indexing.  (sub_446A70 @ 0x4473F8 etc.)
 static int FrameColumnFromDelta(int v) {
     return v / kTimelineFrameColumnWidth;
 }
 
-// Signed division by 14 (original magic 0x92492493, sar 3) - used for the
-// (coord - 160) / 14 and (coord - 216) / 14 row indexing.  (sub_446A70 @
-// 0x446B5C, 0x446CA2, 0x4472E7)
 static int TrackRowFromDelta(int v) {
     return v / kTimelineTrackRowHeight;
 }
 
-// Active model pointer = slot[byte this+0x910] of the 100-slot array at
-// this+0x780.  (sub_446A70 pattern @ 0x446B48, re-read every use like the
-// original reloads it in every loop iteration)
 static mdl::ModelRecord* ActiveModel(MMDApp* app) {
     return app->SelectedModel();
 }
@@ -87,193 +36,24 @@ static mdl::ModelRecord* ModelAtSlot(MMDApp* app, std::size_t slot) {
     return app->ModelSlot(static_cast<int>(slot));
 }
 
-// Byte-wise string equality used for the combo-list matching (original
-// inline 2-byte-step loop @ 0x446F01 / 0x446F50).
-static bool MatchText(const char* a, const char* b) {
-    while (*a != '\0') {
-        if (*a != *b)
-            return false;
-        ++a;
-        ++b;
-    }
-    return *b == '\0';
-}
-
-// Shared selection-change point (loc_448EEB-0x44A437): dirty flag + click
-// anchor + selection-count re-evaluation (0xA03EC region, per-array flag
-// counting + record fills + qsort), panel repaint (0x414610) and the
-// selection-range reset (0xA05C0-0xA05CC / 0xA05D0).
-// (sub_446A70 @ 0x448EEB-0x44A437)
-static void SelectionStats(MMDApp* app, int x, int y, HWND hwnd) {
+static void BeginTimelineDrag(MMDApp* app, int x, int y, HWND hwnd) {
     app->SelectionBoxDragging() = 1;
     app->SelectionBoxAnchorX() = x - 6;
-    app->SelectionBoxAnchorY() = y - 0x91;
-    if (app->TimelineSelectionChanged() != 0) {
+    app->SelectionBoxAnchorY() = y - 145;
+    if (app->TimelineSelectionChanged()) {
         app->ReleaseTimelineSelectionRecords();
-        if (app->CameraMode() != 0) { // 760 (0x2F8)
+        if (app->CameraMode()) {
             CollectGlobalTimelineSelection(*app);
-            // 0x4495BD jle
-        } else {
-            // ---- edit-mode stats (loc_4497A1-0x44A426) ------------------------
-            // count the 6 bone display flags (model+0x26E0, 0x168-stride,
-            // flags at +0x38+i*0x3C) into 0xA0414
-            std::int32_t& selectedBoneKeyCount =
-                app->TimelineSelectionCount(TimelineSelectionBand::ModelBone);
-            selectedBoneKeyCount = 0;
-            mdl::ModelRecord* m = ActiveModel(app);
-            if (m != nullptr) {
-                mikudancestudio::mdl::BoneKey* bones = m->boneKeys;
-                for (std::size_t i = 0; i < mikudancestudio::mdl::kBoneKeyCapacity; ++i)
-                    if (bones[i].allocated != 0)
-                        ++selectedBoneKeyCount;
-                if (selectedBoneKeyCount > 0) {
-                    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);  // 400
-                    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE); // 401
-                    // keyframe-cluster append on the active model (0x449886-0x449A5A)
-                    auto* record = m;
-                    record->undoDirty = 1;
-                    record->redoDirty = 0;
-                    std::uint32_t& kf = record->UndoCursor();
-                    kf = kf + 1;
-                    if (kf >= mdl::kUndoHistoryDepth)
-                        kf = 0;
-                    record->LatestUndoCursor() = kf;
-                    auto& undo = record->undoRings[0].slots[kf];
-                    undo.operation = mdl::UndoOperation::BoneKeys;
-                    undo.frame = app->state.currentFrame;
-                    auto*& bufSlot = undo.bonePose;
-                    if (bufSlot != nullptr) {
-                        ::operator delete(bufSlot);
-                        bufSlot = nullptr;
-                    }
-                    const std::int32_t boneN = m->boneCount;
-                    bufSlot = static_cast<mikudancestudio::mdl::BonePoseSnapshot*>(
-                        ::operator new(static_cast<std::size_t>(boneN) *
-                                       sizeof(mikudancestudio::mdl::BonePoseSnapshot)));
-                    memset(bufSlot, 0,
-                           static_cast<std::size_t>(boneN) *
-                               sizeof(mikudancestudio::mdl::BonePoseSnapshot));
-                    mikudancestudio::mdl::BoneRecord* srcBase = m->boneTable;
-                    unsigned char* flagMap = m->bonePhysicsState;
-                    for (int i = 0; i < boneN; ++i) {
-                        auto& out = bufSlot[i];
-                        out.boneIndex = i;
-                        memcpy(out.position, srcBase[i].trans, sizeof out.position);
-                        memcpy(out.rotation, srcBase[i].rotQuat, sizeof out.rotation);
-                        out.poseEdited = flagMap[i];
-                    }
-                    // second keyframe cluster + data buffer (0x449BB5-0x449CC2)
-                    undo.recordCount = 0;
-                    auto*& dataSlot = undo.keySnapshots;
-                    if (dataSlot != nullptr) {
-                        ::operator delete(dataSlot);
-                        dataSlot = nullptr;
-                    }
-                    dataSlot = static_cast<mdl::BoneKeyUndoEntry*>(::operator new(
-                        static_cast<std::size_t>(selectedBoneKeyCount) * sizeof(*dataSlot)));
-                    memset(dataSlot, 0,
-                           static_cast<std::size_t>(selectedBoneKeyCount) * sizeof(*dataSlot));
-                    memset(m->keyVisitMap, 0, sizeof(m->keyVisitMap));
-                    // feed every set bone flag to 0x49D410 (0x449CF0-0x449D1C)
-                    for (std::size_t i = 0; i < mikudancestudio::mdl::kBoneKeyCapacity; ++i)
-                        if (bones[i].allocated != 0)
-                            AppendBoneKeyToUndo(ActiveModel(app), static_cast<int>(i));
-                    // bone-temp records (0x449D1E-0x449F53): 6 flags per 0x168-stride
-                    // record -> 0xA0414/0xA0418, qsorted
-                    std::int32_t* bout = static_cast<std::int32_t*>(
-                        ::operator new(static_cast<std::size_t>(selectedBoneKeyCount) * 0x10));
-                    app->TimelineSelectionRecords(TimelineSelectionBand::ModelBone) =
-                        reinterpret_cast<TimelineSelectionRecord*>(bout);
-                    int idx = 2;
-                    for (std::size_t i = 0; i < mikudancestudio::mdl::kBoneKeyCapacity / 6; ++i) {
-                        for (int k = 0; k < 6; ++k) {
-                            mikudancestudio::mdl::BoneKey& key = bones[i * 6 + k];
-                            if (key.allocated != 0) {
-                                bout[0] = idx - 2 + k;
-                                bout[3] = static_cast<std::int32_t>(key.frame);
-                                bout += 4;
-                            }
-                        }
-                        idx += 6;
-                    }
-                    qsort(app->TimelineSelectionRecords(TimelineSelectionBand::ModelBone),
-                          static_cast<std::size_t>(selectedBoneKeyCount), 0x10, CompareFunction);
-                }
-                // morph-temp records (0x449F56-0x44A1C2): 5 flags per 0x64-stride
-                // record -> 0xA041C/0xA0420, qsorted
-                std::int32_t& selectedMorphKeyCount =
-                    app->TimelineSelectionCount(TimelineSelectionBand::ModelMorph);
-                selectedMorphKeyCount = 0;
-                {
-                    mdl::ModelRecord* mm = ActiveModel(app);
-                    mikudancestudio::mdl::MorphKey* morphs = mm->morphKeys;
-                    for (std::size_t i = 0; i < mikudancestudio::mdl::kMorphKeyCapacity; ++i)
-                        if (morphs[i].allocated != 0)
-                            ++selectedMorphKeyCount;
-                    if (selectedMorphKeyCount > 0) {
-                        std::int32_t* mout = static_cast<std::int32_t*>(
-                            ::operator new(static_cast<std::size_t>(selectedMorphKeyCount) * 0x10));
-                        app->TimelineSelectionRecords(TimelineSelectionBand::ModelMorph) =
-                            reinterpret_cast<TimelineSelectionRecord*>(mout);
-                        int idx = 2;
-                        for (int i = 0; i < 0xFA0; ++i) {
-                            for (int k = 0; k < 5; ++k) {
-                                mikudancestudio::mdl::MorphKey& key = morphs[i * 5 + k];
-                                if (key.allocated != 0) {
-                                    mout[0] = idx - 2 + k;
-                                    mout[3] = static_cast<std::int32_t>(key.frame);
-                                    mout += 4;
-                                }
-                            }
-                            idx += 5;
-                        }
-                        qsort(app->TimelineSelectionRecords(TimelineSelectionBand::ModelMorph),
-                              static_cast<std::size_t>(selectedMorphKeyCount), 0x10,
-                              CompareFunction);
-                    }
-                }
-                // IK-temp records (0x44A1C2-0x44A426): 5 flags per 0x8C-stride
-                // record -> 0xA0424/0xA0428, qsorted at loc_44A426
-                std::int32_t& selectedDisplayKeyCount =
-                    app->TimelineSelectionCount(TimelineSelectionBand::ModelDisplay);
-                selectedDisplayKeyCount = 0;
-                {
-                    mdl::ModelRecord* mm = ActiveModel(app);
-                    mikudancestudio::mdl::DisplayKey* displayKeys = mm->displayKeys;
-                    for (std::size_t i = 0; i < mikudancestudio::mdl::kDisplayKeyCapacity; ++i)
-                        if (displayKeys[i].allocated != 0)
-                            ++selectedDisplayKeyCount;
-                    if (selectedDisplayKeyCount > 0) {
-                        std::int32_t* iout = static_cast<std::int32_t*>(::operator new(
-                            static_cast<std::size_t>(selectedDisplayKeyCount) * 0x10));
-                        app->TimelineSelectionRecords(TimelineSelectionBand::ModelDisplay) =
-                            reinterpret_cast<TimelineSelectionRecord*>(iout);
-                        int idx = 2;
-                        for (int i = 0; i < 0xC8; ++i) { // 0x6D60/0x8C
-                            for (int k = 0; k < 5; ++k) {
-                                mikudancestudio::mdl::DisplayKey& key = displayKeys[i * 5 + k];
-                                if (key.allocated != 0) {
-                                    iout[0] = idx - 2 + k;
-                                    iout[3] = static_cast<std::int32_t>(key.frame);
-                                    iout += 4;
-                                }
-                            }
-                            idx += 5;
-                        }
-                    }
-                }
-                // fall into the shared qsort site at loc_44A426 with the IK pair.
-                qsort(app->TimelineSelectionRecords(TimelineSelectionBand::ModelDisplay),
-                      static_cast<std::size_t>(
-                          app->TimelineSelectionCount(TimelineSelectionBand::ModelDisplay)),
-                      0x10, CompareFunction);
-            }
+        } else if (auto* model = app->SelectedModel()) {
+            const mdl::ModelKeySelection selection(*model);
+            SnapshotBoneKeys(*model, app->CurrentFrame(), selection.bones, hwnd);
+            CollectModelTimelineSelection(*app, selection);
         }
     }
-    // loc_44A437
-    PanelPaint(app); // 0x414610
+
+    PanelPaint(app);
     app->ClearTimelineRange();
-    SelectionReeval(app); // 0x430510
+    SelectionReeval(app);
 }
 
 // ---- HandleLButtonDown region helpers ------------------------------------
@@ -530,7 +310,7 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd, std::int32_t
                     char nameBuf[0x64];
                     for (LONG i2 = 0; i2 < count; ++i2) {
                         SendMessageA(hCombo, CB_GETLBTEXT, i2, reinterpret_cast<LPARAM>(nameBuf));
-                        if (MatchText(nameBuf, morph.name) || MatchText(nameBuf, morph.nameEn)) {
+                        if (std::strcmp(nameBuf, morph.name) == 0 || std::strcmp(nameBuf, morph.nameEn) == 0) {
                             SendMessageA(hCombo, CB_SETCURSEL, i2, 0);
                         }
                     }
@@ -595,11 +375,6 @@ static void HandleLButtonDown_NameColumnHit(MMDApp* app, HWND hwnd, std::int32_t
     }
 }
 
-// ---- S5-S6 (VA 0x447390-0x448EEB): main area (X in (95, sidebar-18)) --------
-// Timeline cell hits, entered with the row gates already checked.  Display
-// mode (S5a) toggles keys in the five timeline bands; edit mode (S6) runs
-// the three-stage row-type chain.  Both converge on SelectionStats
-// (loc_448EEB).
 static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd, std::int32_t x,
                                               std::int32_t y) {
     if (app->PlaybackActive() != 0)
@@ -647,7 +422,7 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd, std::int32
         if (bandIdx == -1 && joint2dIdx == -1 && !shiftActive) {
             ClearGlobalTimelineKeySelection(*app);
         }
-        SelectionStats(app, x, y, hwnd); // loc_448EEB
+        BeginTimelineDrag(app, x, y, hwnd);
         return;
     }
     // ---- S6: edit-mode generic selection chain (loc_447A4D-0x448EEB)
@@ -698,7 +473,7 @@ static void HandleLButtonDown_TimelineAreaHit(MMDApp* app, HWND hwnd, std::int32
         // active-model flag clear (unless mode == 3)
         if (ikType == 0 && morphType == 0 && boneType == 0 && !shiftActive)
             ClearModelTimelineKeySelection(*app);
-        SelectionStats(app, x, y, hwnd); // loc_448EEB
+        BeginTimelineDrag(app, x, y, hwnd);
         return;
     }
 }

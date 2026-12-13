@@ -1,4 +1,5 @@
 #include "mikudancestudio/mmd_app.hpp"
+#include "clipboard_storage.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -32,13 +33,7 @@ void MMDApp::ResetSceneLight() noexcept {
 
 void MMDApp::ReleaseClipboardBuffers() noexcept {
     auto& clipboard = m_runtime.clipboard;
-    if (clipboard.displays != nullptr) {
-        for (std::uint32_t i = 0; i < clipboard.counts.displays; ++i) {
-            std::free(clipboard.displays[i].ikStates);
-            std::free(clipboard.displays[i].selectorStates);
-        }
-    }
-    std::free(clipboard.displays);
+    editor::ReleaseRecords(clipboard.displays, clipboard.counts.displays);
     std::free(clipboard.lights);
     std::free(clipboard.cameras);
     std::free(clipboard.morphs);

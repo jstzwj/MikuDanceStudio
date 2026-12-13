@@ -126,7 +126,8 @@
 #include "mikudancestudio/panel_controls.hpp"
 
 #include "dialog_scaffold.hpp"
-#include "frame_key_selection.hpp"
+#include "frame_clipboard.hpp"
+#include "../model/selected_keys.hpp"
 
 namespace mikudancestudio {
 
@@ -1401,22 +1402,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 250 (0x00485387): paste to difference flame (0xFA).  Confirmation
-    // MessageBox (accessary or bone variant by app+0x2F8), then either
-    // the accessary paste (clear the four frame-table selections + the
-    // 255 accessory tables, replay app+0x9DA44 records of app+0x370
-    // (0x34 stride) through 0x414110, refresh chain) or the bone paste
-    // (paste counter model+0x31B4 wrap at 0x1E, 28-byte-stride undo
-    // records at model+0x26EC/0x26F8/0x26FC/0x2700, per-bone 0x24 records
-    // with pos/quat/frame-flag snapshots, model+0x3904 clear, ResetBoneKeyCursor,
-    // replay of app+0x9DA28 records of app+0x354 (0x54 stride) through
-    // RegisterBoneKey, undo-available flag).
-    // ------------------------------------------------------------------
     case MDS_CMD_PASTE_AT_DIFFERENT_FRAME: {
         app->LetterKeyState(LetterKey::F) = 1;
-        const std::uint8_t opt = app->CameraMode();
-        const bool isAcc = opt != 0;
+        const bool isAcc = app->CameraMode() != 0;
         const auto& clipboardCounts = app->ClipboardCounts();
         if (isAcc ? clipboardCounts.accessories == 0 : clipboardCounts.bones == 0) {
             break;
@@ -1435,122 +1423,36 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
             break;
         }
         if (!isAcc) {
-            // ---------------- bone paste (0x485677) ----------------
-            mdl::ModelRecord* model = ActiveModel(app);
-            if (model->selectedBone == -1) {
+            const auto* model = ActiveModel(app);
+            if (!model || model->selectedBone == -1) {
                 MessageBoxA(MainHwnd(app),
                             app->EnglishUI() != 0 ? "Please select bone." : kMsgSelectBoneJp, cap,
                             app->state.floatingWindow != 0 ? MB_TOPMOST : MB_OK);
                 break;
             }
-            app->SceneModified() = 1;
-            editor::ClearModelKeyMarks(model->boneKeys, mdl::kBoneKeyCapacity);
-            editor::ClearModelKeyMarks(model->morphKeys, mdl::kMorphKeyCapacity);
-            editor::ClearModelKeyMarks(model->displayKeys, mdl::kDisplayKeyCapacity);
-            EnableWindow(GetDlgItem(MainHwnd(app), panel::kUndoButton), TRUE);
-            EnableWindow(GetDlgItem(MainHwnd(app), panel::kRedoButton), FALSE);
-            model = ActiveModel(app);
-            const auto count = app->ClipboardCounts().bones;
-            BeginBoneKeyInsertionUndo(*model, app->state.currentFrame, count);
-            ResetBoneKeyCursor(model);
-            for (std::uint32_t i = 0; i < count; ++i) {
-                auto key = app->BoneClipboard()[i];
-                if (!RegisterBoneKey(ActiveModel(app), key, app->state.currentFrame, 1))
-                    break;
-            }
-            PanelPaint(app);
-            SelectionReeval(app);
-            model = ActiveModel(app);
-            SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
-            app->PhysicsResetPending() = 1;
-            break;
-        }
-        // ---------------- accessary paste (0x4854B5) ----------------
-        const std::uint8_t slotIdx = app->SelectedAccessorySlot();
-        if (app->AccessorySlot(slotIdx) == nullptr) {
+        } else if (!app->AccessorySlot(app->SelectedAccessorySlot())) {
             MessageBoxA(MainHwnd(app),
                         app->EnglishUI() != 0 ? "Please select accessary." : kMsgSelectAccJp, cap,
                         app->state.floatingWindow != 0 ? MB_TOPMOST : MB_OK);
             break;
         }
-        app->SceneModified() = 1;
-        // clear the four frame-table selections (all 10000 records each)
-        for (std::size_t key = 0; key < mdl::kTimelineKeyCapacity; ++key) {
-            app->CameraKeys()[key].selected = 0;
-            app->LightKeys()[key].selected = 0;
-            app->ShadowKeys()[key].selected = 0;
-            app->GravityKeys()[key].selected = 0;
-        }
-        for (int tbl = 0; tbl < mdl::kAccessorySlotCount; ++tbl) {
-            mdl::AccessoryKey* keys = app->AccessoryKeys(tbl);
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-                keys[i].selected = 0;
-            }
-        }
-        const std::int32_t accCount = static_cast<std::int32_t>(app->ClipboardCounts().accessories);
-        for (std::int32_t i = 0; i < accCount; ++i) {
-            const mdl::AccessoryClipboardKey* src = app->AccessoryClipboard() + i;
-            const mdl::AccessoryClipboardKey record = *src;
-            if (!PasteAccessoryKeyRecord(app, record, 1)) {
-                break;
-            }
-        }
-        PanelPaint(app);
-        SelectionReeval(app);
-        RefreshGlobalTracks(app);
+        PasteKeyframesToSelectedTarget(app, MainHwnd(app));
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 229 (0x0048B4DF): clear all frames (0xE5).  Gate app+0x2F8; dirty;
-    // the used flags of every bone/morph/accessory frame record are
-    // cleared (bone +0x38 0x3C-stride over kBoneKeyCapacity x 0x3C
-    // bytes, morph +0x10 0x14-stride
-    // 0x61A80, acc +0x14 0x1C-stride 0x6D60); then, while the morph count
-    // (model+0x2D80) is positive, each morph gets a frame-0 keyframe at
-    // the current frame (RegisterMorphKeyCurrent, model re-derived per step, 16-bit
-    // counter) and the app+0x9E16C frame-count watermark is bumped to
-    // model+0x31B0; finally the undo record (SeekModelFrame), PanelPaint,
-    // SelectionReeval and dirty again.  (0x48B5A0..0x48B61F; the range
-    // beyond belongs to the out-of-scope 282..287 cases.)
-    // ------------------------------------------------------------------
     case MDS_CMD_REGISTER_ALL_MORPH_FRAMES: {
-        if (app->CameraMode() != 0) { // 0x2F8
+        if (app->CameraMode())
             break;
-        }
+        auto* model = app->SelectedModel();
+        if (!model)
+            break;
         app->SceneModified() = 1;
-        {
-            mdl::ModelRecord* m = ActiveModel(app);
-            mdl::BoneKey* f = m->boneKeys;
-            for (std::size_t i = 0; i < mdl::kBoneKeyCapacity; ++i)
-                f[i].allocated = 0;
+        mdl::ClearModelKeySelection(*model);
+        for (std::uint32_t i = 0; i < model->morphCount; ++i) {
+            RegisterMorphKeyCurrent(model, static_cast<int>(i), app->CurrentFrame());
+            if (app->LastRegisteredFrame() < model->maxFrame)
+                app->LastRegisteredFrame() = model->maxFrame;
         }
-        {
-            mdl::ModelRecord* m = ActiveModel(app);
-            mdl::MorphKey* f = m->morphKeys;
-            for (std::size_t i = 0; i < mdl::kMorphKeyCapacity; ++i)
-                f[i].allocated = 0;
-        }
-        {
-            mdl::ModelRecord* m = ActiveModel(app);
-            mdl::DisplayKey* f = m->displayKeys;
-            for (std::size_t i = 0; i < mdl::kDisplayKeyCapacity; ++i)
-                f[i].allocated = 0;
-        }
-        mdl::ModelRecord* model = ActiveModel(app);
-        const std::int32_t morphCount = static_cast<std::int32_t>(model->morphCount);
-        if (morphCount > 0) {
-            for (std::uint16_t m = 0; static_cast<std::int32_t>(m) < morphCount; ++m) {
-                model = ActiveModel(app);
-                RegisterMorphKeyCurrent(model, m, app->state.currentFrame);
-                model = ActiveModel(app);
-                const std::int32_t frameCount = static_cast<std::int32_t>(model->maxFrame);
-                if (app->state.lastRegisteredFrame < frameCount) {
-                    app->state.lastRegisteredFrame = frameCount;
-                }
-            }
-        }
-        model = ActiveModel(app);
         SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
         PanelPaint(app);      // 0x414610
         SelectionReeval(app); // 0x430510

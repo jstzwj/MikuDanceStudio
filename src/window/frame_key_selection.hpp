@@ -1,18 +1,49 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <limits>
+#include <vector>
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/model.hpp"
+#include "../model/selected_keys.hpp"
 
 namespace mikudancestudio::editor {
 
-template <typename Key> inline void ClearModelKeyMarks(Key* keys, std::size_t capacity) {
-    for (std::size_t i = 0; i < capacity; ++i) {
-        keys[i].allocated = 0;
+struct GlobalKeySelection {
+    struct AccessorySlot {
+        int accessory;
+        std::uint32_t index;
+    };
+
+    std::uint32_t start = std::numeric_limits<std::uint32_t>::max();
+    mdl::KeySlots cameras, lights, shadows, gravity;
+    std::vector<AccessorySlot> accessories;
+
+    explicit GlobalKeySelection(MMDApp& app)
+        : cameras(mdl::SelectedSlots(app.CameraKeys(), mdl::kTimelineKeyCapacity,
+                                     &mdl::CameraKey::selected, start)),
+          lights(mdl::SelectedSlots(app.LightKeys(), mdl::kTimelineKeyCapacity,
+                                    &mdl::LightKey::selected, start)),
+          shadows(mdl::SelectedSlots(app.ShadowKeys(), mdl::kTimelineKeyCapacity,
+                                     &mdl::SelfShadowKey::selected, start)),
+          gravity(mdl::SelectedSlots(app.GravityKeys(), mdl::kTimelineKeyCapacity,
+                                     &mdl::GravityKey::selected, start)) {
+        // Equal-index records are emitted in accessory slot order.
+        for (std::uint32_t index = 0; index < mdl::kTimelineKeyCapacity; ++index) {
+            for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+                const auto* keys = app.AccessoryKeys(slot);
+                if (keys && keys[index].selected) {
+                    accessories.push_back({slot, index});
+                    start = std::min(start, keys[index].frame);
+                }
+            }
+        }
     }
-}
+};
 
 inline void ClearGlobalKeySelection(MMDApp& app) {
     for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {

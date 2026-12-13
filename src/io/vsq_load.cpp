@@ -127,6 +127,7 @@
 #include <sys/stat.h>
 
 #include "mikudancestudio/model.hpp"
+#include "../model/selected_keys.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -798,16 +799,7 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {
         faceO = i;
     }
 
-    // ---- 0x437F50: clear the keyframe mark bytes --------------------
-    mdl::BoneKey* const boneKeys = model->boneKeys;
-    for (int i = 0; i < static_cast<int>(mdl::kBoneKeyCapacity); ++i)
-        boneKeys[i].allocated = 0;
-    mdl::MorphKey* const morphKeys = model->morphKeys;
-    for (int i = 0; i < static_cast<int>(mdl::kMorphKeyCapacity); ++i)
-        morphKeys[i].allocated = 0;
-    mdl::DisplayKey* const displayKeys = model->displayKeys;
-    for (int i = 0; i < static_cast<int>(mdl::kDisplayKeyCapacity); ++i)
-        displayKeys[i].allocated = 0;
+    mdl::ClearModelKeySelection(*model);
 
     // ---- 0x43813B: per-event morph keyframes ------------------------
     for (int i = 0; i < count; ++i) {

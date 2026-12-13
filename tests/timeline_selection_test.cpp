@@ -1,6 +1,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "../src/window/timeline_selection.hpp"
+#include "../src/model/selected_keys.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -196,6 +197,28 @@ void TestModelRangeCell() {
                    "Range staging preserves key data");
         }
     }
+
+    // Drag records are sorted by frame. Undo and copy use slot order.
+    bones.front().frame = 21;
+    bones.back().frame = 12;
+    morphs.front().frame = 7;
+    displays.front().frame = 11;
+    const mdl::ModelKeySelection selection(*model);
+    CollectModelTimelineSelection(*app, selection);
+    Expect(selection.start == 7 && selection.bones.size() == 2 && selection.bones.front() == 0,
+           "All three bands share the earliest selected frame without reordering the keys");
+    const auto check = [&](TimelineSelectionBand band, int slot, int frame) {
+        auto*& records = app->TimelineSelectionRecords(band);
+        Expect(records && app->TimelineSelectionCount(band) == 2 &&
+                   records[0].words[0] == slot && records[0].words[3] == frame &&
+                   records[1].words[3] > frame,
+               "Drag records include the final slot and sort by frame");
+        ::operator delete(records);
+        records = nullptr;
+    };
+    check(TimelineSelectionBand::ModelBone, static_cast<int>(bones.size() - 1), 12);
+    check(TimelineSelectionBand::ModelMorph, 0, 7);
+    check(TimelineSelectionBand::ModelDisplay, 0, 11);
 }
 
 int main() {

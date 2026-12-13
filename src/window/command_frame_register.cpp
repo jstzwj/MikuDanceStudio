@@ -448,19 +448,10 @@ void HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::u
                   true);
         break;
 
-    // ---- 524..527: frame-register buttons 0x20C..0x20F (per-axis) -------
-    // Each clears the active model's bone (0x26E0, flag +0x38, 0x3C-step
-    // over kBoneKeyCapacity x 0x3C bytes), morph (0x26E4, flag +0x10, 0x14-step over 0x61A80)
-    // and IK (0x26E8, flag +0x14, 0x1C-step over 0x6D60) selection flags,
-    // then registers a keyframe via sub_49EEE0(model, axisIdx, frame 0x980),
-    // updates 0x9E16C against model+0x31B0 and repaints the panel.
-    case panel::kRegisterMorphButton1: // 0x4803B1 (axis 0x2DA0)
-    case panel::kRegisterMorphButton0: // 0x4802CC (axis 0x2D9C)
-    case panel::kRegisterMorphButton3: // 0x480571 (axis 0x2DA8)
-    case panel::kRegisterMorphButton2: // 0x480491 (axis 0x2DA4)
-    {
-        // lane 0..3 = the per-axis combo rows 0x2D9C/0x2DA0/0x2DA4/0x2DA8;
-        // 526 (0x2DA8) is the default chain.
+    case panel::kRegisterMorphButton0:
+    case panel::kRegisterMorphButton1:
+    case panel::kRegisterMorphButton2:
+    case panel::kRegisterMorphButton3: {
         std::size_t lane = 3;
         switch (id) {
         case panel::kRegisterMorphButton0:
@@ -476,29 +467,13 @@ void HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::u
             break;
         }
         app->SceneModified() = 1;
-        {
-            mdl::ModelRecord* m = ActiveModel(app);
-            mdl::BoneKey* boneKeys = m->boneKeys;
-            for (std::size_t i = 0; i < mdl::kBoneKeyCapacity; ++i)
-                boneKeys[i].allocated = 0;
-        }
-        {
-            mdl::ModelRecord* m = ActiveModel(app);
-            mdl::MorphKey* morphKeys = m->morphKeys;
-            for (std::size_t i = 0; i < mdl::kMorphKeyCapacity; ++i)
-                morphKeys[i].allocated = 0;
-        }
-        {
-            mdl::ModelRecord* m = ActiveModel(app);
-            mdl::DisplayKey* displayKeys = m->displayKeys;
-            for (std::size_t i = 0; i < mdl::kDisplayKeyCapacity; ++i)
-                displayKeys[i].allocated = 0;
-        }
-        mdl::ModelRecord* m = ActiveModel(app);
-        RegisterMorphKeyCurrent(m, m->selectedMorphs[lane], app->state.currentFrame);
-        const auto frames = ActiveModel(app)->maxFrame;
-        if (app->state.lastRegisteredFrame < frames)
-            app->state.lastRegisteredFrame = frames;
+        auto* model = ActiveModel(app);
+        if (!model)
+            break;
+        mdl::ClearModelKeySelection(*model);
+        RegisterMorphKeyCurrent(model, model->selectedMorphs[lane], app->CurrentFrame());
+        if (app->LastRegisteredFrame() < model->maxFrame)
+            app->LastRegisteredFrame() = model->maxFrame;
         PanelPaint(app);
         break;
     }

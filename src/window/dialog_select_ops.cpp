@@ -43,6 +43,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/selected_keys.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
@@ -318,26 +319,7 @@ void ResetModelSelection(MMDApp* app) { // VA 0x004256C0
 
     mdl::ModelRecord* const model = ActiveModel(app);
 
-    // The "selection tracks" are the timeline key pools themselves: the
-    // x64 twin sub_7FF7CB4BBA80 walks boneKeys (+0x2790) 100000 groups of
-    // stride 360 clearing +0x38 per 60-byte record, morphKeys (+0x2798)
-    // 4000 groups of stride 100 clearing +0x10 per 20-byte record, and
-    // displayKeys (+0x27A0) 200 groups of stride 200 clearing +0x18 per
-    // 40-byte record - i.e. the full pool capacities, one flag byte per
-    // record (the x86 original 0x4256CC only covered the smaller x86 pools:
-    // 50000x6 bone / 4000x5 morph / 200x5 display keys).  The flag byte is
-    // the record's "allocated" slot, the same one ui_editor_click.cpp's
-    // ClearActiveModelFlags sweeps, so follow the capacity constants
-    // instead of hard-coding group counts.
-    mdl::BoneKey* const boneKeys = model->boneKeys;
-    for (std::size_t i = 0; i < mdl::kBoneKeyCapacity; ++i) // 0x4256CC
-        boneKeys[i].allocated = 0;
-    mdl::MorphKey* const morphKeys = model->morphKeys;
-    for (std::size_t j = 0; j < mdl::kMorphKeyCapacity; ++j) // 0x42577C
-        morphKeys[j].allocated = 0;
-    mdl::DisplayKey* const displayKeys = model->displayKeys;
-    for (std::size_t k = 0; k < mdl::kDisplayKeyCapacity; ++k) // 0x425806
-        displayKeys[k].allocated = 0;
+    mdl::ClearModelKeySelection(*model);
 
     // restore the saved 20-byte select records into the model
     const int count = static_cast<int>(model->boneOrderCount); // 0x4258B2 / x64 0x96478
