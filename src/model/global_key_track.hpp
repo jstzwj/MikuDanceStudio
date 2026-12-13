@@ -8,8 +8,8 @@
 namespace mikudancestudio::mdl {
 
 // A search past the last frame stops on the tail, where a new key can be appended.
-template <typename Key> std::uint32_t FindKeyAtOrAfter(const Key* keys, std::uint32_t frame) {
-    std::uint32_t index = 0;
+template <typename Key>
+std::uint32_t FindKeyAtOrAfter(const Key* keys, std::uint32_t frame, std::uint32_t index = 0) {
     while (keys[index].frame < frame && keys[index].next != 0)
         index = keys[index].next;
     return index;

@@ -71,6 +71,21 @@ int main() {
               mirrored.rotation[2] == -.75f && mirrored.rotation[3] == 1,
           "reflection changes position X and quaternion Y/Z");
 
+    undoRecords.clear();
+    bone.frame = 6;
+    model->maxFrame = 0;
+    Check(RegisterBoneKey(model.get(), bone, 2, 0) && model->maxFrame == 2 &&
+              undoRecords == std::vector<int>({1, 2, 4}) && boneKeys[1].next == 4 &&
+              boneKeys[4].frame == 8 && boneKeys[4].previous == 1 && boneKeys[4].next == 2 &&
+              boneKeys[2].previous == 4,
+          "insertion records the previous, next and new slots and extends max by the offset");
+    undoRecords.clear();
+    bone.frame = 4;
+    bone.position[0] = 7;
+    Check(RegisterBoneKey(model.get(), bone, 4, 0) && model->maxFrame == 4 &&
+              boneKeys[4].position[0] == 7 && undoRecords == std::vector<int>({4}),
+          "overwriting the same absolute frame records only the edited slot");
+
     // Guard the old +=136 typed-pointer bug without relying on an access violation.
     // A distant decoy gives that invalid walk a deterministic, incorrect result.
     std::array<mdl::MorphRecord, 137> morphs{};
@@ -134,5 +149,11 @@ int main() {
     Check(pairs[1][0].modelIndex == -1 && pairs[1][0].boneIndex == 5 &&
               pairs[1][1].modelIndex == 7 && pairs[1][1].boneIndex == 11,
           "selector payload uses the original base after the name cursor advances");
+    std::memset(bones[0].name, 'X', sizeof bones[0].name);
+    std::memset(ikEntries[1].boneName, 'X', sizeof ikEntries[1].boneName);
+    ikEntries[1].enabled = 1;
+    Check(RegisterDisplayKeyFromRecord(model.get(), 6, 1, 2, ikEntries.data(), 0, nullptr, 2) &&
+              flags[1][0] == 1,
+          "a 20-byte IK name ends before its enabled byte");
     return failures ? 1 : 0;
 }

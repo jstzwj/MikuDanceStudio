@@ -1,19 +1,34 @@
 #pragma once
 
 #include <cmath>
+#include <cstring>
 
 #include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/model.hpp"
 
 namespace mikudancestudio::mdl {
 
-// VPD import and ordinary bone-key registration use the same correction:
-// keep the angle's sign relative to the source axis, then rotate about the
-// bone's axis. The mirrored registrar has a different reflection sequence.
-// x64: RVAs 0x6C144..0x6C273 / 0xC95E5..0xC972E.
-// x86: VAs 0x4190B5..0x419221 / 0x49DA43..0x49DBA3.
-inline bool ConstrainBoneRotationAxis(float* quaternion, const float (&boneAxis)[3]) {
-    if (d3dx::Api::quatToAxisAngle == nullptr)
+inline bool HasFixedRotationAxis(const BoneRecord& bone) {
+    return bone.type == BoneType::FixedAxis ||
+           (bone.type == BoneType::UnderIk && (bone.flags & kBoneFlagFixedAxis) != 0);
+}
+
+inline bool GetFixedRotationAxis(const ModelRecord& model, const BoneRecord& bone,
+                                 float (&axis)[3]) {
+    if (model.physicsMode == 2) {
+        std::memcpy(axis, bone.axis, sizeof axis);
+        return true;
+    }
+    if (bone.tailBone < 0 || static_cast<std::uint32_t>(bone.tailBone) >= model.boneCount)
         return false;
+    const auto& tail = model.boneTable[bone.tailBone];
+    for (int i = 0; i < 3; ++i)
+        axis[i] = tail.position[i] - bone.position[i];
+    d3dx::Api::vec3Normalize(axis, axis);
+    return true;
+}
+
+inline void ConstrainBoneRotationAxis(float* quaternion, const float (&boneAxis)[3]) {
     float sourceAxis[3], angle;
     d3dx::Api::quatToAxisAngle(quaternion, sourceAxis, &angle);
     if (!std::isfinite(quaternion[3]))
@@ -63,8 +78,17 @@ inline bool ConstrainBoneRotationAxis(float* quaternion, const float (&boneAxis)
         sinHalf = -sinHalf;
     for (int i = 0; i < 3; ++i)
         quaternion[i] = sinHalf * boneAxis[i];
-    if (d3dx::Api::quatNormalize != nullptr)
-        d3dx::Api::quatNormalize(quaternion, quaternion);
+    d3dx::Api::quatNormalize(quaternion, quaternion);
+}
+
+inline bool ConstrainBoneRotation(const ModelRecord& model, const BoneRecord& bone,
+                                  float* rotation) {
+    if (!HasFixedRotationAxis(bone))
+        return true;
+    float axis[3];
+    if (!GetFixedRotationAxis(model, bone, axis))
+        return false;
+    ConstrainBoneRotationAxis(rotation, axis);
     return true;
 }
 } // namespace mikudancestudio::mdl

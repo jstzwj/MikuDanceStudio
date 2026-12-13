@@ -1,38 +1,12 @@
-// ===========================================================================
-// VA 0x0049D880 / 0x0049E310 / 0x0049F190 / 0x0049F8C0 /
-//    0x004A4940 / 0x004A49A0 / 0x004A27F0
-// - key registrars + allocator resets for the VMD load path, plus the
-//   name-based key-track frame marker of the frame-range editor
-// ===========================================================================
-// BoneClipboardRecord, MorphClipboardRecord and the display input entries are
-// runtime work records shared by VMD loading, clipboard paste and range edits.
-// Their field offsets are pinned in clipboard_layout.hpp; VMD disk records are
-// decoded field by field and have different sizes and ordering.
-//
-// Registrars walk a sorted doubly linked track, overwrite exact frames, or
-// allocate and splice a free key. The model search cursor advances persistently.
-// Bone changes append undo entries before changing either key or link. Fixed-axis
-// correction can modify the input quaternion, so bone input is intentionally mutable.
-// Mirrored paste reflects position X and quaternion Y/Z, including name matching.
-// Morph lookup advances one native MorphRecord (x86 136 / x64 192 bytes).
-// Display input names resolve IK flags and external-parent selector pairs.
-//
-// Verified original entry points:
-//   bone:    x86 0x49D880 / x64 0x7FF7CB4E9390
-//   mirror:  x86 0x49E310
-//   morph:   x86 0x49F190 / x64 0x7FF7CB4EACF0
-//   display: x86 0x49F8C0 / x64 0x7FF7CB4EB3C0
-// Preserve the original raw-frameOffset max-frame update in the bone overwrite
-// and insert paths. MarkKeyTrackRangeByName retains its original name-resolution
-// priority and inclusive, unsigned frame bounds.
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 #include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
@@ -41,337 +15,150 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/clipboard_layout.hpp"
 #include "bone_name_lookup.hpp"
+#include "global_key_track.hpp"
 
 namespace mikudancestudio {
 namespace {
 
-// copy the parsed bone-key fields into a 60-byte record (the exact-
-// overwrite and fresh-record paths share this; dst frame/links excluded)
-void FillBoneRecord(mdl::BoneKey& dst, const mdl::BoneClipboardRecord& rec, bool writePos) {
-    std::memcpy(dst.rotation, rec.rotation, sizeof dst.rotation);
-    if (writePos)
-        std::memcpy(dst.position, rec.position, sizeof dst.position);
-    dst.physicsDisabled = rec.physicsDisabled;
-    std::memcpy(dst.interpolation, rec.interpolation, sizeof dst.interpolation);
-    dst.allocated = 1;
+template <class Key> void FindFreeSlot(const Key* keys, int& slot, int capacity) {
+    while (slot >= 0 && slot < capacity && keys[slot].frame != 0)
+        ++slot;
 }
 
-// 0x49E310 stores the copied pose after reflecting it across the model's
-// YZ plane. Quaternion Y/Z and position X change sign.
-void FillMirroredBoneRecord(mdl::BoneKey& dst, const mdl::BoneClipboardRecord& rec) {
-    std::memcpy(dst.rotation, rec.rotation, sizeof dst.rotation);
-    dst.rotation[1] = -dst.rotation[1];
-    dst.rotation[2] = -dst.rotation[2];
-    std::memcpy(dst.position, rec.position, sizeof dst.position);
-    dst.position[0] = -dst.position[0];
-    dst.physicsDisabled = rec.physicsDisabled;
-    std::memcpy(dst.interpolation, rec.interpolation, sizeof dst.interpolation);
-    dst.allocated = 1;
+// Imports share a search cursor across the track. Single-frame edits use a local cursor.
+template <class Key>
+Key* RegisterFrame(mdl::ModelRecord& model, Key* keys, int capacity, int& cursor,
+                   std::uint32_t root, std::uint32_t frame, std::uint32_t frameOffset = 0) {
+    const auto index = mdl::FindKeyAtOrAfter(keys, frame, root);
+    auto& current = keys[index];
+    if (current.frame == frame) {
+        if constexpr (std::is_same_v<Key, mdl::BoneKey>) {
+            AppendBoneKeyToUndo(&model, index);
+            model.maxFrame = std::max(model.maxFrame, frameOffset);
+        }
+        current.allocated = 1;
+        return &current;
+    }
+
+    FindFreeSlot(keys, cursor, capacity);
+    if (cursor < 0 || cursor >= capacity) {
+        ShowFrameRegistrationLimit(model, capacity);
+        return nullptr;
+    }
+
+    const bool append = current.frame < frame;
+    const auto previous = append ? index : current.previous;
+    auto& added = keys[cursor];
+    auto lastFrame = frame;
+    if constexpr (std::is_same_v<Key, mdl::BoneKey>) {
+        AppendBoneKeyToUndo(&model, previous);
+        if (!append) {
+            AppendBoneKeyToUndo(&model, index);
+            // MMD extends the timeline by the absolute bone frame only when appending.
+            lastFrame = frameOffset;
+        }
+        AppendBoneKeyToUndo(&model, cursor);
+    }
+
+    keys[previous].next = cursor;
+    added.previous = previous;
+    if (!append) {
+        current.previous = cursor;
+        added.next = index;
+    }
+    added.frame = frame;
+    added.allocated = 1;
+    model.maxFrame = std::max(model.maxFrame, lastFrame);
+    return &added;
 }
 
-// Name probes of 0x4A27F0 (SJIS byte-exact, compare lengths as in the
-// binary, NUL included; x86 0x531120 / 0x531118 = x64 0x552048 /
-// 0x5524D8).
-const unsigned char kJpDispIkOp[] = // Display/IK/external parent (13)
-    {0x95, 0x5C, 0x8E, 0xA6, 0xA5, 0x49, 0x4B, 0xA5, 0x8A, 0x4F, 0x90, 0x65, 0x00};
-const unsigned char kJpBone01[] = // ﾎﾞｰﾝ01 (7)
-    {0xCE, 0xDE, 0xB0, 0xDD, 0x30, 0x31, 0x00};
-
-// Track walk + mark shared by every branch of 0x4A27F0: `root` is the
-// track's head record (record i of the bone/morph arrays, 0 for the
-// display array).  Advance while frame < from (a chain that ends before
-// `from` marks nothing - 0x4A2B15/0x4A2955/0x4A28B5), then set the mark
-// byte of every record with frame <= to.  Returns the last record index
-// marked, 0 when nothing was in range.
-template <typename Key>
-int MarkTrackRange(Key* keys, int root, std::uint32_t from, std::uint32_t to) {
-    int cur = root;
-    if (keys[cur].frame < from) {
-        for (;;) {
-            const int next = static_cast<int>(keys[cur].next);
-            if (next == 0)
-                return 0;
-            cur = next;
-            if (keys[cur].frame >= from)
-                break;
-        }
+bool StoreBoneKey(mdl::ModelRecord& model, int bone, const mdl::BoneClipboardRecord& source,
+                  std::uint32_t offset, bool mirror) {
+    auto* key = RegisterFrame(model, model.boneKeys, mdl::kBoneKeyCapacity, model.searchCursor,
+                              bone, source.frame + offset, offset);
+    if (!key)
+        return false;
+    const auto type = model.boneTable[bone].type;
+    if (mirror || type == mdl::BoneType::RotateMove || type == mdl::BoneType::Move ||
+        type == mdl::BoneType::Ik)
+        std::memcpy(key->position, source.position, sizeof key->position);
+    std::memcpy(key->rotation, source.rotation, sizeof key->rotation);
+    std::memcpy(key->interpolation, source.interpolation, sizeof key->interpolation);
+    key->physicsDisabled = source.physicsDisabled;
+    if (mirror) {
+        key->position[0] = -key->position[0];
+        key->rotation[1] = -key->rotation[1];
+        key->rotation[2] = -key->rotation[2];
     }
-    if (keys[cur].frame > to)
-        return 0; // 0x4A2B3C
-    int last = 0;
-    for (;;) {
-        keys[cur].allocated = 1; // 0x4A2B50
-        last = cur;
-        const int next = static_cast<int>(keys[cur].next);
-        if (next == 0)
-            break; // 0x4A2B60
-        if (keys[next].frame > to)
-            break; // 0x4A2B79
-        cur = next;
-    }
-    return last;
-}
-
-} // namespace
-
-// ---- VA 0x004A4940 --------------------------------------------------------
-void ResetBoneKeyCursor(mdl::ModelRecord* model) {
-    mdl::BoneKey* const keys = model->boneKeys;
-    int& cursor = model->searchCursor;
-    cursor = static_cast<int>(model->boneCount);
-    if (keys[cursor].frame != 0) {
-        do {
-            if (++cursor >= static_cast<int>(mdl::kBoneKeyCapacity))
-                break;
-        } while (keys[cursor].frame != 0);
-    }
-}
-
-// ---- VA 0x004A49A0 --------------------------------------------------------
-int ResetMorphKeyCursor(mdl::ModelRecord* model) {
-    mdl::MorphKey* const keys = model->morphKeys;
-    int& cursor = model->searchCursor;
-    cursor = static_cast<int>(model->morphCount);
-    int result = 5 * cursor;
-    if (keys[cursor].frame != 0) {
-        do {
-            if (++cursor >= static_cast<int>(mdl::kMorphKeyCapacity))
-                break;
-            result = 5 * cursor;
-        } while (keys[cursor].frame != 0);
-    }
-    return result;
-}
-
-// ---- VA 0x0049EEE0 --------------------------------------------------------
-// RegisterMorphKeyCurrent: register the current weight of
-// one morph at an absolute frame.  Unlike the VMD/paste registrar below,
-// this function takes a morph index directly and reads its live value from
-// model+0x26C4[index].weight (+0x30).
-void RegisterMorphKeyCurrent(mdl::ModelRecord* model, int morph, int frameArg) {
-    if (model == nullptr || morph < 0 || (model->physicsMode != 2 && morph == 0) ||
-        model->morphs == nullptr)
-        return;
-
-    mdl::MorphKey* const keys = model->morphKeys;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameArg);
-    const float value = model->morphs[morph].value;
-
-    const auto fill = [&](int index) {
-        keys[index].frame = frame;
-        keys[index].value = value;
-        keys[index].allocated = 1;
-        if (frame > model->maxFrame)
-            model->maxFrame = frame;
-    };
-    const auto allocate = [&]() -> int {
-        int index = static_cast<int>(model->morphCount);
-        while (index < static_cast<int>(mdl::kMorphKeyCapacity) && keys[index].frame != 0)
-            ++index;
-        if (index >= static_cast<int>(mdl::kMorphKeyCapacity)) {
-            ShowFrameRegistrationLimit(*model, mdl::kMorphKeyCapacity);
-            return -1;
-        }
-        return index;
-    };
-
-    int current = morph;
-    if (keys[current].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[current].next);
-            if (next == 0)
-                break;
-            current = next;
-            if (keys[current].frame >= frame)
-                break;
-        }
-        if (keys[current].frame < frame) {
-            const int fresh = allocate();
-            if (fresh < 0)
-                return;
-            keys[current].next = static_cast<std::uint32_t>(fresh);
-            keys[fresh].previous = static_cast<std::uint32_t>(current);
-            fill(fresh);
-            return;
-        }
-    }
-
-    if (keys[current].frame == frame) {
-        keys[current].value = value;
-        keys[current].allocated = 1;
-        return;
-    }
-
-    const int fresh = allocate();
-    if (fresh < 0)
-        return;
-    const int previous = static_cast<int>(keys[current].previous);
-    keys[previous].next = static_cast<std::uint32_t>(fresh);
-    keys[fresh].previous = static_cast<std::uint32_t>(previous);
-    keys[current].previous = static_cast<std::uint32_t>(fresh);
-    keys[fresh].next = static_cast<std::uint32_t>(current);
-    fill(fresh);
-}
-
-// ---- VA 0x0049D880 -----------------------------------------
-bool RegisterBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec, int frameOffset,
-                     unsigned char useSelected) {
-    mdl::BoneKey* const keys = model->boneKeys;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameOffset) + rec.frame;
-
-    // bone lookup by name (or the selected index)
-    int boneIdx;
-    if (useSelected != 0) {
-        boneIdx = model->selectedBone;
-    } else {
-        boneIdx = 0;
-        const int boneCnt = static_cast<int>(model->boneCount);
-        if (boneCnt <= 0)
-            return true;
-        const mdl::BoneRecord* bone = model->boneTable;
-        while (std::strcmp(rec.name, bone->name) != 0) {
-            if (++boneIdx >= boneCnt)
-                return true;
-            ++bone;
-        }
-    }
-    if (boneIdx == -1)
-        return true;
-
-    mdl::BoneRecord& bone = model->boneTable[boneIdx];
-    const mdl::BoneType btype = bone.type;
-    const bool writePos = btype == mdl::BoneType::RotateMove || btype == mdl::BoneType::Move ||
-                          btype == mdl::BoneType::Ik;
-
-    // twist correction: force the rotation axis onto the bone's own axis
-    if (btype == mdl::BoneType::FixedAxis ||
-        (btype == mdl::BoneType::UnderIk &&
-         (bone.flags & mdl::kBoneFlagFixedAxis) == mdl::kBoneFlagFixedAxis)) {
-        float boneAxis[3];
-        if (model->physicsMode == 2) { // PMX
-            std::memcpy(boneAxis, bone.axis, sizeof boneAxis);
-        } else {
-            const mdl::BoneRecord& tail = model->boneTable[bone.tailBone];
-            boneAxis[0] = tail.position[0] - bone.position[0];
-            boneAxis[1] = tail.position[1] - bone.position[1];
-            boneAxis[2] = tail.position[2] - bone.position[2];
-            d3dx::Api::vec3Normalize(boneAxis, boneAxis);
-        }
-        if (!mdl::ConstrainBoneRotationAxis(rec.rotation, boneAxis))
-            return false;
-    }
-
-    // walk the per-bone chain from the bone index itself
-    int cur = boneIdx;
-    if (keys[cur].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[cur].next);
-            if (next == 0)
-                break;
-            cur = next;
-            if (keys[cur].frame >= frame)
-                break;
-        }
-        if (keys[cur].frame < frame) {
-            // append after the last record (0x49DDA1 path)
-            int free_ = model->searchCursor;
-            if (keys[free_].frame != 0) {
-                for (;;) {
-                    ++model->searchCursor;
-                    ++free_;
-                    if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                        ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
-                        return false;
-                    }
-                    if (keys[free_].frame == 0)
-                        break;
-                }
-            }
-            AppendBoneKeyToUndo(model, cur);
-            AppendBoneKeyToUndo(model, free_);
-            keys[cur].next = static_cast<std::uint32_t>(free_);
-            keys[free_].previous = static_cast<std::uint32_t>(cur);
-            keys[free_].frame = frame;
-            FillBoneRecord(keys[free_], rec, writePos);
-            if (frame > model->maxFrame)
-                model->maxFrame = frame;
-            return true;
-        }
-    }
-
-    // at/before the found record (0x49DBE4 path)
-    if (frame == keys[cur].frame) {
-        // exact frame: overwrite in place
-        AppendBoneKeyToUndo(model, cur);
-        FillBoneRecord(keys[cur], rec, writePos);
-    } else {
-        // insert before cur
-        int free_ = model->searchCursor;
-        if (keys[free_].frame != 0) {
-            for (;;) {
-                ++model->searchCursor;
-                ++free_;
-                if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                    ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
-                    return false;
-                }
-                if (keys[free_].frame == 0)
-                    break;
-            }
-        }
-        const int prev = static_cast<int>(keys[cur].previous);
-        AppendBoneKeyToUndo(model, prev);
-        AppendBoneKeyToUndo(model, cur);
-        AppendBoneKeyToUndo(model, free_);
-        keys[prev].next = static_cast<std::uint32_t>(free_);
-        keys[free_].previous = static_cast<std::uint32_t>(prev);
-        keys[cur].previous = static_cast<std::uint32_t>(free_);
-        keys[free_].next = static_cast<std::uint32_t>(cur);
-        keys[free_].frame = frame;
-        FillBoneRecord(keys[free_], rec, writePos);
-    }
-    // max-frame bump uses the RAW frameOffset here (original quirk)
-    if (static_cast<std::uint32_t>(frameOffset) > model->maxFrame)
-        model->maxFrame = static_cast<std::uint32_t>(frameOffset);
     return true;
 }
 
-// ---- VA 0x0049E310 -----------------------------------------
-// Register a left/right-reflected bone key. This is frame-edit command 422
-// ("reverse paste"), not a delete routine.
+template <class Entry>
+const Entry* FindDisplayEntry(const Entry* entries, int count, const char* name) {
+    for (int i = 0; i < count; ++i)
+        if (std::strncmp(entries[i].boneName, name, sizeof entries[i].boneName) == 0)
+            return &entries[i];
+    return nullptr;
+}
+
+constexpr char kJpDispIkOp[] = "\x95\x5c\x8e\xa6\xa5IK\xa5\x8a\x4f\x90\x65";
+constexpr char kJpBone01[] = "\xce\xde\xb0\xdd"
+                             "01";
+
+template <typename Key>
+int MarkTrackRange(Key* keys, int root, std::uint32_t from, std::uint32_t to) {
+    auto slot = mdl::FindKeyAtOrAfter(keys, from, root);
+    if (keys[slot].frame < from || keys[slot].frame > to)
+        return 0;
+    for (;;) {
+        keys[slot].allocated = 1;
+        const auto next = keys[slot].next;
+        if (!next || keys[next].frame > to)
+            return slot;
+        slot = next;
+    }
+}
+} // namespace
+
+void ResetBoneKeyCursor(mdl::ModelRecord* model) {
+    model->searchCursor = static_cast<int>(model->boneCount);
+    FindFreeSlot(model->boneKeys, model->searchCursor, mdl::kBoneKeyCapacity);
+}
+
+int ResetMorphKeyCursor(mdl::ModelRecord* model) {
+    model->searchCursor = static_cast<int>(model->morphCount);
+    FindFreeSlot(model->morphKeys, model->searchCursor, mdl::kMorphKeyCapacity);
+    const int last = std::min(model->searchCursor, static_cast<int>(mdl::kMorphKeyCapacity) - 1);
+    return last * (sizeof(mdl::MorphKey) / sizeof(std::uint32_t));
+}
+
+bool RegisterBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec, int frameOffset,
+                     unsigned char useSelected) {
+    const int index = useSelected ? model->selectedBone : mdl::FindNamedBone(*model, rec.name);
+    if (index < 0 || static_cast<std::uint32_t>(index) >= model->boneCount)
+        return true;
+    if (!mdl::ConstrainBoneRotation(*model, model->boneTable[index], rec.rotation))
+        return false;
+    return StoreBoneKey(*model, index, rec, frameOffset, false);
+}
+
 bool RegisterMirroredBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& rec,
                              int frameOffset) {
-    mdl::BoneKey* const keys = model->boneKeys;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameOffset) + rec.frame;
     int boneIdx = mdl::FindOppositeBone(*model, rec.name);
     if (boneIdx < 0)
         boneIdx = mdl::FindNamedBone(*model, rec.name);
     if (boneIdx < 0)
         return true;
-
-    mdl::BoneRecord& bone = model->boneTable[boneIdx];
-    const mdl::BoneType btype = bone.type;
-    if (btype == mdl::BoneType::FixedAxis ||
-        (btype == mdl::BoneType::UnderIk &&
-         (bone.flags & mdl::kBoneFlagFixedAxis) == mdl::kBoneFlagFixedAxis)) {
+    const auto& bone = model->boneTable[boneIdx];
+    if (mdl::HasFixedRotationAxis(bone)) {
         float boneAxis[3];
-        if (model->physicsMode == 2) {
-            std::memcpy(boneAxis, bone.axis, sizeof boneAxis);
-        } else {
-            const mdl::BoneRecord& tail = model->boneTable[bone.tailBone];
-            boneAxis[0] = tail.position[0] - bone.position[0];
-            boneAxis[1] = tail.position[1] - bone.position[1];
-            boneAxis[2] = tail.position[2] - bone.position[2];
-            if (d3dx::Api::vec3Normalize != nullptr)
-                d3dx::Api::vec3Normalize(boneAxis, boneAxis);
-        }
+        if (!mdl::GetFixedRotationAxis(*model, bone, boneAxis))
+            return false;
 
         float* const q = rec.rotation;
         float sourceAxis[3], angle;
-        if (d3dx::Api::quatToAxisAngle == nullptr)
-            return false;
         d3dx::Api::quatToAxisAngle(q, sourceAxis, &angle);
-        if (!_finite(q[3]))
+        if (!std::isfinite(q[3]))
             q[3] = 1.0f;
         float sinHalf;
         const float ww = q[3] * q[3];
@@ -394,380 +181,85 @@ bool RegisterMirroredBoneKey(mdl::ModelRecord* model, mdl::BoneClipboardRecord& 
         q[0] = sinHalf * boneAxis[0];
         q[1] = -sinHalf * boneAxis[1];
         q[2] = -sinHalf * boneAxis[2];
-        if (d3dx::Api::quatNormalize != nullptr)
-            d3dx::Api::quatNormalize(q, q);
+        d3dx::Api::quatNormalize(q, q);
     }
-
-    int cur = boneIdx;
-    if (keys[cur].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[cur].next);
-            if (next == 0)
-                break;
-            cur = next;
-            if (keys[cur].frame >= frame)
-                break;
-        }
-        if (keys[cur].frame < frame) {
-            int free_ = model->searchCursor;
-            if (keys[free_].frame != 0) {
-                for (;;) {
-                    ++model->searchCursor;
-                    ++free_;
-                    if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                        ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
-                        return false;
-                    }
-                    if (keys[free_].frame == 0)
-                        break;
-                }
-            }
-            AppendBoneKeyToUndo(model, cur);
-            AppendBoneKeyToUndo(model, free_);
-            keys[cur].next = static_cast<std::uint32_t>(free_);
-            keys[free_].previous = static_cast<std::uint32_t>(cur);
-            keys[free_].frame = frame;
-            FillMirroredBoneRecord(keys[free_], rec);
-            if (frame > model->maxFrame)
-                model->maxFrame = frame;
-            return true;
-        }
-    }
-
-    if (frame == keys[cur].frame) {
-        AppendBoneKeyToUndo(model, cur);
-        FillMirroredBoneRecord(keys[cur], rec);
-    } else {
-        int free_ = model->searchCursor;
-        if (keys[free_].frame != 0) {
-            for (;;) {
-                ++model->searchCursor;
-                ++free_;
-                if (free_ >= static_cast<int>(mdl::kBoneKeyCapacity)) {
-                    ShowFrameRegistrationLimit(*model, static_cast<int>(mdl::kBoneKeyCapacity));
-                    return false;
-                }
-                if (keys[free_].frame == 0)
-                    break;
-            }
-        }
-        const int prev = static_cast<int>(keys[cur].previous);
-        AppendBoneKeyToUndo(model, prev);
-        AppendBoneKeyToUndo(model, cur);
-        AppendBoneKeyToUndo(model, free_);
-        keys[prev].next = static_cast<std::uint32_t>(free_);
-        keys[free_].previous = static_cast<std::uint32_t>(prev);
-        keys[cur].previous = static_cast<std::uint32_t>(free_);
-        keys[free_].next = static_cast<std::uint32_t>(cur);
-        keys[free_].frame = frame;
-        FillMirroredBoneRecord(keys[free_], rec);
-    }
-    if (static_cast<std::uint32_t>(frameOffset) > model->maxFrame)
-        model->maxFrame = static_cast<std::uint32_t>(frameOffset);
-    return true;
+    return StoreBoneKey(*model, boneIdx, rec, frameOffset, true);
 }
 
-// ---- VA 0x0049F190 --------------------------------------------------------
-//  - name-matched morph registrar over a parsed 0x28 record.
+void RegisterMorphKeyCurrent(mdl::ModelRecord* model, int morph, int frame) {
+    if (!model || !model->morphs || morph < 0 || (model->physicsMode != 2 && morph == 0))
+        return;
+    int cursor = static_cast<int>(model->morphCount);
+    if (auto* key =
+            RegisterFrame(*model, model->morphKeys, mdl::kMorphKeyCapacity, cursor, morph, frame))
+        key->value = model->morphs[morph].value;
+}
+
 bool RegisterMorphKeyFromRecord(mdl::ModelRecord* model, const mdl::MorphClipboardRecord& rec,
                                 int frameOffset) {
-    mdl::MorphKey* const keys = model->morphKeys;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameOffset) + rec.frame;
-
-    int morphIdx = 0;
-    const int morphCnt = static_cast<int>(model->morphCount);
-    if (morphCnt <= 0)
-        return true;
-    const mikudancestudio::mdl::MorphRecord* mrec = model->morphs;
-    while (std::strcmp(rec.name, mrec->name) != 0) {
-        if (++morphIdx >= morphCnt)
-            return true;
-        ++mrec; // One native MorphRecord (x86 136 / x64 192 bytes).
+    for (std::uint32_t i = 0; i < model->morphCount; ++i) {
+        if (std::strcmp(rec.name, model->morphs[i].name) != 0)
+            continue;
+        auto* key = RegisterFrame(*model, model->morphKeys, mdl::kMorphKeyCapacity,
+                                  model->searchCursor, i, rec.frame + frameOffset);
+        if (!key)
+            return false;
+        key->value = rec.value;
+        break;
     }
-    if (morphIdx == -1)
-        return true;
-
-    int cur = morphIdx;
-    if (keys[cur].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[cur].next);
-            if (next == 0)
-                break;
-            cur = next;
-            if (keys[cur].frame >= frame)
-                break;
-        }
-        if (keys[cur].frame < frame) {
-            // append
-            int free_ = model->searchCursor;
-            if (keys[free_].frame != 0) {
-                for (;;) {
-                    ++model->searchCursor;
-                    ++free_;
-                    if (free_ >= static_cast<int>(mdl::kMorphKeyCapacity)) {
-                        ShowFrameRegistrationLimit(*model, mdl::kMorphKeyCapacity);
-                        return false;
-                    }
-                    if (keys[free_].frame == 0)
-                        break;
-                }
-            }
-            keys[cur].next = static_cast<std::uint32_t>(free_);
-            keys[free_].previous = static_cast<std::uint32_t>(cur);
-            keys[free_].frame = frame;
-            keys[free_].value = rec.value;
-            keys[free_].allocated = 1;
-            if (frame > model->maxFrame)
-                model->maxFrame = frame;
-            return true;
-        }
-    }
-
-    if (frame == keys[cur].frame) {
-        keys[cur].value = rec.value;
-        keys[cur].allocated = 1;
-        return true;
-    }
-    // insert before cur
-    int free_ = model->searchCursor;
-    if (keys[free_].frame != 0) {
-        for (;;) {
-            ++model->searchCursor;
-            ++free_;
-            if (free_ >= static_cast<int>(mdl::kMorphKeyCapacity)) {
-                ShowFrameRegistrationLimit(*model, mdl::kMorphKeyCapacity);
-                return false;
-            }
-            if (keys[free_].frame == 0)
-                break;
-        }
-    }
-    const int prev = static_cast<int>(keys[cur].previous);
-    keys[prev].next = static_cast<std::uint32_t>(free_);
-    keys[free_].previous = static_cast<std::uint32_t>(prev);
-    keys[cur].previous = static_cast<std::uint32_t>(free_);
-    keys[free_].next = static_cast<std::uint32_t>(cur);
-    keys[free_].frame = frame;
-    keys[free_].value = rec.value;
-    keys[free_].allocated = 1;
-    if (frame > model->maxFrame)
-        model->maxFrame = frame;
     return true;
 }
 
-// ---- VA 0x0049F8C0 --------------------------------------------------------
-//  - display/IK registrar over parsed 21-/28-byte entries.
-bool RegisterDisplayKeyFromRecord(mdl::ModelRecord* model, int frameArg, unsigned char view,
-                                  int cnt, const mdl::IkClipboardState* ikEntries, int cnt2,
-                                  const mdl::SelectorClipboardState* selectorEntries,
+bool RegisterDisplayKeyFromRecord(mdl::ModelRecord* model, int frame, unsigned char visible,
+                                  int ikCount, const mdl::IkClipboardState* ikEntries,
+                                  int selectorCount, const mdl::SelectorClipboardState* selectors,
                                   int frameOffset) {
-    mdl::DisplayKey* const keys = model->displayKeys;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameOffset + frameArg);
-    // Note: x64 (complete decompilation of sub_7FF7CB4EB3C0) does not write
-    // displayKeyframesPresent when registering display keys. This field selects the left-panel display/IK track,
-    // toggles only on row clicks (0x7FF7CB45A2DD..0x7FF7CB45A2EA; port in
-    // ui_editor_click.cpp), and controls the search range for keyframe-jump commands.
-
-    // fill the per-IK byte array and the selector pair array of the
-    // record at index (shared by all three insert paths)
-    auto FillEntries = [&](int index) {
-        const int ikCnt = static_cast<int>(model->ikChainCount);
-        auto* const ikBase = mdl::IkStates(keys[index]);
-        for (int i = 0; i < ikCnt; ++i) {
-            if (cnt > 0) {
-                const mdl::IkClipboardState* entry = ikEntries;
-                const char* chainBoneName = model->boneTable[model->ikChains[i].boneIndex].name;
-                int k = 0;
-                while (std::strcmp(entry->boneName, chainBoneName) != 0) {
-                    ++k;
-                    ++entry;
-                    if (k >= cnt)
-                        break;
-                }
-                // The search cursor advances for strcmp, but the original
-                // value load at 0x49FCA4/0x49FB7A/0x49FF58 re-indexes from
-                // the unmodified a5 base (imul index, 0x15), not from the
-                // already-advanced cursor.
-                if (k < cnt)
-                    ikBase[i] = ikEntries[k].enabled;
-            }
-        }
-        const int selCnt = static_cast<int>(model->boneOrderCount);
-        mdl::BoneReference* const pairBase = mdl::SelectorStates(keys[index]);
-        const mdl::BoneOrderEntry* const relationships = model->boneOrderTable;
-        for (int i = 0; i < selCnt; ++i) {
-            if (cnt2 > 0) {
-                const mdl::SelectorClipboardState* entry = selectorEntries;
-                const char* selectorBoneName = model->boneTable[relationships[i].boneIndex].name;
-                int k = 0;
-                while (std::strcmp(entry->boneName, selectorBoneName) != 0) {
-                    ++k;
-                    ++entry;
-                    if (k >= cnt2)
-                        break;
-                }
-                if (k < cnt2) {
-                    // Likewise 0x49FD4D..0x49FD7F and its two sibling paths
-                    // derive the payload address from the original a7 base.
-                    pairBase[i].modelIndex = selectorEntries[k].modelIndex;
-                    pairBase[i].boneIndex = selectorEntries[k].boneIndex;
-                }
-            }
-        }
-    };
-
-    int cur = 0;
-    if (keys[0].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[cur].next);
-            if (next == 0)
-                break;
-            cur = next;
-            if (keys[cur].frame >= frame)
-                break;
-        }
-        if (keys[cur].frame < frame) {
-            // append
-            int free_ = model->searchCursor;
-            if (keys[free_].frame != 0) {
-                for (;;) {
-                    ++model->searchCursor;
-                    ++free_;
-                    if (free_ >= static_cast<int>(mdl::kDisplayKeyCapacity)) {
-                        ShowFrameRegistrationLimit(*model, mdl::kDisplayKeyCapacity);
-                        return false;
-                    }
-                    if (keys[free_].frame == 0)
-                        break;
-                }
-            }
-            keys[cur].next = static_cast<std::uint32_t>(free_);
-            keys[free_].previous = static_cast<std::uint32_t>(cur);
-            keys[free_].frame = frame;
-            keys[free_].visible = view;
-            FillEntries(free_);
-            keys[free_].allocated = 1;
-            if (frame > model->maxFrame)
-                model->maxFrame = frame;
-            return true;
+    auto* key =
+        RegisterFrame(*model, model->displayKeys, mdl::kDisplayKeyCapacity, model->searchCursor, 0,
+                      static_cast<std::uint32_t>(frame) + frameOffset);
+    if (!key)
+        return false;
+    key->visible = visible;
+    if (ikCount > 0) {
+        for (std::uint32_t i = 0; i < model->ikChainCount; ++i) {
+            const auto& bone = model->boneTable[model->ikChains[i].boneIndex];
+            if (const auto* entry = FindDisplayEntry(ikEntries, ikCount, bone.name))
+                mdl::IkStates(*key)[i] = entry->enabled;
         }
     }
-
-    if (frame == keys[cur].frame) {
-        keys[cur].visible = view;
-        FillEntries(cur);
-        keys[cur].allocated = 1;
-        return true;
-    }
-    // insert before cur
-    int free_ = model->searchCursor;
-    if (keys[free_].frame != 0) {
-        for (;;) {
-            ++model->searchCursor;
-            ++free_;
-            if (free_ >= static_cast<int>(mdl::kDisplayKeyCapacity)) {
-                ShowFrameRegistrationLimit(*model, mdl::kDisplayKeyCapacity);
-                return false;
+    if (selectorCount > 0) {
+        for (std::uint32_t i = 0; i < model->boneOrderCount; ++i) {
+            const auto& bone = model->boneTable[model->boneOrderTable[i].boneIndex];
+            if (const auto* entry = FindDisplayEntry(selectors, selectorCount, bone.name)) {
+                auto& target = mdl::SelectorStates(*key)[i];
+                target.modelIndex = entry->modelIndex;
+                target.boneIndex = entry->boneIndex;
             }
-            if (keys[free_].frame == 0)
-                break;
         }
     }
-    const int prev = static_cast<int>(keys[cur].previous);
-    keys[prev].next = static_cast<std::uint32_t>(free_);
-    keys[free_].previous = static_cast<std::uint32_t>(prev);
-    keys[cur].previous = static_cast<std::uint32_t>(free_);
-    keys[free_].next = static_cast<std::uint32_t>(cur);
-    keys[free_].frame = frame;
-    keys[free_].visible = view;
-    FillEntries(free_);
-    keys[free_].allocated = 1;
-    if (frame > model->maxFrame)
-        model->maxFrame = frame;
     return true;
 }
 
-// ---- VA 0x0049F480 --------------------------------------------------------
-// RegisterDisplayKeyCurrent: register the model-wide
-// display/IK/relationship state at one frame.  The record owns two arrays
-// allocated by ModelInitDefaults: one byte per IK chain at +16 and one
-// {dword,dword} pair per relationship at +24.
-void RegisterDisplayKeyCurrent(mdl::ModelRecord* model, int frameArg) {
-    mdl::DisplayKey* const keys = model->displayKeys;
-    const std::uint32_t frame = static_cast<std::uint32_t>(frameArg);
-    // As above: x64 (sub_7FF7CB4EAF80) does not write displayKeyframesPresent here either;
-    // it is the left-panel display/IK row selection toggle (toggled on clicks, 0x7FF7CB45A2DD..EA),
-    // not a flag indicating that the model has display keys.
-
-    const auto fill = [&](int index) {
-        mdl::DisplayKey& rec = keys[index];
-        rec.visible = model->loadComplete;
-        auto* const ik = mdl::IkStates(rec);
-        mdl::IkChain* const chains = model->ikChains;
-        for (std::uint32_t i = 0; i < model->ikChainCount; ++i)
-            ik[i] = chains[i].enabled;
-        mdl::BoneReference* const pairs = mdl::SelectorStates(rec);
-        mdl::BoneOrderEntry* const relationships = model->boneOrderTable;
-        for (std::uint32_t i = 0; i < model->boneOrderCount; ++i) {
-            pairs[i].modelIndex = relationships[i].linkedModel;
-            pairs[i].boneIndex = relationships[i].linkedBone;
-        }
-        rec.allocated = 1;
-    };
-
-    int current = 0;
-    if (keys[0].frame < frame) {
-        for (;;) {
-            const int next = static_cast<int>(keys[current].next);
-            if (next == 0)
-                break;
-            current = next;
-            if (keys[current].frame >= frame)
-                break;
-        }
-    }
-    if (keys[current].frame == frame) {
-        fill(current);
+void RegisterDisplayKeyCurrent(mdl::ModelRecord* model, int frame) {
+    int cursor = 1;
+    auto* key =
+        RegisterFrame(*model, model->displayKeys, mdl::kDisplayKeyCapacity, cursor, 0, frame);
+    if (!key)
         return;
+    key->visible = model->loadComplete;
+    for (std::uint32_t i = 0; i < model->ikChainCount; ++i)
+        mdl::IkStates(*key)[i] = model->ikChains[i].enabled;
+    for (std::uint32_t i = 0; i < model->boneOrderCount; ++i) {
+        auto& target = mdl::SelectorStates(*key)[i];
+        target.modelIndex = model->boneOrderTable[i].linkedModel;
+        target.boneIndex = model->boneOrderTable[i].linkedBone;
     }
-
-    int freeIndex = 1;
-    while (freeIndex < static_cast<int>(mdl::kDisplayKeyCapacity) && keys[freeIndex].frame != 0)
-        ++freeIndex;
-    if (freeIndex >= static_cast<int>(mdl::kDisplayKeyCapacity)) {
-        ShowFrameRegistrationLimit(*model, mdl::kDisplayKeyCapacity);
-        return;
-    }
-
-    if (keys[current].frame < frame) {
-        // Append after the terminal record.
-        keys[current].next = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].previous = static_cast<std::uint32_t>(current);
-    } else {
-        // Insert immediately before current.
-        const int previous = static_cast<int>(keys[current].previous);
-        keys[previous].next = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].previous = static_cast<std::uint32_t>(previous);
-        keys[current].previous = static_cast<std::uint32_t>(freeIndex);
-        keys[freeIndex].next = static_cast<std::uint32_t>(current);
-    }
-    keys[freeIndex].frame = frame;
-    fill(freeIndex);
-    if (frame > model->maxFrame)
-        model->maxFrame = frame;
 }
 
-// ---- VA 0x004A27F0 ----------------------------------------
-// Name-based key-track frame marker (x64 sub_7FF7CB4EFED0).  See the file
-// header for the resolution chain.  Walks are unsigned frame compares over
-// the per-track next-linked chains, exactly like the registrar family
-// above; the first branch that matches owns the walk and returns.
 int MarkKeyTrackRangeByName(mdl::ModelRecord* model, std::uint32_t from, std::uint32_t to,
                             const char* name) {
     mdl::ModelRecord& record = *model;
 
-    // 1. facial display-frame groups (0x4A2806..0x4A2855): SJIS name only
-    //    (0x4A2820 inline strcmp), targetIndex roots the morph track.
     const int facialCount = record.facialFrameCount;
     if (facialCount > 0) {
         mdl::FrameGroup* const groups = model->displayFrames;
@@ -777,26 +269,19 @@ int MarkKeyTrackRangeByName(mdl::ModelRecord* model, std::uint32_t from, std::ui
         }
     }
 
-    // 2. Display/IK/external parent / "disp/IK/OP" (0x4A285F..0x4A2892): display track.
-    if (std::memcmp(name, kJpDispIkOp, 13) == 0 || std::strcmp(name, "disp/IK/OP") == 0) {
+    if (std::strcmp(name, kJpDispIkOp) == 0 || std::strcmp(name, "disp/IK/OP") == 0) {
         return MarkTrackRange(model->displayKeys, 0, from, to);
     }
 
-    // 3. the root bone's own name, SJIS or English (0x4A29B2..0x4A2A25) -
-    //    combo 434's center-bone entry -> bone-key record 0.
     const mdl::BoneRecord* const rootBone = model->boneTable;
     if (std::strcmp(name, rootBone->name) == 0 || std::strcmp(name, rootBone->nameEn) == 0) {
         return MarkTrackRange(model->boneKeys, 0, from, to);
     }
 
-    // 4. ﾎﾞｰﾝ01 / "bone01" (0x4A2AB8..0x4A2AEB): the bundled ダミーボーン
-    //    model's combo entries -> bone-key record 0.
-    if (std::memcmp(name, kJpBone01, 7) == 0 || std::strcmp(name, "bone01") == 0) {
+    if (std::strcmp(name, kJpBone01) == 0 || std::strcmp(name, "bone01") == 0) {
         return MarkTrackRange(model->boneKeys, 0, from, to);
     }
 
-    // 5. bone display-frame groups (0x4A2B88..0x4A2C25): SJIS or English
-    //    name, targetIndex roots the bone track.
     const std::int32_t groupCount = static_cast<std::int32_t>(record.displayBoneCount);
     if (groupCount > 0) {
         mdl::FrameGroup* const groups = model->displayBones;
@@ -807,5 +292,4 @@ int MarkKeyTrackRangeByName(mdl::ModelRecord* model, std::uint32_t from, std::ui
     }
     return 0;
 }
-
 } // namespace mikudancestudio
