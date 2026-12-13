@@ -40,9 +40,9 @@ struct FileBytes {
         std::memcpy(&bits, &value, 4);
         U32(bits);
     }
-    void Text(const char* text, int count) {
+    void Text(const char* text, std::size_t count) {
         const auto length = std::strlen(text);
-        for (int i = 0; i < count; ++i)
+        for (std::size_t i = 0; i < count; ++i)
             Byte(i < length ? text[i] : 0);
     }
     void Save(const wchar_t* path) {
@@ -89,6 +89,9 @@ bool RegisterDisplayKeyFromRecord(mdl::ModelRecord*, int, unsigned char visible,
     if (count == 1)
         ik = states[0];
     return count == 1;
+}
+void BeginBoneKeyInsertionUndo(mdl::ModelRecord&, int, std::size_t count) {
+    Check(count == 1, "undo uses the number of input bone records");
 }
 void ResetBoneKeyCursor(mdl::ModelRecord*) {
 }
@@ -203,6 +206,7 @@ int main() {
         for (int column = 1; column < 4; ++column)
             file.U32(20 + channel + column * 10);
     }
+    const auto morphStart = file.data.size();
     file.U32(1);
     file.Text("smile", 15);
     file.U32(7);
@@ -226,11 +230,30 @@ int main() {
           "decode morph record");
     Check(displayVisible == 0 && std::strcmp(ik.boneName, "legIK") == 0 && ik.enabled == 0,
           "zero display/IK bytes stay zero after the 3939 physics marker");
-    for (auto& ring : model->undoRings)
-        for (auto& slot : ring.slots) {
-            ::operator delete(slot.bonePose);
-            ::operator delete(slot.keySnapshots);
-        }
+    // In model mode the importer reads three words and uses the fourth as the
+    // display count. With a camera present this is the first eye component.
+    file.data.resize(morphStart);
+    file.U32(1);
+    file.Text("123456789abcdeF", 15);
+    file.U32(8);
+    file.U32(0x7fc00000u);
+    file.U32(1);
+    file.U32(12);
+    file.Float(-40);
+    file.Float(0);
+    file.data.resize(file.data.size() + 49);
+    file.U32(0);
+    file.U32(0);
+    file.U32(1);
+    file.U32(15);
+    file.Byte(1);
+    file.U32(0);
+    file.Save(path);
+    displayVisible = -1;
+    Check(mds::LoadVmdMotion(app.get(), path) == 42 && displayVisible == -1,
+          "model import preserves MMD's mixed-track read order");
+    Check(std::strcmp(morph.name, "123456789abcdeF") == 0 && morph.frame == 8 && morph.value == 0,
+          "full-width morph name and nonfinite weight");
     DeleteFileW(path);
     return failures ? 1 : 0;
 }

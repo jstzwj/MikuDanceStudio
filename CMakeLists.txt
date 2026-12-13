@@ -115,7 +115,6 @@ add_library(mikudancestudio_core STATIC
     src/model/model_key_reduction.cpp
     src/model/bone_edit_undo.cpp
     src/model/model_frame_seek.cpp
-    src/model/vmd_load.cpp
     src/model/track_apply.cpp
     src/model/key_registrars.cpp
     src/model/morph_apply.cpp
@@ -138,6 +137,7 @@ add_library(mikudancestudio_core STATIC
     src/io/pmd_save.cpp
     src/io/io_device_helpers.cpp
     src/io/vpd_file.cpp
+    src/io/vmd_load.cpp
     src/io/vmd_save.cpp
     src/io/pmm_load_dispatch.cpp
     src/io/pmm_scene.cpp
@@ -384,7 +384,7 @@ include(CTest)
 if(BUILD_TESTING)
     option(MIKUDANCESTUDIO_STRICT_PHYSICS_PARITY
         "Register historical MMD bitwise physics checks for the upstream Bullet build" OFF)
-    add_executable(vmd_record_decode_test tests/vmd_record_decode_test.cpp src/model/vmd_load.cpp)
+    add_executable(vmd_record_decode_test tests/vmd_record_decode_test.cpp src/io/vmd_load.cpp)
     target_include_directories(vmd_record_decode_test PRIVATE include)
     target_link_libraries(vmd_record_decode_test PRIVATE user32)
     add_test(NAME vmd_record_decode COMMAND vmd_record_decode_test)
@@ -518,11 +518,14 @@ if(BUILD_TESTING)
         target_link_libraries(global_key_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         add_executable(bone_transform_reference_test tests/bone_transform_reference_test.cpp)
         add_executable(model_playback_reference_test tests/model_playback_reference_test.cpp)
+        add_executable(motion_file_reference_test tests/motion_file_reference_test.cpp)
+        target_link_libraries(motion_file_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         target_link_libraries(model_playback_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         target_link_libraries(bone_transform_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
             target_link_options(bone_transform_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(model_playback_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(motion_file_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(draw_glyph_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(global_key_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             list(APPEND original_mmd_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
@@ -533,6 +536,9 @@ if(BUILD_TESTING)
         add_test(NAME model_playback_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:model_playback_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(model_playback_native PROPERTIES TIMEOUT 60)
+        add_test(NAME motion_file_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:motion_file_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(motion_file_native PROPERTIES TIMEOUT 60)
         add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(background_picture_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)

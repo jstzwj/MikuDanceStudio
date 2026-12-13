@@ -162,9 +162,10 @@ void AppendBone(Bytes& out, const char* name, unsigned frame, const mdl::BoneKey
     for (float value : key.rotation)
         out.Float(value);
     // Original VMD redundancy includes three bytes from position.x after
-    // the 16 control bytes. The fixture uses zero there deliberately.
+    // the 16 control bytes.
     std::array<unsigned char, 19> controls{};
     std::memcpy(controls.data(), key.interpolation, 16);
+    std::memcpy(controls.data() + 16, key.position, 3);
     for (int channel = 0; channel < 4; ++channel) {
         for (int column = 0; column < 4; ++column) {
             if (channel == 0 && column == 0) {
@@ -191,6 +192,7 @@ void TestVmdModel() {
     lastBone.previous = 1;
     lastBone.frame = 25;
     lastBone.physicsDisabled = 2;
+    lastBone.position[0] = 1.234567f;
     lastBone.position[1] = 3;
     lastBone.rotation[3] = 1;
     for (int i = 0; i < 16; ++i)
@@ -259,6 +261,42 @@ void TestVmdModel() {
             display.visible == 1 && display.ikStates[0] == 1,
         "VMD file reaches real registrars with the original offset, interpolation and display data");
 }
+void TestIncompleteMotionFiles() {
+    Fixture f;
+    Model model;
+    f.Select(model);
+    model.bones[1].allocated = 1;
+    model.bones[1].position[0] = 2;
+    model.boneTable[1].trans[0] = 5;
+    model.display[0].allocated = 1;
+    model.record->UndoCursor() = 3;
+    TempFile file;
+    SaveVmdFile(file.path);
+    const auto valid = file.Read();
+    auto incomplete = valid;
+    incomplete.pop_back();
+    file.Write(incomplete);
+    Check(LoadVmdMotion(f.app.get(), file.path) == 0 && model.record->UndoCursor() == 3 &&
+              model.bones[1].allocated && model.display[0].allocated && seeks == 0,
+          "truncated IK state leaves the model and history untouched");
+    auto huge = valid;
+    std::memset(huge.data() + 50, 0xff, 4);
+    file.Write(huge);
+    Check(LoadVmdMotion(f.app.get(), file.path) == 0 && model.record->UndoCursor() == 3 &&
+              model.bones[1].allocated && !model.record->undoDirty && paints == 0,
+          "reject impossible track size before allocating undo buffers");
+    for (const char* text : {"Vocaloid Pose Data file\n\nfixture.osm;\n-1;\n\n",
+                             "Vocaloid Pose Data file\n\nfixture.osm;\n2;\n\n"
+                             "Bone0{target\n  1,2,3;\n  0,0,0,1;\n}\n\n"
+                             "Bone1{base\n  4,5,6;\n  0,0,"}) {
+        file.Write(text);
+        LoadVpdFile(file.path);
+        Check(model.record->UndoCursor() == 3 && !model.selected[1] &&
+                  model.boneTable[1].trans[0] == 5,
+              "incomplete VPD never applies a partial pose");
+    }
+}
+
 void TestVmdCamera() {
     Fixture f;
     f.app->CameraMode() = 1;
@@ -584,6 +622,8 @@ void TestVpd() {
     f.Select(model);
     model.selected[1] = 2;
     model.boneTable[1].trans[0] = 3;
+    model.boneTable[1].trans[1] = .0078125f;
+    model.boneTable[1].trans[2] = -.0078125f;
     model.boneTable[1].ikBackup[0] = 9;
     model.boneTable[1].ikBackup[6] = 1;
     f.app->PlaybackPhysicsMode() = 2;
@@ -596,7 +636,7 @@ void TestVpd() {
         Check(
             text.find("Bone0{target\r\n") != std::string::npos &&
                 text.find(flag & 1 ? "  9.000000,0.000000,0.000000;"
-                                   : "  3.000000,0.000000,0.000000;") != std::string::npos &&
+                                   : "  3.000000,0.007813,-0.007813;") != std::string::npos &&
                 text.find("Bone1{") == std::string::npos,
             "VPD saves selected bones and uses the reference's raw rigid-body bit for pose source");
     }
@@ -659,6 +699,7 @@ void SeekSelectedModelToCurrentFrame(MMDApp* app) {
 int main() {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     TestVmdModel();
+    TestIncompleteMotionFiles();
     TestVmdCamera();
     TestVmdFixedAxis();
     TestPmmModel();

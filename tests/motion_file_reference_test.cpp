@@ -1,0 +1,374 @@
+#include "original_model.hpp"
+
+namespace {
+using Path = std::filesystem::path;
+constexpr bool x64 = sizeof(void*) == 8;
+
+void OriginalMotion(OriginalPhysicsModule& mmd, MMDApp& app, const Path& file, bool save) {
+    using Motion = int(__thiscall*)(MMDAppState*, const wchar_t*);
+    const auto address = x64 ? (save ? 0x6C450 : 0x6D170) : (save ? 0x19370 : 0x34B60);
+    mmd.Function<Motion>(address)(&app.state, file.c_str());
+}
+
+std::string BytesOf(const Path& file) {
+    std::ifstream input(file, std::ios::binary);
+    Check(input.good(), "read exported file");
+    return {std::istreambuf_iterator<char>(input), {}};
+}
+
+void CompareMotion(const Path& port, const Path& native) {
+    auto actual = BytesOf(port);
+    auto expected = BytesOf(native);
+    Check(actual.size() == expected.size() && actual.size() > 74, "VMD size");
+    // The native writer leaves the last four bytes of the version field unspecified.
+    expected.replace(26, 4, 4, '\0');
+    if (actual != expected) {
+        for (std::size_t i = 0; i < expected.size(); ++i)
+            if (actual[i] != expected[i])
+                std::fprintf(stderr, "VMD byte %zu: %02x vs %02x\n", i, (unsigned char)actual[i],
+                             (unsigned char)expected[i]);
+        Check(false, "VMD payload");
+    }
+}
+
+void SeedModel(mdl::ModelRecord& model) {
+    Check(model.boneCount >= 6 && model.morphCount >= 2 && model.ikChainCount == 1, "PMX tracks");
+    for (std::size_t i = 0; i < mdl::kBoneKeyCapacity; ++i)
+        model.boneKeys[i].allocated = 0;
+    for (std::size_t i = 0; i < mdl::kMorphKeyCapacity; ++i)
+        model.morphKeys[i].allocated = 0;
+    for (std::size_t i = 0; i < mdl::kDisplayKeyCapacity; ++i)
+        model.displayKeys[i].allocated = 0;
+    strcpy_s(model.boneTable[0].name, "\x83\x5a\x83\x93\x83\x5e\x81\x5b");
+    auto& bone = model.boneKeys[0];
+    bone.allocated = 1;
+    bone.frame = 10;
+    bone.physicsDisabled = 1;
+    bone.position[0] = 1.234567f;
+    bone.rotation[3] = 1;
+    for (int i = 0; i < 16; ++i)
+        bone.interpolation[i] = static_cast<unsigned char>(10 + 6 * i);
+    auto& morph = model.morphKeys[1];
+    morph.allocated = 1;
+    morph.frame = 13;
+    morph.value = .625f;
+    auto& display = model.displayKeys[0];
+    display.allocated = 1;
+    display.visible = 1;
+    display.frame = 16;
+    mdl::IkStates(display)[0] = 0;
+}
+
+void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
+    auto& app = *fixture.app;
+    auto& model = *app.SelectedModel();
+    auto& ref = *native.SelectedModel();
+    const auto portFile = fixture.directory / L"model.vmd";
+    const auto nativeFile = fixture.directory / L"native.vmd";
+    SeedModel(model);
+    SeedModel(ref);
+    SaveVmdFile(portFile.c_str());
+    OriginalMotion(mmd, native, nativeFile, true);
+    CompareMotion(portFile, nativeFile);
+    for (auto* m : {&model, &ref}) {
+        m->boneKeys[0] = {};
+        m->boneKeys[0].rotation[3] = 1;
+        m->morphKeys[1] = {};
+        m->displayKeys[0].frame = 0;
+        mdl::IkStates(m->displayKeys[0])[0] = 1;
+        m->bonePhysicsState[0] = 3;
+        m->boneTable[0].trans[0] = 7;
+    }
+    app.CurrentFrame() = native.CurrentFrame() = 20;
+    LoadVmdMotion(&app, nativeFile.c_str());
+    OriginalMotion(mmd, native, portFile, false);
+    auto& bone = model.boneKeys[model.boneKeys[0].next];
+    auto& origBone = ref.boneKeys[ref.boneKeys[0].next];
+    Check(bone.frame == 20 && origBone.frame == 20 && bone.physicsDisabled == 1 &&
+              origBone.physicsDisabled == 1 && bone.position[0] == 1.234567f &&
+              bone.position[0] == origBone.position[0] &&
+              !std::memcmp(bone.interpolation, origBone.interpolation, 16),
+          "VMD bone controls");
+    auto& morph = model.morphKeys[model.morphKeys[1].next];
+    auto& origMorph = ref.morphKeys[ref.morphKeys[1].next];
+    Check(morph.frame == 23 && origMorph.frame == 23 && morph.value == .625f &&
+              origMorph.value == .625f,
+          "VMD morph");
+    auto& display = model.displayKeys[model.displayKeys[0].next];
+    auto& origDisplay = ref.displayKeys[ref.displayKeys[0].next];
+    Check(display.frame == 26 && origDisplay.frame == 26 &&
+              display.visible == origDisplay.visible && !mdl::IkStates(display)[0] &&
+              !mdl::IkStates(origDisplay)[0],
+          "VMD display and IK");
+    auto& undo = model.undoRings[0].slots[model.UndoCursor()];
+    auto& expected = ref.undoRings[0].slots[ref.UndoCursor()];
+    Check(undo.operation == expected.operation && undo.recordCount == expected.recordCount &&
+              undo.frame == expected.frame && undo.bonePose[0].position[0] == 7 &&
+              expected.bonePose[0].position[0] == 7 &&
+              undo.bonePose[0].poseEdited == expected.bonePose[0].poseEdited,
+          "VMD undo");
+    using Seek = void(__thiscall*)(mdl::ModelRecord*, int, int);
+    auto seek = mmd.Function<Seek>(x64 ? 0xCBD90 : 0xB4260);
+    for (int frame : {0, 9, 20, 23, 26}) {
+        SeekModelFrame(model, frame, 0);
+        seek(&ref, frame, 0);
+        Near(model.boneTable[0].trans[0], ref.boneTable[0].trans[0], "imported VMD evaluation");
+    }
+}
+
+void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
+    using Pose = int(__thiscall*)(MMDAppState*, const wchar_t*);
+    auto& app = *fixture.app;
+    auto& model = *app.SelectedModel();
+    auto& ref = *native.SelectedModel();
+    const auto portFile = fixture.directory / L"port.vpd";
+    const auto nativeFile = fixture.directory / L"native.vpd";
+    app.PlaybackPhysicsMode() = native.PlaybackPhysicsMode() = 2;
+    for (auto* m : {&model, &ref}) {
+        std::memset(m->boneSelection, 0, m->boneCount);
+        m->boneSelection[0] = m->boneSelection[5] = 1;
+        auto& root = m->boneTable[0];
+        root.hasRigidBody = 1;
+        root.physicsDisabled = 0;
+        std::memset(root.ikBackup, 0, 7 * sizeof(float));
+        root.ikBackup[0] = 1.5f;
+        root.ikBackup[6] = 1;
+        auto& axis = m->boneTable[5];
+        axis.trans[0] = .125f;
+        axis.trans[1] = .0078125f;
+        axis.trans[2] = -.0078125f;
+        axis.rotQuat[0] = .36f;
+        axis.rotQuat[1] = -.48f;
+        axis.rotQuat[2] = 0;
+        axis.rotQuat[3] = .8f;
+    }
+    SaveVpdFile(portFile.c_str());
+    mmd.Function<Pose>(x64 ? 0x6B720 : 0x18750)(&native.state, nativeFile.c_str());
+    Check(BytesOf(portFile) == BytesOf(nativeFile), "VPD text and six-decimal rounding");
+    for (auto* m : {&model, &ref}) {
+        for (int i : {0, 5}) {
+            m->boneSelection[i] = 0;
+            m->bonePhysicsState[i] = 3;
+            m->boneTable[i].trans[0] = 9;
+            m->boneTable[i].rotQuat[1] = 0;
+        }
+    }
+    LoadVpdFile(nativeFile.c_str());
+    mmd.Function<Pose>(x64 ? 0x6BA00 : 0x18A10)(&native.state, portFile.c_str());
+    for (int i : {0, 5}) {
+        Check(model.boneSelection[i] == 1 && ref.boneSelection[i] == 1 &&
+                  model.bonePhysicsState[i] == 1 && ref.bonePhysicsState[i] == 1,
+              "VPD flags");
+        Near(model.boneTable[i].trans[0], ref.boneTable[i].trans[0], "VPD translation");
+        for (int j = 0; j < 4; ++j)
+            Near(model.boneTable[i].rotQuat[j], ref.boneTable[i].rotQuat[j], "VPD fixed axis");
+    }
+    Check(model.boneTable[0].trans[0] == 1.5f, "VPD physics pose");
+    auto& undo = model.undoRings[0].slots[model.UndoCursor()];
+    auto& expected = ref.undoRings[0].slots[ref.UndoCursor()];
+    Check(undo.operation == expected.operation && undo.recordCount == 2 &&
+              expected.recordCount == 2 && undo.bonePose[1].position[0] == 9 &&
+              expected.bonePose[1].position[0] == 9 &&
+              undo.bonePose[1].poseEdited == expected.bonePose[1].poseEdited,
+          "VPD undo");
+}
+
+void TestLegacyModel(OriginalPhysicsModule& mmd, Fixture& fixture) {
+    auto& app = *fixture.app;
+    const auto file = fixture.directory / L"legacy-model.vmd";
+    const auto path = fixture.directory / L"legacy-model.pmd";
+    const char fullName[] = "123456789abcdeF";
+    const char name[] = "123456789abcde";
+    WriteModel(path, fullName);
+    auto& port = fixture.LoadModelFile(path, 1, 1);
+    OriginalModelScene original(mmd, fixture, path, 1, true);
+    app.SetSelectedModelSlot(1);
+    app.CurrentFrame() = 4;
+    app.PlaybackPhysicsMode() = 0;
+    auto native = std::make_unique<MMDApp>();
+    native->state = app.state;
+    native->ModelSlot(0) = nullptr;
+    native->ModelSlot(1) = original.model.get();
+    native->Renderer() = original.renderer.get();
+    native->Physics() = &original.scene;
+    RebuildTimelineTrackPanel(&app);
+    RebuildTimelineTrackPanel(native.get());
+    for (auto* model : {&port, original.model.get()}) {
+        model->boneTable[0].type = mdl::BoneType::FixedAxis;
+        model->boneTable[0].tailBone = 1;
+    }
+    Bytes motion;
+    motion.Text("Vocaloid Motion Data file", 30);
+    motion.Text("loop", 10);
+    motion.U(1);
+    auto writeBone = [&](const char* bone, int frame, float x) {
+        motion.Text(bone, 15);
+        motion.U(frame);
+        for (float value : {x, 0.f, 0.f, .36f, -.48f, 0.f, .8f})
+            motion.F(value);
+        for (int i = 0; i < 64; ++i)
+            motion.U(20 + i, 1);
+    };
+    writeBone(fullName, 9, 1);
+    motion.U(0);
+    motion.Save(file);
+    LoadVmdMotion(&app, file.c_str());
+    OriginalMotion(mmd, *native, file, false);
+    Check(!port.boneKeys[1].next && !original.model->boneKeys[1].next,
+          "full-width V1 bone names retain the header suffix");
+
+    strcpy_s(port.boneTable[1].name, name);
+    strcpy_s(original.model->boneTable[1].name, name);
+    motion.data.resize(40);
+    motion.U(5);
+    writeBone(name, 9, 1);
+    writeBone(name, 2, 2);
+    writeBone(name, 2, 3);
+    writeBone("root", 1, 4);
+    writeBone("missing", 50, 5);
+    motion.U(0);
+    motion.Save(file);
+    LoadVmdMotion(&app, file.c_str());
+    OriginalMotion(mmd, *native, file, false);
+    auto& ref = *original.model;
+    for (auto* model : {&port, &ref}) {
+        const auto* keys = model->boneKeys;
+        const auto first = keys[1].next;
+        const auto last = keys[first].next;
+        Check(first && last && keys[first].frame == 6 && keys[first].position[0] == 3 &&
+                  keys[last].frame == 13 && keys[last].previous == first && !keys[last].next,
+              "V1 model insert and overwrite");
+        Check(model->maxFrame == 13, "unmatched V1 name");
+        const auto& twist = keys[keys[0].next];
+        Check(twist.frame == 5 && twist.position[0] == 0, "PMD rotation-only key");
+        Near(twist.rotation[1], -.6f, "PMD axis from tail bone");
+    }
+    auto& undo = port.undoRings[0].slots[port.UndoCursor()];
+    auto& expected = ref.undoRings[0].slots[ref.UndoCursor()];
+    Check(undo.recordCount == expected.recordCount && undo.recordCount > 0, "V1 undo count");
+    for (int i = 0; i < undo.recordCount; ++i)
+        Check(undo.keySnapshots[i].index == expected.keySnapshots[i].index, "V1 undo order");
+    app.SetSelectedModelSlot(0);
+}
+
+void TestCamera(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
+    auto& app = *fixture.app;
+    std::vector<mdl::CameraKey> cameras(mdl::kTimelineKeyCapacity);
+    std::vector<mdl::LightKey> lights(mdl::kTimelineKeyCapacity);
+    std::vector<mdl::SelfShadowKey> shadows(mdl::kTimelineKeyCapacity);
+    std::vector<mdl::GravityKey> gravity(mdl::kTimelineKeyCapacity);
+    native.CameraKeys() = cameras.data();
+    native.LightKeys() = lights.data();
+    native.ShadowKeys() = shadows.data();
+    native.GravityKeys() = gravity.data();
+    gravity[0] = app.GravityKeys()[0];
+    const auto portFile = fixture.directory / L"camera.vmd";
+    const auto nativeFile = fixture.directory / L"scene.vmd";
+    for (auto* target : {&app, &native}) {
+        target->CameraMode() = 1;
+        target->CurrentFrame() = 40;
+        auto& camera = target->CameraKeys()[1];
+        camera.frame = 15;
+        camera.selected = 1;
+        camera.fov = 39;
+        camera.perspective = 1;
+        camera.distance = -47.5f;
+        camera.eye[1] = .5f;
+        camera.target[2] = .25f;
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 6; ++col)
+                camera.interpolation[row][col] = static_cast<unsigned char>(12 + row * 30 + col);
+        auto& light = target->LightKeys()[1];
+        light.frame = 18;
+        light.selected = 1;
+        light.color[2] = .75f;
+        light.direction[1] = -.25f;
+        auto& shadow = target->ShadowKeys()[1];
+        shadow.frame = 21;
+        shadow.selected = 1;
+        shadow.mode = 2;
+        shadow.distance = .0125f;
+        RebuildTimelineTrackPanel(target);
+    }
+    SaveVmdFile(portFile.c_str());
+    OriginalMotion(mmd, native, nativeFile, true);
+    CompareMotion(portFile, nativeFile);
+    const auto legacyFile = fixture.directory / L"legacy.vmd";
+    // V1 keeps the pose and first curve, followed immediately by the light track.
+    const auto v2 = BytesOf(nativeFile);
+    Check(v2.size() == 62 + 61 + 4 + 28 + 4 + 9 + 4, "V2 scene layout");
+    std::string legacy = "Vocaloid Motion Data file";
+    legacy.resize(30);
+    legacy.append(v2, 30, 10);
+    legacy.append(v2, 50, 12 + 36);
+    legacy.append(v2, 62 + 61, 4 + 28);
+    std::ofstream(legacyFile, std::ios::binary) << legacy;
+    for (bool v1 : {false, true}) {
+        for (auto* target : {&app, &native}) {
+            target->CameraKeys()[0] = {};
+            target->CameraKeys()[0].parentModel = -1;
+            target->CameraKeys()[1] = {};
+            target->LightKeys()[0] = {};
+            target->LightKeys()[1] = {};
+            target->ShadowKeys()[0] = {};
+            target->ShadowKeys()[1] = {};
+        }
+        LoadVmdMotion(&app, (v1 ? legacyFile : nativeFile).c_str());
+        OriginalMotion(mmd, native, v1 ? legacyFile : portFile, false);
+        for (auto* target : {&app, &native}) {
+            const auto& camera = target->CameraKeys()[target->CameraKeys()[0].next];
+            Check(camera.frame == 40 && camera.distance == -47.5f && camera.fov == (v1 ? 45 : 39) &&
+                      camera.perspective == !v1 && camera.eye[1] == .5f &&
+                      camera.target[2] == .25f && camera.parentModel == -1,
+                  "camera data and V1 defaults");
+            for (int row = 0; row < 4; ++row)
+                for (int col = 0; col < 6; ++col)
+                    Check(camera.interpolation[row][col] == 12 + row * 30 + (v1 ? 0 : col),
+                          "camera curves");
+            const auto& light = target->LightKeys()[target->LightKeys()[0].next];
+            Check(light.frame == 43 && light.color[2] == .75f && light.direction[1] == -.25f,
+                  "light data");
+            const auto& shadow = target->ShadowKeys()[target->ShadowKeys()[0].next];
+            Check(v1 ? shadow.frame == 0
+                     : shadow.frame == 46 && shadow.mode == 2 && shadow.distance == .0125f,
+                  "shadow data");
+        }
+    }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    SetWindowsHookExA(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
+    try {
+        Check(argc == 3 && std::string(argv[1]) == "--original", "expected original MMD path");
+        OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
+        Fixture fixture(true);
+        Check(fixture.ready, "scene fixture");
+        auto path = fixture.directory / L"motion.pmx";
+        WriteComplexModel(path);
+        fixture.LoadModelFile(path, 0, 0);
+        OriginalModelScene original(binary, fixture, path, 1, true);
+        auto& app = *fixture.app;
+        app.SetSelectedModelSlot(0);
+        app.CameraMode() = 0;
+        app.PlaybackPhysicsMode() = 0;
+        auto native = std::make_unique<MMDApp>();
+        native->state = app.state;
+        native->ModelSlot(0) = original.model.get();
+        native->Renderer() = original.renderer.get();
+        native->Physics() = &original.scene;
+        RebuildTimelineTrackPanel(&app);
+        RebuildTimelineTrackPanel(native.get());
+        TestModel(binary, fixture, *native);
+        TestPose(binary, fixture, *native);
+        TestLegacyModel(binary, fixture);
+        TestCamera(binary, fixture, *native);
+        Check(dialogs == 0, "unexpected dialogs");
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "%s\n", e.what());
+        return 1;
+    }
+}
