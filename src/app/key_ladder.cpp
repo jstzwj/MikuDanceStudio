@@ -12,6 +12,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../window/edit_history.hpp"
 #include "pump_input.hpp"
 
 namespace mikudancestudio {
@@ -224,33 +225,11 @@ void PumpModelShortcuts(MMDApp* app, const KeyboardInputContext& input) {
     const auto playing = [&] { return app->PlaybackActive() != 0; };
     const auto modelMode = [&] { return app->CameraMode() == 0; };
 
-    // 0x44FCDB..0x450186: one gate encloses redo, undo, model register,
-    // select-all, select-unregistered and the model-offset dialog.
     if (focusOK() && modelMode() && !playing() && !focusInEdit) {
-        // ---- 'X' (0x472D5C): redo / rotate mode ------------------------------
         if (pressed(LetterKey::X)) {
-            mdl::ModelRecord* model = app->SelectedModel();
-            if (ctrl() && model != nullptr && model->redoDirty != 0) {
-                // Redo one ring entry (0x4A2490), then enable the undo button
-                // / disable redo exactly like the pump tail, and re-seek the
-                // frame when the new ring head is not a pose-only record.
-                // The original passes &app+0x980 so the redo can move the
-                // current frame itself.
-                RedoModelEdit(model, app->CurrentFrame());
-                if (model->UndoCursor() == model->LatestUndoCursor()) {
-                    EnableWindow(GetDlgItem(main, panel::kRedoButton), FALSE);
-                    model->redoDirty = 0;
-                }
-                EnableWindow(GetDlgItem(main, panel::kUndoButton), TRUE);
-                model->undoDirty = 1;
-                PanelPaint(app);      // 0x414610
-                SelectionReeval(app); // 0x430510
-                if (model->undoRings[0].slots[model->UndoCursor()].operation !=
-                    mdl::UndoOperation::BonePose) {
-                    SeekModelFrame(*model, static_cast<int>(app->CurrentFrame()),
-                                   app->PlaybackPhysicsMode());
-                }
-            } else if (!ctrl()) {
+            if (ctrl()) {
+                editor::ApplyHistory(*app, main, panel::kRedoButton, editor::HistorySource::Shortcut);
+            } else {
                 SendMessageA(GetDlgItem(main, panel::kBoneSelectRadio), BM_SETCHECK, 0, 0);
                 SendMessageA(GetDlgItem(main, panel::kBoxSelectRadio), BM_SETCHECK, 0, 0);
                 SendMessageA(GetDlgItem(main, panel::kBoneMoveRadio), BM_SETCHECK, 0, 0);
@@ -259,28 +238,10 @@ void PumpModelShortcuts(MMDApp* app, const KeyboardInputContext& input) {
             }
         }
 
-        // ---- 'Z' (0x472ED7): undo / move mode -------------------------------
         if (pressed(LetterKey::Z)) {
-            mdl::ModelRecord* model = app->SelectedModel();
-            if (ctrl() && model != nullptr && model->undoDirty != 0) {
-                // Undo one ring entry (0x4A1870), then the mirror-image button
-                // tail of the X branch.  Like the redo, the frame pointer aims
-                // straight at app+0x980.
-                UndoModelEdit(model, app->CurrentFrame());
-                if (model->undoRings[0].slots[model->UndoCursor()].operation ==
-                    mdl::UndoOperation::Empty) {
-                    EnableWindow(GetDlgItem(main, panel::kUndoButton), FALSE);
-                    model->undoDirty = 0;
-                }
-                if (model->UndoCursor() == model->LatestUndoCursor()) {
-                    EnableWindow(GetDlgItem(main, panel::kUndoButton), FALSE);
-                    model->undoDirty = 0;
-                }
-                EnableWindow(GetDlgItem(main, panel::kRedoButton), TRUE);
-                model->redoDirty = 1;
-                PanelPaint(app);      // 0x414610
-                SelectionReeval(app); // 0x430510
-            } else if (!ctrl()) {
+            if (ctrl()) {
+                editor::ApplyHistory(*app, main, panel::kUndoButton, editor::HistorySource::Shortcut);
+            } else {
                 SendMessageA(GetDlgItem(main, panel::kBoneSelectRadio), BM_SETCHECK, 0, 0);
                 SendMessageA(GetDlgItem(main, panel::kBoxSelectRadio), BM_SETCHECK, 0, 0);
                 SendMessageA(GetDlgItem(main, panel::kBoneRotateRadio), BM_SETCHECK, 0, 0);

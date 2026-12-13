@@ -3,12 +3,11 @@
 #define NOMINMAX
 #include <Windows.h>
 
-#include <cstring>
-
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/panel_controls.hpp"
+#include "bone_edit_history.hpp"
+#include "../window/edit_history.hpp"
 
 namespace mikudancestudio {
 
@@ -22,7 +21,6 @@ void PushBoneEditUndo(MMDApp* app) { // VA 0x0042D6E0
 
     const int boneCount = model->boneCount;
     auto* selected = model->boneSelection;
-    auto* editFlags = model->bonePhysicsState;
     auto* bones = model->boneTable;
     if (boneCount <= 0 || selected == nullptr || bones == nullptr)
         return;
@@ -36,20 +34,14 @@ void PushBoneEditUndo(MMDApp* app) { // VA 0x0042D6E0
     HWND window = app->state.hwnd;
     if (window == nullptr)
         window = static_cast<HWND>(app->Hwnd());
-    EnableWindow(GetDlgItem(window, panel::kUndoButton), TRUE);
-    EnableWindow(GetDlgItem(window, panel::kRedoButton), FALSE);
+    editor::EnableUndo(window);
 
     auto* snapshot = BeginBonePoseUndo(*model, selectedCount);
     int output = 0;
     for (int i = 0; i < boneCount; ++i) {
         if (selected[i] == 0)
             continue;
-        auto& record = snapshot[output++];
-        mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-        record.boneIndex = i;
-        std::memcpy(record.position, bone->trans, sizeof(record.position));
-        std::memcpy(record.rotation, bone->rotQuat, sizeof(record.rotation));
-        record.poseEdited = editFlags != nullptr ? editFlags[i] : 0;
+        CaptureBonePose(snapshot[output++], *model, i);
     }
 }
 

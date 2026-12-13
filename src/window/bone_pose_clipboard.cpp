@@ -12,6 +12,8 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../model/bone_name_lookup.hpp"
+#include "../model/bone_edit_history.hpp"
+#include "edit_history.hpp"
 
 namespace mikudancestudio {
 
@@ -51,8 +53,7 @@ void PasteBonePose(MMDApp* app, HWND hwnd, bool mirror) {
 
     auto& model = *app->SelectedModel();
     std::fill_n(model.boneSelection, model.boneCount, 0);
-    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
-    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
+    editor::EnableUndo(hwnd);
     auto* snapshots = BeginBonePoseUndo(model, count);
     for (int i = 0; i < count; ++i) {
         const auto& pose = app->BonePoseClipboard()[i];
@@ -67,11 +68,7 @@ void PasteBonePose(MMDApp* app, HWND hwnd, bool mirror) {
         }
 
         auto& bone = model.boneTable[target];
-        auto& previous = snapshots[i];
-        previous.boneIndex = target;
-        previous.poseEdited = model.bonePhysicsState[target];
-        std::memcpy(previous.position, bone.trans, sizeof previous.position);
-        std::memcpy(previous.rotation, bone.rotQuat, sizeof previous.rotation);
+        CaptureBonePose(snapshots[i], model, target);
 
         std::memcpy(bone.trans, pose.position, sizeof bone.trans);
         std::memcpy(bone.rotQuat, pose.rotation, sizeof bone.rotQuat);

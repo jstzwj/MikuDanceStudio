@@ -16,6 +16,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../window/edit_history.hpp"
 
 namespace mikudancestudio {
 
@@ -133,8 +134,7 @@ void SavePlaybackUndoSnapshot(MMDApp& app, mdl::ModelRecord& model) {
     SnapshotPoseBeforeFrameChange(&model, app.CurrentFrame());
     std::fill_n(edits, model.boneCount, 0);
     HWND hwnd = static_cast<HWND>(app.Hwnd());
-    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
-    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
+    editor::EnableUndo(hwnd);
 }
 
 } // namespace

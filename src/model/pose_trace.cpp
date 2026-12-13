@@ -8,7 +8,8 @@
 #include "mikudancestudio/frame_registration_message.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "mikudancestudio/panel_controls.hpp"
+#include "bone_edit_history.hpp"
+#include "../window/edit_history.hpp"
 namespace mikudancestudio {
 namespace {
 // The source type selects position-only, rotation-only or full IK pose.
@@ -184,27 +185,10 @@ bool RegisterTraceBoneKey(mdl::ModelRecord* m, int boneIndex,
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// VA 0x004A5690 - RegisterKinectPoseCapture(model, frame): the
-// "register physics-driven
-// pose" driver.  Clears every mark byte in the three key arrays, snapshots
-// the current pose into the undo ring (slot = model+12724, 30-deep), then
-// probes the standard skeleton by SJIS bone name and runs RegisterTraceBoneKey for
-// each found chain.  On any registrar failure it returns EARLY, skipping
-// the model+8620 free and the model+14584 reset (original leak/quirk).
-// __thiscall(model).  Sole caller: 0x46B090.
-// ---------------------------------------------------------------------------
+// A failed registration leaves the capture available for retry.
 bool RegisterKinectPoseCapture(mdl::ModelRecord* m, std::uint32_t frame) {
     mdl::ModelRecord& model = *m;
-    mdl::BoneKey* const boneKeys = m->boneKeys;
-    for (int i = 0; i < static_cast<int>(mdl::kBoneKeyCapacity); ++i)
-        boneKeys[i].allocated = 0;
-    mdl::MorphKey* const morphKeys = m->morphKeys;
-    for (int i = 0; i < static_cast<int>(mdl::kMorphKeyCapacity); ++i)
-        morphKeys[i].allocated = 0;
-    mdl::DisplayKey* const masterKeys = m->displayKeys;
-    for (int i = 0; i < static_cast<int>(mdl::kDisplayKeyCapacity); ++i)
-        masterKeys[i].allocated = 0;
+    mdl::ClearModelKeySelection(model);
 
     const auto clearSamples = [&model] {
         delete[] model.poseTraceBuffer;
@@ -217,58 +201,9 @@ bool RegisterKinectPoseCapture(mdl::ModelRecord* m, std::uint32_t frame) {
         return true;
     }
 
-    HWND hwnd = static_cast<HWND>(model.hwnd);
-    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), 1); // 0x4A5713
-    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), 0); // 0x4A572A
-
-    if (++model.UndoCursor() >= mdl::kUndoHistoryDepth)
-        model.UndoCursor() = 0; // 0x4A574D
-    const int slot = model.UndoCursor();
-    model.LatestUndoCursor() = slot; // 0x4A5762
-    model.undoDirty = 1;             // 0x4A573D
-    model.redoDirty = 0;             // 0x4A5744
-
-    auto& undo = m->undoRings[0].slots[slot];
-    undo.operation = mdl::UndoOperation::BoneKeys; // 0x4A5768
-    undo.frame = frame;                            // 0x4A5786
-
-    const int boneCnt = model.boneCount;
-    auto*& pose = undo.bonePose;
-    if (pose != nullptr) { // 0x4A579C
-        ::operator delete(pose);
-        pose = nullptr;
-    }
-    pose = static_cast<mikudancestudio::mdl::BonePoseSnapshot*>(
-        ::operator new(sizeof(*pose) * boneCnt)); // 0x4A57F1
-    std::memset(pose, 0, sizeof(*pose) * static_cast<std::size_t>(boneCnt));
-    if (boneCnt > 0) { // 0x4A582C
-        mikudancestudio::mdl::BoneRecord* const bones = model.boneTable;
-        const unsigned char* flags = model.bonePhysicsState;
-        for (int b = 0; b < boneCnt; ++b) {
-            auto& rec = pose[b];
-            const mikudancestudio::mdl::BoneRecord* bone = &bones[b];
-            rec.boneIndex = b; // 0x4A5856
-            std::memcpy(rec.position, bone->trans, sizeof(rec.position));
-            std::memcpy(rec.rotation, bone->rotQuat, sizeof(rec.rotation));
-            rec.poseEdited = flags[b]; // 0x4A58F2
-        }
-    }
-    undo.recordCount = 0; // 0x4A5922
-
-    auto*& poseSrc = undo.keySnapshots;
-    if (poseSrc != nullptr) { // 0x4A5939
-        ::operator delete(poseSrc);
-        poseSrc = nullptr;
-    }
-    poseSrc = static_cast<mdl::BoneKeyUndoEntry*>(::operator new(
-        mdl::kTraceUndoKeysPerSample* static_cast<std::size_t>(model.poseTraceSampleCount) *
-        sizeof(mdl::BoneKeyUndoEntry))); // 0x4A5995
-    std::memset(poseSrc, 0,
-                mdl::kTraceUndoKeysPerSample *
-                    static_cast<std::size_t>(model.poseTraceSampleCount) *
-                    sizeof(mdl::BoneKeyUndoEntry)); // 0x4A59C2
-    std::memset(m->keyVisitMap, 0,
-                sizeof(m->keyVisitMap)); // 0x4A59D5
+    editor::EnableUndo(static_cast<HWND>(model.hwnd));
+    BeginBoneKeyUndo(model, static_cast<int>(frame),
+                     mdl::kTraceUndoKeysPerSample * static_cast<std::size_t>(model.poseTraceSampleCount));
 
     // standard-bone probes (order and srcIdx/mode pairs from the original)
     int i;

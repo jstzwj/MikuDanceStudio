@@ -331,6 +331,36 @@ void TestFrameLineSnapshots() {
     }
 }
 
+void TestMergeIntoFrameZero() {
+    Fixture f;
+    f.app->CurrentFrame() = 0;
+    f.keys[1].next = 3;
+    f.keys[1].physicsDisabled = 1;
+    auto& first = f.keys[3];
+    first.frame = 1;
+    first.previous = 1;
+    first.next = 4;
+    first.position[0] = 5;
+    first.rotation[3] = 1;
+    first.interpolation[5] = 37;
+    first.allocated = 1;
+    f.keys[4].frame = 6;
+    f.keys[4].previous = 3;
+    mds::DeleteBoneCameraFrameLine(f.app.get());
+    const auto& head = f.keys[1];
+    Check(head.frame == 0 && head.position[0] == 5 && head.interpolation[5] == 37 &&
+              head.allocated == 1 && head.physicsDisabled == 1,
+          "merging into frame zero keeps the head's physics setting");
+    Check(head.next == 4 && f.keys[4].previous == 1 && f.keys[4].frame == 5,
+          "the following key points back to the track head");
+    Check(first.frame == 0 && first.position[0] == 0 && first.allocated == 0 &&
+              first.previous == 0 && first.next == 0,
+          "the merged bone slot is detached before reuse");
+    Check(f.Undo().recordCount == 2 && f.Undo().keySnapshots[0].index == 3 &&
+              f.Undo().keySnapshots[1].index == 4,
+          "the merge records shifted slots in storage order");
+}
+
 void TestFrameStepping() {
     for (bool forward : {true, false}) {
         Fixture f;
@@ -469,6 +499,7 @@ int main() {
     TestChainedUndo();
     TestPoseAndEmptyUndo();
     TestFrameLineSnapshots();
+    TestMergeIntoFrameZero();
     TestFrameStepping();
     TestEmptyEditAndRingReuse();
     return failures == 0 ? 0 : 1;

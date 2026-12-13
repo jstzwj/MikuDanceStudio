@@ -17,18 +17,18 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "../model/global_key_track.hpp"
+#include "../model/key_links.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/view_preset_angles.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "edit_history.hpp"
 #include "frame_clipboard.hpp"
-#include "frame_key_selection.hpp"
+#include "../model/selected_keys.hpp"
 
 namespace mikudancestudio {
-
-using editor::ClearModelKeyMarks;
 
 // Editor dependencies not declared by the shared interface.
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode); // VA 0x0041ACD0
@@ -55,8 +55,7 @@ static void DeleteSelectedKeys(Key* keys, Reset reset) {
             continue;
         if (i != 0) {
             key.frame = 0;
-            keys[key.previous].next = key.next;
-            keys[key.next].previous = key.previous;
+            mdl::UnlinkKey(keys, key);
             key.previous = 0;
             key.next = 0;
         }
@@ -284,53 +283,25 @@ static void WriteCameraCurveChannel(MMDApp* app, mdl::CameraKey& key, std::size_
     key.interpolation[3][channel] = app->state.lightD[row];
 }
 
-// Case-415 combo text compare (the original `repe cmpsb` of exactly `n`
-// bytes against the literal, NUL position included - GetWindowTextA only
-// zero-terminates, so a shorter edit text fails on the NUL byte).
-static bool TextEqN(const char* buf, const char* lit, std::size_t n) {
-    return memcmp(buf, lit, n) == 0;
-}
-
-// Case-415 frame-range editor combo literals.  The JP strings mix SJIS
-// kanji with half-width katakana in the original (0x530BF0 "all frames",
-// 0x530BD8 "all morph frames", 0x530BBC "all bone frames", 0x530BA4 "selected bones",
-// 0x530B8C "selected morphs").
+// The range selector accepts both localized labels and track names.
 static const char kJpAllFrame[] = "\x91\x53\xCC\xDA\xB0\xD1";                  // all frames
 static const char kJpAllFacial[] = "\x91\x53\x95\x5C\x8F\xEE\xCC\xDA\xB0\xD1"; // all morph frames
 static const char kJpAllBone[] =
     "\x91\x53\x83\x7B\x81\x5B\x83\x93\xCC\xDA\xB0\xD1";                // all bone frames
 static const char kJpSelBone[] = "\x91\x49\x91\xF0\xCE\xDE\xB0\xDD";   // selected bones
 static const char kJpSelFacial[] = "\x91\x49\x91\xF0\x95\x5C\x8F\xEE"; // selected morphs
-// 0x52D354: light-record name "ルート" (root) used by case 420.
 
-template <typename Key>
-static void MarkFrameSelected(Key* keys, std::uint32_t start, std::uint32_t frame) {
-    std::uint32_t index = start;
-    while (keys[index].frame < frame) {
-        const std::uint32_t next = keys[index].next;
-        if (next == 0) {
-            break;
-        }
-        index = next;
-    }
-    if (keys[index].frame == frame) {
-        keys[index].selected = 1;
-    }
+template <class Key> static void MarkFrameSelected(Key* keys, std::uint32_t frame) {
+    auto& key = keys[mdl::FindKeyAtOrAfter(keys, frame)];
+    if (key.frame == frame)
+        key.selected = 1;
 }
 
-template <typename Key>
-static void MarkModelFrameAllocated(Key* keys, std::uint32_t start, std::uint32_t frame) {
-    std::uint32_t index = start;
-    while (keys[index].frame < frame) {
-        const std::uint32_t next = keys[index].next;
-        if (next == 0) {
-            break;
-        }
-        index = next;
-    }
-    if (keys[index].frame == frame) {
-        keys[index].allocated = 1;
-    }
+template <class Key>
+static void MarkModelFrame(Key* keys, std::uint32_t head, std::uint32_t frame) {
+    auto& key = keys[mdl::FindKeyAtOrAfter(keys, frame, head)];
+    if (key.frame == frame)
+        key.allocated = 1;
 }
 
 template <typename Key>
@@ -388,73 +359,46 @@ static const wchar_t kTitleOpenFileJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x958B
 // Editor actions preserve command notification and refresh order.
 // ---------------------------------------------------------------------------
 
-// ------------------------------------------------------------------
-// 400 (0x00482766): undo button 0x190.  Gated on byte 0x2F8; the
-// paste-undo table model+0x26EC[28*cnt] and the cnt==cur equality both
-// disable 0x190 / clear paste-mode byte 0x31BC; 0x191 enabled and mode
-// byte 0x31BD = 1, then PanelPaint + SelectionReeval + SetFocus and
-// undo-available flag 0x9EDB5.  The original falls through into
-// def_47E903, a no-op for this id (control 0x190 != 0x1B4).
-// ------------------------------------------------------------------
-static void UndoKeyframeEdit(MMDApp* app, HWND hwnd) {
-    if (app->CameraMode() != 0) {
-        return; // was: break (switch exit)
+void editor::ApplyHistory(MMDApp& app, HWND window, int command, HistorySource source) {
+    if (app.CameraMode())
+        return;
+    auto* model = app.SelectedModel();
+    if (!model)
+        return;
+
+    const bool redo = command == panel::kRedoButton;
+    auto& available = redo ? model->redoDirty : model->undoDirty;
+    auto& opposite = redo ? model->undoDirty : model->redoDirty;
+    if (source == HistorySource::Shortcut && !available)
+        return;
+    if (source == HistorySource::Button)
+        app.SceneModified() = 1;
+
+    if (redo)
+        RedoModelEdit(model, app.CurrentFrame());
+    else
+        UndoModelEdit(model, app.CurrentFrame());
+
+    const auto cursor = model->UndoCursor();
+    const auto operation = model->undoRings[0].slots[cursor].operation;
+    if (cursor == model->LatestUndoCursor() || (!redo && operation == mdl::UndoOperation::Empty)) {
+        EnableWindow(GetDlgItem(window, command), FALSE);
+        available = 0;
+        if (source == HistorySource::Button)
+            SetFocus(window);
     }
-    app->SceneModified() = 1;
-    mdl::ModelRecord* model = ActiveModel(app);
-    mdl::ModelRecord& record = *model;
-    UndoModelEdit(model, app->state.currentFrame);
-    const std::int32_t cnt = record.UndoCursor();
-    if (record.undoRings[0].slots[cnt].operation == mdl::UndoOperation::Empty) {
-        EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);
-        record.undoDirty = 0;
-        SetFocus(hwnd);
+    EnableWindow(GetDlgItem(window, redo ? panel::kUndoButton : panel::kRedoButton), TRUE);
+    opposite = 1;
+    PanelPaint(&app);
+    SelectionReeval(&app);
+    if (redo && operation != mdl::UndoOperation::BonePose)
+        SeekModelFrame(*model, app.CurrentFrame(), app.PlaybackPhysicsMode());
+    if (source == HistorySource::Button) {
+        SetFocus(window);
+        app.PhysicsResetPending() = 1;
     }
-    if (record.UndoCursor() == record.LatestUndoCursor()) {
-        EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), FALSE);
-        record.undoDirty = 0;
-        SetFocus(hwnd);
-    }
-    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), TRUE);
-    record.redoDirty = 1;
-    PanelPaint(app);
-    SelectionReeval(app);
-    SetFocus(hwnd);
-    app->PhysicsResetPending() = 1;
 }
-// ------------------------------------------------------------------
-// 401 (0x004828DF): redo button 0x191 - mirror of 400 with
-// RedoModelEdit, 0x191/0x190 swapped and mode bytes inverted; when the
-// undo-table entry model+0x26EC[28*cnt] != 1, SeekModelFrame is invoked
-// (original: thiscall(ecx = model, frame = dword app+0x980,
-// app+0xA0CC4) - the stub only takes this + pos).
-// ------------------------------------------------------------------
-static void RedoKeyframeEdit(MMDApp* app, HWND hwnd) {
-    if (app->CameraMode() != 0) {
-        return; // was: break (switch exit)
-    }
-    app->SceneModified() = 1;
-    mdl::ModelRecord* model = ActiveModel(app);
-    mdl::ModelRecord& record = *model;
-    RedoModelEdit(model, app->state.currentFrame);
-    if (record.UndoCursor() == record.LatestUndoCursor()) {
-        EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
-        record.redoDirty = 0;
-        SetFocus(hwnd);
-    }
-    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
-    record.undoDirty = 1;
-    PanelPaint(app);
-    SelectionReeval(app);
-    const std::int32_t cnt = record.UndoCursor();
-    if (record.undoRings[0].slots[cnt].operation != mdl::UndoOperation::BonePose) {
-        // original: sub_4B4260(ecx = model, frame = app+0x980,
-        // app+0xA0CC4)
-        SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
-    }
-    SetFocus(hwnd);
-    app->PhysicsResetPending() = 1;
-}
+
 // ------------------------------------------------------------------
 // 408 (0x00487446): play-range edits.  When byte 0x330 != 0: clear it,
 // StopPlayback, and (byte 0xA06CC != 0) 0x4C2680/0x4C2760 on the 0xCC
@@ -533,295 +477,150 @@ static void ApplyPlaybackRangeEdits(MMDApp* app, HWND hwnd) {
     app->PlaybackClockAnchorLow() = app->TimeNowLow();
     app->PlaybackClockAnchorHigh() = app->TimeNowHigh();
 }
-// ------------------------------------------------------------------
-// 415 (0x004829E4): frame-range editor.  Edits 0x1A9/0x1AA hold the
-// from/to frames (atol); 0x1B2 holds the target text/combo.  With
-// byte 0x2F8 == 0 the 0x1B2 text is compared byte-exact (repe cmpsb
-// over N bytes incl. the NUL) against JP "all frames"/"All frame" (bone+morph+
-// camera sweep), JP "all morph frames"/"All facial" (morph), JP "all bone frames"/
-// "All bone" (bone), JP "selected bones"/"Sel Bone" and JP "selected morphs"/"Sel facial"
-// (0x4A27F0 per selected item), else 0x4A27F0 with the raw text.
-// With 0x2F8 != 0 the 0x1B2 combo cursor selects the app-level table
-// (0x374/0x378/0x37C/0x380 or the accessory slot whose byte +0x49D
-// equals cursor-4, scanning its 0x384 blob).  Every sweep clears the
-// mark byte first, then sets it when from <= frame <= to (unsigned)
-// and (first entry or frame != 0); the model-mode bone/morph sweeps
-// additionally require (counter < count || frame != 0).  Tail:
-// PanelPaint + SelectionReeval + SetFocus.
-// ------------------------------------------------------------------
-static void SelectKeyframesInRange(MMDApp* app, HWND hwnd) {
-    char text[0x100];
-    GetWindowTextA(GetDlgItem(hwnd, panel::kRangeStartEdit), text, 8);
-    const std::int32_t from = atol(text); // ebx
-    GetWindowTextA(GetDlgItem(hwnd, panel::kRangeStopEdit), text, 8);
-    const std::int32_t to = atol(text); // var_A40
-    GetWindowTextA(GetDlgItem(hwnd, panel::kRegisterScopeCombo), text, 20);
-    if (app->CameraMode() == 0) {
-        // ---- name-compare chain (loc_482CF2..loc_4831CB) ----
-        if (TextEqN(text, kJpAllFrame, 7) || TextEqN(text, "All frame", 10)) {
-            // bone sweep (loc_482D40..482DB2)
-            {
-                mdl::ModelRecord* model = ActiveModel(app);
-                SelectModelFrameRange(model->boneKeys, mdl::kBoneKeyCapacity, model->boneCount,
-                                      static_cast<std::uint32_t>(from),
-                                      static_cast<std::uint32_t>(to));
-            }
-            // morph sweep (loc_482DE0..482E52, gated on 0x2D80 > 0)
-            {
-                mdl::ModelRecord* model = ActiveModel(app);
-                const std::uint32_t morphCount = model->morphCount;
-                if (morphCount > 0) {
-                    SelectModelFrameRange(model->morphKeys, mdl::kMorphKeyCapacity, morphCount,
-                                          static_cast<std::uint32_t>(from),
-                                          static_cast<std::uint32_t>(to));
-                }
-            }
-            // camera sweep (loc_482E60..482ED8)
-            {
-                mdl::ModelRecord* model = ActiveModel(app);
-                SelectModelFrameRange(model->displayKeys, mdl::kDisplayKeyCapacity, 1,
-                                      static_cast<std::uint32_t>(from),
-                                      static_cast<std::uint32_t>(to));
-            }
-        } else if (TextEqN(text, kJpAllFacial, 11) || TextEqN(text, "All facial", 11)) {
-            // morph sweep only (loc_482F30..482FA2)
-            mdl::ModelRecord* model = ActiveModel(app);
-            const std::uint32_t morphCount = model->morphCount;
-            if (morphCount > 0) {
-                SelectModelFrameRange(model->morphKeys, mdl::kMorphKeyCapacity, morphCount,
-                                      static_cast<std::uint32_t>(from),
-                                      static_cast<std::uint32_t>(to));
-            }
-        } else if (TextEqN(text, kJpAllBone, 13) || TextEqN(text, "All bone", 9)) {
-            // bone sweep only (loc_482FF2..483064)
-            mdl::ModelRecord* model = ActiveModel(app);
-            SelectModelFrameRange(model->boneKeys, mdl::kBoneKeyCapacity, model->boneCount,
-                                  static_cast<std::uint32_t>(from), static_cast<std::uint32_t>(to));
-        } else if (TextEqN(text, kJpSelBone, 9) || TextEqN(text, "Sel Bone", 9)) {
-            // selected-bone sweep (loc_4830D0..48310F): 0x4A27F0 per
-            // selected bone (0x2D94 byte array), name at 0x26BC +
-            // i*0x25C
-            mdl::ModelRecord* model = ActiveModel(app);
-            const std::int32_t boneCount = model->boneCount;
-            if (boneCount > 0) {
-                const mdl::ModelRecord& record = *model;
-                unsigned char* sel = record.boneSelection;
-                const mdl::BoneRecord* bones = record.boneTable;
-                for (std::int32_t i = 0; i < boneCount; ++i) {
-                    if (sel[i] != 0) {
-                        MarkKeyTrackRangeByName(model, static_cast<std::uint32_t>(from),
-                                                static_cast<std::uint32_t>(to), bones[i].name);
-                    }
-                }
-            }
-        } else if (TextEqN(text, kJpSelFacial, 9) || TextEqN(text, "Sel facial", 11)) {
-            // selected-morph sweep (loc_483173..4831B2): morph table
-            // 0x26DC, 0x2E stride, selected byte +0x2C, count byte
-            // 0x2DAC
-            mdl::ModelRecord* model = ActiveModel(app);
-            const mdl::ModelRecord& record = *model;
-            const std::uint8_t morphCount = record.facialFrameCount;
-            if (morphCount != 0) {
-                mdl::FrameGroup* groups = record.displayFrames;
-                for (std::uint8_t i = 0; i < morphCount; ++i) {
-                    mdl::FrameGroup& group = groups[i];
-                    if (group.selected != 0) {
-                        MarkKeyTrackRangeByName(model, static_cast<std::uint32_t>(from),
-                                                static_cast<std::uint32_t>(to), group.name);
-                    }
-                }
-            }
-        } else {
-            // fallback (loc_4831B6..4831CB): treat the text as a name
-            mdl::ModelRecord* model = ActiveModel(app);
-            MarkKeyTrackRangeByName(model, static_cast<std::uint32_t>(from),
-                                    static_cast<std::uint32_t>(to), text);
+
+static void SelectModelRange(mdl::ModelRecord& model, const char* scope, std::uint32_t from,
+                             std::uint32_t to) {
+    const auto matches = [scope](const char* jp, const char* en) {
+        return std::strcmp(scope, jp) == 0 || std::strcmp(scope, en) == 0;
+    };
+    const bool all = matches(kJpAllFrame, "All frame");
+    const bool bones = all || matches(kJpAllBone, "All bone");
+    const bool morphs = all || matches(kJpAllFacial, "All facial");
+    if (bones || morphs) {
+        if (bones)
+            SelectModelFrameRange(model.boneKeys, mdl::kBoneKeyCapacity, model.boneCount, from, to);
+        if (morphs && model.morphCount)
+            SelectModelFrameRange(model.morphKeys, mdl::kMorphKeyCapacity, model.morphCount, from,
+                                  to);
+        if (all)
+            SelectModelFrameRange(model.displayKeys, mdl::kDisplayKeyCapacity, 1, from, to);
+    } else if (matches(kJpSelBone, "Sel Bone")) {
+        for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+            if (model.boneSelection[i])
+                MarkKeyTrackRangeByName(&model, from, to, model.boneTable[i].name);
         }
-        PanelPaint(app);
-        SelectionReeval(app);
-        SetFocus(hwnd);
+    } else if (matches(kJpSelFacial, "Sel facial")) {
+        for (std::uint32_t i = 0; i < model.facialFrameCount; ++i) {
+            const auto& group = model.displayFrames[i];
+            if (group.selected)
+                MarkKeyTrackRangeByName(&model, from, to, group.name);
+        }
     } else {
-        // ---- 0x2F8 != 0: CB_GETCURSEL(0x1B2) dispatch ----
-        // (loc_482A92..loc_482CED)
-        const LRESULT sel =
-            SendMessageA(GetDlgItem(hwnd, panel::kRegisterScopeCombo), CB_GETCURSEL, 0, 0);
-        if (sel == 0) {
-            SelectGlobalFrameRange(app->CameraKeys(), static_cast<std::uint32_t>(from),
-                                   static_cast<std::uint32_t>(to));
-        } else if (sel == 1) {
-            SelectGlobalFrameRange(app->LightKeys(), static_cast<std::uint32_t>(from),
-                                   static_cast<std::uint32_t>(to));
-        } else if (sel == 2) {
-            SelectGlobalFrameRange(app->ShadowKeys(), static_cast<std::uint32_t>(from),
-                                   static_cast<std::uint32_t>(to));
-        } else if (sel == 3) {
-            SelectGlobalFrameRange(app->GravityKeys(), static_cast<std::uint32_t>(from),
-                                   static_cast<std::uint32_t>(to));
-        } else {
-            // accessory slot scan (loc_482C54..loc_482CED): the slot
-            // whose byte +0x49D equals cursor-4; its AccessoryKey
-            // timeline is swept.
-            for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-                mdl::AccessoryRecord* acc = app->AccessorySlot(slot);
-                if (acc != nullptr &&
-                    static_cast<unsigned int>(acc->order) == static_cast<unsigned int>(sel - 4)) {
-                    auto* keys = app->AccessoryKeys(slot);
-                    SelectGlobalFrameRange(keys, static_cast<std::uint32_t>(from),
-                                           static_cast<std::uint32_t>(to));
-                    break;
-                }
-            }
-        }
-        PanelPaint(app);
-        SelectionReeval(app);
-        SetFocus(hwnd);
+        MarkKeyTrackRangeByName(&model, from, to, scope);
     }
 }
-// ------------------------------------------------------------------
-// 416 (0x0048073E): selection-mark synchronisation.  For every entry
-// of each frame table whose selection mark is set, the equal-frame
-// entry of the *other* tables is marked via their frame-sorted linked
-// lists (frame dword +0, next index +8; walks start at the current
-// index for the model-mode bone/morph searches and at the head
-// otherwise).  0x2F8 == 0: tables 0x26E0 (+0x38) / 0x26E4 (+0x10) /
-// 0x26E8 (+0x14), camera entries only propagate into bone+morph.
-// 0x2F8 != 0: app tables 0x374 (+0x48) / 0x378 (+0x24) / 0x37C
-// (+0x14) / 0x380 (+0x21) plus the 0x384 accessory blobs (+0x18),
-// then every marked blob entry re-marks the four app tables and the
-// other blobs.  Tail: PanelPaint + SelectionReeval (no SetFocus).
-// ------------------------------------------------------------------
-static void SyncKeyframeSelection(MMDApp* app) {
-    if (app->CameraMode() == 0) {
-        // ---- model mode (loc_480D1D..loc_4810F3) ----
-        mdl::ModelRecord* model = ActiveModel(app);
-        mdl::ModelRecord* modelRecord = model;
-        mdl::BoneKey* boneKeys = model->boneKeys;
-        mdl::MorphKey* morphKeys = model->morphKeys;
-        mdl::DisplayKey* displayKeys = model->displayKeys;
 
-        // loop A: bone marks -> bone/morph/camera
-        for (std::uint32_t keyIndex = 0;
-             keyIndex < static_cast<std::uint32_t>(mdl::kBoneKeyCapacity); ++keyIndex) {
-            if (boneKeys[keyIndex].allocated != 0) {
-                const std::uint32_t frame = boneKeys[keyIndex].frame;
-                if (modelRecord->boneCount > 0) {
-                    for (std::uint32_t i = 0; i < modelRecord->boneCount; ++i) {
-                        MarkModelFrameAllocated(boneKeys, i, frame);
-                    }
-                }
-                if (modelRecord->morphCount > 0) {
-                    for (std::uint32_t i = 0; i < modelRecord->morphCount; ++i) {
-                        MarkModelFrameAllocated(morphKeys, i, frame);
-                    }
-                }
-                MarkModelFrameAllocated(displayKeys, 0, frame);
-            }
-        }
-        // loop B: morph marks -> bone/morph/camera
-        for (std::uint32_t keyIndex = 0; keyIndex < mdl::kMorphKeyCapacity; ++keyIndex) {
-            if (morphKeys[keyIndex].allocated != 0) {
-                const std::uint32_t frame = morphKeys[keyIndex].frame;
-                if (modelRecord->boneCount > 0) {
-                    for (std::uint32_t i = 0; i < modelRecord->boneCount; ++i) {
-                        MarkModelFrameAllocated(boneKeys, i, frame);
-                    }
-                }
-                if (modelRecord->morphCount > 0) {
-                    for (std::uint32_t i = 0; i < modelRecord->morphCount; ++i) {
-                        MarkModelFrameAllocated(morphKeys, i, frame);
-                    }
-                }
-                MarkModelFrameAllocated(displayKeys, 0, frame);
-            }
-        }
-        // loop C: camera marks -> bone/morph only
-        for (std::uint32_t keyIndex = 0; keyIndex < mdl::kDisplayKeyCapacity; ++keyIndex) {
-            if (displayKeys[keyIndex].allocated != 0) {
-                const std::uint32_t frame = displayKeys[keyIndex].frame;
-                if (modelRecord->boneCount > 0) {
-                    for (std::uint32_t i = 0; i < modelRecord->boneCount; ++i) {
-                        MarkModelFrameAllocated(boneKeys, i, frame);
-                    }
-                }
-                if (modelRecord->morphCount > 0) {
-                    for (std::uint32_t i = 0; i < modelRecord->morphCount; ++i) {
-                        MarkModelFrameAllocated(morphKeys, i, frame);
-                    }
-                }
-            }
-        }
-        PanelPaint(app);
-        SelectionReeval(app);
-    } else {
-        // ---- camera mode (loc_480750..loc_480D18) ----
-        auto* cameraKeys = app->CameraKeys();
-        auto* lightKeys = app->LightKeys();
-        auto* shadowKeys = app->ShadowKeys();
-        auto* gravityKeys = app->GravityKeys();
-
-        const auto markAccessories = [app](std::uint32_t frame, std::int32_t excludedSlot) {
-            for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-                if (slot == excludedSlot || app->AccessorySlot(slot) == nullptr) {
-                    continue;
-                }
-                auto* keys = app->AccessoryKeys(slot);
-                MarkFrameSelected(keys, 0, frame);
-            }
-        };
-
-        for (std::int32_t i = 0; i < 0x2710; ++i) {
-            if (cameraKeys[i].selected != 0) {
-                const std::uint32_t frame = cameraKeys[i].frame;
-                MarkFrameSelected(lightKeys, 0, frame);
-                MarkFrameSelected(shadowKeys, 0, frame);
-                MarkFrameSelected(gravityKeys, 0, frame);
-                markAccessories(frame, -1);
-            }
-            if (lightKeys[i].selected != 0) {
-                const std::uint32_t frame = lightKeys[i].frame;
-                MarkFrameSelected(cameraKeys, 0, frame);
-                MarkFrameSelected(shadowKeys, 0, frame);
-                MarkFrameSelected(gravityKeys, 0, frame);
-                markAccessories(frame, -1);
-            }
-            if (shadowKeys[i].selected != 0) {
-                const std::uint32_t frame = shadowKeys[i].frame;
-                MarkFrameSelected(cameraKeys, 0, frame);
-                MarkFrameSelected(lightKeys, 0, frame);
-                MarkFrameSelected(gravityKeys, 0, frame);
-                markAccessories(frame, -1);
-            }
-            if (gravityKeys[i].selected != 0) {
-                const std::uint32_t frame = gravityKeys[i].frame;
-                MarkFrameSelected(cameraKeys, 0, frame);
-                MarkFrameSelected(lightKeys, 0, frame);
-                MarkFrameSelected(shadowKeys, 0, frame);
-                markAccessories(frame, -1);
-            }
-        }
-        // accessory-blob marks (loc_480B7C..480D04): each marked blob
-        // entry re-marks the four app tables and every *other* blob
+static void SelectGlobalRange(MMDApp& app, int scope, std::uint32_t from, std::uint32_t to) {
+    switch (scope) {
+    case 0:
+        SelectGlobalFrameRange(app.CameraKeys(), from, to);
+        break;
+    case 1:
+        SelectGlobalFrameRange(app.LightKeys(), from, to);
+        break;
+    case 2:
+        SelectGlobalFrameRange(app.ShadowKeys(), from, to);
+        break;
+    case 3:
+        SelectGlobalFrameRange(app.GravityKeys(), from, to);
+        break;
+    default:
         for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-            if (app->AccessorySlot(slot) == nullptr) {
-                continue;
-            }
-            auto* keys = app->AccessoryKeys(slot);
-            for (std::int32_t i = 0; i < 0x2710; ++i) {
-                if (keys[i].selected == 0) {
-                    continue;
-                }
-                const std::uint32_t frame = keys[i].frame;
-                MarkFrameSelected(cameraKeys, 0, frame);
-                MarkFrameSelected(lightKeys, 0, frame);
-                MarkFrameSelected(shadowKeys, 0, frame);
-                MarkFrameSelected(gravityKeys, 0, frame);
-                markAccessories(frame, slot);
+            const auto* accessory = app.AccessorySlot(slot);
+            if (accessory && accessory->order == scope - 4) {
+                SelectGlobalFrameRange(app.AccessoryKeys(slot), from, to);
+                break;
             }
         }
-        PanelPaint(app);
-        SelectionReeval(app);
     }
 }
+
+static void SelectKeyframesInRange(MMDApp* app, HWND hwnd) {
+    char text[20]{};
+    GetDlgItemTextA(hwnd, panel::kRangeStartEdit, text, 8);
+    const auto from = static_cast<std::uint32_t>(std::atol(text));
+    GetDlgItemTextA(hwnd, panel::kRangeStopEdit, text, 8);
+    const auto to = static_cast<std::uint32_t>(std::atol(text));
+    GetDlgItemTextA(hwnd, panel::kRegisterScopeCombo, text, sizeof text);
+    if (app->CameraMode()) {
+        const auto scope =
+            SendDlgItemMessageA(hwnd, panel::kRegisterScopeCombo, CB_GETCURSEL, 0, 0);
+        SelectGlobalRange(*app, static_cast<int>(scope), from, to);
+    } else if (auto* model = app->SelectedModel()) {
+        SelectModelRange(*model, text, from, to);
+    }
+    PanelPaint(app);
+    SelectionReeval(app);
+    SetFocus(hwnd);
+}
+
+static void SyncModelSelection(mdl::ModelRecord& model) {
+    const auto extend = [&model](auto* keys, std::size_t capacity, bool includeDisplay) {
+        for (std::size_t slot = 0; slot < capacity; ++slot) {
+            if (!keys[slot].allocated)
+                continue;
+            const auto frame = keys[slot].frame;
+            for (std::uint32_t i = 0; i < model.boneCount; ++i)
+                MarkModelFrame(model.boneKeys, i, frame);
+            for (std::uint32_t i = 0; i < model.morphCount; ++i)
+                MarkModelFrame(model.morphKeys, i, frame);
+            if (includeDisplay)
+                MarkModelFrame(model.displayKeys, 0, frame);
+        }
+    };
+    extend(model.boneKeys, mdl::kBoneKeyCapacity, true);
+    extend(model.morphKeys, mdl::kMorphKeyCapacity, true);
+    extend(model.displayKeys, mdl::kDisplayKeyCapacity, false);
+}
+
+static void SyncGlobalSelection(MMDApp& app) {
+    enum class Track {
+        Camera,
+        Light,
+        Shadow,
+        Gravity,
+        Accessory
+    };
+    const auto extend = [&app](const auto& key, Track source, int sourceSlot = -1) {
+        if (!key.selected)
+            return;
+        if (source != Track::Camera)
+            MarkFrameSelected(app.CameraKeys(), key.frame);
+        if (source != Track::Light)
+            MarkFrameSelected(app.LightKeys(), key.frame);
+        if (source != Track::Shadow)
+            MarkFrameSelected(app.ShadowKeys(), key.frame);
+        if (source != Track::Gravity)
+            MarkFrameSelected(app.GravityKeys(), key.frame);
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+            if (slot != sourceSlot && app.AccessorySlot(slot))
+                MarkFrameSelected(app.AccessoryKeys(slot), key.frame);
+        }
+    };
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+        extend(app.CameraKeys()[i], Track::Camera);
+        extend(app.LightKeys()[i], Track::Light);
+        extend(app.ShadowKeys()[i], Track::Shadow);
+        extend(app.GravityKeys()[i], Track::Gravity);
+    }
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+        if (!app.AccessorySlot(slot))
+            continue;
+        auto* keys = app.AccessoryKeys(slot);
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
+            extend(keys[i], Track::Accessory, slot);
+    }
+}
+
+static void SyncKeyframeSelection(MMDApp* app) {
+    if (app->CameraMode())
+        SyncGlobalSelection(*app);
+    else if (auto* model = app->SelectedModel())
+        SyncModelSelection(*model);
+    PanelPaint(app);
+    SelectionReeval(app);
+}
+
 // ------------------------------------------------------------------
 // 430 (0x00481109): light colour <- selected frame.  Combo 0x1B1
 // cursor selects the source row; the source frame is the first frame
@@ -1228,12 +1027,9 @@ static void EditAccessoryAttachments(MMDApp* app, HWND hwnd) {
 
 void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify) {
     switch (id) {
-    case panel::kUndoButton: // undo (0x00482766) -> UndoKeyframeEdit
-        UndoKeyframeEdit(app, hwnd);
-        break;
-
-    case panel::kRedoButton: // redo (0x004828DF) -> RedoKeyframeEdit
-        RedoKeyframeEdit(app, hwnd);
+    case panel::kUndoButton:
+    case panel::kRedoButton:
+        editor::ApplyHistory(*app, hwnd, id, editor::HistorySource::Button);
         break;
 
     case panel::kViewFrontButton:
@@ -1366,18 +1162,10 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         DeleteSelectedModel(app, hwnd);
         break;
 
-    // ------------------------------------------------------------------
-    // 438 (0x00480651): clear keyframe selection marks: 0x26E0 (0x3C
-    // stride, +0x38), 0x26E4 (0x14 stride, +0x10), 0x26E8 (0x1C stride,
-    // +0x14) of the active model; RegisterDisplayKeyCurrent(model, dword 0x980);
-    // 0x9E16C = max(0x9E16C, model+0x31B0); PanelPaint.  Dirty 0xA0B0D.
-    // ------------------------------------------------------------------
     case panel::kRegisterModelDisplayButton: {
         app->SceneModified() = 1;
         mdl::ModelRecord* model = ActiveModel(app);
-        ClearModelKeyMarks(model->boneKeys, mdl::kBoneKeyCapacity);
-        ClearModelKeyMarks(model->morphKeys, mdl::kMorphKeyCapacity);
-        ClearModelKeyMarks(model->displayKeys, mdl::kDisplayKeyCapacity);
+        mdl::ClearModelKeySelection(*model);
         RegisterDisplayKeyCurrent(model, app->state.currentFrame);
         if (app->LastRegisteredFrame() < model->maxFrame)
             app->LastRegisteredFrame() = model->maxFrame;

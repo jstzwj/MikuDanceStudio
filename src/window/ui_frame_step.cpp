@@ -10,6 +10,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "edit_history.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 
 namespace mikudancestudio {
@@ -94,8 +95,7 @@ void RefreshFrameContext(MMDApp* app) {
         return;
     }
 
-    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
-    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
+    editor::EnableUndo(hwnd);
 }
 
 void ApplyTimelineFrame(MMDApp* app) {

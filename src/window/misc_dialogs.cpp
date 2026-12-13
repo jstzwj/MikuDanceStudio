@@ -32,6 +32,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../model/bone_edit_history.hpp"
 
 namespace mikudancestudio {
 
@@ -489,140 +490,33 @@ void ApplyMorphScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E680
 // 0x00412330 ApplyGravityTrack (gravity-track apply + physics dialog refresh) is
 // ported in src/model/track_apply.cpp.
 
-// ===========================================================================
-// 0x004403C0 - case-275 physics ON/OFF apply (x64 sub_7FF7CB4BED40)
-// ===========================================================================
-// `on` is (CB_GETCURSEL(combo 669) != 0): 0 = "ON (X mark)", 1 = "OFF" - it
-// lands in BoneKey::physicsDisabled of every registered key.  Body:
-//   * walk the current model's bone keys (bones gated on the physics X-mark
-//     list flag BoneRecord::hasRigidBody) and count the allocated keys along each
-//     bone's key chain - the count sizes the undo auxiliary buffer,
-//   * enable undo (button 400) / disable redo (401), advance the undo ring
-//     (undoDirty=1, redoDirty=0, cursor wrap at 30, redo cursor mirrors),
-//     register undo slot operation 2 at the current frame, snapshot every
-//     bone (36-byte BonePoseSnapshot: index, trans, rotQuat,
-//     poseEdited from bonePhysicsState[i]) and allocate the 64-byte
-//     auxiliary records,
-//   * clear keyVisitMap and re-register a physics key for every allocated
-//     key of the hasRigidBody bones, writing `on` into physicsDisabled,
-//   * tail: PanelPaint + model frame seek SeekModelFrame(model, currentFrame,
-//     playbackPhysicsMode).
-// =========================================================================//
-void ApplyPhysicsOnOff(int on) { // VA 0x004403C0
-    MMDApp* app = g_Block;
-    mdl::ModelRecord* model = app->ModelSlot(app->state.slotIdx);
-    if (model == nullptr)
+void ApplyPhysicsOnOff(int on) {
+    auto* app = g_Block;
+    auto* model = app ? app->SelectedModel() : nullptr;
+    if (!model || !model->boneTable || !model->boneKeys)
         return;
-    const std::int32_t boneCount = model->boneCount;
-    if (boneCount <= 0)
-        return;
-    mdl::BoneRecord* bones = model->boneTable;
-    mdl::BoneKey* keys = model->boneKeys;
-    if (bones == nullptr || keys == nullptr)
-        return;
-    const unsigned char physicsOff = static_cast<unsigned char>(on != 0);
 
-    // ---- count the physics-marked keys (chain walk; the root is visited
-    // twice by the original - once directly, once by the tail/walk re-check
-    // - kept as-is since it only sizes the undo buffer) -------------------
-    int marked = 0;
-    for (int i = 0; i < boneCount; ++i) {
-        if (bones[i].hasRigidBody == 0)
+    // Preserve bone order and the order of keys within each track.
+    mdl::KeySlots marked;
+    for (std::uint32_t bone = 0; bone < model->boneCount; ++bone) {
+        if (!model->boneTable[bone].hasRigidBody)
             continue;
-        if (keys[i].allocated != 0)
-            ++marked;
-        int cur = i;
-        while (keys[cur].next > 0) {
-            if (keys[cur].allocated != 0)
-                ++marked;
-            cur = static_cast<int>(keys[cur].next);
-        }
-        if (keys[cur].allocated != 0)
-            ++marked;
+        auto slot = bone;
+        do {
+            const auto& key = model->boneKeys[slot];
+            if (key.allocated)
+                marked.push_back(slot);
+            slot = key.next;
+        } while (slot);
     }
-    if (marked == 0)
+    if (marked.empty())
         return;
 
-    // ---- undo ring slot --------------------------------------------------
-    HWND hwnd = app->state.hwnd;
-    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), TRUE);
-    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), FALSE);
-    model->undoDirty = 1;
-    model->redoDirty = 0;
-    std::uint32_t& cursor = model->UndoCursor();
-    if (++cursor >= mdl::kUndoHistoryDepth)
-        cursor = 0;
-    model->LatestUndoCursor() = cursor;
-    mdl::UndoRecord& undo = model->undoRings[0].slots[cursor];
-    undo.operation = mdl::UndoOperation::BoneKeys;
-    undo.frame = static_cast<std::uint32_t>(app->state.currentFrame);
-
-    if (undo.bonePose != nullptr) {
-        ::operator delete(undo.bonePose);
-        undo.bonePose = nullptr;
-    }
-    auto* snapshot = static_cast<mdl::BonePoseSnapshot*>(
-        ::operator new(sizeof(mdl::BonePoseSnapshot) * boneCount));
-    undo.bonePose = snapshot;
-    std::memset(snapshot, 0, sizeof(mdl::BonePoseSnapshot) * static_cast<std::size_t>(boneCount));
-    for (int i = 0; i < boneCount; ++i) {
-        snapshot[i].boneIndex = i;
-        snapshot[i].position[0] = bones[i].trans[0];
-        snapshot[i].position[1] = bones[i].trans[1];
-        snapshot[i].position[2] = bones[i].trans[2];
-        snapshot[i].rotation[0] = bones[i].rotQuat[0];
-        snapshot[i].rotation[1] = bones[i].rotQuat[1];
-        snapshot[i].rotation[2] = bones[i].rotQuat[2];
-        snapshot[i].rotation[3] = bones[i].rotQuat[3];
-        snapshot[i].poseEdited =
-            model->bonePhysicsState != nullptr ? model->bonePhysicsState[i] : 0;
-    }
-    undo.recordCount = 0;
-    if (undo.keySnapshots != nullptr) {
-        ::operator delete(undo.keySnapshots);
-        undo.keySnapshots = nullptr;
-    }
-    undo.keySnapshots = static_cast<mdl::BoneKeyUndoEntry*>(
-        ::operator new(static_cast<std::size_t>(marked) * sizeof(mdl::BoneKeyUndoEntry)));
-    std::memset(undo.keySnapshots, 0,
-                static_cast<std::size_t>(marked) * sizeof(mdl::BoneKeyUndoEntry));
-    std::memset(model->keyVisitMap, 0, sizeof(model->keyVisitMap));
-
-    // ---- register the physics keys ---------------------------------------
-    // 64-byte auxiliary record = {int boneIndex, 60-byte BoneKey copy};
-    // the append dedups through keyVisitMap (x64 sub_7FF7CB4E8FD0).
-    const auto appendAux = [model, &undo](int boneIndex) {
-        if (model->keyVisitMap[boneIndex] != 0)
-            return;
-        model->keyVisitMap[boneIndex] = 1;
-        auto& entry = undo.keySnapshots[undo.recordCount];
-        entry.index = boneIndex;
-        std::memcpy(&entry.key, &model->boneKeys[boneIndex], sizeof(entry.key));
-        ++undo.recordCount;
-    };
-    for (int i = 0; i < boneCount; ++i) {
-        if (bones[i].hasRigidBody == 0)
-            continue;
-        if (keys[i].allocated != 0) {
-            appendAux(i);
-            keys[i].physicsDisabled = physicsOff;
-        }
-        int cur = i;
-        while (keys[cur].next > 0) {
-            if (keys[cur].allocated != 0) {
-                appendAux(cur);
-                keys[cur].physicsDisabled = physicsOff;
-            }
-            cur = static_cast<int>(keys[cur].next);
-        }
-        if (keys[cur].allocated != 0) {
-            appendAux(cur);
-            keys[cur].physicsDisabled = physicsOff;
-        }
-    }
-    PanelPaint(app); // 0x414610 (x64 sub_7FF7CB480EA0)
-    SeekModelFrame(*model, app->state.currentFrame,
-                   app->state.playbackPhysicsMode); // 0x4B4260 (x64 0x4EBD90)
+    SnapshotBoneKeys(*model, app->CurrentFrame(), marked, app->state.hwnd);
+    for (const auto slot : marked)
+        model->boneKeys[slot].physicsDisabled = on != 0;
+    PanelPaint(app);
+    SeekModelFrame(*model, app->CurrentFrame(), app->PlaybackPhysicsMode());
 }
 
 } // namespace mikudancestudio

@@ -102,6 +102,10 @@ int main() {
     app->Renderer() = renderer.get();
     app->ModelSlot(0) = model.get();
     model->hwnd = window;
+    // Key redo seeks the model, including the permanent display track head.
+    mdl::DisplayKey display{};
+    display.visible = 1;
+    model->displayKeys = &display;
     model->undoDirty = 1;
     model->undoRings[0].slots[0].operation = mdl::UndoOperation::BoneKeys;
     model->undoRings[0].slots[0].frame = 47;
@@ -114,6 +118,17 @@ int main() {
                      commands[0].frame == 47 && commands[0].undoCursor == 29 &&
                      model->redoDirty == 1 && model->undoDirty == 0,
                  "Ctrl+Z + Enter did not register after restoring the real undo ring/frame");
+    ok &= expect(!app->PhysicsResetPending() && !app->SceneModified(),
+                 "keyboard undo must leave the button-only flags untouched");
+    app->LetterKeyState(LetterKey::Z) = 0;
+    app->LetterKeyState(LetterKey::X) = 1;
+    app->state.enterKeyState = 0;
+    app->CurrentFrame() = 63;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(app->CurrentFrame() == 47 && model->UndoCursor() == 0 && model->loadComplete &&
+                     !model->redoDirty && model->undoDirty && !app->PhysicsResetPending() &&
+                     !app->SceneModified(),
+                 "Ctrl+X must restore the previous frame and stop at the latest edit");
     ::operator delete(model->undoRings[1].slots[0].bonePose);
     ::operator delete(model->undoRings[1].slots[0].keySnapshots);
 

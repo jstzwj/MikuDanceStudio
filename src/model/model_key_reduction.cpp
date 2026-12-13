@@ -1,4 +1,5 @@
 #include "mikudancestudio/model.hpp"
+#include "selected_keys.hpp"
 
 namespace mikudancestudio::mdl {
 namespace {
@@ -14,12 +15,7 @@ bool SamePose(const BoneKey& a, const BoneKey& b) {
 // Menu 222, original x86 0x48835D..0x488AE7. Mark first and purge later:
 // adjacent candidates must still be compared with their original neighbours.
 std::int32_t MarkRedundantModelKeys(ModelRecord& model) {
-    for (std::size_t i = 0; i < kBoneKeyCapacity; ++i)
-        model.boneKeys[i].allocated = 0;
-    for (std::size_t i = 0; i < kMorphKeyCapacity; ++i)
-        model.morphKeys[i].allocated = 0;
-    for (std::size_t i = 0; i < kDisplayKeyCapacity; ++i)
-        model.displayKeys[i].allocated = 0;
+    ClearModelKeySelection(model);
 
     std::int32_t deleted = 0;
     for (std::uint16_t bone = 0;
