@@ -172,7 +172,7 @@ void PrepareFrameTextOverlay(MMDApp* app) { // 0x423420
 
 void PrepareFrameLineOverlay(MMDApp* app) { // 0x4757C3..0x4759D8
     app->LineOverlayPrimitiveCount() = 0;
-    if (!app->LeftMouseButtonHeld() || app->state.viewportInputActive == 0 ||
+    if (!app->LeftMouseButtonHeld() || !(app->state.viewportInputActive & 1) ||
         app->BoneBoxSelectionActive() == 0)
         return;
 

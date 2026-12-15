@@ -21,6 +21,9 @@ struct KeyboardInputContext {
 
 void PollFrameInput(MMDApp* app);
 void ConsumeFrameInput(MMDApp* app);
+void UpdateViewportDrag(MMDApp* app);
+void UpdateBoneTools(MMDApp* app);
+void DragPhysicsAxis(MMDApp* app, int axis, bool rotation);
 void ConsumeKeyboardInput(MMDApp* app);
 void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input);
 bool PumpPanelFocusChain(MMDApp* app, HWND focus);

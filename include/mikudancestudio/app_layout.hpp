@@ -27,6 +27,7 @@
 #include "mikudancestudio/bone_binding.hpp"
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/raw_pad.hpp"
+#include "mikudancestudio/viewport.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -111,10 +112,7 @@ struct MMDAppState {
     float fpsOverlayElapsedSeconds;
     std::uint32_t fpsOverlayFrameCount;
     std::uint32_t framesPerSecond;
-    // +0x32C: gizmo row filter (0 = both axis rows active, 1 = upper
-    // only, 2 = lower only; frame_modes/sprite_overlay).  No writer
-    // exists in either original - read-only zero; semantics unrecovered.
-    std::uint32_t v32c;
+    BoneAxisRows boneAxisRows;
     unsigned char playbackActive;
     RawPad<3> pad36;
     float cameraPosition[3];
@@ -123,8 +121,8 @@ struct MMDAppState {
     unsigned char playbackReturnsToStartFrame;
     RawPad<1> pad42;
     std::uint32_t viewportToolHovered;   // +0x344
-    std::uint32_t viewToolDragOperation; // +0x348
-    std::uint32_t interactionDragMode;   // +0x34C
+    ViewportToolAction viewToolDragOperation;
+    ViewportDragMode interactionDragMode;
     // Retired clipboard slots. ClipboardRuntimeState owns the live counts
     // and typed pointers on both builds; these slots preserve binary offsets.
     void* reservedBoneCopyRecords; // +0x350 (was v350Clipboard)
@@ -153,7 +151,7 @@ struct MMDAppState {
     mdl::ModelRecord* modelSlots[kModelSlotCount]; // x86 pin 1920 / x64 pin 3048
     unsigned char slotIdx;                         // x64 pin 5088
     RawPad<3> pad54;
-    std::int32_t editMode;
+    ViewportEditMode editMode;
     unsigned char groundShadowEnabled;
     RawPad<3> pad56;
     std::uint32_t aviBackgroundEnabled;
@@ -161,7 +159,7 @@ struct MMDAppState {
     std::int32_t viewportToolCenterY; // +0x924
     float selectedClipW;              // +0x928 (selected bone's clip-space
                                       //  depth; scales mouse drags)
-    std::uint32_t viewportToolOperation;
+    ViewportToolAction viewportToolOperation;
     std::int32_t dragOriginX;
     std::int32_t dragOriginY;
     std::int32_t boneBoxStartX; // +0x938

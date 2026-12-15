@@ -1,39 +1,3 @@
-// ===========================================================================
-// VA 0x0046B090 - FrameDriver  (original: sub_46B090, 0xED01 = 60KB)
-// ===========================================================================
-// The verified frame flow skeleton with the interaction-mode dispatch
-// table; the per-mode manipulation bodies (modes 1..0x12) live in
-// frame_modes_bone.cpp and are field-exact against the decompilation.
-//
-// Flow (verified):
-//   1. mouse-delta snapshot reset
-//   2. interaction mode state machine, this+836:
-//        1..3   rotation X/Y/Z (object slot+0x220 / camera; UI edit 481..)
-//        4..6   translation X/Z/Y
-//        7      scale
-//        8..9   bone rotation (matrix path via 0x507AA0/0x507970)
-//        10..12 physics body pos/rot X/Y/Z (ctrl 0x2C5+ / 0x2E8+)
-//        0xD..F camera adjustment
-//        0x10..0x12 angle adjustment
-//   3. mouse position update (this+0xA03E8)
-//   4. timeline: 0x9EDD0 -> fcn_460130 + clear 0xA03B7;  0xA03B7 sets 0x9EDD0
-//   5. reload path: 0xA04B8 -> clear 0xA0478/0x308/0x30C, fcn_42E640,
-//      fcn_41A650, clear 0xA04B8
-//   6. D3D cooperative-level / device reset dance (device =
-//      *(this+0xA06C4)+120032), reset params from 0xA0D24/0xA0D38/
-//      renderW/H; D3DERR_DEVICELOST wait loop with Sleep(1) + message pump
-//      when 0xA0274 (windowed?) set; then fcn_440DB0
-//   7. animation frame section (0x479CC6): byte 0x9EDD8 -> copy 0x9EDDC ->
-//      this+0x980, 0x9ED90=1, unsigned frame ints 0xA0B00/0xA0B04 (fild
-//      +2^32 wrap, const 0x52B9F0) / 30.0 (dbl_52BA68) -> 0x9E654/0x9E658,
-//      int copy 0x9E648, cursor 0x9E64C, 0x9EDB6 equality flag, 0x330=1,
-//      fcn_433A40, 0x9ED94=0, EnableWindow(GetDlgItem(0xA06B8, 0x198),
-//      FALSE), 0x9EDD8=0
-//   7b. selection-active local var_14A1 (0x46DCA6..0x46DCCD), threaded
-//      into the playback catch-up below
-//   8. playback catch-up (0x46EEE0..0x46F575, playback_catchup.cpp) and
-//      the physics simulation blocks (0x46F7FF..0x46FEB8, physics_frame.cpp)
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -266,59 +230,20 @@ void FrameDriver(MMDApp* app) {
     if (s.state.framesPerSecond == 59)
         s.state.framesPerSecond = 60;
 
-    // ---- 1. frame input ----------------------------------------------------
     PollFrameInput(app);
     ConsumeFrameInput(app);
 #ifdef MIKUDANCESTUDIO_DIAG
     TraceOperationInput(app, "before");
 #endif
 
-    // ---- 2. interaction-mode dispatch --------------------------------------
-    const ViewportDragMode mode = s.InteractionDragMode();
-    if (mode != ViewportDragMode::None && s.LeftMouseButtonHeld()) {
-        switch (mode) {
-        case ViewportDragMode::ViewAxisRotateX:
-        case ViewportDragMode::ViewAxisRotateY:
-        case ViewportDragMode::ViewAxisRotateZ:
-            ModeRotate(app, static_cast<int>(mode) - 1);
-            break;
-        case ViewportDragMode::AxisRotateX:
-        case ViewportDragMode::AxisRotateY:
-        case ViewportDragMode::AxisRotateZ:
-            ModeTranslate(app, static_cast<int>(mode) - 4);
-            break;
-        case ViewportDragMode::BoneMoveHorizontal:
-            ModeScale(app);
-            break;
-        case ViewportDragMode::BoneMoveVertical:
-        case ViewportDragMode::BoneMoveScreenPlane:
-            ModeBoneRotate(app, static_cast<int>(mode) - 8);
-            break;
-        case ViewportDragMode::PhysicsAxisX:
-        case ViewportDragMode::PhysicsAxisY:
-        case ViewportDragMode::PhysicsAxisZ:
-            ModePhysicsBody(app, static_cast<int>(mode) - 10);
-            break;
-        case ViewportDragMode::CameraAdjustX:
-        case ViewportDragMode::CameraAdjustY:
-        case ViewportDragMode::CameraAdjustZ:
-            ModeCameraAdjust(app, static_cast<int>(mode) - 13);
-            break;
-        case ViewportDragMode::AngleAdjustX:
-        case ViewportDragMode::AngleAdjustY:
-        case ViewportDragMode::AngleAdjustZ:
-            ModeAngleAdjust(app, static_cast<int>(mode) - 16);
-            break;
-        default:
-            break;
-        }
-    }
+    UpdateViewportDrag(app);
 #ifdef MIKUDANCESTUDIO_DIAG
     TraceOperationInput(app, "after");
 #endif
 
-    // ---- 3. mouse position update ------------------------------------------
-    MouseInteractionEnd(app);
+    UpdateBoneTools(app);
+    app->PreviousMouseX() = app->MouseX();
+    app->PreviousMouseY() = app->MouseY();
 
     // ---- 4. selection callback (0x46DCA4..0x46DCCD) ---------------------
     bool selActive = false;

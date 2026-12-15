@@ -413,7 +413,7 @@ void ResetAppState(MMDApp* app) {
     app->CameraPosition()[0] = 0.0f;
     app->CameraPosition()[1] = 10.0f;
     app->CameraPosition()[2] = 0.0f;
-    app->state.v32c = 0;
+    app->state.boneAxisRows = BoneAxisRows::Both;
     app->CameraReferenceMode() = CameraAttachmentReference::None;
     SendMessageA(GetDlgItem(hwnd, panel::kCameraRefModelCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kCameraRefBoneCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);

@@ -74,6 +74,7 @@
 #include <cwchar>
 
 #include "btBulletDynamicsCommon.h"
+#include "../app/pump_input.hpp"
 
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
@@ -341,6 +342,42 @@ float CheckYAngleLimit(HWND hDlg, HWND hEdit, float value) {
 }
 
 } // namespace
+
+void DragPhysicsAxis(MMDApp* app, int axis, bool rotation) {
+    const bool joint = app->state.physicsEditorJointPage != 0;
+    const bool resize = !joint && !rotation && app->ShiftModifierActive();
+    const int index = joint ? app->state.selectedJointIndex : app->state.selectedRigidIndex;
+    if (index < 0 || index >= kMaxEditRecords)
+        return;
+
+    float* values;
+    int firstEdit;
+    if (joint) {
+        auto* joints = static_cast<Joint*>(app->JointScratchArray());
+        if (!joints)
+            return;
+        values = rotation ? joints[index].rotation : joints[index].position;
+        firstEdit = rotation ? kJointRotXEdit : kJointPosXEdit;
+    } else {
+        auto* bodies = static_cast<Rigid*>(app->RigidScratchArray());
+        if (!bodies)
+            return;
+        auto& body = bodies[index];
+        values = rotation ? body.rotation : resize ? body.size : body.position;
+        firstEdit = rotation ? kRotXEdit : resize ? kSizeXEdit : kPosXEdit;
+    }
+
+    float& value = values[axis];
+    const ViewportDragScalar step = rotation ? 0.01f : 0.05f;
+    value = static_cast<float>(value - (app->MouseY() - app->PreviousMouseY()) * step);
+    if (resize && value < 0.1f)
+        value = 0.1f;
+    const ViewportDragScalar display =
+        rotation ? ViewportDragScalar(value) / kPiShort * 180 : value;
+    char text[64];
+    sprintf_s(text, joint && !rotation ? "%5.4f" : "%3.2f", display);
+    SetDlgItemTextA(app->FrameCopyOrPhysicsDialog(), firstEdit + axis, text);
+}
 
 // ---------------------------------------------------------------------------
 // 0x41EC50 (x64 sub_7FF7CB4AE950) - subclass wndproc installed on the body

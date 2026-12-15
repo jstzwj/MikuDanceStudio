@@ -249,12 +249,6 @@ bool InitToonTextures(MMDApp* app);     // VA 0x00424DC0 (reclassified: toon, no
 bool InitSceneFontTexture(MMDApp* app); // VA 0x0042AE80
 
 // ---- frame driver sub-phases (0x0046B090) -----------------
-void MouseInteractionEnd(MMDApp*);                          // mouse position update
-void ModeRotate(MMDApp*, int axis);                         // modes 1..3 view-axis bone rotation
-void ModeTranslate(MMDApp*, int axis);                      // modes 4..6 local-axis bone rotation
-void ModeScale(MMDApp*);                                    // mode 7 horizontal bone move
-void ModeBoneRotate(MMDApp*, int part);                     // modes 8..9 vertical/combined move
-void ModePhysicsBody(MMDApp*, int axis);                    // modes 10..12 local-axis/record move
 void ModeCameraAdjust(MMDApp*, int part);                   // modes 13..15
 void ModeAngleAdjust(MMDApp*, int part);                    // modes 16..18
 void BoneLocalAxes(const mdl::ModelRecord*, float out[16]); // VA 0x0040E670

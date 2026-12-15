@@ -1,4 +1,5 @@
 #include "original_model.hpp"
+#include "../src/app/pump_input.hpp"
 #include "mikudancestudio/menu_commands.h"
 
 namespace mikudancestudio {
@@ -569,6 +570,78 @@ void ExerciseTimeline(MMDApp& port, NativeEditor& editor) {
     modifiers(false);
 }
 
+void ExerciseViewportHistory(MMDApp& app, NativeEditor& editor) {
+    auto& port = *app.SelectedModel();
+    auto& native = *editor.app->SelectedModel();
+    for (auto* model : {&port, &native}) {
+        model->UndoCursor() = model->LatestUndoCursor() = mdl::kUndoHistoryDepth - 1;
+        model->selectedBone = 1;
+        std::fill_n(model->boneSelection, model->boneCount, 0);
+        for (int index : {1, 3, 4}) {
+            model->boneSelection[index] = 1;
+            model->bonePhysicsState[index] = index & 1;
+            auto& bone = model->boneTable[index];
+            bone.trans[0] = index * 1.5f;
+            bone.trans[2] = index * -.25f;
+            bone.rotQuat[1] = .6f;
+            bone.rotQuat[3] = .8f;
+        }
+    }
+    app.ViewportInputActive() = 1;
+    app.EditMode() = ViewportEditMode::Rotate;
+    app.ViewportRect() = {100, 20, 900, 700};
+    app.ViewportToolCenterX() = 320;
+    app.ViewportToolCenterY() = 240;
+    app.MouseX() = 360;
+    app.MouseY() = 240;
+    app.LeftMouseButtonState() = 1;
+    ConsumeFrameInput(&app);
+    Check(app.InteractionDragMode() == ViewportDragMode::ViewAxisRotateZ &&
+              app.ViewportToolDragOriginX() == 320 && app.ViewportToolDragOriginY() == 240,
+          "rotation ring captures the projected bone center");
+
+    using Snapshot = void(__thiscall*)(MMDAppState*);
+    editor.binary.Function<Snapshot>(sizeof(void*) == 8 ? 0x26FD0 : 0x2D6E0)(&editor.app->state);
+    Compare(app, *editor.app);
+    const auto& undo = port.undoRings[0].slots[port.UndoCursor()];
+    const auto& expected = native.undoRings[0].slots[native.UndoCursor()];
+    Check(undo.operation == mdl::UndoOperation::BonePose && undo.recordCount == 3,
+          "one viewport snapshot includes all selected bones");
+    for (int i = 0; i < undo.recordCount; ++i) {
+        const auto& a = undo.bonePose[i];
+        const auto& b = expected.bonePose[i];
+        Check(a.boneIndex == b.boneIndex && a.poseEdited == b.poseEdited &&
+                  !std::memcmp(a.position, b.position, sizeof a.position) &&
+                  !std::memcmp(a.rotation, b.rotation, sizeof a.rotation),
+              "native pose order, edit flag and pre-drag transform");
+    }
+
+    // Supply the same edited poses to the two history implementations.
+    for (auto* model : {&port, &native}) {
+        for (int index : {1, 3, 4}) {
+            auto& bone = model->boneTable[index];
+            bone.trans[0] += index;
+            bone.rotQuat[1] = -.6f;
+            model->bonePhysicsState[index] = 1;
+        }
+    }
+    app.LeftMouseButtonState() = 2;
+    ConsumeFrameInput(&app);
+    for (int id : {panel::kUndoButton, panel::kRedoButton}) {
+        CommandDispatch(nullptr, id);
+        editor.Dispatch(id);
+        Compare(app, *editor.app);
+        for (int index : {1, 3, 4}) {
+            const auto& a = port.boneTable[index];
+            const auto& b = native.boneTable[index];
+            Check(port.bonePhysicsState[index] == native.bonePhysicsState[index] &&
+                      !std::memcmp(a.trans, b.trans, sizeof a.trans) &&
+                      !std::memcmp(a.rotQuat, b.rotQuat, sizeof a.rotQuat),
+                  "native viewport undo and redo");
+        }
+    }
+}
+
 void Exercise(Fixture& fixture, NativeEditor& editor) {
     auto& app = *fixture.app;
     auto& native = *editor.app;
@@ -740,7 +813,9 @@ int main(int argc, char** argv) {
     SetWindowsHookExA(WH_CBT, ConfirmPaste, nullptr, GetCurrentThreadId());
     try {
         const bool timeline = argc == 4 && std::string(argv[3]) == "--timeline";
-        Check((argc == 3 || timeline) && std::string(argv[1]) == "--original", "original MMD path");
+        const bool viewport = argc == 4 && std::string(argv[3]) == "--viewport";
+        Check((argc == 3 || timeline || viewport) && std::string(argv[1]) == "--original",
+              "original MMD path");
         OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
         Fixture fixture(true);
         Check(fixture.ready, "fixture");
@@ -755,6 +830,8 @@ int main(int argc, char** argv) {
         NativeEditor editor(original, *fixture.app);
         if (timeline)
             ExerciseTimeline(*fixture.app, editor);
+        else if (viewport)
+            ExerciseViewportHistory(*fixture.app, editor);
         else
             Exercise(fixture, editor);
         Check(!dialogs, "unexpected dialogs");

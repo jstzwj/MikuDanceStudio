@@ -129,7 +129,7 @@ void TestRootTranslation() {
     QuarterTurn(f.bones[2].matWorld, false);
     f.app->state.coordinateSystem = 1;
     f.app->PreviousMouseY() = 20;
-    f.Drag(ViewportDragMode::PhysicsAxisX);
+    f.Drag(ViewportDragMode::AxisMoveX);
     Near(f.bones[0].trans[0], 1, "world movement reaches selected root");
     Near(f.bones[2].trans[1], 1, "world delta converts through each root's inverse basis");
     Near(f.bones[5].trans[0], 1, "independent selected root moves once");
@@ -145,7 +145,7 @@ void TestRootTranslation() {
     f.bones[0].trans[0] = 0;
     QuarterTurn(f.bones[0].matInit, true);
     f.app->state.coordinateSystem = 0;
-    f.Drag(ViewportDragMode::PhysicsAxisX);
+    f.Drag(ViewportDragMode::AxisMoveX);
     Near(f.bones[0].trans[1], 1, "local movement uses active bone's forward basis");
     Near(f.bones[2].trans[0], -1, "local movement reaches the other root's own basis");
 }
@@ -236,6 +236,54 @@ void TestLocalAxes() {
     Near(basis[4], -0.8f, "PMD perpendicular axis");
 }
 
+void TestAxisDrags() {
+    using Drag = ViewportDragMode;
+    for (const auto& button : kViewportAxisButtons) {
+        for (int modifier : {0, VK_SHIFT, VK_CONTROL}) {
+            Fixture f;
+            f.app->state.coordinateSystem = 1;
+            f.app->PreviousMouseY() = 12;
+            f.app->ShiftModifierState() = modifier == VK_SHIFT ? 3 : 0;
+            f.app->CtrlModifierState() = modifier == VK_CONTROL ? 3 : 0;
+            f.Drag(button.modelDrag);
+            const float rate = modifier == VK_SHIFT     ? (button.rotation ? 5.f : 10.f)
+                               : modifier == VK_CONTROL ? .1f
+                                                        : 1.f;
+            const float angle = button.rotation ? .06f * rate : 0;
+            const float movement = button.rotation ? 0 : .6f * rate * (button.column == 2 ? -1 : 1);
+            for (int i = 0; i < 3; ++i) {
+                Near(f.bones[0].rotQuat[i], i == button.column ? std::sin(angle) : 0,
+                     "world axis rotation direction and sensitivity");
+                Near(f.bones[0].trans[i], i == button.column ? movement : 0,
+                     "world axis translation direction and sensitivity");
+            }
+            Near(f.bones[0].rotQuat[3], std::cos(angle), "world rotation scalar component");
+        }
+    }
+
+    Fixture ring;
+    ring.app->ViewportToolDragOriginX() = 100;
+    ring.app->ViewportToolDragOriginY() = 60;
+    ring.app->PreviousMouseX() = 100;
+    ring.app->PreviousMouseY() = 100;
+    ring.app->MouseX() = 140;
+    ring.app->MouseY() = 60;
+    ring.Drag(Drag::ViewAxisRotateZ);
+    Near(ring.bones[0].rotQuat[2], std::sqrt(.5f),
+         "quarter circle follows the captured ring center");
+    Near(ring.bones[0].rotQuat[3], std::sqrt(.5f), "ring uses half the pointer angle");
+
+    Fixture local;
+    local.model->physicsMode = 2;
+    local.bones[0].localAxes[1] = 1;
+    local.bones[0].localAxes[5] = 1;
+    local.app->PreviousMouseY() = 20;
+    local.Drag(Drag::AxisMoveX);
+    local.Drag(Drag::AxisRotateX);
+    Near(local.bones[0].trans[1], 1, "local translation follows the PMX basis");
+    Near(local.bones[0].rotQuat[1], std::sin(.1f), "local rotation follows the same PMX basis");
+}
+
 void TestViewportButtonHitBounds() {
     Fixture f;
     f.app->ViewportInputActive() = 1;
@@ -260,12 +308,12 @@ void TestViewportButtonHitBounds() {
     };
     const Button buttons[] = {
         {{650, 456, 781, 487}, Action::CycleCoordinateSystem},
-        {{641, 500, 684, 537}, Action::TransformAxisX},
-        {{692, 500, 735, 537}, Action::TransformAxisY},
-        {{740, 500, 783, 537}, Action::TransformAxisZ},
-        {{641, 550, 684, 587}, Action::PhysicsAxisX},
-        {{692, 550, 735, 587}, Action::PhysicsAxisY},
-        {{740, 550, 783, 587}, Action::PhysicsAxisZ},
+        {{641, 500, 684, 537}, Action::AxisRotateX},
+        {{692, 500, 735, 537}, Action::AxisRotateY},
+        {{740, 500, 783, 537}, Action::AxisRotateZ},
+        {{641, 550, 684, 587}, Action::AxisMoveX},
+        {{692, 550, 735, 587}, Action::AxisMoveY},
+        {{740, 550, 783, 587}, Action::AxisMoveZ},
     };
     for (const auto& [r, action] : buttons) {
         const int x = (r.left + r.right) / 2;
@@ -282,8 +330,8 @@ void TestViewportButtonHitBounds() {
 
     f.app->ViewportRect() = {0, 0, 100, 70};
     expectHit(-58, 2, Action::None);
-    expectHit(-57, 2, Action::TransformAxisX);
-    expectHit(-15, 2, Action::TransformAxisX);
+    expectHit(-57, 2, Action::AxisRotateX);
+    expectHit(-15, 2, Action::AxisRotateX);
     expectHit(-14, 2, Action::None);
 
     f.app->ViewportRect() = {0, 0, 800, 600};
@@ -291,7 +339,7 @@ void TestViewportButtonHitBounds() {
 #ifdef _WIN64
     expectHit(673, 530, Action::None);
 #else
-    expectHit(673, 530, Action::TransformAxisX);
+    expectHit(673, 530, Action::AxisRotateX);
 #endif
 
     f.renderer->viewScale = 1.0f;
@@ -367,7 +415,7 @@ void TestBoneHandlePriority() {
     f.app->ViewportToolCenterX() = button.x + 8;
     f.app->ViewportToolCenterY() = button.y + 50;
     ConsumeFrameInput(f.app.get());
-    Check(f.app->ViewportToolOperation() == Action::TransformAxisX,
+    Check(f.app->ViewportToolOperation() == Action::AxisRotateX,
           "the axis button owns the pixel on the vertical handle's left edge");
 }
 
@@ -457,7 +505,7 @@ void TestOperationAxis() {
             f.app->state.coordinateSystem = world;
             SetupFrameWorldTransform(f.app.get());
             const D3DMATRIX frame = f.capture.world;
-            f.app->ViewportToolOperation() = ViewportToolAction::TransformAxisX;
+            f.app->ViewportToolOperation() = ViewportToolAction::AxisRotateX;
             const unsigned before = f.capture.clears;
             DrawBoneOperationAxis(f.app.get(), f.model.get(), &frame.m[0][0]);
             Check(f.capture.clears == before + 1, "active operation axis reaches device");
@@ -488,6 +536,7 @@ int main() {
     TestRotation();
     TestScreenMovement();
     TestLocalAxes();
+    TestAxisDrags();
     TestViewportButtonHitBounds();
     TestBoneHandlePriority();
     TestUndoTiming();

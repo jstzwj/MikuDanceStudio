@@ -19,6 +19,7 @@
 #include "btBulletDynamicsCommon.h"
 
 #include "mikudancestudio/accessory_layout.hpp"
+#include "mikudancestudio/bone_axis.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -387,19 +388,19 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
     if (!model || !model->boneTable)
         return;
     const int selected = model->selectedBone;
-    if (selected < 0)
+    if (selected < 0 || static_cast<unsigned>(selected) >= model->boneCount)
         return;
-    auto* bones = model->boneTable;
-    const mdl::BoneRecord* bone = &bones[selected];
-    const mdl::BoneType type = bone->type;
-    if (type == mdl::BoneType::FixedAxis ||
-        (type == mdl::BoneType::UnderIk &&
-         (bone->flags & mdl::kBoneFlagFixedAxis) == mdl::kBoneFlagFixedAxis))
+    const auto* bone = &model->boneTable[selected];
+    if (mdl::HasFixedRotationAxis(*bone))
         return;
-    const int operation = static_cast<int>(app->ViewportToolOperation());
-    const int mode = static_cast<int>(app->InteractionDragMode());
-    if (!((operation >= 9 && operation <= 14) || (mode >= 4 && mode <= 7) ||
-          (mode >= 10 && mode <= 12)))
+
+    const auto tool = app->ViewportToolOperation();
+    const auto mode = app->InteractionDragMode();
+    using Tool = ViewportToolAction;
+    using Drag = ViewportDragMode;
+    if (!((tool >= Tool::AxisRotateX && tool <= Tool::AxisMoveZ) ||
+          (mode >= Drag::AxisRotateX && mode <= Drag::BoneMoveHorizontal) ||
+          (mode >= Drag::AxisMoveX && mode <= Drag::AxisMoveZ)))
         return;
 
     Matrix world;

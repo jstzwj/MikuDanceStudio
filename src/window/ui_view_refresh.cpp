@@ -193,8 +193,8 @@ void PostViewRefresh(MMDApp* app) {
 
     // ---- bone readout ------------------------------------------------------
     mdl::ModelRecord* model = app->SelectedModel();
-    const std::int32_t boneIdx = model->selectedBone;
-    if (boneIdx < 0) { // 0x40D401 jl
+    const std::int32_t boneIdx = model ? model->selectedBone : -1;
+    if (boneIdx < 0 || !model->boneTable || static_cast<unsigned>(boneIdx) >= model->boneCount) {
         for (int id = panel::kReadoutPosXEdit; id <= panel::kReadoutDistEdit; ++id)
             SetWindowTextA(GetDlgItem(hwnd, id), "-----");
         return;

@@ -1,6 +1,3 @@
-// ===========================================================================
-// VA 0x0046BD79..0x0046DB3D - dynamic HUD sprite producer (camera path)
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #if defined(_M_IX86)
@@ -9,96 +6,73 @@
 #include <Windows.h>
 #include <d3d9.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 
+#include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
+#include "mikudancestudio/screen_vertex.hpp"
 #include "vb_dump.hpp"
 
 namespace mikudancestudio {
 namespace {
 
-struct SpriteVertex {
-    float x;
-    float y;
-    float z;
-    float rhw;
-    D3DCOLOR color;
-    float u;
-    float v;
-};
+using SpriteVertex = TexturedScreenVertex;
+using LineVertex = ColoredScreenVertex;
+constexpr auto kLineCapacity = kLineOverlayVertexCapacity / 2;
+constexpr auto kLineBytes = 2 * sizeof(LineVertex);
 
-static_assert(sizeof(SpriteVertex) == 28);
-
-struct LineVertex {
-    float x;
-    float y;
-    float z;
-    float rhw;
-    D3DCOLOR color;
-};
-
-static_assert(sizeof(LineVertex) == 20);
+constexpr int kOffscreenBone = 393939;
 
 struct BoneOverlayResult {
     int selectedX;
     int selectedY;
     float selectedClipW;
-    std::uint32_t spritePrimitiveCount;
     std::uint32_t linePrimitiveCount;
 };
 
-static_assert(sizeof(BoneOverlayResult) == 20);
+// Each transform stores its result in floats. In the 32-bit build the
+// products and the final perspective divide stay on the x87 stack.
+#ifdef _WIN64
+using ProjectionScalar = float;
+#else
+using ProjectionScalar = double;
+#endif
 
 struct ClipPoint {
-    float x;
-    float y;
-    float z;
-    float w;
+    float x, y, z, w;
+
+    ClipPoint Transform(const D3DMATRIX& matrix) const {
+        const ProjectionScalar px = x, py = y, pz = z, pw = w;
+        const auto column = [&](int i) {
+            return static_cast<float>(px * matrix.m[0][i] + py * matrix.m[1][i] +
+                                      pz * matrix.m[2][i] + pw * matrix.m[3][i]);
+        };
+        return {column(0), column(1), column(2), column(3)};
+    }
 };
 
-ClipPoint TransformPoint(float x, float y, float z, const D3DMATRIX& m) {
-    return {
-        x * m._11 + y * m._21 + z * m._31 + m._41,
-        x * m._12 + y * m._22 + z * m._32 + m._42,
-        x * m._13 + y * m._23 + z * m._33 + m._43,
-        x * m._14 + y * m._24 + z * m._34 + m._44,
-    };
-}
-
-ClipPoint TransformPoint(const ClipPoint& p, const D3DMATRIX& m) {
-    return {
-        p.x * m._11 + p.y * m._21 + p.z * m._31 + p.w * m._41,
-        p.x * m._12 + p.y * m._22 + p.z * m._32 + p.w * m._42,
-        p.x * m._13 + p.y * m._23 + p.z * m._33 + p.w * m._43,
-        p.x * m._14 + p.y * m._24 + p.z * m._34 + p.w * m._44,
-    };
-}
-
-// Project the selected rest/tail member through the bone and frame matrices.
-// Original x64 sub_7FF7CB4E4980 uses the same order for both points.
-bool ProjectBonePoint(const mdl::BoneRecord& bone, const float (&point)[3], const D3DMATRIX& world,
-                      const D3DMATRIX& view, const D3DMATRIX& projection, const RECT& viewport,
-                      int* screenX, int* screenY, float* clipW) {
-    const auto& boneMatrix = *reinterpret_cast<const D3DMATRIX*>(bone.matInit);
-    ClipPoint p = TransformPoint(point[0], point[1], point[2], boneMatrix);
-    p = TransformPoint(p, world);
-    p = TransformPoint(p, view);
-    p = TransformPoint(p, projection);
-    *clipW = p.w;
-    if (p.w <= 0.0f) {
-        *screenX = 393939;
-        *screenY = 393939;
-        return false;
+float ProjectBonePoint(const float (&point)[3], const D3DMATRIX& pose, const D3DMATRIX& world,
+                       const D3DMATRIX& viewProjection, const RECT& viewport, int& x, int& y) {
+    const ClipPoint rest{point[0], point[1], point[2], 1};
+    auto position = rest.Transform(pose).Transform(world);
+    position.w = 1;
+    const auto clip = position.Transform(viewProjection);
+    if (!(clip.w > 0)) {
+        x = y = kOffscreenBone;
+        return clip.w;
     }
-    const double width = static_cast<double>(viewport.right - viewport.left);
-    const double height = static_cast<double>(viewport.bottom - viewport.top);
-    *screenX = static_cast<int>(p.x / p.w * width * 0.5 + (viewport.left + viewport.right) / 2);
-    *screenY = static_cast<int>((viewport.top + viewport.bottom) / 2 - p.y / p.w * height * 0.5);
-    return true;
+    const auto screen = [&](float value, int start, int end) {
+        const ProjectionScalar normalized = static_cast<ProjectionScalar>(value) / clip.w;
+        return static_cast<int>((start + end) / 2 + normalized * (end - start) * 0.5f);
+    };
+    x = screen(clip.x, viewport.left, viewport.right);
+    y = screen(-clip.y, viewport.top, viewport.bottom);
+    return clip.w;
 }
 
 __declspec(noinline) float BoneVCoordinate(int numerator, int origin, float lengthValue,
@@ -148,7 +122,7 @@ bool AppendBoneV(LineVertex*& out, int startX, int startY, int endX, int endY, f
                  D3DCOLOR color) {
     const int dx = endX - startX;
     const int dy = endY - startY;
-    const float length = static_cast<float>(std::sqrt(static_cast<double>(dx * dx + dy * dy)));
+    const float length = static_cast<float>(std::sqrt(double(dx) * dx + double(dy) * dy));
     if (length == 0.0f)
         return false;
 
@@ -181,13 +155,16 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
         return;
 
     SpriteVertex* out = nullptr;
-    if (FAILED(vb->Lock(0, 0x445C0, reinterpret_cast<void**>(&out), 0)))
+    if (FAILED(vb->Lock(0, kSpriteOverlayVertexCapacity * sizeof(SpriteVertex),
+                        reinterpret_cast<void**>(&out), 0)))
         return;
     SpriteVertex* const spriteBegin = out;
     app->SpriteOverlayPrimitiveCount() = 0;
 
     const auto append = [&](float left, float top, float right, float bottom, float u0, float v0,
                             float u1, float v1) {
+        if (out - spriteBegin + 6 > kSpriteOverlayVertexCapacity)
+            return;
         AppendQuad(out, left, top, right, bottom, u0, v0, u1, v1);
         app->SpriteOverlayPrimitiveCount() += 2;
     };
@@ -205,8 +182,8 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
         auto* model = app->SelectedModel();
         auto* device = sub->device;
         if (model != nullptr && device != nullptr) {
-            const std::uint32_t spriteCountBeforeBone = app->SpriteOverlayPrimitiveCount();
-            BoneOverlayResult boneResult{393939, 393939, 0.0f, 0, app->LineOverlayPrimitiveCount()};
+            BoneOverlayResult boneResult{kOffscreenBone, kOffscreenBone, 0.0f,
+                                         app->LineOverlayPrimitiveCount()};
             auto* bones = model->boneTable;
             const int boneCount = model->boneCount;
             const int selected = model->selectedBone;
@@ -214,31 +191,31 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
             auto* secondary = model->bonePhysicsState;
             const mdl::IkChain* relationships = model->ikChains;
             const int relationshipCount = static_cast<int>(model->ikChainCount);
-            const int cursorKind = static_cast<int>(app->EditMode());
-            // 658628 = playbackPhysicsMode (formerly misnamed boneFilter)
+            const auto editMode = app->EditMode();
             const int physMode = app->PlaybackPhysicsMode();
-            D3DMATRIX world{};
-            D3DMATRIX viewMatrix{};
-            D3DMATRIX projection{};
+            const auto filtered = [physMode](const mdl::BoneRecord* bone) {
+                return bone->hasRigidBody &&
+                       (physMode == 1 || (physMode == 2 && !bone->physicsDisabled));
+            };
+            D3DXMATRIX world{}, viewMatrix{}, projection{}, viewProjection{};
             device->GetTransform(D3DTS_WORLD, &world);
             device->GetTransform(D3DTS_VIEW, &viewMatrix);
             device->GetTransform(D3DTS_PROJECTION, &projection);
+            D3DXMatrixMultiply(&viewProjection, &viewMatrix, &projection);
 
-            for (int index = 0; bones != nullptr && index < boneCount; ++index) {
-                auto* bone = &bones[index];
-                float w = 0.0f;
-                ProjectBonePoint(*bone, bone->position, world, viewMatrix, projection, view,
-                                 &bone->screenX, &bone->screenY, &w);
+            for (int index = 0; bones && index < boneCount; ++index) {
+                auto& bone = bones[index];
+                const auto pose = d3dx::LoadMatrix(bone.matInit);
+                const float w = ProjectBonePoint(bone.position, pose, world, viewProjection, view,
+                                                 bone.screenX, bone.screenY);
                 if (index == selected) {
-                    boneResult.selectedX = bone->screenX;
-                    boneResult.selectedY = bone->screenY;
+                    boneResult.selectedX = bone.screenX;
+                    boneResult.selectedY = bone.screenY;
                     boneResult.selectedClipW = w;
                 }
-                if (model->physicsMode == 2 && (bone->flags & mdl::kBoneFlagTailIsBone) == 0) {
-                    float secondaryW = 0.0f;
-                    ProjectBonePoint(*bone, bone->tailOffset, world, viewMatrix, projection, view,
-                                     &bone->tailScreenX, &bone->tailScreenY, &secondaryW);
-                }
+                if (model->physicsMode == 2 && !(bone.flags & mdl::kBoneFlagTailIsBone))
+                    ProjectBonePoint(bone.tailOffset, pose, world, viewProjection, view,
+                                     bone.tailScreenX, bone.tailScreenY);
             }
 
             // 0x49A1DC..0x49AE48: cursor modes 0/1 draw each bone as a
@@ -250,13 +227,10 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                 auto* lineVb = sub->lineVertexBuffer;
                 const std::uint32_t incomingLineCount = boneResult.linePrimitiveCount;
                 LineVertex* lines = nullptr;
-                if (lineVb != nullptr && incomingLineCount < 5000 &&
-                    SUCCEEDED(lineVb->Lock(40 * incomingLineCount, 40 * (5000 - incomingLineCount),
+                if (lineVb != nullptr && incomingLineCount < kLineCapacity &&
+                    SUCCEEDED(lineVb->Lock(kLineBytes * incomingLineCount,
+                                           kLineBytes * (kLineCapacity - incomingLineCount),
                                            reinterpret_cast<void**>(&lines), 0))) {
-                    const auto filtered = [&](mikudancestudio::mdl::BoneRecord* bone) -> bool {
-                        return (physMode == 1 && bone->hasRigidBody) ||
-                               (physMode == 2 && bone->hasRigidBody && bone->physicsDisabled == 0);
-                    };
                     const auto endpoint = [&](mikudancestudio::mdl::BoneRecord* bone, int* x,
                                               int* y) -> bool {
                         const std::uint16_t flags = bone->flags;
@@ -268,26 +242,25 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                         const int linked = bone->tailBone;
                         if (linked <= 0 || linked >= boneCount)
                             return false;
-                        // The tail bone's projected screen coordinates (original x64 0x7FF7CB4E56xx reads
-                        // [linked]+460/+464 = screenX/screenY); typed member access
-                        // selects the correct offsets on both architectures. The previous hardcoded x86 byte offsets 452/456
-                        // read ikWorkingQuat floating-point bit patterns on x64, scattering the bone lines.
                         *x = bones[linked].screenX;
                         *y = bones[linked].screenY;
                         return true;
                     };
                     const auto emitBone = [&](mikudancestudio::mdl::BoneRecord* bone,
                                               D3DCOLOR color) -> bool {
-                        int endX = 393939;
-                        int endY = 393939;
-                        if (bone->screenX == 393939 || bone->screenY == 393939 ||
-                            !endpoint(bone, &endX, &endY) || endX == 393939 || endY == 393939)
+                        if (boneResult.linePrimitiveCount + 2 > kLineCapacity)
+                            return false;
+                        int endX = kOffscreenBone;
+                        int endY = kOffscreenBone;
+                        if (bone->screenX == kOffscreenBone || bone->screenY == kOffscreenBone ||
+                            !endpoint(bone, &endX, &endY) || endX == kOffscreenBone ||
+                            endY == kOffscreenBone)
                             return false;
                         return AppendBoneV(lines, bone->screenX, bone->screenY, endX, endY, scale,
                                            color);
                     };
 
-                    if (cursorKind < 2) {
+                    if (editMode < ViewportEditMode::None) {
                         for (int index = 0; index < boneCount; ++index) {
                             auto* bone = &bones[index];
                             const std::uint16_t flags = bone->flags;
@@ -348,10 +321,12 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                             auto* a = &bones[first];
                             auto* b = &bones[second];
                             if ((a->flags & mdl::kBoneFlagVisible) == 0 ||
-                                (b->flags & mdl::kBoneFlagVisible) == 0 || a->screenX == 393939 ||
-                                a->screenY == 393939 || b->screenX == 393939 ||
-                                b->screenY == 393939)
+                                (b->flags & mdl::kBoneFlagVisible) == 0 ||
+                                a->screenX == kOffscreenBone || a->screenY == kOffscreenBone ||
+                                b->screenX == kOffscreenBone || b->screenY == kOffscreenBone)
                                 continue;
+                            if (boneResult.linePrimitiveCount >= kLineCapacity)
+                                break;
                             AppendLine(lines, a->screenX, a->screenY, b->screenX, b->screenY,
                                        0xFF000000u);
                             ++boneResult.linePrimitiveCount;
@@ -360,15 +335,18 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
 
                     // 0x49AB4A..0x49AE33: the selected bone gets a second V
                     // in every cursor mode except 2.
-                    if (cursorKind != 2 && selected >= 0 && selected < boneCount) {
+                    if (editMode != ViewportEditMode::None && selected >= 0 &&
+                        selected < boneCount) {
                         auto* bone = &bones[selected];
                         const std::uint16_t flags = bone->flags;
                         const int linked = bone->tailBone;
                         if ((flags & mdl::kBoneFlagVisible) != 0 &&
                             bone->type < mdl::BoneType::FixedAxis && !filtered(bone) &&
-                            linked > 0 && linked < boneCount && bone->screenX != 393939 &&
-                            bone->screenY != 393939 && bones[linked].screenX != 393939 &&
-                            bones[linked].screenY != 393939 &&
+                            linked > 0 && linked < boneCount && bone->screenX != kOffscreenBone &&
+                            bone->screenY != kOffscreenBone &&
+                            bones[linked].screenX != kOffscreenBone &&
+                            bones[linked].screenY != kOffscreenBone &&
+                            boneResult.linePrimitiveCount + 2 <= kLineCapacity &&
                             AppendBoneV(lines, bone->screenX, bone->screenY, bones[linked].screenX,
                                         bones[linked].screenY, scale, 0xFFFF3232u)) {
                             boneResult.linePrimitiveCount += 2;
@@ -379,7 +357,9 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                     lineVb->Unlock();
                     // 0x46BF4D adds the returned absolute line counter to
                     // the global count; retain that original quirk exactly.
-                    app->LineOverlayPrimitiveCount() += boneResult.linePrimitiveCount;
+                    app->LineOverlayPrimitiveCount() =
+                        static_cast<std::uint32_t>(std::min<std::size_t>(
+                            incomingLineCount + boneResult.linePrimitiveCount, kLineCapacity));
                 }
             }
 
@@ -397,16 +377,14 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                     const bool isActive = active != nullptr && active[index] != 0;
                     const bool isSecondary = secondary != nullptr && secondary[index] != 0;
                     bool emit = false;
-                    if (cursorKind > 2) {
+                    if (editMode > ViewportEditMode::None) {
                         if (index != selected && isActive &&
                             (type == mdl::BoneType::Move || type == mdl::BoneType::Ik)) {
                             v0 = type == mdl::BoneType::Move ? 0.034456f : 0.104768f;
                             v1 = type == mdl::BoneType::Move ? 0.069058999f : 0.13937099f;
                             emit = true;
                         }
-                    } else if (cursorKind < 2 && !((physMode == 1 && bone->hasRigidBody) ||
-                                                   (physMode == 2 && bone->hasRigidBody &&
-                                                    bone->physicsDisabled == 0))) {
+                    } else if (editMode < ViewportEditMode::None && !filtered(bone)) {
                         const int state = isActive ? 0 : (isSecondary ? 1 : 2);
                         switch (type) {
                         case mdl::BoneType::RotateMove:
@@ -471,7 +449,7 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
 
                 // 0x49C1ED..0x49C80C: every mode except 2 appends one final
                 // selected marker from the dedicated atlas family.
-                if (cursorKind != 2 && selected >= 0 && selected < boneCount) {
+                if (editMode != ViewportEditMode::None && selected >= 0 && selected < boneCount) {
                     auto* bone = &bones[selected];
                     const std::uint16_t flags = bone->flags;
                     const bool filteredInMode2 =
@@ -534,8 +512,6 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
                 }
             }
 
-            boneResult.spritePrimitiveCount =
-                app->SpriteOverlayPrimitiveCount() - spriteCountBeforeBone;
             app->ViewportToolCenterX() = boneResult.selectedX;
             app->ViewportToolCenterY() = boneResult.selectedY;
             app->state.selectedClipW = boneResult.selectedClipW;
@@ -579,66 +555,57 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
             append(right - scale * 130.0f, bottom - scale * 40.0f, right - scale * 10.0f,
                    bottom - scale * 10.0f, 0.001953f, 0.177734f, 0.23242199f, 0.234375f);
         } else {
-            const int boneMode = static_cast<std::int32_t>(app->state.v32c);
-            if (boneMode >= 0 && boneMode <= 3) {
-                const bool alternate = (boneMode & 1) != 0;
-                const bool lowerPair = boneMode >= 2;
+            const auto rows = app->state.boneAxisRows;
+            if (rows <= BoneAxisRows::Disabled) {
+                const bool dimTranslation = !TranslationEnabled(rows);
+                const bool dimRotation = !RotationEnabled(rows);
                 append(right - scale * 130.0f, bottom - scale * 80.0f, right - scale * 10.0f,
-                       bottom - scale * 50.0f, 0.001953f, lowerPair ? 0.35351601f : 0.29492199f,
-                       0.23242199f, lowerPair ? 0.41015601f : 0.35156301f);
+                       bottom - scale * 50.0f, 0.001953f, dimRotation ? 0.35351601f : 0.29492199f,
+                       0.23242199f, dimRotation ? 0.41015601f : 0.35156301f);
                 append(right - scale * 130.0f, bottom - scale * 40.0f, right - scale * 10.0f,
-                       bottom - scale * 10.0f, 0.001953f, alternate ? 0.119141f : 0.060547002f,
-                       0.23242199f, alternate ? 0.175781f : 0.117188f);
+                       bottom - scale * 10.0f, 0.001953f, dimTranslation ? 0.119141f : 0.060547002f,
+                       0.23242199f, dimTranslation ? 0.175781f : 0.117188f);
             }
         }
 
-        // 0x46CF9B..0x46D71F: the six 40x30 operation highlights. The
-        // paired interaction modes share one atlas cell exactly as below.
-        const int operation = static_cast<int>(app->ViewportToolOperation());
-        const auto highlight = [&](int first, int second, int column, int row) {
-            if (operation != first && operation != second)
-                return;
+        const auto operation = app->ViewportToolOperation();
+        for (const auto& button : kViewportAxisButtons) {
+            if (!button.Matches(operation))
+                continue;
+            const int column = button.column;
+            const int row = button.rotation ? 0 : 1;
             const float x0 = right - scale * (130.0f - 40.0f * column);
             const float y0 = bottom - scale * (80.0f - 40.0f * row);
             const float u0 = 0.001953f + 0.078125f * column;
             const float v0 = row == 0 ? 0.23632801f : 0.001953f;
             append(x0, y0, x0 + scale * 40.0f, y0 + scale * 30.0f, u0, v0,
                    column == 2 ? 0.23242199f : u0 + 0.078125f, row == 0 ? 0.29296899f : 0.058594f);
-        };
-        highlight(9, 18, 0, 0);
-        highlight(10, 19, 1, 0);
-        highlight(11, 20, 2, 0);
-        highlight(12, 15, 0, 1);
-        highlight(13, 16, 1, 1);
-        highlight(14, 17, 2, 1);
+            break;
+        }
 
-        // 0x46D74D..0x46DB2A: operation cursor pictures in bone mode. These
-        // use raw projected mouse coordinates returned by 0x499BD0 and are
-        // intentionally not multiplied by the viewport scale.
         if (app->CameraMode() == 0) {
             const float x = static_cast<float>(app->ViewportToolCenterX());
             const float y = static_cast<float>(app->ViewportToolCenterY());
-            const int cursorKind = static_cast<int>(app->EditMode());
-            if (cursorKind == 3) {
+            if (app->EditMode() == ViewportEditMode::Rotate) {
                 float u0 = 0.5f;
                 float v0 = 0.5f;
-                if (operation == 3) {
+                if (operation == ViewportToolAction::BoneRotateHorizontal) {
                     v0 = 0.75f;
-                } else if (operation == 4) {
+                } else if (operation == ViewportToolAction::BoneRotateVertical) {
                     u0 = 0.75f;
-                } else if (operation == 5) {
+                } else if (operation == ViewportToolAction::BoneRotateRing) {
                     u0 = 0.75f;
                     v0 = 0.75f;
                 }
                 append(x - 45.0f, y - 45.0f, x + 45.0f, y + 45.0f, u0, v0, u0 + 0.25f, v0 + 0.25f);
-            } else if (cursorKind == 4) {
+            } else if (app->EditMode() == ViewportEditMode::Move) {
                 float u0 = 0.5f;
                 float v0 = 0.0f;
-                if (operation == 6) {
+                if (operation == ViewportToolAction::BoneMoveHorizontalHandle) {
                     v0 = 0.25f;
-                } else if (operation == 7) {
+                } else if (operation == ViewportToolAction::BoneMoveVerticalHandle) {
                     u0 = 0.75f;
-                } else if (operation == 8) {
+                } else if (operation == ViewportToolAction::BoneMovePlaneHandle) {
                     u0 = 0.75f;
                     v0 = 0.25f;
                 }

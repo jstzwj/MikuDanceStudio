@@ -1,62 +1,21 @@
-// Frame-driver viewport input (original x86 sub_46B090, x64 sub_7FF7CB4474F0).
-// Poll key edges, update picking/box selection, then consume operation-panel
-// drags. ViewportDragMode describes the second-stage drag, not the tool hit
-// code in ViewportToolAction. Undo snapshots belong to the press edge;
-// box-selection readouts and the active bone are finalized on release.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikudancestudio/panel_controls.hpp"
 #include <Windows.h>
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 
 #include "mikudancestudio/d3dx_api.hpp"
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "frame_state_dump.hpp"
 #include "bone_selection.hpp"
 #include "pump_input.hpp"
 
 namespace mikudancestudio {
-
-// Exact doubles from the original image.  These stay double until the final
-// store, matching the x87 instruction stream at 0x470E4B..0x470EDF.
-double g_MouseScaleA = 0.5;                  // VA 0x0052B8F0
-double g_MouseScaleB = 0.004999999888241291; // VA 0x0052E9C0
-double g_MouseScaleC = 0.05000000074505806;  // VA 0x0052D738
-float g_MouseScaleD = 0.0020000000949949f;   // VA 0x0052E8C0 (true
-                                             // .rdata double; the old
-                                             // PI/360 guess was wrong)
-
-static void ViewRefreshGate(MMDApp* s) {
-    // Original dword gates (Ghidra: this+0x9ED98 select-state gate,
-    // this+0xA0430 frame cursor).  The old literals 650136/657456 were
-    // decimal slips - 650136 landed inside aviOutputPath and 657456 inside
-    // exeDir.  0x9ED98 is a dword over followCameraEnabled and the two shadow bytes;
-    // 0x2F8 is a dword over the first four radio flags.
-    const bool frameGate =
-        (s->state.followCameraEnabled | s->state.playbackStartsAtCurrentFrame |
-         s->state.projectedShadowBlendEnabled) != 0 &&
-        s->state.slotIdx == s->state.cameraParentModel &&
-        (s->CameraMode() | s->PanelExpanded(UiPanel::Camera) | s->PanelExpanded(UiPanel::Light) |
-         s->PanelExpanded(UiPanel::Accessory)) == 0 &&
-        s->state.cameraParentModel >= 0 && s->state.playbackActive == 0;
-    if (frameGate) {
-        // 0xA05D1 = viewDirty view-dirty byte (the old literal 658257 was a
-        // decimal slip that landed on the English-name dialog HWND's byte 1)
-        s->state.viewDirty = 1; // 0xA05D1
-        s->state.windowLayoutReady = 0;
-        InvalidateSelectionReadouts(s); // 0x40D070
-        s->state.windowLayoutReady = 1;
-    }
-    PostViewRefresh(s); // 0x40D130
-}
 
 namespace {
 
@@ -90,7 +49,7 @@ bool InsideButtonSpan(int pixel, int edge, int inset, int size, ViewportDragScal
 ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
     app->ViewportToolHovered() = 0;
     app->ViewportToolOperation() = ViewportToolAction::None;
-    if (app->ViewportInputActive() == 0)
+    if (!ViewportInputEnabled(*app))
         return ViewportToolAction::None;
 
     const int x = app->MouseX();
@@ -111,42 +70,24 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
 
     if (!playing) {
         const float scale = viewScale > 0.0f ? viewScale : 1.0f;
-        int column = -1;
-        if (InsideButtonSpan(x, view.right, 127, 35, scale))
-            column = 0;
-        else if (InsideButtonSpan(x, view.right, 86, 35, scale))
-            column = 1;
-        else if (InsideButtonSpan(x, view.right, 48, 35, scale))
-            column = 2;
-        if (column >= 0) {
-            const bool modelPanel = app->CameraMode() != 0;
-            const std::uint32_t axisMode = app->state.v32c;
-            if (InsideButtonSpan(y, view.bottom, 80, 30, scale)) {
-                if (modelPanel)
-                    operation = std::array{ViewportToolAction::AngleAdjustX,
-                                           ViewportToolAction::AngleAdjustY,
-                                           ViewportToolAction::AngleAdjustZ}[column];
-                else if (axisMode == 0 || axisMode == 1)
-                    operation = std::array{ViewportToolAction::TransformAxisX,
-                                           ViewportToolAction::TransformAxisY,
-                                           ViewportToolAction::TransformAxisZ}[column];
-            } else if (InsideButtonSpan(y, view.bottom, 40, 30, scale)) {
-                if (modelPanel)
-                    operation = std::array{ViewportToolAction::CameraAdjustX,
-                                           ViewportToolAction::CameraAdjustY,
-                                           ViewportToolAction::CameraAdjustZ}[column];
-                else if (axisMode == 0 || axisMode == 2)
-                    operation = std::array{ViewportToolAction::PhysicsAxisX,
-                                           ViewportToolAction::PhysicsAxisY,
-                                           ViewportToolAction::PhysicsAxisZ}[column];
-            }
+        constexpr int insets[] = {127, 86, 48};
+        for (const auto& button : kViewportAxisButtons) {
+            if (!InsideButtonSpan(x, view.right, insets[button.column], 35, scale) ||
+                !InsideButtonSpan(y, view.bottom, button.rotation ? 80 : 40, 30, scale))
+                continue;
+            const auto rows = app->state.boneAxisRows;
+            if (app->CameraMode())
+                operation = button.cameraTool;
+            else if (button.rotation ? RotationEnabled(rows) : TranslationEnabled(rows))
+                operation = button.modelTool;
+            break;
         }
 
         if (app->EditMode() == ViewportEditMode::Rotate) {
             const int cx = app->ViewportToolCenterX();
             const int cy = app->ViewportToolCenterY();
-            const int px = x - cx;
-            const int py = y - cy;
+            const auto px = std::int64_t{x} - cx;
+            const auto py = std::int64_t{y} - cy;
             const bool horizontal =
                 ((px > 7 && px < 35) || (px > -35 && px < -7)) && py > -7 && py < 7;
             const bool vertical =
@@ -155,14 +96,14 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
                 operation = ViewportToolAction::BoneRotateHorizontal;
             else if (vertical)
                 operation = ViewportToolAction::BoneRotateVertical;
-            else {
-                const int radius2 = px * px + py * py;
+            else if (std::abs(px) < 45 && std::abs(py) < 45) {
+                const auto radius2 = px * px + py * py;
                 if (radius2 > 1225 && radius2 < 2025)
                     operation = ViewportToolAction::BoneRotateRing;
             }
         } else if (app->EditMode() == ViewportEditMode::Move) {
-            const int px = x - app->ViewportToolCenterX();
-            const int py = y - app->ViewportToolCenterY();
+            const auto px = std::int64_t{x} - app->ViewportToolCenterX();
+            const auto py = std::int64_t{y} - app->ViewportToolCenterY();
             if (px > 41 && px < 61 && py > -8 && py < 8)
                 operation = ViewportToolAction::BoneMoveHorizontalHandle;
             else if (px > -8 && px < 8 && py > -61 && py < -42)
@@ -233,7 +174,8 @@ bool DragViewportBackground(MMDApp* app, ViewportToolAction tool) {
             const ViewportDragScalar offset = dy * panRate;
             app->PictureScale() = static_cast<float>(app->PictureScale() - scaleDelta);
             app->PictureOffsetX() += static_cast<int>(offset * viewScale);
-            app->PictureOffsetY() += static_cast<int>(offset / width * app->PictureHeight() * viewScale);
+            app->PictureOffsetY() +=
+                static_cast<int>(offset / width * app->PictureHeight() * viewScale);
         }
         if (app->PictureBackgroundEnabled())
             PicBgOverlayRefresh(app);
@@ -272,7 +214,8 @@ void RecenterViewportDragCursor(MMDApp* app, ViewportToolAction tool) {
         syncCursor();
         app->state.ignoreMouseMovesBelowViewport = 1;
     }
-    if (pan && (app->MouseX() < view.left || app->MouseX() > view.right) && !app->state.mouseJumped) {
+    if (pan && (app->MouseX() < view.left || app->MouseX() > view.right) &&
+        !app->state.mouseJumped) {
         app->PreviousMouseX() = app->MouseX() = (view.left + view.right) / 2;
         syncCursor();
         app->state.ignoreMouseMovesOutsideViewportWidth = 1;
@@ -289,7 +232,9 @@ void DragViewportPan(MMDApp* app) {
     } else if (app->CameraParentModel() >= 0) {
         PanParentedCamera(app, dx, dy);
     } else {
-        const float scale = app->ShiftModifierActive() ? 1.0f : app->CtrlModifierActive() ? 0.01f : 0.1f;
+        const float scale = app->ShiftModifierActive()  ? 1.0f
+                            : app->CtrlModifierActive() ? 0.01f
+                                                        : 0.1f;
         PanFreeCamera(app, dx, dy, scale);
     }
     PostViewRefresh(app);
@@ -304,8 +249,6 @@ void CenterViewportDrag(MMDApp* app, ViewportToolAction operation) {
     app->PreviousMouseY() = point.y;
     WarpCursor(app, point);
     app->state.mouseJumped = 0;
-    app->PreviousMouseX() = app->MouseX();
-    app->PreviousMouseY() = app->MouseY();
     app->ViewToolDragOperation() = operation;
 }
 
@@ -320,32 +263,19 @@ void ShowViewportCursor() {
 void RestoreViewportToolCursorPosition(MMDApp* app, ViewportToolAction operation, int clientWidth) {
     const RECT view = app->ViewportRect();
     POINT point{};
-    if (operation == ViewportToolAction::CameraZoom ||
-        operation == ViewportToolAction::CameraPan) {
+    if (operation == ViewportToolAction::CameraZoom || operation == ViewportToolAction::CameraPan) {
         point.x = clientWidth - (operation == ViewportToolAction::CameraZoom ? 50 : 17);
         point.y = view.top - 12;
     } else {
         const float scale = ViewportScale(app);
-        const int column = operation == ViewportToolAction::TransformAxisX ||
-                                   operation == ViewportToolAction::PhysicsAxisX ||
-                                   operation == ViewportToolAction::CameraAdjustX ||
-                                   operation == ViewportToolAction::AngleAdjustX
-                               ? 0
-                           : operation == ViewportToolAction::TransformAxisY ||
-                                   operation == ViewportToolAction::PhysicsAxisY ||
-                                   operation == ViewportToolAction::CameraAdjustY ||
-                                   operation == ViewportToolAction::AngleAdjustY
-                               ? 1
-                               : 2;
-        const bool upper = operation == ViewportToolAction::TransformAxisX ||
-                           operation == ViewportToolAction::TransformAxisY ||
-                           operation == ViewportToolAction::TransformAxisZ ||
-                           operation == ViewportToolAction::AngleAdjustX ||
-                           operation == ViewportToolAction::AngleAdjustY ||
-                           operation == ViewportToolAction::AngleAdjustZ;
-        static constexpr float kCenterX[3] = {110.0f, 70.0f, 30.0f};
-        point.x = view.right - static_cast<int>(kCenterX[column] * scale);
-        point.y = view.bottom - static_cast<int>((upper ? 65.0f : 25.0f) * scale);
+        constexpr int centerX[] = {110, 70, 30};
+        for (const auto& button : kViewportAxisButtons) {
+            if (!button.Matches(operation))
+                continue;
+            point.x = view.right - static_cast<int>(centerX[button.column] * scale);
+            point.y = view.bottom - static_cast<int>((button.rotation ? 65 : 25) * scale);
+            break;
+        }
     }
     WarpCursor(app, point);
     app->PreviousMouseX() = app->MouseX();
@@ -353,12 +283,8 @@ void RestoreViewportToolCursorPosition(MMDApp* app, ViewportToolAction operation
     app->ViewToolDragOperation() = ViewportToolAction::None;
 }
 
-mdl::ModelRecord* ActiveBoneModel(MMDApp* app) {
-    return app->SelectedModel();
-}
-
 void PickBoneAtCursor(MMDApp* app) {
-    auto* model = ActiveBoneModel(app);
+    auto* model = app->SelectedModel();
     if (model) {
         PickBoneAtPoint(*model, app->MouseX(), app->MouseY(), app->PlaybackPhysicsMode(),
                         app->ShiftModifierActive());
@@ -371,7 +297,7 @@ void PickBoneAtCursor(MMDApp* app) {
 void UpdateBoneBoxSelection(MMDApp* app) {
     if (app->BoneBoxSelectionActive() == 0)
         return;
-    mdl::ModelRecord* model = ActiveBoneModel(app);
+    mdl::ModelRecord* model = app->SelectedModel();
     if (model == nullptr)
         return;
     const int left = std::min(app->BoneBoxStartX(), app->MouseX());
@@ -383,10 +309,7 @@ void UpdateBoneBoxSelection(MMDApp* app) {
 }
 
 void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
-    if (operation == ViewportToolAction::CameraZoom ||
-        operation == ViewportToolAction::CameraPan) {
-        if (!ViewportInputEnabled(*app))
-            return;
+    if (operation == ViewportToolAction::CameraZoom || operation == ViewportToolAction::CameraPan) {
         if (IsEditingCameraFollowTarget(*app)) {
             SetCameraFollowHintHighlighted(app, true);
             return;
@@ -398,52 +321,39 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
             SelectTimelineTrack(GlobalTimelineTrack::Camera);
         return;
     }
-    static constexpr ViewportDragMode kDragMode[] = {ViewportDragMode::None,
-                                                     ViewportDragMode::None,
-                                                     ViewportDragMode::None,
-                                                     ViewportDragMode::ViewAxisRotateX,
-                                                     ViewportDragMode::ViewAxisRotateY,
-                                                     ViewportDragMode::ViewAxisRotateZ,
-                                                     ViewportDragMode::BoneMoveHorizontal,
-                                                     ViewportDragMode::BoneMoveVertical,
-                                                     ViewportDragMode::BoneMoveScreenPlane,
-                                                     ViewportDragMode::AxisRotateX,
-                                                     ViewportDragMode::AxisRotateY,
-                                                     ViewportDragMode::AxisRotateZ,
-                                                     ViewportDragMode::PhysicsAxisX,
-                                                     ViewportDragMode::PhysicsAxisY,
-                                                     ViewportDragMode::PhysicsAxisZ,
-                                                     ViewportDragMode::CameraAdjustX,
-                                                     ViewportDragMode::CameraAdjustY,
-                                                     ViewportDragMode::CameraAdjustZ,
-                                                     ViewportDragMode::AngleAdjustX,
-                                                     ViewportDragMode::AngleAdjustY,
-                                                     ViewportDragMode::AngleAdjustZ};
     if (operation >= ViewportToolAction::BoneRotateHorizontal &&
-        operation <= ViewportToolAction::AngleAdjustZ) {
-        const ViewportDragMode mode = kDragMode[static_cast<int>(operation)];
-        if (operation >= ViewportToolAction::TransformAxisX) {
-            CenterViewportDrag(app, operation);
-            HideViewportCursor();
-        }
-        app->InteractionDragMode() = mode;
+        operation <= ViewportToolAction::BoneMovePlaneHandle) {
+        constexpr ViewportDragMode handles[] = {
+            ViewportDragMode::ViewAxisRotateX,  ViewportDragMode::ViewAxisRotateY,
+            ViewportDragMode::ViewAxisRotateZ,  ViewportDragMode::BoneMoveHorizontal,
+            ViewportDragMode::BoneMoveVertical, ViewportDragMode::BoneMoveScreenPlane};
+        app->InteractionDragMode() =
+            handles[int(operation) - int(ViewportToolAction::BoneRotateHorizontal)];
         if (operation == ViewportToolAction::BoneRotateRing) {
             app->ViewportToolDragOriginX() = app->ViewportToolCenterX();
             app->ViewportToolDragOriginY() = app->ViewportToolCenterY();
         }
-        if (operation <= ViewportToolAction::BoneMovePlaneHandle) {
-            app->EditMode() = ViewportEditMode::ToolDrag;
-            PushBoneEditUndo(app);
-        } else if (operation <= ViewportToolAction::PhysicsAxisZ) {
-            PushBoneEditUndo(app);
+        app->EditMode() = ViewportEditMode::ToolDrag;
+        PushBoneEditUndo(app);
+    } else if (operation >= ViewportToolAction::AxisRotateX &&
+               operation <= ViewportToolAction::AngleAdjustZ) {
+        for (const auto& button : kViewportAxisButtons) {
+            if (!button.Matches(operation))
+                continue;
+            CenterViewportDrag(app, operation);
+            HideViewportCursor();
+            if (operation == button.modelTool) {
+                app->InteractionDragMode() = button.modelDrag;
+                PushBoneEditUndo(app);
+            } else {
+                app->InteractionDragMode() = button.cameraDrag;
+                if (app->state.coordinateSystem == 2)
+                    SelectAccessoryTimelineTrack(app->state.selectedAccessorySlot);
+                else
+                    SelectTimelineTrack(GlobalTimelineTrack::Camera);
+            }
             app->state.ignoreMouseMovesOverViewControls = 1;
-        } else {
-            const int target = app->state.coordinateSystem;
-            if (target == 2)
-                SelectAccessoryTimelineTrack(app->state.selectedAccessorySlot);
-            else
-                SelectTimelineTrack(GlobalTimelineTrack::Camera);
-            app->state.ignoreMouseMovesOverViewControls = 1;
+            break;
         }
     } else if (operation == ViewportToolAction::CycleCoordinateSystem) {
         int& target = app->state.coordinateSystem;
@@ -454,7 +364,8 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
         const RECT view = app->ViewportRect();
         const int x = app->MouseX();
         const int y = app->MouseY();
-        if (x > view.left && x < view.right && y > view.top && y < view.bottom) {
+        // The original tests the sidebar and both vertical edges only.
+        if (x > view.left && y > view.top && y < view.bottom) {
             const ViewportEditMode panelMode = app->EditMode();
             if (panelMode == ViewportEditMode::Bone)
                 PickBoneAtCursor(app);
@@ -478,19 +389,17 @@ void EndViewportToolDrag(MMDApp* app, int clientWidth) {
         RestoreViewportToolCursorPosition(app, viewOperation, clientWidth);
         ShowViewportCursor();
     } else if (mode != ViewportDragMode::None) {
-        if (mode >= ViewportDragMode::ViewAxisRotateX &&
-            mode <= ViewportDragMode::ViewAxisRotateZ)
+        if (mode >= ViewportDragMode::ViewAxisRotateX && mode <= ViewportDragMode::ViewAxisRotateZ)
             app->EditMode() = ViewportEditMode::Rotate;
         else if (mode >= ViewportDragMode::BoneMoveHorizontal &&
                  mode <= ViewportDragMode::BoneMoveScreenPlane)
             app->EditMode() = ViewportEditMode::Move;
         app->InteractionDragMode() = ViewportDragMode::None;
-        if (viewOperation >= ViewportToolAction::TransformAxisX &&
+        if (viewOperation >= ViewportToolAction::AxisRotateX &&
             viewOperation <= ViewportToolAction::AngleAdjustZ) {
             RestoreViewportToolCursorPosition(app, viewOperation, clientWidth);
         }
         ShowViewportCursor();
-        app->state.ignoreMouseMovesOverViewControls = 0;
     } else if (app->BoneBoxSelectionActive() != 0) {
         app->BoneBoxSelectionActive() = 0;
         if (auto* model = app->SelectedModel()) {
@@ -502,95 +411,6 @@ void EndViewportToolDrag(MMDApp* app, int clientWidth) {
 }
 
 } // namespace
-
-bool PickBoneAtPoint(mdl::ModelRecord& model, int x, int y, int physicsMode, bool additive) {
-    if (!model.boneTable || !model.boneSelection || model.boneCount == 0)
-        return false;
-    int first = -1;
-    int candidate = -1;
-    bool changed = false;
-    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
-        const mdl::BoneRecord& bone = model.boneTable[i];
-        // Original x64 0x7FF7CB451B92..0x7FF7CB451BFE: the physics
-        // gate reads hasRigidBody, independently of the bone type byte.
-        if (!(bone.flags & mdl::kBoneFlagVisible) ||
-            !(static_cast<std::int8_t>(bone.type) < static_cast<int>(mdl::BoneType::InertTip) ||
-              bone.type == mdl::BoneType::FixedAxis))
-            continue;
-        if (bone.hasRigidBody && (physicsMode == 1 || (physicsMode == 2 && !bone.physicsDisabled)))
-            continue;
-        const int dx = bone.screenX - x;
-        const int dy = bone.screenY - y;
-        if (dx * dx + dy * dy >= 64)
-            continue;
-        if (additive) {
-            model.boneSelection[i] = model.boneSelection[i] == 0 ? 1 : 0;
-            if (model.boneSelection[i])
-                model.selectedBone = static_cast<int>(i);
-            else if (model.selectedBone == static_cast<int>(i))
-                model.selectedBone = -1;
-            changed = true;
-        } else {
-            if (first < 0)
-                first = static_cast<int>(i);
-            // Repeated clicks cycle through overlapping markers, then wrap.
-            if (static_cast<int>(i) > model.selectedBone) {
-                candidate = static_cast<int>(i);
-                break;
-            }
-        }
-    }
-    if (!additive) {
-        if (candidate < 0)
-            candidate = first;
-        if (candidate >= 0) {
-            std::memset(model.boneSelection, 0, model.boneCount);
-            model.boneSelection[candidate] = 1;
-            model.selectedBone = candidate;
-            changed = true;
-        }
-    }
-    return changed;
-}
-
-void SelectBonesInScreenRect(mdl::ModelRecord& model, int left, int top, int right, int bottom,
-                             bool additive) {
-    if (!model.boneTable || !model.boneSelection)
-        return;
-    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
-        const auto& bone = model.boneTable[i];
-        // x64 452EA6..452EC4: unlike clicking, box selection includes hidden
-        // types <= 6 and fixed-axis bones, without the rigid-body gate.
-        const bool eligible =
-            static_cast<std::int8_t>(bone.type) <= static_cast<int>(mdl::BoneType::Effector) ||
-            bone.type == mdl::BoneType::FixedAxis;
-        if (eligible && bone.screenX > left && bone.screenX < right && bone.screenY > top &&
-            bone.screenY < bottom)
-            model.boneSelection[i] = 1;
-        else if (!additive)
-            model.boneSelection[i] = 0;
-    }
-}
-
-void FinishBoneBoxSelection(mdl::ModelRecord& model, bool additive) {
-    if (!model.boneSelection || model.boneCount == 0)
-        return;
-    // x64 452136..4521F7: preserve the active bone if it remains selected.
-    if (model.selectedBone < 0 || !model.boneSelection[model.selectedBone]) {
-        if (!additive)
-            model.selectedBone = -1;
-        if (model.boneSelection[0])
-            model.selectedBone = 0;
-    }
-    int count = 0, last = -1;
-    for (std::uint32_t i = 0; i < model.boneCount; ++i)
-        if (model.boneSelection[i]) {
-            ++count;
-            last = static_cast<int>(i);
-        }
-    if (count == 1)
-        model.selectedBone = last;
-}
 
 void PollFrameInput(MMDApp* app) {
     // 0x46FF02 -> 0x42D3A0 -> 0x40E3D0.  State values are exactly
@@ -656,7 +476,7 @@ void ConsumeFrameInput(MMDApp* app) {
     ConsumeMiddleButtonPan(app);
     ConsumeKeyboardInput(app);
 
-    if (app->LeftMouseButtonState() == 1)
+    if (app->LeftMouseButtonState() == 1 && ViewportInputEnabled(*app))
         BeginViewportToolDrag(app, operation);
 
     if (app->state.cameraFollowWheelRefreshPending) {
@@ -678,37 +498,41 @@ void ConsumeFrameInput(MMDApp* app) {
                 DragViewportPan(app);
         }
     }
-    if (app->ViewportInputActive() && app->LeftMouseButtonHeld())
+    if (ViewportInputEnabled(*app) && app->LeftMouseButtonHeld())
         UpdateBoneBoxSelection(app);
 }
 
-void MouseInteractionEnd(MMDApp* app) {
-    app->PreviousMouseX() = app->MouseX();
-    app->PreviousMouseY() = app->MouseY();
+void UpdateViewportDrag(MMDApp* app) {
+    if (!ViewportInputEnabled(*app) || !app->LeftMouseButtonHeld())
+        return;
+    const auto mode = app->InteractionDragMode();
+    if (mode <= ViewportDragMode::None || mode > ViewportDragMode::AngleAdjustZ)
+        return;
+
+    if (mode <= ViewportDragMode::AxisMoveZ)
+        BoneEditModes(app);
+    else if (mode <= ViewportDragMode::CameraAdjustZ)
+        ModeCameraAdjust(app, int(mode) - int(ViewportDragMode::CameraAdjustX));
+    else
+        ModeAngleAdjust(app, int(mode) - int(ViewportDragMode::AngleAdjustX));
+
+    // Consume the full delta before recentering for the next axis drag step.
+    const bool axis =
+        (mode >= ViewportDragMode::AxisRotateX && mode <= ViewportDragMode::AxisRotateZ) ||
+        mode >= ViewportDragMode::AxisMoveX;
+    const RECT& view = app->ViewportRect();
+    if (axis && !app->state.mouseJumped && (app->MouseY() < 0 || app->MouseY() > view.bottom)) {
+        app->PreviousMouseX() = app->MouseX() = (view.left + view.right) / 2;
+        app->PreviousMouseY() = app->MouseY() = (view.top + view.bottom) / 2;
+        if (HWND window = ViewportWindow(app))
+            SetClientCursorPosition(window, {app->MouseX(), app->MouseY()});
+        app->state.ignoreMouseMovesBelowViewport = 1;
+    }
+    PostViewRefresh(app);
 }
 
-// runtime-initialized in the original (.rdata image differs); the
-// registry-echo conversion pair 0x52B760/0x52B768 turns the stored radian
-// value into the "%3.4f" display figure (best evidence: PI/180 divisor)
-double g_AngleDegreesScale = 180.0;            // VA 0x0052B760
-double g_AnglePiTruncated = 3.141592025756836; // VA 0x0052B768
-
-// ---- light/camera/registry chains (raw listing 10776..11260) --------------
-// Common shape per axis mode (selector A=this+0x24==3, B=this+0xC0==3):
-//   direct  (this+0x9ED9C == 1): app[axis] += dy * scale
-//   registry(this+0x9ED9C == 2 && slot): slot[axis'] -=/+ dy * scale,
-//     echo "%3.4f" into the axis edit box via SetWindowTextA.
-// dy = (this+8) - (this+0x10);  slots: this+0x9DD70[this+0x9E170].
 namespace {
-
-// The x64 build rounds each operation to binary32; the x86 path retains
-// its recovered double intermediates. Keep the distinction local to these
-// operation-panel drag modes.
-#ifdef _WIN64
-using PanelDragScalar = float;
-#else
-using PanelDragScalar = double;
-#endif
+using PanelDragScalar = ViewportDragScalar;
 constexpr PanelDragScalar kPositionDragCoarse = 0.5f;
 constexpr PanelDragScalar kPositionDragFine = 0.005f;
 constexpr PanelDragScalar kPositionDragNormal = 0.05f;
@@ -717,17 +541,6 @@ constexpr PanelDragScalar kAngleDragFine = 0.002f;
 constexpr PanelDragScalar kAngleDragNormal = 0.02f;
 constexpr PanelDragScalar kDisplayPi = 3.141592025756836f;
 constexpr PanelDragScalar kHalfTurnDegrees = 180.0f;
-
-int DyOf(MMDApp* s) {
-    return s->MouseY() - s->PreviousMouseY();
-}
-
-bool SelA3(MMDApp* s) {
-    return s->ShiftModifierActive();
-}
-bool SelB3(MMDApp* s) {
-    return s->CtrlModifierActive();
-}
 
 void EchoEdit(MMDApp* s, int dlgItem, const char* text) {
     HWND window = static_cast<HWND>(s->Hwnd());
@@ -740,16 +553,14 @@ void ModeCameraAdjust(MMDApp* app, int axis) {
     // 0x4786FB..0x4790DF, modes 13..15.  The same operation widgets edit
     // either the camera target or the selected accessory position.
     static const int kEdit[3] = {panel::kAccPosXEdit, panel::kAccPosYEdit, panel::kAccPosZEdit};
-    if (axis < 0 || axis > 2) {
-        ViewRefreshGate(app);
+    if (axis < 0 || axis > 2)
         return;
-    }
     const int target = app->state.coordinateSystem;
-    const int dy = DyOf(app);
+    const int dy = app->MouseY() - app->PreviousMouseY();
     PanelDragScalar scale;
-    if (SelA3(app))
+    if (app->ShiftModifierActive())
         scale = kPositionDragCoarse;
-    else if (SelB3(app))
+    else if (app->CtrlModifierActive())
         scale = kPositionDragFine;
     else
         scale = kPositionDragNormal;
@@ -782,23 +593,20 @@ void ModeCameraAdjust(MMDApp* app, int axis) {
         app->CameraPositionY() += world[1];
         app->CameraPositionZ() += world[2];
     }
-    ViewRefreshGate(app);
 }
 
 void ModeAngleAdjust(MMDApp* app, int axis) {
     // 0x4790E0..0x4798xx, modes 16..18.  Stored angles are radians;
     // accessory edit controls display degrees.
     static const int kEdit[3] = {panel::kAccRotXEdit, panel::kAccRotYEdit, panel::kAccRotZEdit};
-    if (axis < 0 || axis > 2) {
-        ViewRefreshGate(app);
+    if (axis < 0 || axis > 2)
         return;
-    }
     const int target = app->state.coordinateSystem;
-    const int dy = DyOf(app);
+    const int dy = app->MouseY() - app->PreviousMouseY();
     PanelDragScalar scale;
-    if (SelA3(app))
+    if (app->ShiftModifierActive())
         scale = kAngleDragCoarse;
-    else if (SelB3(app))
+    else if (app->CtrlModifierActive())
         scale = kAngleDragFine;
     else
         scale = kAngleDragNormal;
@@ -819,62 +627,8 @@ void ModeAngleAdjust(MMDApp* app, int axis) {
             static_cast<float>(static_cast<PanelDragScalar>(app->CameraRotation()[axis]) +
                                static_cast<PanelDragScalar>(dy) * scale);
     }
-    ViewRefreshGate(app);
 }
 
-void ModeRotate(MMDApp* app, int /*axis*/) {
-    // app+0x34C modes 1..3: view-axis bone rotation.
-    BoneEditModes(app);
-    ViewRefreshGate(app);
-}
-
-void ModeTranslate(MMDApp* app, int /*axis*/) {
-    // app+0x34C modes 4..6: selected-bone local-axis rotation.
-    BoneEditModes(app);
-    ViewRefreshGate(app);
-}
-
-void ModeScale(MMDApp* app) {
-    // app+0x34C mode 7 is horizontal selected-root translation, not scaling.
-    BoneEditModes(app);
-    ViewRefreshGate(app);
-}
-
-void ModeBoneRotate(MMDApp* app, int) {
-    // app+0x34C modes 8/9 add vertical or combined screen-plane movement.
-    BoneEditModes(app);
-    ViewRefreshGate(app);
-}
-
-void ModePhysicsBody(MMDApp* app, int) {
-    // app+0x34C modes 10..12: local-axis translation or active record edits.
-    BoneEditModes(app);
-    ViewRefreshGate(app);
-}
-
-// ---------------------------------------------------------------------------
-// VA 0x0041ACD0 - ApplyCameraReferenceModeChange(app, oldMode) (was
-// 0x41ACD0): camera-reference switch re-anchor
-// (command dispatch 0x47FA60/0x47FA88, control 0x213 family).  When the mode
-// byte at +0x340 (kByte340) changes, the accessory ground position stored at
-// app+0x308/+0x30C/+0xA08DC is re-anchored: both the OLD mode (the `mode`
-// argument) and the NEW mode (current byte +0x340) resolve to a bone-record
-// origin of the selected model, each origin matrix is rotated through the
-// accessory rotation R = RotY(+0x314) * RotX(+0x310) * RotZ(+0x318) (and the
-// parent transform at +0xA0438 when the parent index +0xA0430 >= 0), and the
-// difference of the rotated translations is subtracted from the position.
-//
-// Bone-record resolution (selected model = slots[+0x910], records at
-// *(model+0x26BC), 0x25C stride - the same array as physics_create.cpp):
-//   mode 1: record index = *(model+0x4CCEC); origin = -(rec+100/104/108)
-//   mode 2: record index = max(0, *(model+0x2D90)); origin = -(M * p) with
-//           M the 4x4 matrix at rec+0x34 (floats 13..28) and p at rec+0x134
-//           (floats 77..79); rows summed left-associative, single rounding
-//           at the float store (x87 extended accumulation - commutative, so
-//           the second block's commuted first add in the listing is
-//           value-identical)
-//   else:   origin = (0, 0, 0)
-// ---------------------------------------------------------------------------
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode) {
     // R = RotY * RotX * RotZ  (0x41ACEB..0x41AD5D)
     d3dx::D3DXMATRIXF ry{}, rot{}, rz{};
@@ -884,8 +638,8 @@ void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode) {
     d3dx::Api::rotZ(&rz, app->CameraRoll());
     d3dx::Api::multiply(&rot, &rot, &rz);
     if (app->CameraParentModel() >= 0)
-        d3dx::Api::multiply(&rot, reinterpret_cast<d3dx::D3DXMATRIXF*>(&app->CameraAttachmentBasis()),
-                     &rot);
+        d3dx::Api::multiply(
+            &rot, reinterpret_cast<d3dx::D3DXMATRIXF*>(&app->CameraAttachmentBasis()), &rot);
 
     mdl::ModelRecord* model = app->SelectedModel();
     auto* bones = model->boneTable;

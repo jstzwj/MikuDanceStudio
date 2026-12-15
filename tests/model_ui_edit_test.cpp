@@ -1809,6 +1809,192 @@ int ExchangeCursorDisplayCount(int target) {
     return previous;
 }
 
+void TestBoneToolAvailability() {
+    Fixture f;
+    auto& app = *f.app;
+    using Rows = mds::BoneAxisRows;
+    using Edit = mds::ViewportEditMode;
+    using Type = mdl::BoneType;
+    using Tool = mds::ViewportToolAction;
+    const HWND rotate = Child(f.window, mds::panel::kBoneRotateRadio, "BUTTON", BS_CHECKBOX);
+    const HWND move = Child(f.window, mds::panel::kBoneMoveRadio, "BUTTON", BS_CHECKBOX);
+    app.ViewportRect() = {100, 50, 800, 600};
+    f.renderer->viewScale = 1;
+    app.ViewportInputActive() = 1;
+    f.selected[2] = 1;
+    const auto expect = [&](Rows rows, bool rotation, bool movement) {
+        mds::UpdateBoneTools(&app);
+        Check(app.state.boneAxisRows == rows && !!IsWindowEnabled(rotate) == rotation &&
+                  !!IsWindowEnabled(move) == movement,
+              "selection updates both bone tool controls");
+        app.MouseX() = 690;
+        app.MouseY() = 535;
+        mds::ConsumeFrameInput(&app);
+        Check(app.ViewportToolOperation() == (rotation ? Tool::AxisRotateX : Tool::None),
+              "upper row uses rotation availability");
+        app.MouseY() = 575;
+        mds::ConsumeFrameInput(&app);
+        Check(app.ViewportToolOperation() == (movement ? Tool::AxisMoveX : Tool::None),
+              "lower row uses movement availability");
+    };
+    for (const auto type :
+         {Type::RotateMove, Type::UnderIk, Type::RotateGrant, Type::Effector, Type::FixedAxis}) {
+        f.bones[2].type = type;
+        app.EditMode() = Edit::Move;
+        SendMessageA(move, BM_SETCHECK, BST_CHECKED, 0);
+        expect(Rows::Rotation, true, false);
+        Check(app.EditMode() == Edit::Rotate && SendMessageA(move, BM_GETCHECK, 0, 0) == 0 &&
+                  SendMessageA(rotate, BM_GETCHECK, 0, 0) == BST_CHECKED,
+              "rotation-only bone changes move mode and checkmarks together");
+        f.selected[0] = 1;
+        expect(Rows::Disabled, false, false);
+        f.selected[0] = 0;
+    }
+    for (const auto type : {Type::Move, Type::Ik}) {
+        f.bones[2].type = type;
+        f.selected = {0, 0, 1};
+        expect(Rows::Both, true, true);
+        f.selected = {1, 0, 1};
+        expect(Rows::Disabled, false, false);
+        f.bones[1].type = Type::Ik;
+        f.selected[1] = 1;
+        expect(Rows::Both, true, true);
+    }
+    app.PlaybackActive() = 1;
+    expect(Rows::Disabled, false, false);
+    app.PlaybackActive() = 0;
+    app.FrameCopyOrPhysicsDialog() = f.window;
+    mds::UpdateBoneTools(&app);
+    Check(app.state.boneAxisRows == Rows::Both && !IsWindowEnabled(rotate) &&
+              !IsWindowEnabled(move),
+          "physics axes do not change the model panel controls");
+    app.FrameCopyOrPhysicsDialog() = nullptr;
+    f.model->selectedBone = -1;
+    expect(Rows::Disabled, false, false);
+    app.CameraMode() = 1;
+    app.state.boneAxisRows = Rows::Rotation;
+    mds::UpdateBoneTools(&app);
+    Check(app.state.boneAxisRows == Rows::Rotation, "camera input leaves bone controls alone");
+}
+
+void TestViewportBoneDrag() {
+    Fixture f;
+    auto& app = *f.app;
+    using Drag = mds::ViewportDragMode;
+    using Edit = mds::ViewportEditMode;
+    app.ViewportRect() = {100, 50, 800, 600};
+    app.EditMode() = Edit::Bone;
+    app.state.coordinateSystem = 1;
+    f.renderer->viewScale = 1;
+    for (auto& b : f.bones) {
+        b.type = mdl::BoneType::Move;
+        b.flags = mdl::kBoneFlagVisible;
+        b.matWorld[0] = b.matWorld[5] = b.matWorld[10] = b.matWorld[15] = 1;
+    }
+    auto event = [&](int x, int y, int button) {
+        app.MouseX() = x;
+        app.MouseY() = y;
+        app.LeftMouseButtonState() = button;
+        mds::ConsumeFrameInput(&app);
+        mds::UpdateViewportDrag(&app);
+        mds::UpdateBoneTools(&app);
+        app.PreviousMouseX() = app.MouseX();
+        app.PreviousMouseY() = app.MouseY();
+    };
+
+    f.bones[1].screenX = 800;
+    f.bones[1].screenY = 140;
+    app.ViewportInputActive() = 2;
+    event(800, 140, 1);
+    Check(f.model->selectedBone == 2, "inactive view rejects clicks");
+    app.ViewportInputActive() = 1;
+    event(800, 140, 1);
+    Check(f.model->selectedBone == 1 && f.selected[1], "right edge remains pickable");
+    event(800, 140, 2);
+    app.EditMode() = Edit::BoneBox;
+    f.bones[2].screenX = 740;
+    f.bones[2].screenY = 135;
+    f.bones[2].type = mdl::BoneType::Ik;
+    event(810, 150, 1);
+    event(730, 130, 3);
+    Check(f.selected[1] && f.selected[2] && app.BoneBoxSelectionActive(),
+          "reverse box updates both roots before release");
+    event(730, 130, 2);
+    Check(f.model->selectedBone == 1 && !app.BoneBoxSelectionActive(),
+          "box release preserves the selected pivot");
+
+    const int previous = ExchangeCursorDisplayCount(0);
+    event(690, 575, 1);
+    Check(app.InteractionDragMode() == Drag::AxisMoveX && f.Undo().recordCount == 2 &&
+              app.MouseX() == 450 && app.MouseY() == 325,
+          "axis press captures two poses before centering");
+    const int undo = f.model->UndoCursor();
+    app.ViewportInputActive() = 0;
+    event(450, 580, 3);
+    Check(f.bones[1].trans[0] == 11 && f.bones[2].trans[0] == 12,
+          "inactive view consumes no pose delta");
+    app.ViewportInputActive() = 1;
+    cursorWindow = nullptr;
+    event(451, 610, 3);
+    Check(f.bones[1].trans[0] == 9.5f && f.bones[2].trans[0] == 10.5f && cursorWindow == f.window &&
+              requestedCursor.x == 450 && requestedCursor.y == 325 &&
+              app.state.ignoreMouseMovesBelowViewport,
+          "last vertical delta precedes recentering in the same frame");
+    event(450, 315, 3);
+    Check(f.bones[1].trans[0] == 10 && f.bones[2].trans[0] == 11,
+          "movement resumes from the center without a jump");
+    cursorWindow = nullptr;
+    event(450, 315, 2);
+    ExchangeCursorDisplayCount(previous);
+    Check(app.InteractionDragMode() == Drag::None && cursorWindow == f.window &&
+              requestedCursor.x == 690 && requestedCursor.y == 575 && f.model->UndoCursor() == undo,
+          "axis release returns to the button with one undo record");
+    std::int32_t frame = 0;
+    mds::UndoModelEdit(f.model.get(), frame);
+    Check(f.bones[1].trans[0] == 11 && f.bones[2].trans[0] == 12 && f.edited[1] == 3 &&
+              f.edited[2] == 4,
+          "undo restores the original root poses and edit flags");
+    mds::RedoModelEdit(f.model.get(), frame);
+    Check(f.bones[1].trans[0] == 10 && f.bones[2].trans[0] == 11 && f.edited[1] && f.edited[2],
+          "redo restores the final root poses");
+}
+
+void TestPhysicsAxisDrags() {
+    Fixture f;
+    auto& app = *f.app;
+    using Drag = mds::ViewportDragMode;
+    mdl::RigidRecord body{};
+    mdl::JointRecord joint{};
+    app.FrameCopyOrPhysicsDialog() = f.window;
+    app.RigidScratchArray() = &body;
+    app.JointScratchArray() = &joint;
+    for (int id : {709, 713, 717, 746, 754})
+        Child(f.window, id);
+    app.PreviousMouseY() = 10;
+    const auto drag = [&](Drag mode) {
+        app.InteractionDragMode() = mode;
+        mds::BoneEditModes(&app);
+    };
+    drag(Drag::AxisMoveY);
+    drag(Drag::AxisRotateZ);
+    Check(body.position[1] == .5f && TextIs(f.window, 713, "0.50") &&
+              NumberNear(f.window, 717, 5.73f),
+          "body drags update position and degree readouts");
+    app.ShiftModifierState() = 3;
+    app.MouseY() = 20;
+    drag(Drag::AxisMoveX);
+    Check(body.size[0] == .1f && TextIs(f.window, 709, "0.10"), "shift drag clamps the body size");
+    app.state.physicsEditorJointPage = 1;
+    drag(Drag::AxisMoveZ);
+    drag(Drag::AxisRotateX);
+    Check(joint.position[2] == -.5f && TextIs(f.window, 746, "-0.5000") &&
+              NumberNear(f.window, 754, -5.73f),
+          "joint positions keep four decimals even with Shift");
+    Check(f.bones[2].trans[0] == 12 && f.edited[2] == 4, "physics drags preserve bone poses");
+    app.RigidScratchArray() = app.JointScratchArray() = nullptr;
+    app.FrameCopyOrPhysicsDialog() = nullptr;
+}
+
 void TestBoneHandleRelease() {
     Fixture f;
     auto& app = *f.app;
@@ -2387,6 +2573,9 @@ int main() {
     TestViewportBackgroundPan();
     TestFreeCameraPan();
     TestParentedCameraPan();
+    TestBoneToolAvailability();
+    TestViewportBoneDrag();
+    TestPhysicsAxisDrags();
     TestBoneHandleRelease();
     TestCameraToolRelease();
     TestMainWindowCameraWheel();

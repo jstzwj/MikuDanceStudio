@@ -42,14 +42,14 @@ void MMDApp::InitDefaults() {
     s.GroundGridEnabled() = 1;
     s.ViewportInputActive() = 1;
     s.FpsOverlayEnabled() = 0;
-    state.v32c = 0;
+    state.boneAxisRows = BoneAxisRows::Both;
     s.PlaybackActive() = 0;
     s.CameraReferenceMode() = CameraAttachmentReference::None;
     s.PlaybackLoopEnabled() = 0;
     state.playbackReturnsToStartFrame = 0;
     state.viewportToolHovered = 0;
-    state.viewToolDragOperation = 0;
-    state.interactionDragMode = 0;
+    state.viewToolDragOperation = ViewportToolAction::None;
+    state.interactionDragMode = ViewportDragMode::None;
     s.ClearModelSlots();
     s.EditMode() = ViewportEditMode::None;
     state.groundShadowEnabled = 1;

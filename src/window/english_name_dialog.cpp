@@ -294,7 +294,7 @@ void InitEnglishNameDialog(HWND hDlg) { // VA 0x0043C430
     SendMessageA(GetDlgItem(app->state.hwnd, kMainRadioFirst + 2), BM_SETCHECK, 0, 0);
     SendMessageA(GetDlgItem(app->state.hwnd, kMainRadioFirst + 3), BM_SETCHECK, 0, 0);
     SendMessageA(GetDlgItem(app->state.hwnd, kMainRadioFirst), BM_SETCHECK, 1, 0);
-    app->state.editMode = 0;
+    app->EditMode() = ViewportEditMode::Bone;
 
     // model: select bone 0
     unsigned char* selection = model->boneSelection;

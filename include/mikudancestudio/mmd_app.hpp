@@ -56,15 +56,6 @@ enum class AccessoryRenderPass : std::int32_t {
     ModelEffect = 5,
 };
 
-enum class ViewportEditMode : std::int32_t {
-    Bone = 0,
-    BoneBox = 1,
-    None = 2,
-    Rotate = 3,
-    Move = 4,
-    ToolDrag = 5,
-};
-
 enum class GlobalTimelineTrack : std::uint8_t {
     Camera = 0,
     Light = 1,
@@ -108,53 +99,6 @@ enum class ScreenCaptureMode : std::int32_t {
 };
 
 using DepthTextureProvider = OpenNiApi::DepthTexture;
-
-enum class ViewportDragMode : std::int32_t {
-    None = 0,
-    ViewAxisRotateX = 1,
-    ViewAxisRotateY = 2,
-    ViewAxisRotateZ = 3,
-    AxisRotateX = 4,
-    AxisRotateY = 5,
-    AxisRotateZ = 6,
-    BoneMoveHorizontal = 7,
-    BoneMoveVertical = 8,
-    BoneMoveScreenPlane = 9,
-    PhysicsAxisX = 10,
-    PhysicsAxisY = 11,
-    PhysicsAxisZ = 12,
-    CameraAdjustX = 13,
-    CameraAdjustY = 14,
-    CameraAdjustZ = 15,
-    AngleAdjustX = 16,
-    AngleAdjustY = 17,
-    AngleAdjustZ = 18,
-};
-
-enum class ViewportToolAction : std::int32_t {
-    None = 0,
-    CameraZoom = 1,
-    CameraPan = 2,
-    BoneRotateHorizontal = 3,
-    BoneRotateVertical = 4,
-    BoneRotateRing = 5,
-    BoneMoveHorizontalHandle = 6,
-    BoneMoveVerticalHandle = 7,
-    BoneMovePlaneHandle = 8,
-    TransformAxisX = 9,
-    TransformAxisY = 10,
-    TransformAxisZ = 11,
-    PhysicsAxisX = 12,
-    PhysicsAxisY = 13,
-    PhysicsAxisZ = 14,
-    CameraAdjustX = 15,
-    CameraAdjustY = 16,
-    CameraAdjustZ = 17,
-    AngleAdjustX = 18,
-    AngleAdjustY = 19,
-    AngleAdjustZ = 20,
-    CycleCoordinateSystem = 21,
-};
 
 enum class CameraAttachmentReference : std::uint8_t {
     None = 0,
@@ -403,27 +347,15 @@ public:
     IDirect3DIndexBuffer9*& GroundGridIndices() {
         return reinterpret_cast<IDirect3DIndexBuffer9*&>(state.groundGridIndices);
     }
-    ViewportEditMode& EditMode() { return reinterpret_cast<ViewportEditMode&>(state.editMode); }
-    const ViewportEditMode& EditMode() const {
-        return const_cast<const ViewportEditMode&>(
-            reinterpret_cast<const ViewportEditMode&>(state.editMode));
-    }
-    bool UsesViewportTool() const {
-        return static_cast<std::int32_t>(EditMode()) >=
-               static_cast<std::int32_t>(ViewportEditMode::None);
-    }
+    ViewportEditMode& EditMode() { return state.editMode; }
+    ViewportEditMode EditMode() const { return state.editMode; }
+    bool UsesViewportTool() const { return EditMode() >= ViewportEditMode::None; }
     std::int32_t& ViewportToolCenterX() { return state.viewportToolCenterX; }
     std::int32_t& ViewportToolCenterY() { return state.viewportToolCenterY; }
     std::uint32_t& ViewportToolHovered() { return state.viewportToolHovered; }
-    ViewportToolAction& ViewportToolOperation() {
-        return reinterpret_cast<ViewportToolAction&>(state.viewportToolOperation);
-    }
-    ViewportToolAction& ViewToolDragOperation() {
-        return reinterpret_cast<ViewportToolAction&>(state.viewToolDragOperation);
-    }
-    ViewportDragMode& InteractionDragMode() {
-        return reinterpret_cast<ViewportDragMode&>(state.interactionDragMode);
-    }
+    ViewportToolAction& ViewportToolOperation() { return state.viewportToolOperation; }
+    ViewportToolAction& ViewToolDragOperation() { return state.viewToolDragOperation; }
+    ViewportDragMode& InteractionDragMode() { return state.interactionDragMode; }
     std::int32_t& ViewportToolDragOriginX() { return state.dragOriginX; }
     std::int32_t& ViewportToolDragOriginY() { return state.dragOriginY; }
     std::int32_t& BoneBoxStartX() { return state.boneBoxStartX; }

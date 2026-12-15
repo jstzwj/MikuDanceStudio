@@ -26,14 +26,4 @@ extern const float g_FrameScale;
 // keeps it in one stack slot of sub_46B090).
 extern float g_CatchupDtBudget;
 
-// Angle-unit conversion pair used by the frame-driver edit boxes:
-// an entered value is converted with degrees = value / PI * 180
-// (the pi factor is the original's truncated double, not true pi).
-extern double g_AngleDegreesScale;
-extern double g_AnglePiTruncated;
-
-// VA 0x0052B8F0 - mode-3 view-plane rotation scale (atan2 result multiplier).
-// Current definition in frame_modes.cpp is 0.5; selected by the SelA3 drag mode.
-extern double g_MouseScaleA;
-
 } // namespace mikudancestudio
