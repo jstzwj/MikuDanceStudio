@@ -4,6 +4,8 @@
 
 namespace mikudancestudio {
 
+enum class ViewportCoordinates : std::int32_t { Local, World, Accessory };
+
 enum class BoneAxisRows : std::uint32_t {
     Both = 0,
     Rotation = 1,

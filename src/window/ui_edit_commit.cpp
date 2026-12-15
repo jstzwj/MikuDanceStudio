@@ -286,32 +286,26 @@ void CommitEditControl(MMDApp* app, HWND edit) {
         CommitEditControlTail(app, edit);
         return;
     }
-    if (edit == GetDlgItem(main, panel::kLightColorEditR) || // light RGB
-        edit == GetDlgItem(main, panel::kLightColorEditG) ||
-        edit == GetDlgItem(main, panel::kLightColorEditB)) {
-        char text[256];
-        GetWindowTextA(edit, text, 8);
-        const double v = static_cast<double>(atol(text)) * 0.00390625;
-        const int id = edit == GetDlgItem(main, panel::kLightColorEditR) ? panel::kLightColorEditR
-                       : edit == GetDlgItem(main, panel::kLightColorEditG)
-                           ? panel::kLightColorEditG
-                           : panel::kLightColorEditB;
-        s.LightColor()[id - panel::kLightColorEditR] = static_cast<float>(v);
-        SendMessageA(GetDlgItem(main, panel::kLightColorSliderR + (id - panel::kLightColorEditR)),
-                     TBM_SETPOS, 1, static_cast<LPARAM>(static_cast<int>(v * 256.0)));
-        SelectTimelineTrack(GlobalTimelineTrack::Light);
-        CommitEditControlTail(app, edit);
-        return;
-    }
-    for (int axis = 0; axis < 3; ++axis) {
-        if (edit != GetDlgItem(main, panel::kLightDirEditX + axis))
-            continue;
+    const int field = GetDlgCtrlID(edit);
+    if (field >= panel::kLightColorEditR && field <= panel::kLightDirEditZ &&
+        edit == GetDlgItem(main, field)) {
         char text[8];
         GetWindowTextA(edit, text, sizeof text);
-        const float direction = static_cast<float>(std::atof(text));
-        s.LightDirection()[axis] = direction;
-        SendMessageA(GetDlgItem(main, panel::kLightDirSliderX + axis), TBM_SETPOS, TRUE,
-                     SliderPositionInHundredths(direction));
+        int slider;
+        int position;
+        if (field < panel::kLightDirEditX) {
+            const int channel = field - panel::kLightColorEditR;
+            position = std::atoi(text);
+            s.LightColor()[channel] = position / 256.0f;
+            slider = panel::kLightColorSliderR + channel;
+        } else {
+            const int axis = field - panel::kLightDirEditX;
+            const float direction = static_cast<float>(std::atof(text));
+            s.LightDirection()[axis] = direction;
+            position = SliderPositionInHundredths(direction);
+            slider = panel::kLightDirSliderX + axis;
+        }
+        SendDlgItemMessageA(main, slider, TBM_SETPOS, TRUE, position);
         SelectTimelineTrack(GlobalTimelineTrack::Light);
         CommitEditControlTail(app, edit);
         return;

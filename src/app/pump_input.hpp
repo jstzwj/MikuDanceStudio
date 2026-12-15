@@ -42,8 +42,9 @@ void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeRightButtonDrag(MMDApp* app);
 void ConsumeMiddleButtonPan(MMDApp* app);
-void PanFreeCamera(MMDApp* app, int dx, int dy, float scale);
-void PanParentedCamera(MMDApp* app, int dx, int dy);
+enum class PanSource { MiddleButton, Toolbar };
+void PanViewport(MMDApp* app, PanSource source);
+ViewportDragScalar PositionDragStep(const MMDApp& app);
 
 void FineShadowModeNotice(MMDApp* app);
 void RefreshAfterFrameApply(MMDApp* app);

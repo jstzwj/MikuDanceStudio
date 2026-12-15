@@ -43,6 +43,8 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "panel_number.hpp"
+#include "../app/pump_input.hpp"
 
 namespace mikudancestudio {
 
@@ -142,52 +144,23 @@ void PostViewRefresh(MMDApp* app) {
     char text[260]; // CHAR String[260] @ ebp-108h; sprintf_s count 0x100
 
     if (app->CameraMode() != 0) { // this+0x2F8
-        // ---- camera / light readout ----------------------------------------
-        sprintf_s(text, 0x100, "%1.2f", static_cast<double>(app->CameraPositionX()));
-        SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutPosXEdit), text);
-        sprintf_s(text, 0x100, "%1.2f", static_cast<double>(app->CameraPositionY()));
-        SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutPosYEdit), text);
-        float posz = app->CameraPositionZ();
-        if (app->CameraParentModel() >= 0)
-            posz = -posz;
-        sprintf_s(text, 0x100, "%1.2f", static_cast<double>(posz));
-        SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutPosZEdit), text);
-#if defined(_M_X64)
-        // The x64 readout divides and multiplies in binary32 before printf.
-        float ang = static_cast<float>(app->CameraPitch() / -3.141592f) * 180.0f;
-#else
-        float ang = static_cast<float>( // 0x40D25C
-            -static_cast<double>(app->CameraPitch()) / 3.141592f * 180.0f);
-#endif
-        if (std::fabs(static_cast<double>(ang)) < 1e-7f) // 0x40D26E
-            ang = 0.0f;
-        sprintf_s(text, 0x100, "%1.1f", static_cast<double>(ang));
-        SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutRotXEdit), text);
-#if defined(_M_X64)
-        sprintf_s(text, 0x100, "%1.1f",
-                  static_cast<double>(static_cast<float>(app->CameraYaw() / 3.141592f) * 180.0f));
-#else
-        sprintf_s(text, 0x100, "%1.1f", // 0x40D2E3
-                  static_cast<double>(app->CameraYaw()) / 3.141592f * 180.0f);
-#endif
-        SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutRotYEdit), text);
-#if defined(_M_X64)
-        sprintf_s(text, 0x100, "%1.1f",
-                  static_cast<double>(static_cast<float>(app->CameraRoll() / 3.141592f) * 180.0f));
-#else
-        sprintf_s(text, 0x100, "%1.1f", // 0x40D329
-                  static_cast<double>(app->CameraRoll()) / 3.141592f * 180.0f);
-#endif
-        SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutRotZEdit), text);
-        if (app->CameraParentModel() < 0) {
-            float camAngle = static_cast<float>(-static_cast<double>(app->CameraDistance()));
-            if (std::fabs(static_cast<double>(camAngle)) < 1e-7f)
-                camAngle = 0.0f;
-            sprintf_s(text, 0x100, "%1.2f", static_cast<double>(camAngle));
-        } else {
-            sprintf_s(text, 0x100, "%1.2f", 0.0);
-        }
-        SetWindowTextA(GetDlgItem(hwnd, panel::kReadoutDistEdit), text);
+        const auto display = [&](int id, double value, int decimals) {
+            sprintf_s(text, "%.*f", decimals, PanelDecimal(value));
+            SetWindowTextA(GetDlgItem(hwnd, id), text);
+        };
+        const auto degrees = [](ViewportDragScalar angle) {
+            return angle / 3.141592f * 180;
+        };
+        const bool parented = app->CameraParentModel() >= 0;
+        display(panel::kReadoutPosXEdit, app->CameraPositionX(), 2);
+        display(panel::kReadoutPosYEdit, app->CameraPositionY(), 2);
+        display(panel::kReadoutPosZEdit, parented ? -app->CameraPositionZ() : app->CameraPositionZ(), 2);
+        const float pitch = static_cast<float>(degrees(-app->CameraPitch()));
+        display(panel::kReadoutRotXEdit, std::fabs(pitch) < 1e-7f ? 0.0f : pitch, 1);
+        display(panel::kReadoutRotYEdit, degrees(app->CameraYaw()), 1);
+        display(panel::kReadoutRotZEdit, degrees(app->CameraRoll()), 1);
+        const float distance = -app->CameraDistance();
+        display(panel::kReadoutDistEdit, parented || std::fabs(distance) < 1e-7f ? 0.0f : distance, 2);
         return;
     }
 

@@ -373,7 +373,7 @@ void TestCoordinateSystemClick() {
     const auto click = [&](int expected) {
         f.app->LeftMouseButtonState() = 1;
         mds::ConsumeFrameInput(f.app.get());
-        Check(f.app->state.coordinateSystem == expected,
+        Check(f.app->state.coordinateSystem == static_cast<mds::ViewportCoordinates>(expected),
               "click advances to the next coordinate system");
         Check(f.app->PanelRowFlags()[2] == 1, "switching coordinates preserves the marked row");
         Check(paints == 0, "switching coordinates skips the timeline repaint");

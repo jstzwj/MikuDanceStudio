@@ -14,6 +14,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "bone_selection.hpp"
 #include "pump_input.hpp"
+#include "../window/panel_number.hpp"
 
 namespace mikudancestudio {
 
@@ -30,14 +31,6 @@ void PollKey(MMDApp* app, std::int32_t& keyState, int virtualKey) {
     keyState = state;
     if (state == 1 || state == 2)
         app->state.messageSeen = 1;
-}
-
-float DragScale(MMDApp* app) {
-    if (app->ShiftModifierActive())
-        return 0.5f; // flt_52960C / dbl_52B8F0
-    if (app->CtrlModifierActive())
-        return 0.005f; // flt_529604 / dbl_52E9C0
-    return 0.05f;      // flt_52E9A4 / dbl_52D738
 }
 
 bool InsideButtonSpan(int pixel, int edge, int inset, int size, ViewportDragScalar scale) {
@@ -222,24 +215,6 @@ void RecenterViewportDragCursor(MMDApp* app, ViewportToolAction tool) {
     }
 }
 
-void DragViewportPan(MMDApp* app) {
-    const int dx = app->MouseX() - app->PreviousMouseX();
-    const int dy = app->MouseY() - app->PreviousMouseY();
-    if (app->CameraMode() == 0) {
-        const float scale = DragScale(app);
-        app->ViewOffsetX() -= static_cast<float>(dx) * scale;
-        app->ViewOffsetY() += static_cast<float>(dy) * scale;
-    } else if (app->CameraParentModel() >= 0) {
-        PanParentedCamera(app, dx, dy);
-    } else {
-        const float scale = app->ShiftModifierActive()  ? 1.0f
-                            : app->CtrlModifierActive() ? 0.01f
-                                                        : 0.1f;
-        PanFreeCamera(app, dx, dy, scale);
-    }
-    PostViewRefresh(app);
-}
-
 void CenterViewportDrag(MMDApp* app, ViewportToolAction operation) {
     const RECT view = app->ViewportRect();
     POINT point{(view.left + view.right) / 2, (view.top + view.bottom) / 2};
@@ -347,7 +322,7 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
                 PushBoneEditUndo(app);
             } else {
                 app->InteractionDragMode() = button.cameraDrag;
-                if (app->state.coordinateSystem == 2)
+                if (app->state.coordinateSystem == ViewportCoordinates::Accessory)
                     SelectAccessoryTimelineTrack(app->state.selectedAccessorySlot);
                 else
                     SelectTimelineTrack(GlobalTimelineTrack::Camera);
@@ -356,10 +331,7 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
             break;
         }
     } else if (operation == ViewportToolAction::CycleCoordinateSystem) {
-        int& target = app->state.coordinateSystem;
-        const int limit = app->CameraMode() != 0 ? 3 : 2;
-        if (++target >= limit)
-            target = 0;
+        app->CycleViewportCoordinates();
     } else if (operation == ViewportToolAction::None && app->PlaybackActive() == 0) {
         const RECT view = app->ViewportRect();
         const int x = app->MouseX();
@@ -495,7 +467,7 @@ void ConsumeFrameInput(MMDApp* app) {
             if (tool == ViewportToolAction::CameraZoom)
                 DragViewportZoom(app);
             else
-                DragViewportPan(app);
+                PanViewport(app, PanSource::Toolbar);
         }
     }
     if (ViewportInputEnabled(*app) && app->LeftMouseButtonHeld())
@@ -532,100 +504,70 @@ void UpdateViewportDrag(MMDApp* app) {
 }
 
 namespace {
-using PanelDragScalar = ViewportDragScalar;
-constexpr PanelDragScalar kPositionDragCoarse = 0.5f;
-constexpr PanelDragScalar kPositionDragFine = 0.005f;
-constexpr PanelDragScalar kPositionDragNormal = 0.05f;
-constexpr PanelDragScalar kAngleDragCoarse = 0.2f;
-constexpr PanelDragScalar kAngleDragFine = 0.002f;
-constexpr PanelDragScalar kAngleDragNormal = 0.02f;
-constexpr PanelDragScalar kDisplayPi = 3.141592025756836f;
-constexpr PanelDragScalar kHalfTurnDegrees = 180.0f;
 
-void EchoEdit(MMDApp* s, int dlgItem, const char* text) {
-    HWND window = static_cast<HWND>(s->Hwnd());
-    SetWindowTextA(GetDlgItem(window, dlgItem), text);
+using Scalar = ViewportDragScalar;
+
+void EchoAccessoryValue(MMDApp& app, int control, Scalar value) {
+    char text[64];
+    sprintf_s(text, "%3.4f", PanelDecimal(value));
+    SetWindowTextA(GetDlgItem(app.MainWindow(), control), text);
+}
+
+void MoveAlongCameraAxis(MMDApp& app, int axis, float distance) {
+    d3dx::D3DXMATRIXF rotation{}, turn{};
+    d3dx::Api::rotZ(&rotation, -app.CameraRoll());
+    d3dx::Api::rotX(&turn, -app.CameraPitch());
+    d3dx::Api::multiply(&rotation, &rotation, &turn);
+    d3dx::Api::rotY(&turn, -app.CameraYaw());
+    d3dx::Api::multiply(&rotation, &rotation, &turn);
+
+    float local[3]{}, world[4];
+    local[axis] = distance;
+    d3dx::Api::vec3Transform(world, local, &rotation);
+    app.CameraPositionX() += world[0];
+    app.CameraPositionY() += world[1];
+    app.CameraPositionZ() += world[2];
 }
 
 } // namespace
 
 void ModeCameraAdjust(MMDApp* app, int axis) {
-    // 0x4786FB..0x4790DF, modes 13..15.  The same operation widgets edit
-    // either the camera target or the selected accessory position.
-    static const int kEdit[3] = {panel::kAccPosXEdit, panel::kAccPosYEdit, panel::kAccPosZEdit};
-    if (axis < 0 || axis > 2)
+    if (axis < 0 || axis >= 3)
         return;
-    const int target = app->state.coordinateSystem;
-    const int dy = app->MouseY() - app->PreviousMouseY();
-    PanelDragScalar scale;
-    if (app->ShiftModifierActive())
-        scale = kPositionDragCoarse;
-    else if (app->CtrlModifierActive())
-        scale = kPositionDragFine;
-    else
-        scale = kPositionDragNormal;
-    if (target == 2 && app->CameraMode() != 0) {
-        auto* accessory = app->AccessorySlot(app->state.selectedAccessorySlot);
-        if (accessory != nullptr) {
-            float& value = accessory->position[axis];
-            value = static_cast<float>(static_cast<PanelDragScalar>(value) -
-                                       static_cast<PanelDragScalar>(dy) * scale);
-            char buf[0x100];
-            sprintf_s(buf, 0x100, "%3.4f", value);
-            EchoEdit(app, kEdit[axis], buf);
+    const auto space = app->state.coordinateSystem;
+    const Scalar delta = (app->MouseY() - app->PreviousMouseY()) * PositionDragStep(*app);
+    if (space == ViewportCoordinates::Accessory && (app->CameraMode() & 1)) {
+        if (auto* accessory = app->AccessorySlot(app->state.selectedAccessorySlot)) {
+            float& position = accessory->position[axis];
+            position = static_cast<float>(position - delta);
+            EchoAccessoryValue(*app, panel::kAccPosXEdit + axis, position);
         }
-    } else if (app->state.cameraParentModel >= 0 || target == 1) {
-        app->CameraPosition()[axis] =
-            static_cast<float>(static_cast<PanelDragScalar>(app->CameraPosition()[axis]) +
-                               static_cast<PanelDragScalar>(dy) * scale);
+    } else if (app->CameraParentModel() >= 0 || space == ViewportCoordinates::World) {
+        float& position = app->CameraPosition()[axis];
+        position = static_cast<float>(position + delta);
     } else {
-        d3dx::D3DXMATRIXF rx{}, ry{}, rz{}, rotation{};
-        d3dx::Api::rotZ(&rz, -app->CameraRoll());
-        d3dx::Api::rotX(&rx, -app->CameraPitch());
-        d3dx::Api::multiply(&rotation, &rz, &rx);
-        d3dx::Api::rotY(&ry, -app->CameraYaw());
-        d3dx::Api::multiply(&rotation, &rotation, &ry);
-        float local[3]{};
-        local[axis] = static_cast<float>(static_cast<PanelDragScalar>(dy) * scale);
-        float world[4]{};
-        d3dx::Api::vec3Transform(world, local, &rotation);
-        app->CameraPositionX() += world[0];
-        app->CameraPositionY() += world[1];
-        app->CameraPositionZ() += world[2];
+        MoveAlongCameraAxis(*app, axis, static_cast<float>(delta));
     }
 }
 
 void ModeAngleAdjust(MMDApp* app, int axis) {
-    // 0x4790E0..0x4798xx, modes 16..18.  Stored angles are radians;
-    // accessory edit controls display degrees.
-    static const int kEdit[3] = {panel::kAccRotXEdit, panel::kAccRotYEdit, panel::kAccRotZEdit};
-    if (axis < 0 || axis > 2)
+    if (axis < 0 || axis >= 3)
         return;
-    const int target = app->state.coordinateSystem;
-    const int dy = app->MouseY() - app->PreviousMouseY();
-    PanelDragScalar scale;
-    if (app->ShiftModifierActive())
-        scale = kAngleDragCoarse;
-    else if (app->CtrlModifierActive())
-        scale = kAngleDragFine;
-    else
-        scale = kAngleDragNormal;
-    // Unlike position dragging, the angle target does not depend on the
-    // camera radio flag (x64 456788/456933/456A78; x86 479153).
-    if (target == 2) {
-        auto* accessory = app->AccessorySlot(app->state.selectedAccessorySlot);
-        if (accessory != nullptr) {
-            float& value = accessory->rotation[axis];
-            value = static_cast<float>(static_cast<PanelDragScalar>(value) +
-                                       static_cast<PanelDragScalar>(dy) * scale);
-            char buf[0x100];
-            sprintf_s(buf, 0x100, "%3.4f", value / kDisplayPi * kHalfTurnDegrees);
-            EchoEdit(app, kEdit[axis], buf);
+    const Scalar step = app->ShiftModifierActive()  ? 0.2f
+                        : app->CtrlModifierActive() ? 0.002f
+                                                    : 0.02f;
+    const Scalar delta = (app->MouseY() - app->PreviousMouseY()) * step;
+    // Only translation also checks the camera radio button.
+    if (app->state.coordinateSystem == ViewportCoordinates::Accessory) {
+        if (auto* accessory = app->AccessorySlot(app->state.selectedAccessorySlot)) {
+            float& angle = accessory->rotation[axis];
+            angle = static_cast<float>(angle + delta);
+            constexpr Scalar displayPi = 3.141592025756836f;
+            EchoAccessoryValue(*app, panel::kAccRotXEdit + axis, angle / displayPi * 180);
         }
     } else {
-        app->CameraRotation()[axis] =
-            static_cast<float>(static_cast<PanelDragScalar>(app->CameraRotation()[axis]) +
-                               static_cast<PanelDragScalar>(dy) * scale);
+        float& angle = app->CameraRotation()[axis];
+        angle = static_cast<float>(angle + delta);
     }
 }
 

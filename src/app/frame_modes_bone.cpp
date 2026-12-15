@@ -204,11 +204,11 @@ void MoveInView(MMDApp& app, mdl::ModelRecord& model, Drag mode) {
 }
 
 void MoveAlongAxis(MMDApp& app, mdl::ModelRecord& model, int axis) {
-    const float step = app.ShiftModifierActive() ? 0.5f : app.CtrlModifierActive() ? 0.005f : 0.05f;
+    const auto step = PositionDragStep(app);
     const int dy = app.MouseY() - app.PreviousMouseY();
-    const float distance = (axis == 2 ? dy : -dy) * step;
+    const float distance = static_cast<float>((axis == 2 ? dy : -dy) * step);
     Vector world{};
-    if (app.state.coordinateSystem == 1)
+    if (app.state.coordinateSystem == ViewportCoordinates::World)
         world[axis] = distance;
     else
         world = LocalAxisInWorld(model, axis, distance);
@@ -244,7 +244,7 @@ Vector RotationAxis(MMDApp& app, const mdl::ModelRecord& model, Drag mode) {
         return ToBone(bone, {Sin(yaw) * Cos(pitch), -Sin(pitch), Cos(yaw) * Cos(pitch)});
     default:
         const int axis = int(mode) - int(Drag::AxisRotateX);
-        if (app.state.coordinateSystem == 1)
+        if (app.state.coordinateSystem == ViewportCoordinates::World)
             return {bone.matWorld[axis], bone.matWorld[4 + axis], bone.matWorld[8 + axis]};
         return Normalize(ToBone(bone, LocalAxisInWorld(model, axis, 1)));
     }

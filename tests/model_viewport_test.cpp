@@ -127,7 +127,7 @@ void TestRootTranslation() {
     f.bones[2].type = mdl::BoneType::Ik;
     f.bones[3].type = mdl::BoneType::RotateMove;
     QuarterTurn(f.bones[2].matWorld, false);
-    f.app->state.coordinateSystem = 1;
+    f.app->state.coordinateSystem = ViewportCoordinates::World;
     f.app->PreviousMouseY() = 20;
     f.Drag(ViewportDragMode::AxisMoveX);
     Near(f.bones[0].trans[0], 1, "world movement reaches selected root");
@@ -144,7 +144,7 @@ void TestRootTranslation() {
     // separately for the other roots. The selected child's position is unchanged.
     f.bones[0].trans[0] = 0;
     QuarterTurn(f.bones[0].matInit, true);
-    f.app->state.coordinateSystem = 0;
+    f.app->state.coordinateSystem = ViewportCoordinates::Local;
     f.Drag(ViewportDragMode::AxisMoveX);
     Near(f.bones[0].trans[1], 1, "local movement uses active bone's forward basis");
     Near(f.bones[2].trans[0], -1, "local movement reaches the other root's own basis");
@@ -155,7 +155,7 @@ void TestRotation() {
         Fixture f;
         QuarterTurn(f.bones[0].matInit, true);
         QuarterTurn(f.bones[0].matWorld, false);
-        f.app->state.coordinateSystem = coordinate;
+        f.app->state.coordinateSystem = static_cast<ViewportCoordinates>(coordinate);
         // Deliberately opposite to the coordinate selector: the editor page
         // must have no influence on bone axes.
         f.app->state.physicsEditorJointPage = static_cast<unsigned char>(1 - coordinate);
@@ -241,7 +241,7 @@ void TestAxisDrags() {
     for (const auto& button : kViewportAxisButtons) {
         for (int modifier : {0, VK_SHIFT, VK_CONTROL}) {
             Fixture f;
-            f.app->state.coordinateSystem = 1;
+            f.app->state.coordinateSystem = ViewportCoordinates::World;
             f.app->PreviousMouseY() = 12;
             f.app->ShiftModifierState() = modifier == VK_SHIFT ? 3 : 0;
             f.app->CtrlModifierState() = modifier == VK_CONTROL ? 3 : 0;
@@ -364,7 +364,8 @@ void TestViewportButtonHitBounds() {
     f.app->CameraMode() = 1;
     f.app->LeftMouseButtonState() = 1;
     expectHit(750, 500, Action::CycleCoordinateSystem);
-    Check(f.app->state.coordinateSystem == 1, "pressing the right side cycles the coordinate system");
+    Check(f.app->state.coordinateSystem == ViewportCoordinates::World,
+          "pressing the right side cycles the coordinate system");
 }
 
 void TestBoneHandlePriority() {
@@ -502,7 +503,7 @@ void TestOperationAxis() {
                            CameraAttachmentReference::SelectedBone}) {
         f.app->CameraReferenceMode() = reference;
         for (int world : {0, 1}) {
-            f.app->state.coordinateSystem = world;
+            f.app->state.coordinateSystem = static_cast<ViewportCoordinates>(world);
             SetupFrameWorldTransform(f.app.get());
             const D3DMATRIX frame = f.capture.world;
             f.app->ViewportToolOperation() = ViewportToolAction::AxisRotateX;

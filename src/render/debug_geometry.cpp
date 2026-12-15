@@ -406,7 +406,7 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
     Matrix world;
     Matrix translation;
     d3dx::Api::translation(&translation, bone->position[0], bone->position[1], bone->position[2]);
-    if (app->state.coordinateSystem == 1) {
+    if (app->state.coordinateSystem == ViewportCoordinates::World) {
         d3dx::Api::multiply(&world, &translation, BoneMatrix(bone));
         const float x = world.m[3][0];
         const float y = world.m[3][1];

@@ -11,7 +11,7 @@ using namespace mikudancestudio;
 int main() {
     auto app = std::make_unique<MMDApp>();
     std::memset(&app->state, 0, sizeof(app->state));
-    app->state.coordinateSystem = 2;
+    app->state.coordinateSystem = ViewportCoordinates::Accessory;
     app->CameraMode() = 1;
     app->state.cameraParentModel = -1;
     app->state.selectedAccessorySlot = 1;

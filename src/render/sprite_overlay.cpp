@@ -534,11 +534,11 @@ void PrepareFrameSpriteOverlay(MMDApp* app) {
     if (!playback) {
         float targetV0 = 0.470705f;
         float targetV1 = 0.52734601f;
-        const int target = app->state.coordinateSystem;
-        if (target == 1) {
+        const auto target = app->state.coordinateSystem;
+        if (target == ViewportCoordinates::World) {
             targetV0 = 0.52929902f;
             targetV1 = 0.58594f;
-        } else if (target == 2) {
+        } else if (target == ViewportCoordinates::Accessory) {
             targetV0 = 0.58789301f;
             targetV1 = 0.64453399f;
         }

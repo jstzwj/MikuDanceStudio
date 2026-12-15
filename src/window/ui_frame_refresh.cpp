@@ -26,6 +26,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../app/timeline_interpolation.hpp"
 #include "../model/global_key_track.hpp"
+#include "panel_number.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -76,12 +77,6 @@ void AppendAccessoryParentBones(HWND combo, const mdl::ModelRecord& model) {
         if (bone.type < mdl::BoneType::InertTip || bone.type == mdl::BoneType::FixedAxis)
             SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(bone.name));
     }
-}
-
-void FormatLegacyOneDecimal(char* text, std::size_t size, float value) {
-    const double magnitude = std::floor(std::fabs(static_cast<double>(value)) * 10.0 + 0.5) / 10.0;
-    const double rounded = std::signbit(value) ? -magnitude : magnitude;
-    sprintf_s(text, size, "%+3.1f", rounded);
 }
 
 } // namespace
@@ -143,7 +138,7 @@ void RefreshLightPanel(MMDApp* app) {
 
         sprintf_s(text, sizeof(text), "%3d", static_cast<int>(color[lane] * 256.0f));
         ReplaceEditText(main, panel::kLightColorEditR + lane, text);
-        FormatLegacyOneDecimal(text, sizeof(text), direction[lane]);
+        sprintf_s(text, sizeof(text), "%+3.1f", PanelDecimal(direction[lane]));
         ReplaceEditText(main, panel::kLightDirEditX + lane, text);
     }
 }
@@ -262,7 +257,7 @@ void SyncAccessoryEditPanel(MMDApp* app) {
 
     char text[104];
     for (int lane = 0; lane < 3; ++lane) {
-        sprintf_s(text, sizeof(text), "%3.4f", static_cast<double>(accessory->position[lane]));
+        sprintf_s(text, sizeof(text), "%3.4f", PanelDecimal(accessory->position[lane]));
         ReplaceEditText(main, panel::kAccPosXEdit + lane, text);
 #if defined(_M_X64)
         // Original x64: divss, mulss, then conversion for the printf argument.
@@ -271,12 +266,12 @@ void SyncAccessoryEditPanel(MMDApp* app) {
         const double degrees =
             static_cast<double>(accessory->rotation[lane]) / 3.141592025756836 * 180.0;
 #endif
-        sprintf_s(text, sizeof(text), "%3.4f", degrees);
+        sprintf_s(text, sizeof(text), "%3.4f", PanelDecimal(degrees));
         ReplaceEditText(main, panel::kAccRotXEdit + lane, text);
     }
-    sprintf_s(text, sizeof(text), "%3.4f", static_cast<double>(accessory->scale));
+    sprintf_s(text, sizeof(text), "%3.4f", PanelDecimal(accessory->scale));
     ReplaceEditText(main, panel::kAccScaleEdit, text);
-    sprintf_s(text, sizeof(text), "%3.2f", static_cast<double>(accessory->opacity));
+    sprintf_s(text, sizeof(text), "%3.2f", PanelDecimal(accessory->opacity));
     ReplaceEditText(main, panel::kAccOpacityEdit, text);
 }
 

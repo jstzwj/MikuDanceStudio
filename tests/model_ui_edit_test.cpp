@@ -401,7 +401,7 @@ void TestModelSwitchBoundary() {
     f.model->edgeScale = 1.25f;
     f.model->undoDirty = 1;
     oldModel->skeletonCalibration = {3, 4, 5, 6};
-    f.app->state.coordinateSystem = 2;
+    f.app->state.coordinateSystem = mds::ViewportCoordinates::Accessory;
     HWND combo = Child(f.window, mds::panel::kMainComboModel, "COMBOBOX", CBS_DROPDOWNLIST);
     Add(combo, "camera/light/accessory");
     Add(combo, "model in last slot");
@@ -422,7 +422,7 @@ void TestModelSwitchBoundary() {
               f.model->skeletonCalibration.heightOffset == 11.5f &&
               f.model->skeletonCalibration.legIkXOffset == 1 &&
               oldModel->skeletonCalibration.heightOffset == 5 &&
-              f.app->state.coordinateSystem == 0 &&
+              f.app->state.coordinateSystem == mds::ViewportCoordinates::Local &&
               f.app->EditMode() == mds::ViewportEditMode::Bone,
           "model switch maps combo order to sparse slot and resets only the selected calibration");
     Check(TextIs(option, mds::panel::kEdgeThicknessEdit, "1.25") &&
@@ -1877,6 +1877,78 @@ void TestBoneToolAvailability() {
     Check(app.state.boneAxisRows == Rows::Rotation, "camera input leaves bone controls alone");
 }
 
+void TestCameraAndAccessoryDrag() {
+    Fixture f;
+    auto& app = *f.app;
+    using Space = mds::ViewportCoordinates;
+    using Drag = mds::ViewportDragMode;
+    mdl::AccessoryRecord accessory{};
+    app.AccessorySlot(3) = &accessory;
+    app.state.selectedAccessorySlot = 3;
+    app.CameraMode() = 1;
+    app.ViewportRect() = {100, 50, 800, 600};
+    app.EditMode() = mds::ViewportEditMode::None;
+    app.ViewportInputActive() = 1;
+    f.renderer->viewScale = 1;
+    for (int id = mds::panel::kAccPosXEdit; id <= mds::panel::kAccRotZEdit; ++id)
+        Child(f.window, id);
+
+    const auto event = [&](int x, int y, int button, int modifier = 0) {
+        app.MouseX() = x;
+        app.MouseY() = y;
+        app.LeftMouseButtonState() = button;
+        app.ShiftModifierState() = modifier == VK_SHIFT ? 3 : 0;
+        app.CtrlModifierState() = modifier == VK_CONTROL ? 3 : 0;
+        mds::ConsumeFrameInput(&app);
+        mds::UpdateViewportDrag(&app);
+        app.PreviousMouseX() = app.MouseX();
+        app.PreviousMouseY() = app.MouseY();
+    };
+    const int previous = ExchangeCursorDisplayCount(0);
+    for (auto space : {Space::World, Space::Accessory}) {
+        const bool attached = space == Space::Accessory;
+        app.state.coordinateSystem = space;
+        for (int axis = 0; axis < 3; ++axis) {
+            constexpr int centers[] = {690, 730, 770};
+            for (bool rotate : {false, true}) {
+                const int x = centers[axis], y = rotate ? 535 : 575;
+                const auto first = rotate ? Drag::AngleAdjustX : Drag::CameraAdjustX;
+                float& camera = rotate ? app.CameraRotation()[axis] : app.CameraPosition()[axis];
+                float& object = rotate ? accessory.rotation[axis] : accessory.position[axis];
+                camera = object = 0;
+                app.SelectGlobalTimelineTrack(mds::GlobalTimelineTrack::Light);
+                accessory.rowSelected = 0;
+                event(x, y, 1);
+                Check(int(app.InteractionDragMode()) == int(first) + axis &&
+                          (accessory.rowSelected != 0) == attached &&
+                          (app.GlobalTrackSelected(mds::GlobalTimelineTrack::Camera) != 0) ==
+                              !attached,
+                      "axis press selects the active camera or accessory track");
+                const float sign = attached && !rotate ? -1.0f : 1.0f;
+                const float& value = attached ? object : camera;
+                event(450, 335, 3);
+                Check(std::fabs(value - sign * (rotate ? 0.2f : 0.5f)) < 1e-6f, "axis drag");
+                event(450, 332, 3, VK_SHIFT);
+                Check(std::fabs(value - sign * (rotate ? -0.4f : -1.0f)) < 1e-6f, "coarse drag");
+                event(450, 342, 3, VK_CONTROL);
+                event(450, 347, 2);
+                Check(std::fabs(value - sign * (rotate ? -0.38f : -0.95f)) < 1e-6f &&
+                          (attached ? camera : object) == 0 &&
+                          app.InteractionDragMode() == Drag::None && requestedCursor.x == x &&
+                          requestedCursor.y == y,
+                      "fine drag and release affect only the active target");
+                if (attached) {
+                    const int id = rotate ? mds::panel::kAccRotXEdit : mds::panel::kAccPosXEdit;
+                    Check(TextIs(f.window, id + axis, rotate ? "-21.7724" : "0.9500"),
+                          "accessory readout uses degrees and four decimals");
+                }
+            }
+        }
+    }
+    ExchangeCursorDisplayCount(previous);
+    app.AccessorySlot(3) = nullptr;
+}
+
 void TestViewportBoneDrag() {
     Fixture f;
     auto& app = *f.app;
@@ -1884,7 +1956,7 @@ void TestViewportBoneDrag() {
     using Edit = mds::ViewportEditMode;
     app.ViewportRect() = {100, 50, 800, 600};
     app.EditMode() = Edit::Bone;
-    app.state.coordinateSystem = 1;
+    app.state.coordinateSystem = mds::ViewportCoordinates::World;
     f.renderer->viewScale = 1;
     for (auto& b : f.bones) {
         b.type = mdl::BoneType::Move;
@@ -2575,6 +2647,7 @@ int main() {
     TestParentedCameraPan();
     TestBoneToolAvailability();
     TestViewportBoneDrag();
+    TestCameraAndAccessoryDrag();
     TestPhysicsAxisDrags();
     TestBoneHandleRelease();
     TestCameraToolRelease();

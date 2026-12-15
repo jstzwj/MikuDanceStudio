@@ -136,15 +136,16 @@ void HandleMouseWheel(int delta) {
 
     const int parentModel = app->CameraParentModel();
     const auto cameraMode = app->CameraMode();
+    constexpr ViewportDragScalar step = 0.05f;
     if ((cameraMode & 1) != 0 && parentModel >= 0) {
-        app->CameraPositionZ() = wheel * 0.05f + app->CameraPositionZ();
+        app->CameraPositionZ() = static_cast<float>(wheel * step + app->CameraPositionZ());
     } else if (IsEditingCameraFollowTarget(*app)) {
         SetCameraFollowHintHighlighted(app, true);
         app->state.cameraFollowWheelRefreshPending = 1;
         PostViewRefresh(app);
         return;
     } else {
-        app->CameraDistance() = wheel * 0.05f + app->CameraDistance();
+        app->CameraDistance() = static_cast<float>(wheel * step + app->CameraDistance());
     }
 
     SelectTimelineTrack(GlobalTimelineTrack::Camera);

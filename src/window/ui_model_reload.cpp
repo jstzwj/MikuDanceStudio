@@ -294,8 +294,8 @@ void RebuildModelModePanel(MMDApp* app) { // 0x44D610
     SendMessageA(combo, CB_DELETESTRING, 4, 0);
     SendMessageA(combo, CB_SETCURSEL, 3, 0);
 
-    if (app->state.coordinateSystem == 2)
-        app->state.coordinateSystem = 0;
+    if (app->state.coordinateSystem == ViewportCoordinates::Accessory)
+        app->state.coordinateSystem = ViewportCoordinates::Local;
 
     if (app->state.followCameraEnabled != 0) {
         app->ViewOffsetX() = 0.0f;
@@ -455,8 +455,8 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         }
         SetPhysicsMenuState(hwnd, MFS_DISABLED);
     } else {
-        if (app->state.coordinateSystem == 2)
-            app->state.coordinateSystem = 0;
+        if (app->state.coordinateSystem == ViewportCoordinates::Accessory)
+            app->state.coordinateSystem = ViewportCoordinates::Local;
 
         const int selectedSlot = FindModelSlotByComboId(app, selection);
         if (selectedSlot >= 0) {

@@ -110,7 +110,7 @@ void MMDApp::InitDefaults() {
     s.GroundShadowColorDialog() = nullptr;
     EdgeThicknessDialog() = nullptr;
     state.projectedShadowBlendEnabled = 1;
-    state.coordinateSystem = 0;
+    state.coordinateSystem = ViewportCoordinates::Local;
     state.englishUI = 1;
     EnglishNameDialog() = nullptr;
     s.EnhancedModelDirty() = 0;

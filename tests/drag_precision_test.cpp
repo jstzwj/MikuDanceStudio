@@ -59,7 +59,9 @@ int main() {
             app->MouseY() = c.dy;
             // Accessory, direct camera, parented camera, and view-relative camera.
             for (int branch = 0; branch < 4; ++branch) {
-                app->state.coordinateSystem = branch == 0 ? 2 : branch == 1 ? 1 : 0;
+                app->state.coordinateSystem = branch == 0 ? ViewportCoordinates::Accessory
+                                            : branch == 1 ? ViewportCoordinates::World
+                                                          : ViewportCoordinates::Local;
                 app->CameraMode() = 1;
                 app->state.cameraParentModel = branch == 2 ? 0 : -1;
                 for (int i = 0; i < 3; ++i) {
@@ -79,7 +81,8 @@ int main() {
                 }
             }
             for (int branch = 0; branch < 2; ++branch) {
-                app->state.coordinateSystem = branch == 0 ? 2 : 1;
+                app->state.coordinateSystem = branch == 0 ? ViewportCoordinates::Accessory
+                                                          : ViewportCoordinates::World;
                 app->CameraMode() = 1;
                 accessory.rotation[axis] = app->CameraRotation()[axis] = 0.1f;
                 ModeAngleAdjust(app.get(), axis);
@@ -107,7 +110,7 @@ int main() {
         for (int target = 0; target < 3; ++target)
             for (int flag = 0; flag < 2; ++flag)
                 for (int present = 0; present < 2; ++present) {
-                    app->state.coordinateSystem = target;
+                    app->state.coordinateSystem = static_cast<ViewportCoordinates>(target);
                     app->CameraMode() = static_cast<unsigned char>(flag);
                     app->AccessorySlot(0) = present ? &accessory : nullptr;
                     for (int i = 0; i < 3; ++i)
@@ -136,7 +139,7 @@ int main() {
                 }
     // Position dragging deliberately retains its different radio-flag gate.
     app->AccessorySlot(0) = &accessory;
-    app->state.coordinateSystem = 2;
+    app->state.coordinateSystem = ViewportCoordinates::Accessory;
     app->state.cameraParentModel = -1;
     for (int axis = 0; axis < 3; ++axis)
         for (int flag = 0; flag < 2; ++flag) {
@@ -166,7 +169,7 @@ int main() {
         return 1;
     }
     app->Hwnd() = window;
-    app->state.coordinateSystem = 2;
+    app->state.coordinateSystem = ViewportCoordinates::Accessory;
     app->CameraMode() = 1;
     app->MouseY() = app->PreviousMouseY() = 0;
     accessory.rotation[0] = 1000.0f;

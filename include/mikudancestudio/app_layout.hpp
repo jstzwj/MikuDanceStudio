@@ -327,7 +327,7 @@ struct MMDAppState {
     unsigned char playbackStartsAtCurrentFrame; // +0x9ED99
     unsigned char projectedShadowBlendEnabled;  // +0x9ED9A
     RawPad<1> pad164;
-    std::int32_t coordinateSystem; // x64 pin 654500 (0x9FCA4)
+    ViewportCoordinates coordinateSystem;
     mdl::AccessoryRecord* axisMeshObject; // AccessoryRecord slot holding the axis gizmo
                                           // X-file mesh (was sub04b0OrUint32) - x64 pin
                                           // 654504 (0x9FCA8); no pad165 on x64, the pointer

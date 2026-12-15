@@ -181,16 +181,8 @@ void PumpViewAndPlaybackShortcuts(MMDApp* app, const KeyboardInputContext& input
         }
     }
 
-    // ---- 'L' (0x472804): cycle the transform-channel selector ------------
-    // ++app+0x9ED9C, wrapping mod 3 in camera/accessory mode, mod 2 in
-    // model mode (the consumer is the mouse-wheel channel chain,
-    // ModeCameraAdjust / frame_modes.cpp coordinateSystem).
-    if (focusOK() && !focusInEdit && pressed(LetterKey::L)) {
-        ++state.coordinateSystem;
-        const int limit = modelMode() ? 2 : 3;
-        if (state.coordinateSystem >= limit)
-            state.coordinateSystem = 0;
-    }
+    if (focusOK() && !focusInEdit && pressed(LetterKey::L))
+        app->CycleViewportCoordinates();
 
     // x86 0x47283F..0x472A49: the arrow-key camera/light navigation (with
     // hold auto-repeat) sits here in the pump, between 'L' and Ctrl+'S'.

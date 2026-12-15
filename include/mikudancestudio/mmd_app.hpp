@@ -348,6 +348,15 @@ public:
         return reinterpret_cast<IDirect3DIndexBuffer9*&>(state.groundGridIndices);
     }
     ViewportEditMode& EditMode() { return state.editMode; }
+    void CycleViewportCoordinates() {
+        auto& coordinates = state.coordinateSystem;
+        if (coordinates == ViewportCoordinates::Local)
+            coordinates = ViewportCoordinates::World;
+        else if (coordinates == ViewportCoordinates::World && CameraMode())
+            coordinates = ViewportCoordinates::Accessory;
+        else
+            coordinates = ViewportCoordinates::Local;
+    }
     ViewportEditMode EditMode() const { return state.editMode; }
     bool UsesViewportTool() const { return EditMode() >= ViewportEditMode::None; }
     std::int32_t& ViewportToolCenterX() { return state.viewportToolCenterX; }

@@ -24,6 +24,7 @@ void Check(bool ok, const char* message) {
 } // namespace
 
 #include "original_physics_module.hpp"
+#include "d3d9_device_fixture.hpp"
 
 namespace {
 using namespace mikudancestudio;
@@ -160,6 +161,163 @@ HWND AddControl(HWND parent, int id, const char* type, DWORD style = 0) {
     return child;
 }
 
+struct PanelDevice : SnapshotDeviceFixture {
+    PanelDevice() : SnapshotDeviceFixture(nullptr) {}
+    D3DLIGHT9 light{};
+    D3DMATRIX projection{};
+    int lights = 0, projections = 0;
+
+    HRESULT STDMETHODCALLTYPE SetLight(DWORD index, const D3DLIGHT9* value) override {
+        Check(index == 0, "light slot");
+        light = *value;
+        ++lights;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE type,
+                                           const D3DMATRIX* value) override {
+        Check(type == D3DTS_PROJECTION, "field of view transform");
+        projection = *value;
+        ++projections;
+        return S_OK;
+    }
+};
+
+void CompareCameraWheel(const OriginalPhysicsModule& image, MMDApp& app, MMDAppState& original) {
+    using Readouts = std::array<std::array<char, 32>, 7>;
+    const auto read = [&] {
+        Readouts fields{};
+        for (int i = 0; i < 7; ++i) {
+            const auto edit = GetDlgItem(app.MainWindow(), panel::kReadoutPosXEdit + i);
+            GetWindowTextA(edit, fields[i].data(), static_cast<int>(fields[i].size()));
+            SetWindowTextA(edit, "");
+        }
+        return fields;
+    };
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+    app.MouseX() = app.SidebarWidth() + 10;
+    app.CameraPositionX() = 0.125f;
+    app.CameraPositionY() = -1.125f;
+    app.CameraPitch() = 0.33f;
+    app.CameraYaw() = -1.11f;
+    app.CameraRoll() = 0.02f;
+    for (int parent : {-1, 0}) {
+        app.CameraParentModel() = parent;
+        app.CameraPositionZ() = 0.125f;
+        app.CameraDistance() = -45.125f;
+        original = app.state;
+        for (short delta : {120, -120, 1, -13, 39, 120, 240, -360, -7, 0}) {
+#if defined(_M_X64)
+            image.Function<void (*)(short)>(0x3F300)(delta);
+#else
+            image.Function<void(__thiscall*)(MMDAppState*, short)>(0x4BD70)(&original, delta);
+#endif
+            const auto expected = read();
+            HandleMouseWheel(delta);
+            Check(app.CameraPositionZ() == original.cameraPosition[2] &&
+                      app.CameraDistance() == original.cameraDistance,
+                  "wheel zoom differs from MMD");
+            const auto actual = read();
+            for (int i = 0; i < 7; ++i) {
+                if (actual[i] != expected[i]) {
+                    std::fprintf(stderr, "wheel %d field %d: '%s', native '%s'\n", delta, i,
+                                 actual[i].data(), expected[i].data());
+                    Check(false, "camera readout differs from MMD");
+                }
+            }
+        }
+    }
+    app.CameraParentModel() = -1;
+}
+
+void CompareSceneControls(const OriginalPhysicsModule& image, MMDApp& app) {
+    PanelDevice port, native;
+    auto renderer = std::make_unique<D3DRenderer>();
+    renderer->aspectRatio = 1.6f;
+    app.Renderer() = renderer.get();
+    app.CameraMode() = 1;
+    app.ResetSceneLight();
+    auto original = std::make_unique<MMDAppState>(app.state);
+    auto* light = reinterpret_cast<unsigned char*>(original.get()) + offsetof(MMDAppState, pad118);
+    std::memcpy(light, &app.SceneLight(), sizeof(D3DLIGHT9));
+    std::memcpy(original->reservedLightDirection, app.LightDirection(), 3 * sizeof(float));
+    auto** block = image.Function<MMDAppState**>(Rva(0x14593C, 0x1445F8));
+    auto* saved = *block;
+    *block = original.get();
+    g_Block = &app;
+#if defined(_M_X64)
+    const auto scroll = image.Function<void (*)(HWND, unsigned)>(0x3E060);
+#else
+    const auto scroll = image.Function<void(__thiscall*)(MMDAppState*, HWND, unsigned)>(0x4AEE0);
+#endif
+    using Commit = void(__thiscall*)(MMDAppState*, HWND);
+    const auto commit = image.Function<Commit>(Rva(0x63640, 0x542F0));
+    const auto compare = [&] {
+        Check(!std::memcmp(light, &app.SceneLight(), sizeof(D3DLIGHT9)) &&
+                  !std::memcmp(original->reservedLightDirection, app.LightDirection(),
+                               3 * sizeof(float)),
+              "light panel state differs from MMD");
+        Check(port.lights == native.lights &&
+                  !std::memcmp(&port.light, &native.light, sizeof port.light),
+              "device light differs from MMD");
+        Check(port.projections == native.projections && app.CameraFov() == original->cameraFov &&
+                  !std::memcmp(&port.projection, &native.projection, sizeof port.projection),
+              "camera projection differs from MMD");
+    };
+    for (int lane = 0; lane < 7; ++lane) {
+        const bool fov = lane == 6;
+        const int id = fov ? panel::kFovSlider : panel::kLightColorSliderR + lane;
+        const int field = fov ? panel::kFovEdit : panel::kLightColorEditR + lane;
+        const auto slider = GetDlgItem(app.MainWindow(), id);
+        const auto edit = GetDlgItem(app.MainWindow(), field);
+        app.SelectGlobalTimelineTrack(fov ? GlobalTimelineTrack::Camera
+                                          : GlobalTimelineTrack::Light);
+        std::copy_n(app.state.globalTrackSelected, 4, original->globalTrackSelected);
+        const int first = fov ? 1 : lane < 3 ? 0 : -100;
+        const int last = fov ? 125 : lane < 3 ? 255 : 100;
+        SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(first, last));
+        for (int value = first; value <= last; ++value) {
+            SendMessageA(slider, TBM_SETPOS, TRUE, value);
+            renderer->device = &native;
+#if defined(_M_X64)
+            scroll(slider, TB_THUMBTRACK);
+#else
+            scroll(original.get(), slider, TB_THUMBTRACK);
+#endif
+            char expected[32]{}, actual[32]{};
+            GetWindowTextA(edit, expected, sizeof expected);
+            SetWindowTextA(edit, "");
+            renderer->device = &port;
+            HandleHScroll(reinterpret_cast<LPARAM>(slider), TB_THUMBTRACK);
+            GetWindowTextA(edit, actual, sizeof actual);
+            if (std::strcmp(actual, expected) != 0) {
+                std::fprintf(stderr, "slider %d at %d: '%s', native '%s'\n", id, value, actual,
+                             expected);
+                Check(false, "slider readout differs from MMD");
+            }
+            compare();
+        }
+        const std::array lightValues = {"0", "17", "-0.25", "0.29", "bad"};
+        const std::array fovValues = {"1", "17", "35", "60", "125"};
+        for (const char* text : fov ? fovValues : lightValues) {
+            SetWindowTextA(edit, text);
+            renderer->device = &native;
+            commit(original.get(), edit);
+            const auto expected = SendMessageA(slider, TBM_GETPOS, 0, 0);
+            SendMessageA(slider, TBM_SETPOS, TRUE, 1);
+            SetWindowTextA(edit, text);
+            renderer->device = &port;
+            CommitEditControl(&app, edit);
+            Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == expected, "scene edit slider position");
+            compare();
+        }
+    }
+    CompareCameraWheel(image, app, *original);
+    *block = saved;
+    g_Block = nullptr;
+    app.Renderer() = nullptr;
+}
+
 void CompareShadowPanel(const OriginalPhysicsModule& image, MMDApp& app) {
     const HWND window = app.MainWindow();
     const auto edit = GetDlgItem(window, panel::kSelfShadowRangeEdit);
@@ -261,6 +419,14 @@ int wmain(int argc, wchar_t** argv) {
         InitCommonControls();
         AddControl(app->MainWindow(), panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
         CompareRegistrations(image, *app);
+        for (int lane = 0; lane < 6; ++lane) {
+            AddControl(app->MainWindow(), panel::kLightColorSliderR + lane, TRACKBAR_CLASSA);
+            AddControl(app->MainWindow(), panel::kLightColorEditR + lane, "EDIT");
+        }
+        AddControl(app->MainWindow(), panel::kFovSlider, TRACKBAR_CLASSA);
+        AddControl(app->MainWindow(), panel::kFovEdit, "EDIT");
+        for (int id = panel::kReadoutPosXEdit; id <= panel::kReadoutDistEdit; ++id)
+            AddControl(app->MainWindow(), id, "EDIT");
         AddControl(app->MainWindow(), panel::kSelfShadowRangeEdit, "EDIT");
         const auto slider =
             AddControl(app->MainWindow(), panel::kSelfShadowRangeSlider, TRACKBAR_CLASSA);
@@ -271,6 +437,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto compare = [&] {
             CompareShadowPanel(image, *app);
             CompareAccessorySeek(image, *app);
+            CompareSceneControls(image, *app);
         };
 #if defined(_M_IX86)
         const auto saved = _controlfp(0, 0);
@@ -283,7 +450,7 @@ int wmain(int argc, wchar_t** argv) {
         compare();
 #endif
         DestroyWindow(app->MainWindow());
-        std::puts("All five key tables, timeline extents and self-shadow controls match MMD 9.32");
+        std::puts("Key tables, timeline, light, camera and self-shadow controls match MMD 9.32");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
