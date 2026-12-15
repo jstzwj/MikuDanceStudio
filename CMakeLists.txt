@@ -154,7 +154,7 @@ add_library(mikudancestudio_core STATIC
     src/window/ui_panel_sweep.cpp
       src/window/ui_view_refresh.cpp
       src/window/ui_model_reload.cpp
-      src/window/ui_selection_reeval.cpp
+    src/window/interpolation_panel.cpp
     src/window/ui_editor_click.cpp
     src/window/timeline_drag.cpp
     src/window/timeline_selection.cpp
@@ -553,7 +553,9 @@ if(BUILD_TESTING)
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --timeline)
         add_test(NAME viewport_history_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --viewport)
-        set_tests_properties(editor_native timeline_native viewport_history_native PROPERTIES TIMEOUT 90)
+        add_test(NAME curve_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --curves)
+        set_tests_properties(editor_native timeline_native viewport_history_native curve_native PROPERTIES TIMEOUT 90)
         add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME viewport_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:viewport_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})

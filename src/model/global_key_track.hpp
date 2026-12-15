@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <iterator>
 
-#include "mikudancestudio/global_key_layout.hpp"
+#include "interpolation_curve.hpp"
 
 namespace mikudancestudio::mdl {
 
@@ -15,16 +15,9 @@ std::uint32_t FindKeyAtOrAfter(const Key* keys, std::uint32_t frame, std::uint32
     return index;
 }
 
-inline void ResetCameraCurveChannel(CameraKey& key, std::size_t channel) {
-    key.interpolation[0][channel] = 20;
-    key.interpolation[1][channel] = 20;
-    key.interpolation[2][channel] = 107;
-    key.interpolation[3][channel] = 107;
-}
-
 inline void ResetCameraInterpolation(CameraKey& key) {
     for (std::size_t channel = 0; channel < std::size(key.interpolation[0]); ++channel)
-        ResetCameraCurveChannel(key, channel);
+        CurveAt(key, channel).Set(kLinearCurve);
 }
 
 } // namespace mikudancestudio::mdl

@@ -36,261 +36,6 @@
 
 namespace mikudancestudio {
 
-// ---- interpolation-curve panel helpers ------------------------------------
-// The two GDI helpers are twins of the ones ported in
-// src/window/ui_selection_reeval.cpp (0x415E90 / 0x416090); they are
-// duplicated here because that TU keeps them file-local.
-
-namespace {
-
-constexpr int kCurvePanelSize = 128; // 128x128 interpolation mini panel
-
-// One interpolation curve: control-point pair as signed panel bytes.
-struct Curve {
-    int x1;
-    int y1;
-    int x2;
-    int y2;
-};
-
-bool operator!=(const Curve& left, const Curve& right) {
-    return left.x1 != right.x1 || left.y1 != right.y1 || left.x2 != right.x2 || left.y2 != right.y2;
-}
-
-// x64 sub_7FF7CB483530 (x86 twin 0x415E90): draw one interpolation curve
-// into hdcInterpCurve - red 1px pen, cubic Bezier between (0,0) and
-// (128,128) with the control pair (x1,y1)/(x2,y2), sampled at
-// t = 1/100 .. 99/100 (y plotted as 126 - y).
-void DrawCurveSegment(MMDApp* app, const Curve& curve) {
-    HDC dc = app->CurveDC();
-    HPEN pen = CreatePen(PS_SOLID, 1, 0xFF0000u);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-    int oldX = 0;
-    int oldY = 126;
-    for (int step = 1; step < 100; ++step) {
-        const float t = static_cast<float>(step) / 100.0f;
-        const float ax = static_cast<float>(curve.x1) * t;
-        const float ay = static_cast<float>(curve.y1) * t;
-        const float bx = static_cast<float>(curve.x1) + static_cast<float>(curve.x2 - curve.x1) * t;
-        const float by = static_cast<float>(curve.y1) + static_cast<float>(curve.y2 - curve.y1) * t;
-        const float cx =
-            static_cast<float>(curve.x2) + static_cast<float>(kCurvePanelSize - curve.x2) * t;
-        const float cy =
-            static_cast<float>(curve.y2) + static_cast<float>(kCurvePanelSize - curve.y2) * t;
-        const float dx = ax + (bx - ax) * t;
-        const float dy = ay + (by - ay) * t;
-        const float ex = bx + (cx - bx) * t;
-        const float ey = by + (cy - by) * t;
-        const int x = static_cast<int>(dx + (ex - dx) * t);
-        const int y = 126 - static_cast<int>(dy + (ey - dy) * t);
-        MoveToEx(dc, oldX, oldY, nullptr);
-        LineTo(dc, x, y);
-        oldX = x;
-        oldY = y;
-    }
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
-}
-
-// x64 sub_7FF7CB483790 (x86 twin 0x416090): highlight the current curve -
-// 2px blue X marks on both control points (y as 127-complement, cached
-// into interpCurveControlCache for the drag editor) plus black guide
-// lines from the panel corners.
-void DrawCurveHighlight(MMDApp* app, const Curve& curve) {
-    HDC dc = app->CurveDC();
-    HPEN pen = CreatePen(PS_SOLID, 2, 0x000000FFu);
-    HGDIOBJ oldPen = SelectObject(dc, pen);
-
-    app->state.interpCurveControlCache[0] = static_cast<std::uint8_t>(curve.x1);
-    app->state.interpCurveControlCache[1] = static_cast<std::uint8_t>(127 - curve.y1);
-    app->state.interpCurveControlCache[2] = static_cast<std::uint8_t>(curve.x2);
-    app->state.interpCurveControlCache[3] = static_cast<std::uint8_t>(127 - curve.y2);
-
-    MoveToEx(dc, curve.x1 - 3, 124 - curve.y1, nullptr);
-    LineTo(dc, curve.x1 + 3, 130 - curve.y1);
-    MoveToEx(dc, curve.x1 + 3, 124 - curve.y1, nullptr);
-    LineTo(dc, curve.x1 - 3, 130 - curve.y1);
-    MoveToEx(dc, curve.x2 - 3, 124 - curve.y2, nullptr);
-    LineTo(dc, curve.x2 + 3, 130 - curve.y2);
-    MoveToEx(dc, curve.x2 + 3, 124 - curve.y2, nullptr);
-    LineTo(dc, curve.x2 - 3, 130 - curve.y2);
-    SelectObject(dc, oldPen);
-    DeleteObject(pen);
-
-    HPEN guide = CreatePen(PS_SOLID, 0, 0);
-    SelectObject(dc, guide);
-    MoveToEx(dc, 0, 127, nullptr);
-    LineTo(dc, curve.x1, 127 - curve.y1);
-    MoveToEx(dc, 127, 0, nullptr);
-    LineTo(dc, curve.x2, 127 - curve.y2);
-    SelectObject(dc, oldPen);
-    DeleteObject(guide);
-}
-
-// Curve-gate byte: camera records mark timeline-selected keys at +72
-// (CameraKey::selected), bone keys mark allocated records at +56.
-bool CurveKeyActive(const mdl::CameraKey& key) {
-    return key.selected != 0;
-}
-bool CurveKeyActive(const mdl::BoneKey& key) {
-    return key.allocated != 0;
-}
-
-// Channel curve of one record.  Camera: interpolation[4][6], channel index
-// inside each group; bone: interpolation[16], groups x1/y1/x2/y2 at 0/4/8/12.
-Curve ReadCurve(const mdl::CameraKey& key, int channel) {
-    const auto value = [&key, channel](int group) {
-        return static_cast<int>(static_cast<std::int8_t>(key.interpolation[group][channel]));
-    };
-    return {value(0), value(1), value(2), value(3)};
-}
-Curve ReadCurve(const mdl::BoneKey& key, int channel) {
-    const auto value = [&key, channel](int base) {
-        return static_cast<int>(static_cast<std::int8_t>(key.interpolation[base + channel]));
-    };
-    return {value(0), value(4), value(8), value(12)};
-}
-
-// One track scan of the x64 repaint loop (camera and bone records share
-// the shape).  First active record draws its curve and seeds the baseline
-// plus (in all-channel mode) the per-channel snapshots; every later record
-// redraws only differing curves, clearing interpCurveUniformFound on any
-// cross-record difference and perChannelUniform on any per-channel one.
-// In single-channel mode the original forces perChannelUniform false right
-// after the first record (kept as-is: button 430 then keys off
-// interpCurveUniformFound alone).
-template <typename Key>
-void ScanCurveTrack(MMDApp* app, const Key* keys, std::size_t capacity, int channelCount,
-                    int channel, Curve& baseline, Curve (&firstChannels)[6], bool& found,
-                    bool& perChannelUniform) {
-    if (keys == nullptr)
-        return;
-    for (std::size_t i = 0; i < capacity; ++i) {
-        const Key& key = keys[i];
-        if (!CurveKeyActive(key))
-            continue;
-        if (!found) {
-            if (channel >= channelCount) {
-                DrawCurveSegment(app, ReadCurve(key, 0));
-                baseline = ReadCurve(key, 0);
-                firstChannels[0] = baseline;
-                app->state.interpCurveUniformFound = 1;
-                for (int c = 1; c < channelCount; ++c) {
-                    firstChannels[c] = ReadCurve(key, c);
-                    if (ReadCurve(key, c) != baseline) {
-                        DrawCurveSegment(app, ReadCurve(key, c));
-                        app->state.interpCurveUniformFound = 0;
-                    }
-                }
-            } else {
-                DrawCurveSegment(app, ReadCurve(key, channel));
-                baseline = ReadCurve(key, channel);
-                perChannelUniform = false;
-                app->state.interpCurveUniformFound = 1;
-            }
-            found = true;
-        } else if (channel >= channelCount) {
-            for (int c = 0; c < channelCount; ++c) {
-                if (ReadCurve(key, c) != baseline) {
-                    DrawCurveSegment(app, ReadCurve(key, c));
-                    app->state.interpCurveUniformFound = 0;
-                }
-            }
-            for (int c = 0; c < channelCount; ++c) {
-                if (ReadCurve(key, c) != firstChannels[c])
-                    perChannelUniform = false;
-            }
-        } else {
-            if (ReadCurve(key, channel) != baseline) {
-                DrawCurveSegment(app, ReadCurve(key, channel));
-                app->state.interpCurveUniformFound = 0;
-            }
-        }
-    }
-}
-
-} // namespace
-
-// ===========================================================================
-// x64 0x7FF7CB482BB0 - CurvePanelRepaint(app)
-// ===========================================================================
-// Repaints the 128x128 interpolation-curve mini panel (white pen/brush
-// wash into hdcInterpCurve).  Channel = CB_GETCURSEL of combo 433; the
-// camera mode (optflag[0]) scans the global camera track (84-byte keys,
-// gate = selected +72, six interpolation channels in interpolation[4][6]),
-// model mode the selected model's bone-key table (60-byte records, gate =
-// allocated +56, four channels in interpolation[16]).  When the combo
-// selects the "all" entry (camera >= 6 / bone >= 4) the first active
-// record's channel-0 curve seeds the baseline and each further differing
-// curve (any channel, any record) is redrawn over it, else only the
-// selected channel is compared.  All curves identical -> the current
-// curve is highlighted (sub_7FF7CB483790) and 0x9DA04 stores that fact;
-// button 430 follows that flag or, in all-channel mode only, the weaker
-// per-channel consistency; 432 follows "any key found"; 431 additionally
-// requires the signed preset-A lead byte (0x9DA0A) to be >= 0.  Tail:
-// InvalidateRect{8, bottom-135, 137, bottom-6} on the main window.
-// Port detail: the x64 walks 0x927C0 60-byte bone slots (the E build's
-// larger table); the port scans kBoneKeyCapacity like the sibling ports
-// (0x416280 / 0x430510 in ui_selection_reeval.cpp).
-// =========================================================================//
-void CurvePanelRepaint(MMDApp* app) {                            // x64 0x7FF7CB482BB0
-    constexpr int kInterpCurveCombo = panel::kInterpCurveCombo;  // channel selector combo
-    constexpr int kCurveUniformButton = panel::kCurveCopyButton; // enabled when curves agree
-    constexpr int kCurvePresetButton = panel::kCurvePasteButton; // also gated on preset-A byte
-    constexpr int kCurveFoundButton = panel::kCurveLinearButton; // enabled when a key exists
-    constexpr int kCurveDirtyLeft = 8;
-    constexpr int kCurveDirtyRight = 137;
-    constexpr int kCurveDirtyTopMargin = 135;
-    constexpr int kCurveDirtyBottomMargin = 6;
-
-    app->state.interpCurveUniformFound = 0;
-    HDC dc = app->CurveDC();
-    HPEN whitePen = CreatePen(PS_SOLID, 1, 0x00FFFFFFu);
-    HBRUSH whiteBrush = CreateSolidBrush(0x00FFFFFFu);
-    HGDIOBJ oldPen = SelectObject(dc, whitePen);
-    HGDIOBJ oldBrush = SelectObject(dc, whiteBrush);
-    Rectangle(dc, 0, 0, kCurvePanelSize, kCurvePanelSize);
-    SelectObject(dc, oldPen);
-    SelectObject(dc, oldBrush);
-    DeleteObject(whitePen);
-    DeleteObject(whiteBrush);
-
-    const HWND window = static_cast<HWND>(app->Hwnd());
-    const int channel =
-        static_cast<int>(SendMessageA(GetDlgItem(window, kInterpCurveCombo), CB_GETCURSEL, 0, 0));
-
-    bool found = false;            // x64 v83: any active record seen
-    bool perChannelUniform = true; // x64 v84: per-channel consistency
-    Curve baseline{};
-    Curve firstChannels[6]{};
-
-    if (app->CameraMode() != 0) {
-        ScanCurveTrack(app, app->CameraKeys(), mdl::kTimelineKeyCapacity, 6, channel, baseline,
-                       firstChannels, found, perChannelUniform);
-    } else {
-        mdl::ModelRecord* model = app->SelectedModel();
-        ScanCurveTrack(app, model != nullptr ? model->boneKeys : nullptr, mdl::kBoneKeyCapacity, 4,
-                       channel, baseline, firstChannels, found, perChannelUniform);
-    }
-
-    if (app->state.interpCurveUniformFound != 0) {
-        DrawCurveHighlight(app, baseline);
-        EnableWindow(GetDlgItem(window, kCurveUniformButton), TRUE);
-    } else {
-        EnableWindow(GetDlgItem(window, kCurveUniformButton), perChannelUniform ? TRUE : FALSE);
-    }
-    EnableWindow(GetDlgItem(window, kCurveFoundButton), found ? TRUE : FALSE);
-    EnableWindow(GetDlgItem(window, kCurvePresetButton),
-                 found && reinterpret_cast<const std::int8_t&>(app->state.lightA[0]) >= 0 ? TRUE
-                                                                                          : FALSE);
-
-    RECT client{};
-    GetClientRect(window, &client);
-    RECT dirty{kCurveDirtyLeft, client.bottom - kCurveDirtyTopMargin, kCurveDirtyRight,
-               client.bottom - kCurveDirtyBottomMargin};
-    InvalidateRect(window, &dirty, FALSE);
-}
-
 // ===========================================================================
 // 0x0043DAD0 - case-242 camera "frame control" apply (x64 sub_7FF7CB4BC330)
 // ===========================================================================
@@ -383,10 +128,6 @@ void ApplyCameraFrameScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043DAD0
 // then scales + adds each angle (z takes pair 5, x pair 3, y pair 4),
 // rebuilds Rz * Rx * Ry (rotZ, mul rotX, mul rotY) and writes the
 // quaternion back via D3DXQuaternionRotationMatrix.
-// Tail: PanelPaint (x64 sub_7FF7CB480EA0), CurvePanelRepaint (x64
-// sub_7FF7CB482BB0), SeekModelFrame(model, currentFrame,
-// playbackPhysicsMode) (x64 sub_7FF7CB4EBD90), dirty 0xA0B0D = 1,
-// PostViewRefresh (x64 sub_7FF7CB440DD0).
 // =========================================================================//
 void ApplyBoneFrameScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E000
     mdl::ModelRecord* model = app->ModelSlot(app->state.slotIdx);
@@ -443,7 +184,7 @@ void ApplyBoneFrameScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E000
         }
     }
     PanelPaint(app);        // 0x414610 (x64 sub_7FF7CB480EA0)
-    CurvePanelRepaint(app); // x64 sub_7FF7CB482BB0
+    SelectionReeval(app);
     SeekModelFrame(*model, app->state.currentFrame,
                    app->state.playbackPhysicsMode); // 0x4B4260 (x64 0x4EBD90)
     app->SceneModified() = 1;                       // x64 0xA1B31 dirty byte
@@ -480,7 +221,7 @@ void ApplyMorphScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E680
         }
     }
     PanelPaint(app);        // 0x414610 (x64 sub_7FF7CB480EA0)
-    CurvePanelRepaint(app); // x64 sub_7FF7CB482BB0
+    SelectionReeval(app);
     SeekModelFrame(*model, app->state.currentFrame,
                    app->state.playbackPhysicsMode); // 0x4B4260 (x64 0x4EBD90)
     SyncModelEditControls(model);                   // x64 sub_7FF7CB4ED750

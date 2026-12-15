@@ -61,12 +61,12 @@ void MMDApp::InitDefaults() {
     s.CurrentFrame() = 0;
     s.DraggedInterpolationPoint() = InterpolationControlPoint::None;
 
-    // 6-iteration light-default loop
+    auto& curves = state.curveClipboard;
     for (int i = 0; i < 6; ++i) {
-        state.lightA[i] = static_cast<unsigned char>(-64);
-        state.lightB[i] = 0;
-        state.lightC[i] = 64;
-        state.lightD[i] = 127;
+        curves.x1[i] = 0xC0; // Outside the panel until the first copy.
+        curves.y1[i] = 0;
+        curves.x2[i] = 64;
+        curves.y2[i] = 127;
     }
 
     BonePoseClipboard() = nullptr;

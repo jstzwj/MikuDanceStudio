@@ -87,12 +87,12 @@ struct NativeEditor {
                 gravityBuffers.push_back(records);
         }
     }
-    void Dispatch(int id) {
+    void Dispatch(WPARAM message, HWND control = nullptr) {
 #if defined(_M_X64)
-        binary.Function<void (*)(HWND, WPARAM)>(0x3F550)(nullptr, id);
+        binary.Function<void (*)(HWND, WPARAM)>(0x3F550)(control, message);
 #else
         using Command = void(__thiscall*)(MMDAppState*, HWND, WPARAM);
-        binary.Function<Command>(0x7E8A0)(&app->state, nullptr, id);
+        binary.Function<Command>(0x7E8A0)(&app->state, control, message);
 #endif
     }
     void SetPhysicsDisabled(bool disabled) {
@@ -570,6 +570,298 @@ void ExerciseTimeline(MMDApp& port, NativeEditor& editor) {
     modifiers(false);
 }
 
+struct CurveSurface {
+    MMDApp& app;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP bitmap{};
+    HGDIOBJ previous{};
+    void* pixels{};
+
+    explicit CurveSurface(MMDApp& target) : app(target) {
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), 128, -128, 1, 32, BI_RGB};
+        bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        Check(dc && bitmap && pixels, "curve surface");
+        previous = SelectObject(dc, bitmap);
+        app.CurveDC() = dc;
+    }
+    ~CurveSurface() {
+        app.CurveDC() = nullptr;
+        SelectObject(dc, previous);
+        DeleteObject(bitmap);
+        DeleteDC(dc);
+    }
+};
+
+void ExerciseCurves(Fixture& fixture, NativeEditor& editor) {
+    auto& app = *fixture.app;
+    auto& native = *editor.app;
+    CurveSurface portPanel(app), nativePanel(native);
+    TimelineSurface portTimeline(app), nativeTimeline(native);
+    const auto window = fixture.window;
+    const int combo = panel::kInterpCurveCombo;
+    SendDlgItemMessageA(window, combo, CB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < 7; ++i)
+        fixture.Add(combo, "channel");
+    RECT client{};
+    GetClientRect(window, &client);
+    const int bottom = client.bottom;
+    const HWND buttons[] = {GetDlgItem(window, panel::kCurveCopyButton),
+                            GetDlgItem(window, panel::kCurvePasteButton),
+                            GetDlgItem(window, panel::kCurveLinearButton)};
+    const auto buttonState = [&] {
+        std::array<BOOL, 3> enabled{};
+        for (std::size_t i = 0; i < enabled.size(); ++i)
+            enabled[i] = IsWindowEnabled(buttons[i]);
+        return enabled;
+    };
+    int steps = 0;
+    const auto check = [&](const char* action) {
+        ++steps;
+        const auto& a = app.state;
+        const auto& b = native.state;
+        Check(a.curveHandlesVisible == b.curveHandlesVisible &&
+                  !std::memcmp(a.curveHandles, b.curveHandles, sizeof a.curveHandles) &&
+                  app.DraggedInterpolationPoint() == native.DraggedInterpolationPoint(),
+              "curve handle state");
+        Check(!std::memcmp(&a.curveClipboard, &b.curveClipboard, sizeof a.curveClipboard),
+              "curve clipboard");
+        Check(app.SceneModified() == native.SceneModified(), "curve scene dirty flag");
+        Check(app.SelectedModel()->UndoCursor() == native.SelectedModel()->UndoCursor() &&
+                  app.SelectedModel()->LatestUndoCursor() ==
+                      native.SelectedModel()->LatestUndoCursor(),
+              "curve undo history");
+        for (unsigned i = 0; i < app.SelectedModel()->boneCount + 16; ++i) {
+            Check(!std::memcmp(app.CameraKeys()[i].interpolation,
+                               native.CameraKeys()[i].interpolation, 24),
+                  "camera curve bytes");
+            Check(!std::memcmp(app.SelectedModel()->boneKeys[i].interpolation,
+                               native.SelectedModel()->boneKeys[i].interpolation, 16),
+                  "bone curve bytes");
+        }
+        GdiFlush();
+        const auto* actual = static_cast<const DWORD*>(portPanel.pixels);
+        const auto* expected = static_cast<const DWORD*>(nativePanel.pixels);
+        for (int i = 0; i < 128 * 128; ++i)
+            if (actual[i] != expected[i]) {
+                std::fprintf(stderr, "step %d %s pixel (%d,%d) %08lx, native %08lx\n", steps,
+                             action, i % 128, i / 128, actual[i], expected[i]);
+                Check(false, "curve panel pixels");
+            }
+    };
+    const auto command = [&](WPARAM message, HWND control = nullptr) {
+        const auto before = buttonState();
+        CommandDispatch(control, message);
+        const auto actual = buttonState();
+        // The fixture shares its controls between the two editors.
+        for (std::size_t i = 0; i < before.size(); ++i)
+            EnableWindow(buttons[i], before[i]);
+        editor.Dispatch(message, control);
+        Check(buttonState() == actual, "copy, paste and linear button availability");
+        check(LOWORD(message) == combo ? "channel change" : "command");
+    };
+    const auto selectChannel = [&](int channel) {
+        fixture.Pick(combo, channel);
+        command(MAKEWPARAM(combo, CBN_SELCHANGE), GetDlgItem(window, combo));
+    };
+    const auto press = [&](int x, int y) {
+        app.MouseX() = native.MouseX() = x;
+        app.MouseY() = native.MouseY() = y;
+        HandleLButtonDown(&app);
+        editor.Button(true);
+        check("press");
+    };
+    const auto release = [&] {
+        HandleLButtonUp(&app);
+        editor.Button(false);
+        check("release");
+    };
+    const auto move = [&](int x, int y) {
+        HandleMouseMove(WORD(x), WORD(y));
+        editor.Move(x, y);
+        check("move");
+    };
+    for (auto* side : {&app, &native}) {
+        Seed(*side->SelectedModel());
+        side->CameraKeys()[0].selected = side->CameraKeys()[1].selected = 1;
+        side->CameraKeys()[0].next = 1;
+        side->CameraKeys()[1].frame = 12;
+    }
+    for (bool camera : {true, false}) {
+        app.CameraMode() = native.CameraMode() = camera;
+        const int channels = camera ? 6 : 4;
+        enum class Pattern {
+            Empty,
+            Uniform,
+            ByChannel,
+            ByKey
+        };
+        const auto seed = [&](Pattern pattern) {
+            for (auto* side : {&app, &native}) {
+                auto& model = *side->SelectedModel();
+                for (int i = 0; i < 2; ++i) {
+                    auto& bone = model.boneKeys[i ? model.boneCount : 0];
+                    auto& key = side->CameraKeys()[i];
+                    if (camera)
+                        key.selected = pattern != Pattern::Empty;
+                    else
+                        bone.allocated = pattern != Pattern::Empty;
+                    for (int c = 0; c < channels; ++c) {
+                        const int offset = (pattern >= Pattern::ByChannel ? c : 0) +
+                                           (pattern == Pattern::ByKey ? i : 0);
+                        const int values[] = {20 + offset, 36 - offset, 98 - offset, 107 + offset};
+                        for (int j = 0; j < 4; ++j) {
+                            const auto value = static_cast<std::uint8_t>(values[j]);
+                            if (camera)
+                                key.interpolation[j][c] = value;
+                            else
+                                bone.interpolation[4 * j + c] = value;
+                        }
+                    }
+                }
+            }
+        };
+        for (auto pattern :
+             {Pattern::Empty, Pattern::Uniform, Pattern::ByChannel, Pattern::ByKey}) {
+            seed(pattern);
+            for (int channel = 0; channel <= channels; ++channel)
+                selectChannel(channel);
+        }
+        seed(Pattern::ByChannel);
+        selectChannel(channels);
+        command(panel::kCurveCopyButton);
+        command(panel::kCurveLinearButton);
+        command(panel::kCurvePasteButton);
+        selectChannel(2);
+        command(panel::kCurveCopyButton);
+        selectChannel(channels);
+        command(panel::kCurvePasteButton);
+        for (int channel : {channels, 1}) {
+            seed(Pattern::Uniform);
+            app.SceneModified() = native.SceneModified() = 0;
+            selectChannel(channel);
+            press(8 + 20 + 5, bottom - 8 - 36);
+            release();
+            app.PlaybackActive() = native.PlaybackActive() = 1;
+            press(8 + 20, bottom - 8 - 36);
+            release();
+            app.PlaybackActive() = native.PlaybackActive() = 0;
+            press(8 + 20 - 4, bottom - 8 - 36);
+            Check(app.DraggedInterpolationPoint() == InterpolationControlPoint::First,
+                  "first handle");
+            move(-6, bottom + 3);
+            move(119, bottom - 34);
+            move(72, bottom - 71);
+            release();
+            selectChannel(channel);
+            press(8 + 98, bottom - 8 - 107);
+            Check(app.DraggedInterpolationPoint() == InterpolationControlPoint::Second,
+                  "second handle");
+            move(156, bottom - 160);
+            move(30, bottom - 63);
+            release();
+            selectChannel(channel);
+            if (!camera) {
+                command(panel::kUndoButton);
+                command(panel::kRedoButton);
+            }
+            command(panel::kCurveLinearButton);
+            command(panel::kCurvePasteButton);
+        }
+    }
+    // The two handles overlap. A press at their common center takes the first.
+    app.CameraMode() = native.CameraMode() = 1;
+    for (auto* side : {&app, &native}) {
+        for (int i : {0, 1}) {
+            auto& curves = side->CameraKeys()[i].interpolation;
+            for (int channel = 0; channel < 6; ++channel) {
+                curves[0][channel] = curves[2][channel] = 50 + channel;
+                curves[1][channel] = curves[3][channel] = 70 + channel;
+            }
+        }
+    }
+    selectChannel(0);
+    press(58, bottom - 78);
+    Check(app.DraggedInterpolationPoint() == InterpolationControlPoint::First,
+          "overlapping handles");
+    move(38, bottom - 65);
+    release();
+    selectChannel(6);
+    command(panel::kCurveCopyButton);
+    app.CameraMode() = native.CameraMode() = 0;
+    selectChannel(4);
+    command(panel::kCurvePasteButton);
+    command(panel::kCurveLinearButton);
+    // An all-channel bone copy replaces only four of the six camera slots.
+    command(panel::kCurveCopyButton);
+    app.CameraMode() = native.CameraMode() = 1;
+    selectChannel(6);
+    command(panel::kCurveLinearButton);
+    command(panel::kCurvePasteButton);
+    Check(app.CameraKeys()[0].interpolation[0][3] == 20 &&
+              app.CameraKeys()[0].interpolation[0][4] == 54 &&
+              app.CameraKeys()[0].interpolation[0][5] == 55,
+          "distance and FOV clipboard slots");
+    // Sweep the whole control range with crossed, flat and steep curves.
+    for (int x = 0; x <= 127; ++x) {
+        for (auto* side : {&app, &native}) {
+            for (int i : {0, 1}) {
+                auto& curve = side->CameraKeys()[i].interpolation;
+                curve[0][0] = x;
+                curve[1][0] = (37 * x) % 128;
+                curve[2][0] = 127 - x;
+                curve[3][0] = (13 * x) % 128;
+            }
+        }
+        selectChannel(0);
+    }
+    for (auto* side : {&app, &native}) {
+        side->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+        auto& model = *side->SelectedModel();
+        std::fill_n(model.boneSelection, model.boneCount, 0);
+        model.boneSelection[0] = 1;
+    }
+
+    for (bool camera : {true, false}) {
+        app.CameraMode() = native.CameraMode() = camera;
+        selectChannel(camera ? 6 : 4);
+        for (int autoMode : {BST_UNCHECKED, BST_CHECKED}) {
+            Check(CheckDlgButton(window, panel::kAutoInterpolationCheckbox, autoMode) != FALSE,
+                  "set automatic interpolation");
+            // Overwrite, append and insert between existing keys. Include a
+            // turn, a constant lane and a run in the same direction.
+            for (int frame : {2, 10, 6, 4, 8, 0, autoMode == BST_CHECKED ? 5 : 9}) {
+                for (auto* side : {&app, &native}) {
+                    side->CurrentFrame() = frame;
+                    auto& bone = side->SelectedModel()->boneTable[0];
+                    bone.trans[0] = static_cast<float>(frame);
+                    bone.trans[1] = frame == 6 ? -2.0f : 3.0f;
+                    bone.trans[2] = 0;
+                }
+                command(camera ? panel::kRegisterCameraButton : panel::kRegisterFrameButton);
+                const auto& model = *app.SelectedModel();
+                if (camera) {
+                    const auto* keys = app.CameraKeys();
+                    Check(std::any_of(keys, keys + 12,
+                                      [frame](const auto& key) {
+                                          return key.selected &&
+                                                 key.frame == static_cast<unsigned>(frame);
+                                      }),
+                          "registered camera key");
+                } else {
+                    Check(std::any_of(model.boneKeys, model.boneKeys + model.boneCount + 12,
+                                      [frame](const auto& key) {
+                                          return key.allocated &&
+                                                 key.frame == static_cast<unsigned>(frame);
+                                      }),
+                          "registered bone key");
+                }
+            }
+        }
+    }
+    std::printf("%d curve editor states match MMD\n", steps);
+}
+
 void ExerciseViewportHistory(MMDApp& app, NativeEditor& editor) {
     auto& port = *app.SelectedModel();
     auto& native = *editor.app->SelectedModel();
@@ -814,7 +1106,8 @@ int main(int argc, char** argv) {
     try {
         const bool timeline = argc == 4 && std::string(argv[3]) == "--timeline";
         const bool viewport = argc == 4 && std::string(argv[3]) == "--viewport";
-        Check((argc == 3 || timeline || viewport) && std::string(argv[1]) == "--original",
+        const bool curves = argc == 4 && std::string(argv[3]) == "--curves";
+        Check((argc == 3 || timeline || viewport || curves) && std::string(argv[1]) == "--original",
               "original MMD path");
         OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
         Fixture fixture(true);
@@ -832,6 +1125,8 @@ int main(int argc, char** argv) {
             ExerciseTimeline(*fixture.app, editor);
         else if (viewport)
             ExerciseViewportHistory(*fixture.app, editor);
+        else if (curves)
+            ExerciseCurves(fixture, editor);
         else
             Exercise(fixture, editor);
         Check(!dialogs, "unexpected dialogs");

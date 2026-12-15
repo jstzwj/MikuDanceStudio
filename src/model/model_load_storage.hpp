@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mikudancestudio/model.hpp"
+#include "interpolation_curve.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -90,8 +91,7 @@ inline void InitializeAnimation(mdl::ModelRecord& model) {
     model.morphTimelineRows = AllocateUninitialized<std::int32_t>(model.morphCount);
     for (std::uint32_t i = 0; i < model.boneCount; ++i) {
         auto& key = model.boneKeys[i];
-        std::fill_n(key.interpolation, 8, 20);
-        std::fill_n(key.interpolation + 8, 8, 107);
+        mdl::ResetBoneInterpolation(key);
         key.rotation[3] = 1.0f;
     }
 }

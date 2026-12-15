@@ -30,6 +30,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "interpolation_panel.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -402,7 +403,8 @@ void HandleWindowPaint(MMDApp* app) {
 
     BitBlt(hdc, 6, 95, side - 10, 50, app->TimelineDC(), 0, 0, SRCCOPY);
     BitBlt(hdc, 6, 145, side - 25, rc.bottom - 393, app->PanelDC(), 0, 0, SRCCOPY);
-    BitBlt(hdc, 8, rc.bottom - 135, 128, 128, app->CurveDC(), 0, 0, SRCCOPY);
+    const auto curve = CurvePanelRect(rc.bottom);
+    BitBlt(hdc, curve.left, curve.top, kCurvePanelSize, kCurvePanelSize, app->CurveDC(), 0, 0, SRCCOPY);
     EndPaint(hwnd, &ps);
 
     app->state.messageSeen = 1;

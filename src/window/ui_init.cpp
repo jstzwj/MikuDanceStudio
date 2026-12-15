@@ -35,6 +35,7 @@
 #include <new>
 
 #include "mikudancestudio/d3dx_api.hpp"
+#include "../model/global_key_track.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
@@ -43,6 +44,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "interpolation_panel.hpp"
 #include "ui_controls.inc"
 
 namespace mikudancestudio {
@@ -241,8 +243,8 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     s.PanelSpareBitmap() = spare;
     SelectObject(s.PanelDC(), panel);
 
-    s.CurveDC() = CreateCompatibleDC(hdc);                   // 0x466E2F
-    HBITMAP curve = CreateCompatibleBitmap(hdc, 0x80, 0x80); // 0x466E46
+    s.CurveDC() = CreateCompatibleDC(hdc);
+    HBITMAP curve = CreateCompatibleBitmap(hdc, kCurvePanelSize, kCurvePanelSize);
     s.CurveBitmap() = curve;
     SelectObject(s.CurveDC(), curve);
 
@@ -453,12 +455,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     cam[0].fov = 30;
     for (std::size_t k = 0; k < mdl::kTimelineKeyCapacity; ++k) { // 0x467780
         cam[k].parentModel = -1;
-        for (int j = 0; j < 6; ++j) {
-            cam[k].interpolation[0][j] = 20; // x1 column, 6 channels
-            cam[k].interpolation[1][j] = 20; // y1 column
-            cam[k].interpolation[2][j] = 107;
-            cam[k].interpolation[3][j] = 107;
-        }
+        mdl::ResetCameraInterpolation(cam[k]);
     }
 
     // ---- 0x46787E..0x467967: light cluster + device light 0 ---------------

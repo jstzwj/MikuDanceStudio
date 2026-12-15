@@ -26,6 +26,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "edit_history.hpp"
 #include "frame_clipboard.hpp"
+#include "interpolation_panel.hpp"
 #include "../model/selected_keys.hpp"
 
 namespace mikudancestudio {
@@ -209,19 +210,6 @@ float FrameToSeconds(std::int32_t v) {
     return static_cast<float>(d / 30.0); // dbl_52BA68
 }
 
-// First selected frame in the app+0x374 table (0x54 stride, selection byte
-// +0x48); returns -1 when none found within the 0x2710-entry scan (cases
-// 430/431/432, 0x2F8 != 0 branch).
-std::int32_t FindFirstSelectedCameraKey(MMDApp* app) {
-    auto* keys = app->CameraKeys();
-    for (std::int32_t i = 0; i < 0x2710; ++i) {
-        if (keys[i].selected != 0) {
-            return i;
-        }
-    }
-    return -1;
-}
-
 template <typename Key>
 void SelectGlobalFrameRange(Key* keys, std::uint32_t from, std::uint32_t to) {
     for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
@@ -231,56 +219,6 @@ void SelectGlobalFrameRange(Key* keys, std::uint32_t from, std::uint32_t to) {
             key.selected = 1;
         }
     }
-}
-
-// First marked bone key; returns -1 when none is present.
-std::int32_t FirstSelectedBoneKey(mdl::ModelRecord* model) {
-    mdl::BoneKey* keys = model->boneKeys;
-    for (std::int32_t i = 0; i < static_cast<std::int32_t>(mdl::kBoneKeyCapacity); ++i) {
-        if (keys[i].allocated != 0) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-static void ReadBoneCurveChannel(MMDApp* app, const mdl::BoneKey& key, std::size_t channel,
-                                 std::size_t row) {
-    app->state.lightA[row] = key.interpolation[channel];
-    app->state.lightB[row] = key.interpolation[4 + channel];
-    app->state.lightC[row] = key.interpolation[8 + channel];
-    app->state.lightD[row] = key.interpolation[12 + channel];
-}
-
-static void WriteBoneCurveChannel(MMDApp* app, mdl::BoneKey& key, std::size_t channel,
-                                  std::size_t row) {
-    key.interpolation[channel] = app->state.lightA[row];
-    key.interpolation[4 + channel] = app->state.lightB[row];
-    key.interpolation[8 + channel] = app->state.lightC[row];
-    key.interpolation[12 + channel] = app->state.lightD[row];
-}
-
-static void ResetBoneCurveChannel(mdl::BoneKey& key, std::size_t channel) {
-    key.interpolation[channel] = 0x14;
-    key.interpolation[4 + channel] = 0x14;
-    key.interpolation[8 + channel] = 0x6B;
-    key.interpolation[12 + channel] = 0x6B;
-}
-
-static void ReadCameraCurveChannel(MMDApp* app, const mdl::CameraKey& key, std::size_t channel,
-                                   std::size_t row) {
-    app->state.lightA[row] = key.interpolation[0][channel];
-    app->state.lightB[row] = key.interpolation[1][channel];
-    app->state.lightC[row] = key.interpolation[2][channel];
-    app->state.lightD[row] = key.interpolation[3][channel];
-}
-
-static void WriteCameraCurveChannel(MMDApp* app, mdl::CameraKey& key, std::size_t channel,
-                                    std::size_t row) {
-    key.interpolation[0][channel] = app->state.lightA[row];
-    key.interpolation[1][channel] = app->state.lightB[row];
-    key.interpolation[2][channel] = app->state.lightC[row];
-    key.interpolation[3][channel] = app->state.lightD[row];
 }
 
 // The range selector accepts both localized labels and track names.
@@ -621,154 +559,6 @@ static void SyncKeyframeSelection(MMDApp* app) {
     SelectionReeval(app);
 }
 
-// ------------------------------------------------------------------
-// 430 (0x00481109): light colour <- selected frame.  Combo 0x1B1
-// cursor selects the source row; the source frame is the first frame
-// whose selection mark is set (0x2F8 != 0: app+0x374 table, 0x54
-// stride, mark +0x48, 0x2710 limit; 0x2F8 == 0: model+0x26E0, 0x3C
-// stride, mark +0x38, kBoneKeyCapacity limit).  With cursor < 6 (or < 4) a
-// single frame is copied into all rows, otherwise the first 6 (4)
-// frames are copied row by row.  Colour bytes: R/G/B/aux at +0x28/
-// +0x2E/+0x34/+0x3A (0x54-stride) or +0x0C/+0x10/+0x14/+0x18
-// (0x3C-stride) -> 0x9DA0A/0x9DA10/0x9DA16/0x9DA1C rows.  Ends with
-// EnableWindow(0x1AF) + SetFocus.
-// ------------------------------------------------------------------
-static void CopyInterpolationCurve(MMDApp* app, HWND hwnd) {
-    const LRESULT sel =
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
-    if (app->CameraMode() != 0) {
-        const std::int32_t idx = FindFirstSelectedCameraKey(app);
-        if (idx < 0) {
-            SetFocus(hwnd);
-            return; // was: break (switch exit)
-        }
-        EnableWindow(GetDlgItem(hwnd, panel::kCurvePasteButton), TRUE);
-        auto* keys = app->CameraKeys();
-        for (std::int32_t i = 0; i < 6; ++i) {
-            const std::int32_t row = (sel < 6) ? sel : i;
-            ReadCameraCurveChannel(app, keys[idx], row, i);
-        }
-        SetFocus(hwnd);
-    } else {
-        mdl::ModelRecord* model = ActiveModel(app);
-        const std::int32_t idx = FirstSelectedBoneKey(model);
-        if (idx < 0) {
-            SetFocus(hwnd);
-            return; // was: break (switch exit)
-        }
-        EnableWindow(GetDlgItem(hwnd, panel::kCurvePasteButton), TRUE);
-        mdl::BoneKey* keys = model->boneKeys;
-        if (sel < 4) {
-            // 6 rows duplicated from the single frame at idx+sel
-            for (std::int32_t i = 0; i < 6; ++i) {
-                ReadBoneCurveChannel(app, keys[idx], static_cast<std::size_t>(sel), i);
-            }
-        } else {
-            // All four interpolation channels into the first four rows.
-            for (std::int32_t i = 0; i < 4; ++i) {
-                ReadBoneCurveChannel(app, keys[idx], i, i);
-            }
-        }
-        SetFocus(hwnd);
-    }
-}
-// ------------------------------------------------------------------
-// 431 (0x00481430): light colour -> selected frames (inverse of 430).
-// Every frame with its selection mark set receives the colour of the
-// combo-0x1B1 row (single frame at cursor offset) or all 6/4 rows;
-// byte 0xA0B0D dirty; 0x2F8==0 branch runs SnapshotSelectedKeysForUndo first and uses
-// the model+0x26E0 table; ends SelectionReeval + SetFocus.
-// ------------------------------------------------------------------
-static void PasteInterpolationCurve(MMDApp* app, HWND hwnd) {
-    app->SceneModified() = 1;
-    const LRESULT sel =
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
-    if (app->CameraMode() != 0) {
-        auto* keys = app->CameraKeys();
-        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-            mdl::CameraKey& key = keys[i];
-            if (key.selected == 0) {
-                continue;
-            }
-            if (sel < 6) {
-                WriteCameraCurveChannel(app, key, static_cast<std::size_t>(sel), sel);
-            } else {
-                for (std::int32_t channel = 0; channel < 6; ++channel) {
-                    WriteCameraCurveChannel(app, key, channel, channel);
-                }
-            }
-        }
-        SelectionReeval(app);
-        SetFocus(hwnd);
-    } else {
-        mdl::ModelRecord* model = ActiveModel(app);
-        // original: 0x4A1510(ecx = model, frame = dword app+0x980)
-        SnapshotSelectedKeysForUndo(model, app->state.currentFrame);
-        mdl::BoneKey* keys = model->boneKeys;
-        for (std::int32_t i = 0; i < static_cast<std::int32_t>(mdl::kBoneKeyCapacity); ++i) {
-            mdl::BoneKey& key = keys[i];
-            if (key.allocated == 0) {
-                continue;
-            }
-            if (sel < 4) {
-                WriteBoneCurveChannel(app, key, static_cast<std::size_t>(sel), sel);
-            } else {
-                for (std::int32_t channel = 0; channel < 4; ++channel) {
-                    WriteBoneCurveChannel(app, key, channel, channel);
-                }
-            }
-        }
-        SelectionReeval(app);
-        SetFocus(hwnd);
-    }
-}
-// ------------------------------------------------------------------
-// 432 (0x004816E6): light colour reset - same sweep as 431 but the
-// colour bytes are fixed to 0x14/0x14/0x6B/0x6B instead of the row
-// values (0x2F8==0 branch uses model+0x26E0 with +0x0C/+0x10/+0x14/
-// +0x18; 0x2F8!=0 uses app+0x374 with +0x28/+0x2E/+0x34/+0x3A).
-// ------------------------------------------------------------------
-static void ResetInterpolationCurves(MMDApp* app, HWND hwnd) {
-    app->SceneModified() = 1;
-    const LRESULT sel =
-        SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_GETCURSEL, 0, 0);
-    if (app->CameraMode() != 0) {
-        auto* keys = app->CameraKeys();
-        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-            mdl::CameraKey& key = keys[i];
-            if (key.selected == 0) {
-                continue;
-            }
-            if (sel < 6) {
-                mdl::ResetCameraCurveChannel(key, static_cast<std::size_t>(sel));
-            } else {
-                mdl::ResetCameraInterpolation(key);
-            }
-        }
-        SelectionReeval(app);
-        SetFocus(hwnd);
-    } else {
-        mdl::ModelRecord* model = ActiveModel(app);
-        // original: 0x4A1510(ecx = model, frame = dword app+0x980)
-        SnapshotSelectedKeysForUndo(model, app->state.currentFrame);
-        mdl::BoneKey* keys = model->boneKeys;
-        for (std::int32_t i = 0; i < static_cast<std::int32_t>(mdl::kBoneKeyCapacity); ++i) {
-            mdl::BoneKey& key = keys[i];
-            if (key.allocated == 0) {
-                continue;
-            }
-            if (sel < 4) {
-                ResetBoneCurveChannel(key, static_cast<std::size_t>(sel));
-            } else {
-                for (std::int32_t channel = 0; channel < 4; ++channel) {
-                    ResetBoneCurveChannel(key, channel);
-                }
-            }
-        }
-        SelectionReeval(app);
-        SetFocus(hwnd);
-    }
-}
 // ------------------------------------------------------------------
 // 435 (0x0047EB7B): load model.  SetCurrentDirectoryW(ExeDir), dirty
 // 0xBC, zeroed 0x200-wide file buffer + OPENFILENAMEW (0x4C),
@@ -1128,16 +918,16 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         break;
     }
 
-    case panel::kCurveCopyButton: // curve <- frame (0x00481109) -> CopyInterpolationCurve
-        CopyInterpolationCurve(app, hwnd);
+    case panel::kCurveCopyButton:
+        CopyInterpolationCurve(*app);
         break;
 
-    case panel::kCurvePasteButton: // curve -> frames (0x00481430) -> PasteInterpolationCurve
-        PasteInterpolationCurve(app, hwnd);
+    case panel::kCurvePasteButton:
+        ApplyInterpolationCurve(*app, CurveSource::Clipboard);
         break;
 
-    case panel::kCurveLinearButton: // curve reset (0x004816E6) -> ResetInterpolationCurves
-        ResetInterpolationCurves(app, hwnd);
+    case panel::kCurveLinearButton:
+        ApplyInterpolationCurve(*app, CurveSource::Linear);
         break;
 
     case panel::kLoadModelButton: // load model (0x0047EB7B) -> OpenModelFile

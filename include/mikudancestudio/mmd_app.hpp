@@ -85,12 +85,6 @@ enum class TimelineSelectionBand : std::uint8_t {
     ModelDisplay = 7,
 };
 
-enum class InterpolationControlPoint : std::uint8_t {
-    None = 0,
-    First = 1,
-    Second = 2,
-};
-
 enum class ScreenCaptureMode : std::int32_t {
     Disabled = 0,
     FullFrame = 1,
@@ -257,10 +251,10 @@ public:
     std::uint8_t& SceneModified() { return state.sceneModified; }
     std::uint8_t SceneModified() const { return state.sceneModified; }
     InterpolationControlPoint& DraggedInterpolationPoint() {
-        return reinterpret_cast<InterpolationControlPoint&>(state.draggedInterpolationPoint);
+        return state.draggedInterpolationPoint;
     }
     InterpolationControlPoint DraggedInterpolationPoint() const {
-        return static_cast<InterpolationControlPoint>(state.draggedInterpolationPoint);
+        return state.draggedInterpolationPoint;
     }
     std::uint8_t& TimelineDragActive() { return state.timelineDragActive; }
     std::int32_t& MouseX() { return state.mouseX; }

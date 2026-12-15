@@ -361,9 +361,6 @@ bool DefaultSelChangeChain(MMDApp* app, HWND hwnd, HWND ctrl) {
         return true;
     }
 
-    // ---- 0x1B1 (0x48f263): light-colour interpolation row combo ->
-    // SelectionReeval (the x64 chain jumps straight into case 431's tail
-    // at 0x7ff7cb463665 for the same effect).
     if (ctrl == GetDlgItem(hwnd, panel::kInterpCurveCombo)) {
         SelectionReeval(app);
         SetFocus(hwnd);

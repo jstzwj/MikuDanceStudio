@@ -296,10 +296,14 @@ void TestCurves() {
     f.app->DraggedInterpolationPoint() = mds::InterpolationControlPoint::First;
     f.app->MouseX() = -50;
     f.app->MouseY() = 999;
+    const auto pen = GetCurrentObject(f.dc, OBJ_PEN);
+    const auto brush = GetCurrentObject(f.dc, OBJ_BRUSH);
     mds::DragInterpolationControlPoint(f.app.get());
+    Check(GetCurrentObject(f.dc, OBJ_PEN) == pen && GetCurrentObject(f.dc, OBJ_BRUSH) == brush,
+          "curve preview restores the drawing objects");
     Check(last.interpolation[0][2] == 0 && last.interpolation[1][2] == 0 &&
-              f.app->state.interpCurveControlCache[2] == 200 &&
-              f.app->state.interpCurveControlCache[3] == 143,
+              f.app->state.curveHandles[1].x == 200 &&
+              f.app->state.curveHandles[1].y == 143,
           "curve drag clamps at zero and reads the opposite point as signed bytes");
     f.app->DraggedInterpolationPoint() = mds::InterpolationControlPoint::Second;
     f.app->MouseX() = 999;
@@ -316,6 +320,25 @@ void TestCurves() {
     Check(!IsWindowEnabled(GetDlgItem(f.window, mds::panel::kCurveLinearButton)) &&
               !IsWindowEnabled(GetDlgItem(f.window, mds::panel::kCurvePasteButton)),
           "empty curve selection disables linear and preset application");
+
+    last.selected = 1;
+    const auto unchanged = last;
+    const auto clipboard = f.app->state.curveClipboard;
+    f.app->SceneModified() = 0;
+    HWND combo = GetDlgItem(f.window, mds::panel::kInterpCurveCombo);
+    SendMessageA(combo, CB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+    mds::CommandDispatch(combo, MAKEWPARAM(mds::panel::kInterpCurveCombo, CBN_SELCHANGE));
+    f.app->MouseX() = f.app->MouseY() = 45;
+    mds::DragInterpolationControlPoint(f.app.get());
+    for (int id : {mds::panel::kCurveCopyButton, mds::panel::kCurvePasteButton,
+                   mds::panel::kCurveLinearButton}) {
+        Check(!IsWindowEnabled(GetDlgItem(f.window, id)), "no channel disables curve commands");
+        mds::CommandDispatch(nullptr, MAKEWPARAM(id, BN_CLICKED));
+    }
+    Check(!std::memcmp(&last, &unchanged, sizeof last) &&
+              !std::memcmp(&clipboard, &f.app->state.curveClipboard, sizeof clipboard) &&
+              !f.app->SceneModified() && !f.app->state.curveHandlesVisible,
+          "a missing channel leaves the selected key and clipboard intact");
     f.app->CameraKeys() = nullptr;
 }
 

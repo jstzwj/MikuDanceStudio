@@ -174,7 +174,6 @@ static const wchar_t kTitleOpenJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x958B\x30
 // their original VAs; not yet registered in ported_funcs.hpp).
 // ---------------------------------------------------------------------------
 void PanelPaint(MMDApp* app);                         // VA 0x00414610
-void SelectionReeval(MMDApp* app);                    // VA 0x00430510 (ui_selection_reeval.cpp)
 void CopyDirPathW(wchar_t* dest, const wchar_t* src); // VA 0x0042AE20 path copy
 
 // ---------------------------------------------------------------------------

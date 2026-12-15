@@ -635,9 +635,9 @@ struct Fixture {
                                (id >= panel::kMorphCombo0 && id <= panel::kMorphCombo3);
             const bool button = id == panel::kRegisterFrameButton || id == panel::kUndoButton ||
                                 id == panel::kRedoButton || id == panel::kDeleteFramesButton;
-            const bool perspective = id == panel::kPerspectiveCheckbox;
-            const char* type = combo ? "COMBOBOX" : (button || perspective ? "BUTTON" : "EDIT");
-            const DWORD style = combo ? CBS_DROPDOWNLIST : (perspective ? BS_CHECKBOX : 0);
+            const bool checkbox = id == panel::kPerspectiveCheckbox || id == panel::kAutoInterpolationCheckbox;
+            const char* type = combo ? "COMBOBOX" : (button || checkbox ? "BUTTON" : "EDIT");
+            const DWORD style = combo ? CBS_DROPDOWNLIST : (checkbox ? BS_CHECKBOX : 0);
             Check(CreateWindowExA(0, type, "0", WS_CHILD | style, 0, 0, 80, 80, window,
                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                   GetModuleHandleW(nullptr), nullptr) != nullptr,

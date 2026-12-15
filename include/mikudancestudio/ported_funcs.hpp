@@ -263,7 +263,6 @@ void ReloadModels(MMDApp*);                                   // VA 0x0042E640
 void PostModelReload(MMDApp*);                                // VA 0x0041A650 (0x41A650 was an
                                                               //  alias of this - decl removed)
 void SelectionReeval(MMDApp*);                                // VA 0x00430510
-void CurvePanelRepaint(MMDApp*);                              // x64 RVA 0x62BB0
 void DragInterpolationControlPoint(MMDApp*);                  // VA 0x00416280
 void InitSelectNavDialog(MMDApp*, HWND);                      // VA 0x00466630
 void SyncSelectAttachCombo(MMDApp*, HWND);                    // VA 0x00461C20

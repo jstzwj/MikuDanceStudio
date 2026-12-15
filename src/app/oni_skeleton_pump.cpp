@@ -62,7 +62,7 @@ void PumpKinectSkeleton(MMDApp* app, unsigned char selActive) {
     DisableKinect(app); // 0x42A020
     if (model != nullptr)
         RegisterKinectPoseCapture(model, static_cast<unsigned>(s.state.currentFrame)); // [0x1450]
-    CurvePanelRepaint(app); // 0x7FF7CB482BB0
+    SelectionReeval(app);
     if (model != nullptr)
         SeekModelFrame(*model, s.state.currentFrame,
                        s.PlaybackPhysicsMode()); // 0x7FF7CB4EBD90

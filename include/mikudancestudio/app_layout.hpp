@@ -26,6 +26,7 @@
 #include "mikudancestudio/clipboard_layout.hpp"
 #include "mikudancestudio/bone_binding.hpp"
 #include "mikudancestudio/path_workspace.hpp"
+#include "mikudancestudio/interpolation.hpp"
 #include "mikudancestudio/raw_pad.hpp"
 #include "mikudancestudio/viewport.hpp"
 
@@ -190,15 +191,10 @@ struct MMDAppState {
     std::int32_t rowHitBand2[200];   // x64 pin 486804
     std::int32_t rowHitBand3[200];   // x64 pin 487604
     std::int32_t rowHitAcc[40000]; // x64 pin 488404
-    // 0x9DA04..0x9DA0A: interp-curve editor panel state (uniform-curve
-    // found flag + the cached control-point pair, y as 127-complement)
-    unsigned char interpCurveUniformFound;    // +0x9DA04
-    unsigned char interpCurveControlCache[4]; // +0x9DA05..08
-    unsigned char draggedInterpolationPoint;
-    unsigned char lightA[6];
-    unsigned char lightB[6];
-    unsigned char lightC[6];
-    unsigned char lightD[6];
+    std::uint8_t curveHandlesVisible;
+    CurvePoint curveHandles[2]; // Panel coordinates, with Y increasing downwards.
+    InterpolationControlPoint draggedInterpolationPoint;
+    CurveClipboard curveClipboard;
     RawPad<2> pad100;
     // 0x9DA24: bone-copy count shared by copy/paste (496 gates and updates
     // it per emitted record; 497/498 gate on it), then the clipboard

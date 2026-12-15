@@ -11,6 +11,7 @@
 #include <iterator>
 
 #include "timeline_selection.hpp"
+#include "interpolation_panel.hpp"
 #include "slider_position.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
@@ -152,22 +153,6 @@ void ClickModelTrackName(MMDApp& app, mdl::ModelRecord& model, int row) {
     InvalidateSelectionReadouts(&app);
 }
 
-void BeginInterpolationDrag(MMDApp& app, int x, int y, int bottom) {
-    if (!app.state.interpCurveUniformFound || app.PlaybackActive())
-        return;
-    const auto& points = app.state.interpCurveControlCache;
-    for (int i = 0; i < 2; ++i) {
-        const int dx = x - static_cast<std::int8_t>(points[2 * i]);
-        const int dy = y - bottom - static_cast<std::int8_t>(points[2 * i + 1]);
-        if (dx <= 3 || dx >= 13 || dy <= -140 || dy >= -130)
-            continue;
-        if (auto* model = app.SelectedModel())
-            SnapshotSelectedKeysForUndo(model, app.CurrentFrame());
-        app.DraggedInterpolationPoint() =
-            i == 0 ? InterpolationControlPoint::First : InterpolationControlPoint::Second;
-        return;
-    }
-}
 } // namespace
 
 void HandleLButtonDown(MMDApp* app) {

@@ -18,6 +18,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "../window/slider_position.hpp"
 #include "bone_edit_history.hpp"
+#include "interpolation_curve.hpp"
 #include "key_links.hpp"
 #include "../window/edit_history.hpp"
 
@@ -112,72 +113,47 @@ template <class Key> void RemoveKey(Key* keys, std::size_t slot, std::size_t roo
     key.allocated = 0;
 }
 
-float BoneKeyValue(const mdl::BoneKey* keys, int index, int lane) {
-    return keys[index].position[lane];
+// Two adjacent segments share the tangent at their common key.
+void SetJointTangent(mdl::CurveChannel incoming, mdl::CurveChannel outgoing, bool continuing) {
+    if (continuing) {
+        incoming.SetSecond({87, 87});
+        outgoing.SetFirst({40, 40});
+    } else {
+        incoming.SetSecond({64, 127});
+        outgoing.SetFirst({64, 0});
+    }
 }
 
-void ResetBoneInterpolation(mdl::BoneKey& record, int lane) {
-    record.interpolation[lane] = 20;
-    record.interpolation[lane + 4] = 20;
-    record.interpolation[lane + 8] = 107;
-    record.interpolation[lane + 12] = 107;
-}
-
-// Rotation always uses the default Bezier curve.
 void RebuildBoneInterpolation(mdl::ModelRecord* model, int index, int lane) {
-    mdl::BoneKey* const keys = model->boneKeys;
-    mdl::BoneKey& record = keys[index];
-    if (lane >= 3 || index < static_cast<int>(model->boneCount)) {
-        ResetBoneInterpolation(record, lane);
+    auto* keys = model->boneKeys;
+    auto& key = keys[index];
+    auto curve = mdl::CurveAt(key, lane);
+    if (lane == 3 || index < static_cast<int>(model->boneCount)) {
+        curve.Set(kLinearCurve);
         return;
     }
 
-    const int previous = static_cast<int>(record.previous);
-    const float currentValue = BoneKeyValue(keys, index, lane);
-    float previousValue = BoneKeyValue(keys, previous, lane);
-    if (previousValue == currentValue) {
-        ResetBoneInterpolation(record, lane);
+    auto& previous = keys[key.previous];
+    const float start = previous.position[lane];
+    const float end = key.position[lane];
+    if (start == end) {
+        curve.Set(kLinearCurve);
         return;
     }
 
-    if (previous < static_cast<int>(model->boneCount)) {
-        record.interpolation[lane] = 64;
-        record.interpolation[lane + 4] = 0;
+    if (key.previous < model->boneCount) {
+        curve.SetFirst({64, 0});
     } else {
-        mdl::BoneKey& previousRecord = keys[previous];
-        const int beforePrevious = static_cast<int>(previousRecord.previous);
-        const float beforeValue = BoneKeyValue(keys, beforePrevious, lane);
-        if ((previousValue - beforeValue) * (currentValue - previousValue) > 0.0f) {
-            previousRecord.interpolation[lane + 8] = 87;
-            previousRecord.interpolation[lane + 12] = 87;
-            record.interpolation[lane] = 40;
-            record.interpolation[lane + 4] = 40;
-        } else {
-            previousRecord.interpolation[lane + 8] = 64;
-            previousRecord.interpolation[lane + 12] = 127;
-            record.interpolation[lane] = 64;
-            record.interpolation[lane + 4] = 0;
-        }
+        const float before = keys[previous.previous].position[lane];
+        SetJointTangent(mdl::CurveAt(previous, lane), curve, (start - before) * (end - start) > 0);
     }
 
-    const int next = static_cast<int>(record.next);
-    if (next == 0) {
-        record.interpolation[lane + 8] = 64;
-        record.interpolation[lane + 12] = 127;
-        return;
-    }
-    mdl::BoneKey& nextRecord = keys[next];
-    const float nextValue = BoneKeyValue(keys, next, lane);
-    if ((nextValue - currentValue) * (currentValue - previousValue) <= 0.0f) {
-        record.interpolation[lane + 8] = 64;
-        record.interpolation[lane + 12] = 127;
-        nextRecord.interpolation[lane] = 64;
-        nextRecord.interpolation[lane + 4] = 0;
+    if (key.next == 0) {
+        curve.SetSecond({64, 127});
     } else {
-        record.interpolation[lane + 8] = 87;
-        record.interpolation[lane + 12] = 87;
-        nextRecord.interpolation[lane] = 40;
-        nextRecord.interpolation[lane + 4] = 40;
+        auto& next = keys[key.next];
+        const float after = next.position[lane];
+        SetJointTangent(curve, mdl::CurveAt(next, lane), (after - end) * (end - start) > 0);
     }
 }
 
@@ -269,8 +245,7 @@ int RegisterBonePoseAtFrame(mdl::ModelRecord* model, int boneIndex,
             for (int lane = 0; lane < 4; ++lane)
                 RebuildBoneInterpolation(model, recordIndex, lane);
         } else if (inserted) {
-            for (int lane = 0; lane < 4; ++lane)
-                ResetBoneInterpolation(record, lane);
+            mdl::ResetBoneInterpolation(record);
         }
         record.allocated = 1;
     };
