@@ -45,6 +45,47 @@ struct NativeEditor {
 #endif
         RebuildTimelineTrackPanel(app.get());
     }
+    void Paint() {
+#if defined(_M_X64)
+        binary.Function<void (*)(MMDAppState*)>(0x60EA0)(&app->state);
+#else
+        binary.Function<void(__thiscall*)(MMDAppState*)>(0x14610)(&app->state);
+#endif
+    }
+    void Move(int x, int y) {
+#if defined(_M_X64)
+        binary.Function<void (*)(WORD, WORD)>(0x380C0)(WORD(x), WORD(y));
+#else
+        using MouseMove = void(__thiscall*)(MMDAppState*, WORD, WORD);
+        binary.Function<MouseMove>(0x44CC0)(&app->state, WORD(x), WORD(y));
+#endif
+    }
+    // The original stores one count and pointer for each of its eight tracks.
+    struct DragBand {
+        int count;
+        TimelineSelectionRecord* records;
+    };
+    DragBand DragSelection(TimelineSelectionBand band) const {
+        DragBand selected{};
+        const auto offset = offsetof(MMDAppState, reservedTimelineSelectionSlots) +
+                            static_cast<std::size_t>(band) * sizeof(DragBand);
+        std::memcpy(&selected, reinterpret_cast<const char*>(&app->state) + offset,
+                    sizeof selected);
+        return selected;
+    }
+    std::vector<TimelineSelectionRecord*> gravityBuffers;
+    void Button(bool down) {
+#if defined(_M_X64)
+        binary.Function<void (*)()>(down ? 0x39C60 : 0x3D670)();
+#else
+        binary.Function<void(__thiscall*)(MMDAppState*)>(down ? 0x46A70 : 0x4A9A0)(&app->state);
+#endif
+        // Both native builds forget to free the gravity track at mouse-up.
+        if (down && app->CameraMode() && app->DraggingTimelineKeys()) {
+            if (auto* records = DragSelection(TimelineSelectionBand::Gravity).records)
+                gravityBuffers.push_back(records);
+        }
+    }
     void Dispatch(int id) {
 #if defined(_M_X64)
         binary.Function<void (*)(HWND, WPARAM)>(0x3F550)(nullptr, id);
@@ -81,6 +122,8 @@ struct NativeEditor {
         auto release = binary.Function<Release>(0x109154);
         constexpr auto first = 0x350;
 #endif
+        for (auto* buffer : gravityBuffers)
+            release(buffer);
         void* records[9]{};
         std::memcpy(records, reinterpret_cast<const char*>(&app->state) + first, sizeof records);
         auto* displays = static_cast<mdl::DisplayClipboardRecord*>(records[3]);
@@ -214,6 +257,316 @@ void Compare(MMDApp& port, MMDApp& native) {
             }
         }
     }
+}
+
+// Use a colour-coded marker sheet so that an incorrect icon or mask row
+// shows up in the comparison even without loading either application's UI resources.
+struct TimelineSurface {
+    static constexpr int width = 256;
+    static constexpr int height = 128;
+    MMDApp& app;
+    HDC dc = CreateCompatibleDC(nullptr);
+    void* pixels = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ previous = nullptr;
+
+    explicit TimelineSurface(MMDApp& target) : app(target) {
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+        bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        Check(dc && bitmap && pixels, "timeline surface");
+        previous = SelectObject(dc, bitmap);
+        app.PanelDC() = dc;
+        app.PanelSpareBitmap() = CreateCompatibleBitmap(dc, width, height);
+        std::array<DWORD, 55 * 22> sheet{};
+        for (int y = 0; y < 22; ++y)
+            for (int x = 0; x < 44; ++x)
+                sheet[y * 55 + x] = (1 + x / 11 + 4 * (y / 11)) * 0x102030;
+        app.state.bmpRes101 = CreateBitmap(55, 22, 1, 32, sheet.data());
+        Check(app.PanelSpareBitmap() && app.state.bmpRes101,
+              "timeline background and marker sheet");
+        app.Renderer()->screenWidth = app.Renderer()->screenHeight = 900;
+    }
+    ~TimelineSurface() {
+        SelectObject(dc, previous);
+        DeleteObject(bitmap);
+        DeleteObject(app.PanelSpareBitmap());
+        DeleteObject(app.state.bmpRes101);
+        DeleteDC(dc);
+        app.PanelDC() = nullptr;
+        app.PanelSpareBitmap() = nullptr;
+        app.state.bmpRes101 = nullptr;
+    }
+    void CompareGrid(const TimelineSurface& other) const {
+        GdiFlush();
+        // Exclude the text ruler and the track names.
+        for (int y = 16; y < height; ++y) {
+            const auto* a = static_cast<const DWORD*>(pixels) + y * width;
+            const auto* b = static_cast<const DWORD*>(other.pixels) + y * width;
+            for (int x = 94; x < 230; ++x) {
+                if (a[x] != b[x]) {
+                    std::fprintf(stderr, "timeline (%d,%d): %08lx vs %08lx\n", x, y, a[x], b[x]);
+                    Check(false, "timeline grid pixels");
+                }
+            }
+        }
+    }
+};
+
+void ExerciseTimeline(MMDApp& port, NativeEditor& editor) {
+    auto& native = *editor.app;
+    TimelineSurface actualPanel(port), expectedPanel(native);
+    auto compare = [&] {
+        actualPanel.CompareGrid(expectedPanel);
+        Check(port.MouseX() == native.MouseX() && port.MouseY() == native.MouseY() &&
+                  port.TimelineDragActive() == native.TimelineDragActive() &&
+                  port.DraggingTimelineKeys() == native.DraggingTimelineKeys() &&
+                  port.WindowLayoutReady() == native.WindowLayoutReady(),
+              "mouse state");
+        Compare(port, native);
+        const auto sameHits = [](const auto& left, const auto& right) {
+            return std::equal(std::begin(left), std::end(left), std::begin(right));
+        };
+        Check(sameHits(port.state.rowHitBone, native.state.rowHitBone) &&
+                  sameHits(port.state.rowHitMorph, native.state.rowHitMorph) &&
+                  sameHits(port.state.rowHitIk, native.state.rowHitIk),
+              "model hit maps");
+        Check(sameHits(port.state.rowHitBand0, native.state.rowHitBand0) &&
+                  sameHits(port.state.rowHitBand1, native.state.rowHitBand1) &&
+                  sameHits(port.state.rowHitBand2, native.state.rowHitBand2) &&
+                  sameHits(port.state.rowHitBand3, native.state.rowHitBand3) &&
+                  sameHits(port.state.rowHitAcc, native.state.rowHitAcc),
+              "global hit maps");
+        for (int i = 0; i < 8; ++i) {
+            const auto band = static_cast<TimelineSelectionBand>(i);
+            const auto& actual = port.TimelineSelectionRecords(band);
+            if (!port.DraggingTimelineKeys()) {
+                Check(actual.empty(), "released drag records");
+                continue;
+            }
+            const auto expected = editor.DragSelection(band);
+            Check(actual.size() == static_cast<std::size_t>(expected.count), "drag count");
+            for (std::size_t j = 0; j < actual.size(); ++j) {
+                const auto& a = actual[j];
+                const auto& b = expected.records[j];
+                Check(a.originalFrame == b.originalFrame, "original drag frame");
+                if (band == TimelineSelectionBand::Accessory)
+                    Check(a.accessoryKeyIndex == b.accessoryKeyIndex &&
+                              a.accessorySlot == b.accessorySlot,
+                          "accessory drag record");
+                else
+                    Check(a.keyIndex == b.keyIndex, "drag record");
+            }
+        }
+        for (int slot : {2, 17}) {
+            for (int i = 0; i < 4; ++i) {
+                auto& key = port.AccessoryKeys(slot)[i];
+                auto& other = native.AccessoryKeys(slot)[i];
+                Check(key.frame == other.frame && key.selected == other.selected &&
+                          key.previous == other.previous && key.next == other.next,
+                      "accessory selection and frames");
+            }
+        }
+    };
+    auto move = [&](int x, int y) {
+        std::fprintf(stderr, "move %d %d\n", x, y);
+        HandleMouseMove(WORD(x), WORD(y));
+        editor.Move(x, y);
+        compare();
+    };
+    auto down = [&](int x, int y) {
+        move(x, y);
+        HandleLButtonDown(&port);
+        editor.Button(true);
+        compare();
+    };
+    auto up = [&] {
+        HandleLButtonUp(&port);
+        editor.Button(false);
+        compare();
+    };
+    auto click = [&](int x, int y) {
+        down(x, y);
+        up();
+    };
+    auto modifiers = [&](bool shift, bool ctrl = false) {
+        port.ShiftModifierState() = native.ShiftModifierState() = shift ? 3 : 0;
+        port.CtrlModifierState() = native.CtrlModifierState() = ctrl ? 3 : 0;
+    };
+    auto paint = [&] {
+        PanelPaint(&port);
+        editor.Paint();
+        compare();
+    };
+    // Allocate out of frame order. The two selected keys can move together
+    // between the root and the stationary key at frame 8.
+    auto seedTrack = [](auto* keys, unsigned first) {
+        unsigned previous = 0;
+        unsigned frame = 0;
+        for (auto slot : {first + 1, first, first + 2}) {
+            auto& key = keys[slot];
+            key = keys[0];
+            key.previous = previous;
+            key.next = 0;
+            key.frame = frame += 2;
+            keys[previous].next = slot;
+            previous = slot;
+        }
+        keys[previous].frame = 8;
+    };
+    for (auto* app : {&port, &native}) {
+        auto& model = *app->SelectedModel();
+        std::fill_n(model.boneTimelineRows, model.boneCount, 0);
+        std::fill_n(model.morphTimelineRows, model.morphCount, 0);
+        model.boneTimelineRows[0] = 1;
+        model.morphTimelineRows[0] = 2;
+        model.boneListSelLine = 3;
+        seedTrack(model.boneKeys, model.boneCount);
+        seedTrack(model.morphKeys, model.morphCount);
+        RegisterDisplayKeyCurrent(&model, 4);
+        model.boneTable[0].hasRigidBody = 1;
+        model.maxFrame = app->LastRegisteredFrame() = 8;
+    }
+    paint();
+    auto& model = *port.SelectedModel();
+    // A real marker must have been painted, otherwise equal empty surfaces
+    // could mask a broken test fixture.
+    const auto marker = GetPixel(port.PanelDC(), 100, 35);
+    Check(marker != CLR_INVALID && marker != 0, "test marker visible");
+    const auto first = model.boneKeys[0].next;
+    const auto second = model.boneKeys[first].next;
+    port.PlaybackActive() = native.PlaybackActive() = 1;
+    click(126, 180);
+    Check(!model.boneKeys[first].allocated, "playback ignores timeline presses");
+    port.PlaybackActive() = native.PlaybackActive() = 0;
+    click(126, 180);
+    modifiers(true);
+    click(152, 180);
+    click(100, 180);
+    click(152, 208);
+    click(152, 194);
+    click(152, 194);
+    Check(!model.morphKeys[model.morphCount].allocated, "Shift toggles the morph off");
+    click(152, 194);
+    modifiers(false);
+    Check(model.boneKeys[0].allocated && model.boneKeys[first].allocated &&
+              model.boneKeys[second].allocated && model.morphKeys[model.morphCount].allocated &&
+              model.displayKeys[model.displayKeys[0].next].allocated,
+          "mixed model selection");
+    down(152, 180);
+    move(164, 180);
+    Check(model.boneKeys[first].frame == 2, "sub-frame motion leaves the key in place");
+    move(230, 180);
+    Check(model.boneKeys[first].frame == 6 && model.boneKeys[second].frame == 7,
+          "drag stops at next unselected key");
+    move(74, 180);
+    Check(model.boneKeys[0].frame == 0 && model.boneKeys[first].frame == 1 &&
+              model.boneKeys[second].frame == 2,
+          "drag stops at fixed root");
+    move(152, 180);
+    Check(model.boneKeys[first].frame == 2 && model.boneKeys[second].frame == 4,
+          "returning to the anchor restores both frames");
+    move(165, 180);
+    up();
+    for (int id : {panel::kUndoButton, panel::kRedoButton}) {
+        CommandDispatch(nullptr, id);
+        editor.Dispatch(id);
+        compare();
+    }
+    Check(model.boneKeys[first].frame == 3 && model.boneKeys[second].frame == 5,
+          "redo restores the drag");
+    click(115, 230);
+    const auto history = model.UndoCursor();
+    click(165, 208);
+    down(165, 208);
+    move(178, 208);
+    up();
+    Check(model.displayKeys[model.displayKeys[0].next].frame == 6 && model.UndoCursor() == history,
+          "display-only drag creates no bone undo");
+    down(205, 230);
+    move(97, 175);
+    move(142, 195);
+    up();
+    modifiers(true, true);
+    down(201, 230);
+    move(105, 175);
+    up();
+    modifiers(false);
+
+    // A collapsed row is painted once per member. Shift-clicking an
+    // already selected bone group differs from doing so on a morph group.
+    for (auto* app : {&port, &native}) {
+        auto& m = *app->SelectedModel();
+        m.boneTimelineRows[0] = -1;
+        m.boneTimelineRows[1] = -1;
+        m.morphTimelineRows[0] = -2;
+    }
+    paint();
+    click(139, 180);
+    Check(model.boneKeys[first].allocated, "click selects the collapsed bone group");
+    modifiers(true);
+    click(139, 180);
+    Check(!model.boneKeys[first].allocated, "Shift clears the collapsed bone group");
+    click(165, 194);
+    click(165, 194);
+    Check(model.morphKeys[model.morphCount].allocated, "Shift preserves the collapsed morph group");
+    modifiers(false);
+    down(194, 212);
+    move(105, 169);
+    up();
+
+    for (auto* app : {&port, &native}) {
+        app->CameraMode() = 1;
+        app->LightKeys()[0].direction[1] = -1;
+        seedTrack(app->CameraKeys(), 1);
+        seedTrack(app->LightKeys(), 1);
+        seedTrack(app->ShadowKeys(), 1);
+        seedTrack(app->GravityKeys(), 1);
+        std::fill_n(app->state.jointLineMap, 200, -1);
+        app->state.jointLineMap[0] = 17;
+        app->state.jointLineMap[1] = 2;
+        for (int slot : {2, 17})
+            seedTrack(app->AccessoryKeys(slot), 1);
+    }
+    paint();
+    down(110, 165);
+    move(170, 243);
+    Check(port.AccessoryKeys(17)[1].selected && port.AccessoryKeys(2)[1].selected,
+          "box includes both accessories");
+    move(170, 220);
+    up();
+    Check(!port.AccessoryKeys(2)[1].selected, "shrinking box clears second accessory");
+    modifiers(true);
+    click(152, 236);
+    modifiers(false);
+    down(152, 165);
+    move(240, 165);
+    move(-10, 165);
+    move(152, 165);
+    move(165, 165);
+    up();
+    click(204, 165);
+    down(204, 165);
+    move(269, 165);
+    move(204, 165);
+    up();
+    Check(port.CameraKeys()[3].frame == 8 && port.LastRegisteredFrame() == 13,
+          "returning from a rightward drag preserves the timeline extent");
+
+    port.state.timelineStartFrame = native.state.timelineStartFrame = 2;
+    paint();
+    down(109, 165);
+    move(158, 174);
+    up();
+    Check(port.CameraKeys()[1].selected && port.LightKeys()[1].selected,
+          "a box touching the fixed track boundary includes both tracks");
+    modifiers(true, true);
+    down(109, 165);
+    move(158, 173);
+    up();
+    Check(!port.CameraKeys()[1].selected && port.LightKeys()[1].selected,
+          "Ctrl subtracts just the covered track while Shift preserves the other");
+    modifiers(false);
 }
 
 void Exercise(Fixture& fixture, NativeEditor& editor) {
@@ -386,7 +739,8 @@ int main(int argc, char** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     SetWindowsHookExA(WH_CBT, ConfirmPaste, nullptr, GetCurrentThreadId());
     try {
-        Check(argc == 3 && std::string(argv[1]) == "--original", "original MMD path");
+        const bool timeline = argc == 4 && std::string(argv[3]) == "--timeline";
+        Check((argc == 3 || timeline) && std::string(argv[1]) == "--original", "original MMD path");
         OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
         Fixture fixture(true);
         Check(fixture.ready, "fixture");
@@ -399,7 +753,10 @@ int main(int argc, char** argv) {
         fixture.app->PlaybackPhysicsMode() = 0;
         RebuildTimelineTrackPanel(fixture.app.get());
         NativeEditor editor(original, *fixture.app);
-        Exercise(fixture, editor);
+        if (timeline)
+            ExerciseTimeline(*fixture.app, editor);
+        else
+            Exercise(fixture, editor);
         Check(!dialogs, "unexpected dialogs");
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());

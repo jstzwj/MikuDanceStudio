@@ -33,13 +33,13 @@ void LayoutViewportPanels(MMDApp* app); // VA 0x0040CAC0
 //
 int FilterSeparateWindowMouseMove(MMDApp* app, unsigned short x, unsigned short y) {
     auto& s = *app;
-    if (s.state.a06B5 != 0) { // 0x428FF6
+    if (s.state.ignoreMouseMovesOverViewControls != 0) { // 0x428FF6
         // original: (int)(sub1D574+120048 /*viewScale, render scale*/ *
         // 200.0) via __ftol2_sse
         const int edgeBand = static_cast<int>(s.Renderer()->viewScale * 200.0f);
         if (x > s.ViewportRect().right - edgeBand) // 0x429028
             return edgeBand;
-        s.state.a06B5 = 0; // 0x42902E
+        s.state.ignoreMouseMovesOverViewControls = 0; // 0x42902E
     }
     int result = y;
     if (s.state.ignoreMouseMovesBelowViewport != 0) {            // 0x429034

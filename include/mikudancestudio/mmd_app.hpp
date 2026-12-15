@@ -100,10 +100,6 @@ enum class InterpolationControlPoint : std::uint8_t {
     Second = 2,
 };
 
-struct TimelineSelectionRecord {
-    std::int32_t words[4];
-};
-
 enum class ScreenCaptureMode : std::int32_t {
     Disabled = 0,
     FullFrame = 1,
@@ -312,8 +308,8 @@ public:
         for (std::uint8_t index = 0; index < 4; ++index)
             state.globalTrackSelected[index] = 0;
     }
-    std::uint8_t& TimelineSelectionChanged() { return state.timelineSelectionChanged; }
-    std::uint8_t TimelineSelectionChanged() const { return state.timelineSelectionChanged; }
+    std::uint8_t& DraggingTimelineKeys() { return state.draggingTimelineKeys; }
+    std::uint8_t DraggingTimelineKeys() const { return state.draggingTimelineKeys; }
     std::uint8_t& SceneModified() { return state.sceneModified; }
     std::uint8_t SceneModified() const { return state.sceneModified; }
     InterpolationControlPoint& DraggedInterpolationPoint() {
@@ -322,7 +318,7 @@ public:
     InterpolationControlPoint DraggedInterpolationPoint() const {
         return static_cast<InterpolationControlPoint>(state.draggedInterpolationPoint);
     }
-    std::uint8_t& SelectionBoxDragging() { return state.selectionBoxDragging; }
+    std::uint8_t& TimelineDragActive() { return state.timelineDragActive; }
     std::int32_t& MouseX() { return state.mouseX; }
     std::int32_t& MouseY() { return state.mouseY; }
     std::int32_t& PreviousMouseX() { return state.previousMouseX; }
@@ -360,12 +356,8 @@ public:
         TimelineRangeLastRow() = 0;
         TimelineRangeApplyEnabled() = 0;
     }
-    // Each timeline band owns a native count/pointer pair on both architectures.
-    std::int32_t& TimelineSelectionCount(TimelineSelectionBand band) {
-        return m_runtime.selection.timeline[static_cast<std::size_t>(band)].count;
-    }
-    TimelineSelectionRecord*& TimelineSelectionRecords(TimelineSelectionBand band) {
-        return m_runtime.selection.timeline[static_cast<std::size_t>(band)].records;
+    std::vector<TimelineSelectionRecord>& TimelineSelectionRecords(TimelineSelectionBand band) {
+        return m_runtime.selection.timeline[static_cast<std::size_t>(band)];
     }
     void ReleaseTimelineSelectionRecords() noexcept;
     void ClearPanelRowFlags() noexcept;

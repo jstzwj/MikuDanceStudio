@@ -168,7 +168,7 @@ void MMDApp::InitDefaults() {
     state.selfShadowCompositionEnabled = 0;
     s.ShadowDistance() = 0.01125f;
     s.FloatingWindow() = nullptr;
-    state.selectionBoxDragging = 0;
+    state.timelineDragActive = 0;
     state.blackBackgroundEnabled = 0;
     state.modelNonDisplayMode = 0;
     state.wavPlaysOnFrameMove = 0;
@@ -204,7 +204,7 @@ void MMDApp::InitDefaults() {
     state.selectionActiveLatch = 0; // x64 0x7FF7CB42CA4C: `mov [app+0xA137C], di`
     state.automaticFrameAdvanceEnabled = 0;
     state.messageSeen = 1;
-    s.TimelineSelectionChanged() = 0;
+    s.DraggingTimelineKeys() = 0;
     s.MainModelComboSelection() = 0;
     s.CameraParentModel() = -1;
     s.CameraParentBone() = 0;
@@ -235,8 +235,8 @@ void MMDApp::InitDefaults() {
     state.physicsBodiesMoved = 0;
     state.playbackAlwaysOnOffMode = 0;
     state.ignoreMouseMovesBelowViewport = 0;
-    state.a06B5 = 0;
-    state.a06B6 = 0;
+    state.ignoreMouseMovesOverViewControls = 0;
+    state.ignoreMouseMovesOutsideViewportWidth = 0;
 }
 
 } // namespace mikudancestudio

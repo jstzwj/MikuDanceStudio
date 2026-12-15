@@ -40,6 +40,13 @@ int main() {
         [&](std::size_t, int) { ++calls; });
     check(calls == 0, "Empty selection must not access the hit grid");
 
+    mikudancestudio::VisitTimelineSelectionCells(199, 500, -20, 215,
+        [&](std::size_t cell, int track) {
+            check(cell == 199 * 200 + calls && track == calls, "Captured drag left the hit grid");
+            ++calls;
+        });
+    check(calls == 200, "Oversized selection includes exactly the final column");
+
     // Exercise the same stop/completion publication used by the real WAV
     // worker without requiring an audio device or DirectSound buffer.
     mikudancestudio::WaveAudioContext audio{};

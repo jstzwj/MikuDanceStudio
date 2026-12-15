@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/clipboard_layout.hpp"
@@ -18,7 +19,6 @@
 
 namespace mikudancestudio {
 
-struct TimelineSelectionRecord;
 namespace mdl {
 struct BoneOrderEntry;
 }
@@ -73,10 +73,14 @@ struct ClipboardRuntimeState {
     mdl::AccessoryClipboardKey* accessories = nullptr;
 };
 
-struct TimelineSelectionBandState {
-    std::int32_t count = 0;
-    TimelineSelectionRecord* records = nullptr;
+// Fixed tracks use keyIndex. Accessory keys also need their owning track.
+struct TimelineSelectionRecord {
+    std::int32_t keyIndex;
+    std::int32_t accessoryKeyIndex;
+    std::int32_t accessorySlot;
+    std::int32_t originalFrame;
 };
+static_assert(sizeof(TimelineSelectionRecord) == 16);
 
 struct SelectionRuntimeState {
     std::int32_t boxAnchorX = 0;
@@ -86,7 +90,7 @@ struct SelectionRuntimeState {
     std::int32_t rangeLastColumn = 0;
     std::int32_t rangeLastRow = 0;
     std::uint8_t rangeApplyEnabled = 0;
-    TimelineSelectionBandState timeline[8]{};
+    std::vector<TimelineSelectionRecord> timeline[8];
     // 200 tree/header flags; joint rows also use indices 200..203.
     unsigned char panelRowFlags[204]{};
 };

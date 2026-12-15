@@ -46,13 +46,6 @@
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
-// Not yet declared in ported_funcs.hpp - external-linkage forward
-// declarations so the calls below resolve to the real definitions
-// (ui_panel_paint.cpp / coordinator-provided stub); the coordinator
-// registers them centrally in the finishing phase.
-void PanelPaint(MMDApp* app);      // VA 0x00414610
-void SelectionReeval(MMDApp* app); // VA 0x00430510
-
 LRESULT HandleCtlColor(HWND control, HDC dc) {
     // The original does not use the device context.
     MMDApp* app = g_Block;
@@ -105,46 +98,6 @@ LRESULT HandleCtlColor(HWND control, HDC dc) {
         return brushResult(8);
 
     return 0;
-}
-
-// ===========================================================================
-// VA 0x0044A9A0 - HandleLButtonUp  (original: sub_44A9A0)
-// ===========================================================================
-// WM_LBUTTONUP handler (sole caller: WndProc 0x004C3A10, after
-// ReleaseCapture).
-//
-// Unconditionally:  this+0xC8 (200) = 0 (drag flag) and this+0xA442C
-// (672812) = 1 (paint gate).  The drag-active flag this+0xA0189 (655753)
-// is read BEFORE those two stores (cmp at 0x44A9A6, stores at 0x44A9AC /
-// 0x44A9B2, branch on the entry value).  When it is non-zero the seven
-// drag buffers are released in this exact order - free-if-non-null, then
-// the slot is nulled (asm 0x44A9BF..0x44AA68, CRT free thunk 0x509154):
-//
-//     0xA0410 (656400)   0xA0418 (656408)   0xA03F0 (656368)
-//     0xA03F8 (656376)   0xA0428 (656424)   0xA0400 (656384)
-//     0xA0420 (656416)
-//
-// then this+0xA0189 = 0, this+0xA03EB (656363) = 0, PanelPaint (0x414610)
-// and SelectionReeval (0x430510).  Finally this+0x9DA09 (645641) = 0 runs
-// on every path (drag active or not).
-//
-// Reference: ../translated/MikuMikuDance/fcn_0044a9a0.cpp
-// =========================================================================//
-void HandleLButtonUp(MMDApp* app) {
-    const bool dragActive = app->SelectionBoxDragging() != 0;
-    app->SidebarResizeDragging() = 0;
-    app->WindowLayoutReady() = 1;
-
-    if (dragActive) {
-        app->ReleaseTimelineSelectionRecords();
-
-        app->SelectionBoxDragging() = 0;
-        app->TimelineSelectionChanged() = 0;
-        PanelPaint(app);      // 0x414610
-        SelectionReeval(app); // 0x430510
-    }
-
-    app->DraggedInterpolationPoint() = InterpolationControlPoint::None;
 }
 
 } // namespace mikudancestudio

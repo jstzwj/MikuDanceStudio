@@ -453,10 +453,10 @@ void TestTimelineUndo() {
     f.morphKeys.back().allocated = 1;
     f.app->state.rowHitBone[200] = 4;
     f.Click(120, 170);
-    Check(f.app->TimelineSelectionCount(mds::TimelineSelectionBand::ModelBone) == 2 &&
-              f.app->TimelineSelectionCount(mds::TimelineSelectionBand::ModelDisplay) == 1 &&
-              f.app->TimelineSelectionCount(mds::TimelineSelectionBand::ModelMorph) == 1 &&
-              f.app->TimelineSelectionChanged() == 1 && paints == 1,
+    Check(f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelBone).size() == 2 &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelDisplay).size() == 1 &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelMorph).size() == 1 &&
+              f.app->DraggingTimelineKeys() == 1 && paints == 1,
           "clicking an already selected bone key captures the bone drag band");
     Check(f.Undo().operation == mdl::UndoOperation::BoneKeys && f.Undo().recordCount == 2,
           "drag snapshots selected key slots once before changing frames");
@@ -470,6 +470,15 @@ void TestTimelineUndo() {
               f.morphKeys.back().frame == 81 && f.model->maxFrame == 81 &&
               f.app->LastRegisteredFrame() == 81 && paints == 2 && f.model->UndoCursor() == 0,
           "mouse drag remaps selected keys and maxima without creating a second undo record");
+    mds::HandleLButtonUp(f.app.get());
+    Check(!f.app->TimelineDragActive() && !f.app->DraggingTimelineKeys() &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelBone).empty() &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelMorph).empty() &&
+              f.app->TimelineSelectionRecords(mds::TimelineSelectionBand::ModelDisplay).empty(),
+          "mouse release frees the drag records and ends the gesture");
+    mds::HandleMouseMove(146, 170);
+    Check(f.keys[4].frame == 21 && f.model->UndoCursor() == 0,
+          "moving after release leaves the drag and history unchanged");
     for (int i = 0; i < 3; ++i) {
         f.bones[i].trans[0] = 900;
         f.edited[i] = 9;
@@ -482,6 +491,36 @@ void TestTimelineUndo() {
             "undoing timeline drag restores all distinct bones rather than overwriting bone zero");
     Check(f.keys[4].frame == 20 && f.keys[6].frame == 50,
           "timeline drag undo restores both key frames");
+}
+
+void TestTimelineCollision() {
+    Fixture f;
+    // Key indices run against frame order, with an unselected key at frame 8.
+    f.keys[1].next = 6;
+    f.keys[6].previous = 1;
+    f.keys[6].frame = 2;
+    f.keys[6].next = 4;
+    f.keys[4].previous = 6;
+    f.keys[4].frame = 4;
+    f.keys[4].next = 5;
+    f.keys[5].previous = 4;
+    f.keys[5].frame = 8;
+    f.keys[1].allocated = f.keys[6].allocated = f.keys[4].allocated = 1;
+    f.keys[6].rotation[3] = f.keys[4].rotation[3] = f.keys[5].rotation[3] = 1;
+    f.app->state.rowHitBone[4 * 200 + 1] = 4;
+    f.Click(152, 180);
+    mds::HandleMouseMove(164, 180);
+    Check(f.keys[6].frame == 2 && f.keys[4].frame == 4, "partial frame motion truncates");
+    mds::HandleMouseMove(230, 180);
+    Check(f.keys[6].frame == 6 && f.keys[4].frame == 7 && f.keys[5].frame == 8,
+          "rightwards drag moves the later key first");
+    mds::HandleMouseMove(74, 180);
+    Check(f.keys[1].frame == 0 && f.keys[6].frame == 1 && f.keys[4].frame == 2,
+          "leftwards drag moves the earlier key first and keeps the root fixed");
+    mds::HandleMouseMove(152, 180);
+    Check(f.keys[6].frame == 2 && f.keys[4].frame == 4 && f.model->UndoCursor() == 0,
+          "return to anchor restores the initial spacing without another undo");
+    mds::HandleLButtonUp(f.app.get());
 }
 
 void TestMorphRows() {
@@ -548,7 +587,9 @@ void TestMorphRows() {
         enterWeight("0.29", 0.29f, positionAt029);
     }
     f.model->boneListRowRecord[0] = -999;
+    const int beforeEmptyRow = paints;
     f.Click(30, 170);
+    Check(paints == beforeEmptyRow, "empty name row skips the track panel rebuild");
     Check(f.faces[3].selected == 0 && f.model->selectedMorphs[3] == 4,
           "empty row sentinel clears selection without selecting morph 998");
 }
@@ -1400,7 +1441,7 @@ void TestCameraToolPress() {
             app.CameraMode() = c.cameraMode;
             app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
             app.WindowLayoutReady() = app.state.viewDirty = 0;
-            app.state.separateWindowMouseSeen = app.state.a06B5 = 0;
+            app.state.separateWindowMouseSeen = app.state.ignoreMouseMovesOverViewControls = 0;
             app.state.mouseJumped = 1;
             app.MouseX() = buttonX;
             app.MouseY() = buttonY;
@@ -1418,7 +1459,7 @@ void TestCameraToolPress() {
                       app.PreviousMouseY() == center.y + (c.beginDrag ? 0 : 22),
                   "only a camera tool that begins dragging centers the mouse");
             Check(app.state.separateWindowMouseSeen == (c.beginDrag ? 1 : 0) &&
-                      app.state.a06B5 == (c.beginDrag ? 1 : 0) && app.state.mouseJumped == (c.beginDrag ? 0 : 1),
+                      app.state.ignoreMouseMovesOverViewControls == (c.beginDrag ? 1 : 0) && app.state.mouseJumped == (c.beginDrag ? 0 : 1),
                   "starting a camera drag sets the cursor warp and mouse move flags");
             Check(app.state.viewDirty == (c.refresh ? 1 : 0) && app.WindowLayoutReady() == (c.refresh ? 1 : 0),
                   "pressing a camera tool on the followed model refreshes the selection");
@@ -1753,7 +1794,7 @@ void TestParentedCameraPan() {
     mds::ConsumeFrameInput(&app);
     Check(cursorWindow == f.window && requestedCursor.x == 405 && requestedCursor.y == 110 &&
               app.PreviousMouseX() == 405 && app.PreviousMouseY() == 110 &&
-              app.state.ignoreMouseMovesBelowViewport && app.state.a06B6 &&
+              app.state.ignoreMouseMovesBelowViewport && app.state.ignoreMouseMovesOutsideViewportWidth &&
               app.CameraPositionX() == 3 && app.CameraPositionY() == 4,
           "crossing both viewport edges recenters before computing the parented pan delta");
 }
@@ -2323,6 +2364,7 @@ int main() {
     TestModeButtonLanguage();
     TestModelSwitchBoundary();
     TestTimelineUndo();
+    TestTimelineCollision();
     TestMorphRows();
     TestMorphSlidersOnFrameStep();
     TestMorphCategoryArrows();

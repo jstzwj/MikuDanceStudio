@@ -275,7 +275,7 @@ void RecenterViewportDragCursor(MMDApp* app, ViewportToolAction tool) {
     if (pan && (app->MouseX() < view.left || app->MouseX() > view.right) && !app->state.mouseJumped) {
         app->PreviousMouseX() = app->MouseX() = (view.left + view.right) / 2;
         syncCursor();
-        app->state.a06B6 = 1;
+        app->state.ignoreMouseMovesOutsideViewportWidth = 1;
     }
 }
 
@@ -392,7 +392,7 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
             return;
         }
         CenterViewportDrag(app, operation);
-        app->state.a06B5 = 1;
+        app->state.ignoreMouseMovesOverViewControls = 1;
         HideViewportCursor();
         if (app->CameraMode() != 0)
             SelectTimelineTrack(GlobalTimelineTrack::Camera);
@@ -436,14 +436,14 @@ void BeginViewportToolDrag(MMDApp* app, ViewportToolAction operation) {
             PushBoneEditUndo(app);
         } else if (operation <= ViewportToolAction::PhysicsAxisZ) {
             PushBoneEditUndo(app);
-            app->state.a06B5 = 1;
+            app->state.ignoreMouseMovesOverViewControls = 1;
         } else {
             const int target = app->state.coordinateSystem;
             if (target == 2)
                 SelectAccessoryTimelineTrack(app->state.selectedAccessorySlot);
             else
                 SelectTimelineTrack(GlobalTimelineTrack::Camera);
-            app->state.a06B5 = 1;
+            app->state.ignoreMouseMovesOverViewControls = 1;
         }
     } else if (operation == ViewportToolAction::CycleCoordinateSystem) {
         int& target = app->state.coordinateSystem;
@@ -490,7 +490,7 @@ void EndViewportToolDrag(MMDApp* app, int clientWidth) {
             RestoreViewportToolCursorPosition(app, viewOperation, clientWidth);
         }
         ShowViewportCursor();
-        app->state.a06B5 = 0;
+        app->state.ignoreMouseMovesOverViewControls = 0;
     } else if (app->BoneBoxSelectionActive() != 0) {
         app->BoneBoxSelectionActive() = 0;
         if (auto* model = app->SelectedModel()) {

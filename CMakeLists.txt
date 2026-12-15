@@ -155,6 +155,7 @@ add_library(mikudancestudio_core STATIC
       src/window/ui_model_reload.cpp
       src/window/ui_selection_reeval.cpp
     src/window/ui_editor_click.cpp
+    src/window/timeline_drag.cpp
     src/window/timeline_selection.cpp
     src/window/ui_frame_step.cpp
     src/window/ui_frame_refresh.cpp
@@ -544,7 +545,9 @@ if(BUILD_TESTING)
         set_tests_properties(motion_file_native PROPERTIES TIMEOUT 60)
         add_test(NAME editor_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
-        set_tests_properties(editor_native PROPERTIES TIMEOUT 90)
+        add_test(NAME timeline_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --timeline)
+        set_tests_properties(editor_native timeline_native PROPERTIES TIMEOUT 90)
         add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(background_picture_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)

@@ -48,48 +48,33 @@ constexpr std::size_t kAppObjectSize = sizeof(void*) == 8 ? 0xA55E0 : 0xA4530;
 constexpr int kModelSlotCount = sizeof(void*) == 8 ? 255 : 100;
 
 struct MMDAppState {
-#if defined(_M_X64)
-    RawPad<4> pad0inst; // Historical x86 instance slot; live handle is in PlatformRuntimeState.
-#else
-    void* reservedHInstance;
-#endif
-    std::int32_t mouseX;             // +0x04
-    std::int32_t mouseY;             // +0x08
-    std::int32_t previousMouseX;     // +0x0C
-    std::int32_t previousMouseY;     // +0x10
-    std::int32_t upKeyState;         // +0x14 (VK_UP)
-    std::int32_t downKeyState;       // +0x18 (VK_DOWN)
-    std::int32_t leftKeyState;       // +0x1C (VK_LEFT)
-    std::int32_t rightKeyState;      // +0x20 (VK_RIGHT)
-    std::int32_t shiftModifierState; // +0x24 (VK_SHIFT)
-    std::int32_t spaceKeyState;      // +0x28 (VK_SPACE)
-    std::int32_t escKeyState;        // +0x2C (VK_ESCAPE)
-    // 0x30..0x78: dialog re-entry guards - nonzero while the matching
-    // dialog is up; the menu command switch reads them to reject
-    // re-entry.  The same ints double as letter key-down counters for
-    // PollKey ('z x c v a b g s h i k' fill 0x30..0x60 - 'g' on slot 7,
-    // 's' on slot 8, per the binary poll tables - 'p u j f r l' fill
-    // 0x60..0x78); modal dialog pumps never run PollKey, so the
-    // two roles never collide.
-    // Shared letter-key edges and menu re-entry latches; values are not booleans.
+    void* reservedHInstance; // Live handle is in PlatformRuntimeState.
+    std::int32_t mouseX;
+    std::int32_t mouseY;
+    std::int32_t previousMouseX;
+    std::int32_t previousMouseY;
+    std::int32_t upKeyState;
+    std::int32_t downKeyState;
+    std::int32_t leftKeyState;
+    std::int32_t rightKeyState;
+    std::int32_t shiftModifierState;
+    std::int32_t spaceKeyState;
+    std::int32_t escKeyState;
+    // Modal dialogs pause key polling and reuse the letter counters as re-entry guards.
     std::int32_t letterKeyState[18];
-    std::int32_t keyState221;            // +0x78 (GetKeyState(221))
-    std::int32_t keyState226;            // +0x7C (GetKeyState(226))
-    std::int32_t tabKeyState;            // +0x80 (VK_TAB)
-    std::int32_t leftMouseButtonState;   // +0x84
-    std::int32_t rightMouseButtonState;  // +0x88
-    std::int32_t middleMouseButtonState; // +0x8C
-    std::int32_t numpadKeyState[10];     // +0x90..0xB8 (VK_NUMPAD0..9)
-    std::int32_t deleteKeyState;         // +0xB8 (VK_DELETE)
-    std::int32_t enterKeyState;          // +0xBC (VK_RETURN; was bC)
-    std::int32_t ctrlModifierState;      // +0xC0 (VK_CONTROL)
-    std::int32_t menuKeyState;           // +0xC4 (VK_MENU)
+    std::int32_t keyState221; // (GetKeyState(221))
+    std::int32_t keyState226; // (GetKeyState(226))
+    std::int32_t tabKeyState;
+    std::int32_t leftMouseButtonState;
+    std::int32_t rightMouseButtonState;
+    std::int32_t middleMouseButtonState;
+    std::int32_t numpadKeyState[10];
+    std::int32_t deleteKeyState;
+    std::int32_t enterKeyState;
+    std::int32_t ctrlModifierState;
+    std::int32_t menuKeyState;
     unsigned char sidebarResizeDragging;
-#if defined(_M_X64)
-    RawPad<7> pad2;
-#else
     RawPad<3> pad2;
-#endif
     void* audioContext; // x64 pin 208
     wchar_t wavPath[256];
 #if defined(_M_X64)
@@ -198,9 +183,7 @@ struct MMDAppState {
     RawPad<4> pad67b;
     std::int32_t timelineStartFrame;
     std::int32_t currentFrame;
-    // Three independent 200 x 200 hit grids. Older reconstruction split
-    // their storage into 200-element heads and unrelated model-field names;
-    // those names had no App consumers and were not real application fields.
+    // Model and accessory hit grids are indexed by frame column, then track row.
     std::int32_t rowHitBone[40000];  // x64 5204
     std::int32_t rowHitMorph[40000]; // x64 165204
     std::int32_t rowHitIk[40000];    // x64 325204
@@ -208,10 +191,6 @@ struct MMDAppState {
     std::int32_t rowHitBand1[200];   // x64 pin 486004
     std::int32_t rowHitBand2[200];   // x64 pin 486804
     std::int32_t rowHitBand3[200];   // x64 pin 487604
-    // Full 200x200 accessory hit grid (0x76904).  Promoted from [800] +
-    // RawPad<156800>: byte-identical on both architectures (800*4 + 156800
-    // == 40000*4), and member indexing lands elements >= 800 in the
-    // reserved tail on x64 too, where the old offset path lost the xlate.
     std::int32_t rowHitAcc[40000]; // x64 pin 488404
     // 0x9DA04..0x9DA0A: interp-curve editor panel state (uniform-curve
     // found flag + the cached control-point pair, y as 127-complement)
@@ -432,7 +411,7 @@ struct MMDAppState {
     void* rightViewportVertices;
     float toonEdgeTable[30];
     unsigned char selfShadowEnabled;
-    unsigned char selectionBoxDragging;
+    unsigned char timelineDragActive;
     RawPad<2> pad204;
 #if defined(_M_X64)
     // the x64 blob keeps the two selection-box anchors (0xA10FC/0xA1100);
@@ -538,10 +517,8 @@ struct MMDAppState {
     unsigned char selectionActiveLatch;
     unsigned char automaticFrameAdvanceEnabled;
     unsigned char openniVersion;
-    unsigned char timelineSelectionChanged;
-    // Retired eight timeline count/pointer pairs: x86 stride 8 (64 bytes),
-    // original x64 stride 16 (128 bytes). SelectionRuntimeState owns the
-    // live native pairs; no global side table or compact-slot overlay remains.
+    unsigned char draggingTimelineKeys;
+    // SelectionRuntimeState owns the eight drag buffers outside the original slots.
     std::int32_t reservedTimelineSelectionSlots[16]; // x64 pin 660352 (0xA1380)
 #if defined(_M_X64)
     RawPad<64> pad248; // the x64 record-pointer halves of the slots above
@@ -627,8 +604,8 @@ struct MMDAppState {
 #endif
     // Mouse-move filters for the viewport margins (+0xA06B4..0xA06B6).
     unsigned char ignoreMouseMovesBelowViewport;
-    unsigned char a06B5;
-    unsigned char a06B6;
+    unsigned char ignoreMouseMovesOverViewControls;
+    unsigned char ignoreMouseMovesOutsideViewportWidth;
 #if defined(_M_X64)
     RawPad<5> pad327;
 #else

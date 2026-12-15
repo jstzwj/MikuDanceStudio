@@ -61,15 +61,6 @@ struct Fixture {
                 track[i].frame = frame;
         }
     }
-    ~Fixture() { ReleaseRecords(); }
-    void ReleaseRecords() {
-        for (int band = 0; band < 8; ++band) {
-            const auto id = static_cast<TimelineSelectionBand>(band);
-            ::operator delete(app->TimelineSelectionRecords(id));
-            app->TimelineSelectionRecords(id) = nullptr;
-            app->TimelineSelectionCount(id) = 0;
-        }
-    }
     template <class Key>
     void CheckGlobal(const std::vector<Key>& keys, TimelineSelectionBand band) {
         std::vector<std::pair<std::int32_t, std::int32_t>> expected, actual;
@@ -77,21 +68,21 @@ struct Fixture {
             if (keys[i].selected)
                 expected.emplace_back(static_cast<std::int32_t>(keys[i].frame),
                                       static_cast<std::int32_t>(i));
-        const auto count = app->TimelineSelectionCount(band);
-        Expect(count == static_cast<std::int32_t>(expected.size()), "Incorrect global count");
-        const auto* records = app->TimelineSelectionRecords(band);
-        for (int i = 0; i < count; ++i) {
-            actual.emplace_back(records[i].words[3], records[i].words[0]);
+        const auto& records = app->TimelineSelectionRecords(band);
+        Expect(records.size() == expected.size(), "Incorrect global count");
+        for (std::size_t i = 0; i < records.size(); ++i) {
+            actual.emplace_back(records[i].originalFrame, records[i].keyIndex);
             if (i > 0)
-                Expect(records[i - 1].words[3] <= records[i].words[3], "Signed frame order");
-            // Used fields only: the other words have always been unspecified.
-            std::printf("global %d %d %d\n", int(band), records[i].words[0], records[i].words[3]);
+                Expect(records[i - 1].originalFrame <= records[i].originalFrame,
+                       "Signed frame order");
+            std::printf("global %d %d %d\n", int(band), records[i].keyIndex,
+                        records[i].originalFrame);
         }
         std::sort(expected.begin(), expected.end());
         std::sort(actual.begin(), actual.end());
         Expect(expected == actual, "Wrong global record index/frame");
         if (expected.empty())
-            Expect(records == nullptr, "Empty track allocated records");
+            Expect(records.capacity() == 0, "Empty track allocated records");
     }
     template <class Key>
     void CheckKeyBytes(const std::vector<Key>& keys, std::vector<Key>& before, bool cleared) {
@@ -102,7 +93,6 @@ struct Fixture {
                "Collection or clearing changed unrelated key data");
     }
     void Check(const char* name) {
-        ReleaseRecords();
         auto beforeCamera = camera;
         auto beforeLight = light;
         auto beforeShadow = shadow;
@@ -124,21 +114,22 @@ struct Fixture {
                                           static_cast<std::int32_t>(index),
                                           static_cast<std::int32_t>(slot));
             }
-        const auto count = app->TimelineSelectionCount(TimelineSelectionBand::Accessory);
-        Expect(count == static_cast<std::int32_t>(expected.size()), "Incorrect accessory count");
-        const auto* records = app->TimelineSelectionRecords(TimelineSelectionBand::Accessory);
-        for (int i = 0; i < count; ++i) {
-            actual.emplace_back(records[i].words[3], records[i].words[1], records[i].words[2]);
+        const auto& records = app->TimelineSelectionRecords(TimelineSelectionBand::Accessory);
+        Expect(records.size() == expected.size(), "Incorrect accessory count");
+        for (std::size_t i = 0; i < records.size(); ++i) {
+            actual.emplace_back(records[i].originalFrame, records[i].accessoryKeyIndex,
+                                records[i].accessorySlot);
             if (i > 0)
-                Expect(records[i - 1].words[3] <= records[i].words[3], "Accessory frame order");
-            std::printf("accessory %d %d %d\n", records[i].words[1], records[i].words[2],
-                        records[i].words[3]);
+                Expect(records[i - 1].originalFrame <= records[i].originalFrame,
+                       "Accessory frame order");
+            std::printf("accessory %d %d %d\n", records[i].accessoryKeyIndex,
+                        records[i].accessorySlot, records[i].originalFrame);
         }
         std::sort(expected.begin(), expected.end());
         std::sort(actual.begin(), actual.end());
         Expect(actual == expected, "Wrong accessory record index/slot/frame");
         if (expected.empty())
-            Expect(records == nullptr, "Empty accessory selection allocated records");
+            Expect(records.capacity() == 0, "Empty accessory selection allocated records");
         auto checkBytes = [&](bool cleared) {
             CheckKeyBytes(camera, beforeCamera, cleared);
             CheckKeyBytes(light, beforeLight, cleared);
@@ -170,7 +161,7 @@ void TestModelRangeCell() {
         for (bool shift : {false, true}) {
             app->ClearTimelineRange();
             app->SetTimelineRangeCell(3, 4);
-            app->TimelineSelectionChanged() = 0;
+            app->DraggingTimelineKeys() = 0;
             bones.front().allocated = bones.back().allocated = 0x80;
             morphs.front().allocated = morphs.back().allocated = 0x80;
             displays.front().allocated = displays.back().allocated = 0x80;
@@ -182,7 +173,7 @@ void TestModelRangeCell() {
                        app->TimelineRangeLastColumn() == (move ? 4 : 8) &&
                        app->TimelineRangeLastRow() == (move ? 5 : 12),
                    "Range hit uses grid coordinates, independently of the key buffer address");
-            Expect(app->TimelineSelectionChanged() == static_cast<std::uint8_t>(move) &&
+            Expect(app->DraggingTimelineKeys() == static_cast<std::uint8_t>(move) &&
                        app->TimelineRangeApplyEnabled() ==
                            static_cast<std::uint8_t>(hit == -1 && shift),
                    "Range sentinels retain the original Shift/move/apply transitions");
@@ -208,13 +199,10 @@ void TestModelRangeCell() {
     Expect(selection.start == 7 && selection.bones.size() == 2 && selection.bones.front() == 0,
            "All three bands share the earliest selected frame without reordering the keys");
     const auto check = [&](TimelineSelectionBand band, int slot, int frame) {
-        auto*& records = app->TimelineSelectionRecords(band);
-        Expect(records && app->TimelineSelectionCount(band) == 2 &&
-                   records[0].words[0] == slot && records[0].words[3] == frame &&
-                   records[1].words[3] > frame,
+        const auto& records = app->TimelineSelectionRecords(band);
+        Expect(records.size() == 2 && records[0].keyIndex == slot &&
+                   records[0].originalFrame == frame && records[1].originalFrame > frame,
                "Drag records include the final slot and sort by frame");
-        ::operator delete(records);
-        records = nullptr;
     };
     check(TimelineSelectionBand::ModelBone, static_cast<int>(bones.size() - 1), 12);
     check(TimelineSelectionBand::ModelMorph, 0, 7);
