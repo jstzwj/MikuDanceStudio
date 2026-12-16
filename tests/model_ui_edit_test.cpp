@@ -1168,7 +1168,7 @@ void TestSelfShadowDistanceEdit() {
 
     SendMessageA(slider, TBM_SETPOS, TRUE, 8875);
     f.app->SceneModified() = 0;
-    mds::HandleHScroll(reinterpret_cast<LPARAM>(slider), TB_THUMBTRACK);
+    mds::HandleHScroll(slider, TB_THUMBTRACK);
     Check(f.app->ShadowDistance() == 0.01125f &&
               TextIs(f.window, mds::panel::kSelfShadowRangeEdit, "8875") && f.app->SceneModified(),
           "dragging the self-shadow slider updates the distance and edit");

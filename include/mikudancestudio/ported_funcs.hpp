@@ -218,7 +218,7 @@ void ApplyFullscreenWindowState(MMDApp*);               // VA 0x004629D0
                                                         // (fullscreen enter/restore window mgr)
 void KickRecordPhysics(MMDApp*);                        // VA 0x00401BD0 physics kick
 void HandleTimer100(MMDApp*);                           // VA 0x00429770
-void HandleHScroll(LPARAM lParam, WPARAM wParam);       // VA 0x0044AEE0
+void HandleHScroll(HWND control, WPARAM scroll);
 void HandleVScroll(LPARAM lParam, WPARAM wParam);       // VA 0x0044BB30
 LRESULT HandleCtlColor(HWND control, HDC dc);           // VA 0x0040E0E0
 void HandleMouseMove(std::uint32_t lParam, int mouseY); // VA 0x00444CC0

@@ -220,7 +220,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
 
     case WM_HSCROLL:
-        HandleHScroll(lParam, wParam); // 0x44AEE0
+        HandleHScroll(reinterpret_cast<HWND>(lParam), wParam); // 0x44AEE0
         return 0;
     case WM_VSCROLL:
         HandleVScroll(lParam, wParam); // 0x44BB30

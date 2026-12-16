@@ -276,6 +276,218 @@ void CompareKeyboardPolling(const OriginalPhysicsModule& image) {
     std::printf("%d keyboard samples match MMD\n", frames);
 }
 
+void CompareEditFocus(const OriginalPhysicsModule& image, MMDApp& app, MMDAppState& original) {
+    const HWND window = app.MainWindow();
+    const HWND red = GetDlgItem(window, panel::kLightColorEditR);
+    const HWND green = GetDlgItem(window, panel::kLightColorEditG);
+    const HWND slider = GetDlgItem(window, panel::kLightColorSliderG);
+    const auto editProc = GetWindowLongPtrA(red, GWLP_WNDPROC);
+    original.reservedOrigEditProc = reinterpret_cast<void*>(editProc);
+    const auto nativeProc = image.Function<WNDPROC>(Rva(0x64170, 0x55970));
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
+    std::copy_n(app.state.globalTrackSelected, 4, original.globalTrackSelected);
+    const auto run = [&](bool native) {
+        SetFocus(window);
+        for (auto edit : {red, green}) {
+            if (native)
+                SetWindowLongPtrA(edit, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(nativeProc));
+            else
+                InstallControlSubclass(&app, edit, GetDlgCtrlID(edit));
+        }
+        std::vector<int> trace;
+        auto& state = native ? original : app.state;
+        const auto record = [&] {
+            trace.push_back(state.enterKeyState);
+            trace.push_back(GetFocus() == window ? 0 : GetDlgCtrlID(GetFocus()));
+            for (int id : {panel::kLightColorSliderR, panel::kLightColorSliderG})
+                trace.push_back(
+                    static_cast<int>(SendDlgItemMessageA(window, id, TBM_GETPOS, 0, 0)));
+            state.enterKeyState = 0;
+        };
+        state.enterKeyState = 0;
+        for (int id : {panel::kLightColorSliderR, panel::kLightColorSliderG})
+            SendDlgItemMessageA(window, id, TBM_SETPOS, TRUE, 0);
+        SetFocus(red);
+        Check(GetFocus() == red, "focus the red edit");
+        SetWindowTextA(red, "71");
+        SetWindowTextA(green, "93");
+        record();
+        SetFocus(green);
+        record();
+        SetFocus(slider);
+        record();
+        SetFocus(green);
+        record();
+        SendMessageA(green, WM_KEYDOWN, VK_RETURN, 0);
+        record();
+        SetFocus(red);
+        SetWindowTextA(red, "25");
+        SetFocus(window);
+        record();
+        for (auto edit : {red, green})
+            SetWindowLongPtrA(edit, GWLP_WNDPROC, editProc);
+        return trace;
+    };
+    app.OriginalEditProc() = reinterpret_cast<WNDPROC>(editProc);
+    const auto expected = run(true);
+    const auto actual = run(false);
+    Check(actual == expected, "edit focus transitions and Enter differ from MMD");
+}
+
+void CompareNumericEdits(const OriginalPhysicsModule& image, MMDApp& app, MMDAppState& original) {
+    const HWND window = app.MainWindow();
+    using Commit = void(__thiscall*)(MMDAppState*, HWND);
+    const auto commit = image.Function<Commit>(Rva(0x63640, 0x542F0));
+    const auto compare = [&](int id, const char* input) {
+        const HWND edit = GetDlgItem(window, id);
+        char expected[100]{}, actual[100]{};
+        SetWindowTextA(edit, input);
+        commit(&original, edit);
+        GetWindowTextA(edit, expected, sizeof expected);
+        SetWindowTextA(edit, input);
+        CommitEditControl(&app, edit);
+        GetWindowTextA(edit, actual, sizeof actual);
+        if (std::strcmp(expected, actual)) {
+            std::fprintf(stderr, "field %d input %s: '%s', native '%s'\n", id, input, actual,
+                         expected);
+            Check(false, "numeric echo differs from MMD");
+        }
+    };
+
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+    original = app.state;
+    for (int id = panel::kReadoutPosXEdit; id <= panel::kReadoutDistEdit; ++id) {
+        for (const char* text : {"-12.125", "18.123456789", "0.0000005", "45.675", "bad"}) {
+            compare(id, text);
+            Check(!std::memcmp(app.CameraPosition(), original.cameraPosition, 3 * sizeof(float)) &&
+                      app.CameraPitch() == original.cameraPitch &&
+                      app.CameraYaw() == original.cameraYaw &&
+                      app.CameraRoll() == original.cameraRoll &&
+                      app.CameraDistance() == original.cameraDistance,
+                  "camera readout commit differs from MMD");
+        }
+    }
+    app.CameraParentModel() = 0;
+    original = app.state;
+    compare(panel::kReadoutPosZEdit, "-2.25");
+    Check(app.CameraPositionZ() == original.cameraPosition[2],
+          "parented camera Z differs from MMD");
+    app.CameraParentModel() = -1;
+    original = app.state;
+    mdl::AccessoryRecord expected{}, actual{};
+    expected.rowSelected = actual.rowSelected = 1;
+    const int slot = app.SelectedAccessorySlot();
+    original.accessorySlots[slot] = &expected;
+    app.AccessorySlot(slot) = &actual;
+    for (int id = panel::kAccPosXEdit; id <= panel::kAccOpacityEdit; ++id) {
+        for (const char* text : {"-9.1876", "12.345678", "0.125", "0.145", "0.975", "bad"}) {
+            compare(id, text);
+            Check(!std::memcmp(&expected, &actual, sizeof actual),
+                  "accessory edit differs from MMD");
+        }
+    }
+    original.accessorySlots[slot] = nullptr;
+    app.AccessorySlot(slot) = nullptr;
+}
+
+void CompareMorphControls(const OriginalPhysicsModule& image, MMDApp& app, MMDAppState& original) {
+    const HWND window = app.MainWindow();
+    auto model = std::make_unique<mdl::ModelRecord>();
+    auto reference = std::make_unique<mdl::ModelRecord>();
+    std::array<mdl::MorphRecord, 4> actual{}, expected{};
+    model->morphs = actual.data();
+    reference->morphs = expected.data();
+    model->morphCount = reference->morphCount = 4;
+    app.SelectedModel() = model.get();
+    original.modelSlots[original.slotIdx] = reference.get();
+    using Commit = void(__thiscall*)(MMDAppState*, HWND);
+    const auto commit = image.Function<Commit>(Rva(0x63640, 0x542F0));
+    for (int lane = 0; lane < 4; ++lane) {
+        const HWND slider = GetDlgItem(window, panel::kMorphSlider0 + 5 * lane);
+        const HWND edit = GetDlgItem(window, panel::kMorphEdit0 + 5 * lane);
+        for (int index : {-1, 0, lane}) {
+            model->physicsMode = reference->physicsMode = index == lane ? 2 : 0;
+            model->selectedMorphs[lane] = reference->selectedMorphs[lane] = index;
+            for (const char* text : {"-0.13", "0.29", "1.25", "0.3333333", "bad"}) {
+                SetWindowTextA(edit, text);
+                commit(&original, edit);
+                const auto position = SendMessageA(slider, TBM_GETPOS, 0, 0);
+                SendMessageA(slider, TBM_SETPOS, TRUE, 50);
+                CommitEditControl(&app, edit);
+                Check(SendMessageA(slider, TBM_GETPOS, 0, 0) == position &&
+                          !std::memcmp(actual.data(), expected.data(), sizeof actual),
+                      "morph edit or slider position differs from MMD");
+            }
+            for (int value = 0; value <= 100; ++value) {
+                SendMessageA(slider, TBM_SETPOS, TRUE, value);
+                SetWindowTextA(edit, "old");
+#if defined(_M_X64)
+                image.Function<void (*)(HWND, unsigned)>(0x3E060)(slider, TB_THUMBTRACK);
+#else
+                using Scroll = void(__thiscall*)(MMDAppState*, HWND, unsigned);
+                image.Function<Scroll>(0x4AEE0)(&original, slider, TB_THUMBTRACK);
+#endif
+                char nativeText[32]{}, portText[32]{};
+                GetWindowTextA(edit, nativeText, sizeof nativeText);
+                SetWindowTextA(edit, "old");
+                HandleHScroll(slider, TB_THUMBTRACK);
+                GetWindowTextA(edit, portText, sizeof portText);
+                Check(!std::strcmp(nativeText, portText) &&
+                          !std::memcmp(actual.data(), expected.data(), sizeof actual),
+                      "morph slider or echo differs from MMD");
+            }
+        }
+    }
+    app.SelectedModel() = nullptr;
+    original.modelSlots[original.slotIdx] = nullptr;
+}
+
+void TestPanelNavigation(MMDApp& app) {
+    g_Block = &app;
+    const auto window = app.MainWindow();
+    InstallControlSubclasses(&app, window);
+    InstallControlSubclasses(&app, window);
+    app.state.tabKeyState = 1;
+    const auto cycle = [&](int first, int last) {
+        for (bool reverse : {false, true}) {
+            app.state.shiftModifierState = reverse ? 3 : 0;
+            SetFocus(GetDlgItem(window, first));
+            for (int step = 0; step <= last - first; ++step) {
+                const auto current = GetFocus();
+                const int id = GetDlgCtrlID(current);
+                const int target =
+                    reverse ? (id == first ? last : id - 1) : (id == last ? first : id + 1);
+                SetWindowTextA(current, "0.125");
+                SetDlgItemTextA(window, target, "1");
+                Check(PumpPanelFocusChain(&app, current), "Tab consumed by input panel");
+                Check(GetFocus() == GetDlgItem(window, target), "Tab direction and wrap");
+                const auto selection = SendMessageA(GetFocus(), EM_GETSEL, 0, 0);
+                Check(LOWORD(selection) == 0 &&
+                          HIWORD(selection) == GetWindowTextLengthA(GetFocus()),
+                      "Tab selects the destination text");
+            }
+        }
+        SetFocus(window);
+    };
+    app.CameraMode() = 1;
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Light);
+    cycle(panel::kLightColorEditR, panel::kLightDirEditZ);
+    mdl::AccessoryRecord accessory{};
+    accessory.rowSelected = 1;
+    app.AccessorySlot(0) = &accessory;
+    app.SelectedAccessorySlot() = 0;
+    cycle(panel::kAccPosXEdit, panel::kAccOpacityEdit);
+    app.AccessorySlot(0) = nullptr;
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+    cycle(panel::kReadoutPosXEdit, panel::kReadoutDistEdit);
+    app.CameraMode() = 0;
+    cycle(panel::kReadoutPosXEdit, panel::kReadoutRotZEdit);
+    const auto slider = GetDlgItem(window, panel::kFovSlider);
+    SetFocus(slider);
+    SendMessageA(slider, WM_LBUTTONUP, 0, 0);
+    Check(GetFocus() == window, "slider release returns focus to the main window");
+}
+
 void CompareSceneControls(const OriginalPhysicsModule& image, MMDApp& app) {
     PanelDevice port, native;
     auto renderer = std::make_unique<D3DRenderer>();
@@ -334,7 +546,7 @@ void CompareSceneControls(const OriginalPhysicsModule& image, MMDApp& app) {
             GetWindowTextA(edit, expected, sizeof expected);
             SetWindowTextA(edit, "");
             renderer->device = &port;
-            HandleHScroll(reinterpret_cast<LPARAM>(slider), TB_THUMBTRACK);
+            HandleHScroll(slider, TB_THUMBTRACK);
             GetWindowTextA(edit, actual, sizeof actual);
             if (std::strcmp(actual, expected) != 0) {
                 std::fprintf(stderr, "slider %d at %d: '%s', native '%s'\n", id, value, actual,
@@ -359,6 +571,9 @@ void CompareSceneControls(const OriginalPhysicsModule& image, MMDApp& app) {
         }
     }
     CompareCameraWheel(image, app, *original);
+    CompareEditFocus(image, app, *original);
+    CompareNumericEdits(image, app, *original);
+    CompareMorphControls(image, app, *original);
     *block = saved;
     g_Block = nullptr;
     app.Renderer() = nullptr;
@@ -472,6 +687,12 @@ int wmain(int argc, wchar_t** argv) {
         }
         AddControl(app->MainWindow(), panel::kFovSlider, TRACKBAR_CLASSA);
         AddControl(app->MainWindow(), panel::kFovEdit, "EDIT");
+        for (int lane = 0; lane < 4; ++lane) {
+            AddControl(app->MainWindow(), panel::kMorphSlider0 + 5 * lane, TRACKBAR_CLASSA);
+            AddControl(app->MainWindow(), panel::kMorphEdit0 + 5 * lane, "EDIT");
+        }
+        for (int id = panel::kAccPosXEdit; id <= panel::kAccOpacityEdit; ++id)
+            AddControl(app->MainWindow(), id, "EDIT");
         for (int id = panel::kReadoutPosXEdit; id <= panel::kReadoutDistEdit; ++id)
             AddControl(app->MainWindow(), id, "EDIT");
         AddControl(app->MainWindow(), panel::kSelfShadowRangeEdit, "EDIT");
@@ -496,7 +717,9 @@ int wmain(int argc, wchar_t** argv) {
 #else
         compare();
 #endif
+        TestPanelNavigation(*app);
         DestroyWindow(app->MainWindow());
+        g_Block = nullptr;
         std::puts("Key tables, timeline, light, camera and self-shadow controls match MMD 9.32");
         return 0;
     } catch (const std::exception& error) {

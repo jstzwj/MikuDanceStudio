@@ -45,6 +45,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "interpolation_panel.hpp"
+#include "panel_input.hpp"
 #include "ui_controls.inc"
 
 namespace mikudancestudio {
@@ -488,53 +489,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // Every child then receives its font/range/subclass messages immediately
     // at its own creation site.
     CreateUiFont(app, hwnd);
-    const auto initializeTrackRange = [](HWND control, int id) {
-        int lo = 0, hi = 0;
-        switch (id) {
-        case panel::kFovSlider:
-            lo = 1;
-            hi = 125;
-            break;
-        case panel::kLightColorSliderR:
-        case panel::kLightColorSliderG:
-        case panel::kLightColorSliderB:
-            lo = 0;
-            hi = 255;
-            break;
-        case panel::kLightDirSliderX:
-        case panel::kLightDirSliderY:
-        case panel::kLightDirSliderZ:
-            lo = -100;
-            hi = 100;
-            break;
-        case panel::kMorphSlider0:
-        case panel::kMorphSlider1:
-        case panel::kMorphSlider2:
-        case panel::kMorphSlider3:
-        case panel::kFrameVolumeSlider:
-            lo = 0;
-            hi = 100;
-            break;
-        case panel::kSelfShadowRangeSlider:
-            lo = 0;
-            hi = 9999;
-            break;
-        default:
-            return;
-        }
-        SendMessageA(control, TBM_SETRANGEMIN, 0, lo);
-        SendMessageA(control, TBM_SETRANGEMAX, 0, hi);
-
-        // The tick frequency is part of the original creation sequence, not
-        // cosmetic post-processing.  Without it, comctl32 uses its default
-        // one-unit interval; the 201/10000 densely packed tick marks then
-        // merge into two horizontal rules.  Original sites:
-        //   Light X/Y/Z  0x468B34 / 0x468BF9 / 0x468CBE
-        //   Shadow range 0x46A2F2
-        if (id == panel::kLightDirSliderX || id == panel::kLightDirSliderY ||
-            id == panel::kLightDirSliderZ || id == panel::kSelfShadowRangeSlider)
-            SendMessageA(control, TBM_SETTICFREQ, 1000, 0);
-    };
 
     for (const ui::ControlSpec& c : ui::kControls) {
         // Original mixes CreateWindowExW/A per control; the table carries the
@@ -552,7 +506,12 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         if (control == nullptr)
             return false; // original exits the process from WM_CREATE
         ApplyUiFontToControl(app, control, c.id);
-        initializeTrackRange(control, c.id);
+        if (auto* binding = panel::FindSlider(c.id); binding && binding->slider == c.id) {
+            SendMessageA(control, TBM_SETRANGEMIN, FALSE, binding->minimum);
+            SendMessageA(control, TBM_SETRANGEMAX, FALSE, binding->maximum);
+            if (binding->tickInterval)
+                SendMessageA(control, TBM_SETTICFREQ, binding->tickInterval, 0);
+        }
         InstallControlSubclass(app, control, c.id);
     }
 

@@ -27,6 +27,7 @@
 #include "../app/timeline_interpolation.hpp"
 #include "../model/global_key_track.hpp"
 #include "panel_number.hpp"
+#include "panel_input.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -59,12 +60,7 @@ inline void WriteLightTrace(MMDApp*, const char*) {
 }
 #endif
 
-void ReplaceEditText(HWND main, int id, const char* text) {
-    HWND edit = GetDlgItem(main, id);
-    const LRESULT length = GetWindowTextLengthA(edit);
-    SendMessageA(edit, EM_SETSEL, 0, length);
-    SendMessageA(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(text));
-}
+using panel::ReplaceEditText;
 
 const mdl::ModelRecord* AccessoryParentModel(const MMDApp& app, const mdl::AccessoryRecord& accessory) {
     const int slot = accessory.parentModel;
