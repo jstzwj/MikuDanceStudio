@@ -617,6 +617,47 @@ void TestMorphRows() {
           "empty row sentinel clears selection without selecting morph 998");
 }
 
+void TestArrowRepeat() {
+    Fixture f;
+    f.model->boneCount = 0;
+    auto& app = *f.app;
+    const mds::KeyboardInputContext input{f.window, true};
+    auto& state = app.state;
+    const auto tick = [&] { mds::ConsumeArrowKeyNavigation(&app, input); };
+    app.WindowLayoutReady() = 1;
+    state.rightKeyState = mds::key::Pressed;
+    tick();
+    Check(app.CurrentFrame() == 1 && state.keyRepeatTimer == 0, "right steps immediately");
+    state.rightKeyState = mds::key::Held;
+    state.deltaTime = 0.4f;
+    tick();
+    Check(app.CurrentFrame() == 1 && state.keyRepeatTimer == 0.4f, "repeat waits past 0.4s");
+    state.deltaTime = 0.01f;
+    tick();
+    tick();
+    Check(app.CurrentFrame() == 3 && !app.WindowLayoutReady(), "right repeats every tick");
+    state.rightKeyState = mds::key::Released;
+    tick();
+    Check(app.WindowLayoutReady(), "right release restores layout");
+    state.rightKeyState = mds::key::Up;
+    state.leftKeyState = mds::key::Pressed;
+    tick();
+    Check(app.CurrentFrame() == 2 && state.keyRepeatTimer == 0, "left restarts the shared timer");
+    state.leftKeyState = mds::key::Held;
+    state.deltaTime = 0.5f;
+    state.ctrlModifierState = mds::key::Held;
+    tick();
+    state.ctrlModifierState = mds::key::Released;
+    mds::ConsumeArrowKeyNavigation(&app, {f.window, false});
+    app.PlaybackActive() = 1;
+    tick();
+    Check(app.CurrentFrame() == 2 && state.keyRepeatTimer == 0,
+          "Ctrl, edit focus and playback suspend arrow repeat");
+    app.PlaybackActive() = 0;
+    tick();
+    Check(app.CurrentFrame() == 1 && app.WindowLayoutReady(), "left repeat keeps layout enabled");
+}
+
 void TestMorphSlidersOnFrameStep() {
     Fixture f;
     const int sliders[] = {mds::panel::kMorphSlider0, mds::panel::kMorphSlider1,
@@ -2647,6 +2688,7 @@ int main() {
     TestTimelineUndo();
     TestTimelineCollision();
     TestMorphRows();
+    TestArrowRepeat();
     TestMorphSlidersOnFrameStep();
     TestMorphCategoryArrows();
     TestNumericCommitAndReadout();

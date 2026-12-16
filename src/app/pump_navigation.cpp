@@ -144,6 +144,14 @@ bool ViewportInputEnabled(const MMDApp& app) {
     return (app.state.viewportInputActive & 1) != 0;
 }
 
+bool KeyboardInputContext::HasFocus(const MMDApp& app) const {
+    return focus == app.state.hwnd || ViewportInputEnabled(app);
+}
+
+bool KeyboardInputContext::AllowsShortcuts(const MMDApp& app) const {
+    return focusNotInPanelEdit && HasFocus(app);
+}
+
 bool IsEditingCameraFollowTarget(const MMDApp& app) {
     return app.CameraMode() == 0 && app.PlaybackActive() == 0 && CameraFollowsParent(app) &&
            app.state.cameraParentModel == app.SelectedModelSlot();
@@ -156,100 +164,52 @@ void SetCameraFollowHintHighlighted(MMDApp* app, bool highlighted) {
     app->WindowLayoutReady() = 1;
 }
 
-// ---------------------------------------------------------------------------
-// Arrow-key navigation + hold auto-repeat (G1)
-//   x86 0x47283F..0x472A49 / x64 0x7FF7CB44F7A6..0x44F9C1
-// ---------------------------------------------------------------------------
-// One shared hold timer (x86 0x9E650 = state.keyRepeatTimer) accumulates the frame
-// delta (0xA06BC = state.deltaTime) for whichever arrow is held; a press
-// re-arms it to zero and a fire does NOT re-arm it, so after the 0.4 s
-// threshold the action repeats every frame until release.  RIGHT's repeat
-// also drops the view lock (0xA442C) before re-stepping; the release edge
-// restores it.
-// ---------------------------------------------------------------------------
 void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input) {
-    auto& state = app->state;
-    const HWND main = static_cast<HWND>(app->Hwnd());
-    const bool focusOK = input.focus == main || app->ViewportInputActive() != 0; // 0x9EDD1
-    const bool focusInEdit = !input.focusNotInPanelEdit;                         // !ecx
-    const bool playing = app->PlaybackActive() != 0;                             // 0x330
-    if (!(focusOK && !playing && !focusInEdit))                                  // 0x472860
+    if (!input.AllowsShortcuts(*app) || app->PlaybackActive())
         return;
-
-    const bool ctrl = state.ctrlModifierState == 3;  // 0xC0/0xC4
-    const bool cameraPanel = app->CameraMode() != 0; // 0x2F8/0x328
-    float& repeat = state.keyRepeatTimer;            // 0x9E650
-    constexpr float kRepeatThreshold = 0.4f;         // x64 0x7FF7CB552D0C / 0x52E908
-    const auto repeatDue = [&]() {
-        repeat += state.deltaTime; // 0xA06BC
-        return repeat > kRepeatThreshold;
+    auto& state = app->state;
+    // All directions share the initial delay. After it expires the action
+    // repeats on every frame until a new direction is pressed.
+    const auto repeatDue = [&](int button) {
+        if (button != key::Held)
+            return false;
+        state.keyRepeatTimer += state.deltaTime;
+        return state.keyRepeatTimer > 0.4f;
     };
-
-    // ---- RIGHT (x86 0x472868): next frame / Ctrl = next keyframe --------
-    if (state.rightKeyState == 1) { // 0x20/0x24
-        if (ctrl) {
-            JumpNextKeyframe(app); // 0x441070
-        } else {
-            StepFrame(app, true); // 0x430F20
-            repeat = 0.0f;
+    const auto step = [&](int button, bool forward) {
+        if (app->CtrlModifierActive()) {
+            if (button == key::Pressed) {
+                if (forward)
+                    JumpNextKeyframe(app);
+                else
+                    JumpPrevKeyframe(app);
+            }
+        } else if (button == key::Pressed) {
+            StepFrame(app, forward);
+            state.keyRepeatTimer = 0;
+        } else if (repeatDue(button)) {
+            if (forward)
+                app->WindowLayoutReady() = 0;
+            StepFrame(app, forward);
         }
-    }
-    if (state.rightKeyState == 3 && !ctrl) { // 0x472884
-        if (repeatDue()) {
-            state.windowLayoutReady = 0; // 0xA442C
-            StepFrame(app, true);        // timer deliberately not re-armed
-        }
-    }
-    if (state.rightKeyState == 2) // 0x4728CF
-        state.windowLayoutReady = 1;
+    };
+    step(state.rightKeyState, true);
+    if (state.rightKeyState == key::Released)
+        app->WindowLayoutReady() = 1;
+    step(state.leftKeyState, false);
 
-    // ---- LEFT (x86 0x4728DC): previous frame / Ctrl = previous keyframe -
-    if (state.leftKeyState == 1) { // 0x1C/0x20
-        if (ctrl) {
-            JumpPrevKeyframe(app); // 0x4414C0
-        } else {
-            StepFrame(app, false); // 0x4312E0
-            repeat = 0.0f;
-        }
-    }
-    if (state.leftKeyState == 3 && !ctrl) { // 0x472917
-        if (repeatDue())
-            StepFrame(app, false); // no flag writes, no re-arm
-    }
-
-    // ---- UP (x86 0x47295B): previous edit target / display bone ---------
-    if (state.upKeyState == 1) { // 0x14/0x18
-        if (cameraPanel)
-            SelectPrevEditTarget(app); // 0x4391D0
+    const auto cycle = [&](int button, auto camera, auto bone) {
+        if (button != key::Pressed && !repeatDue(button))
+            return;
+        if (app->CameraMode())
+            camera(app);
         else
-            SelectPreviousDisplayBone(app); // 0x438D60
-        repeat = 0.0f;
-    }
-    if (state.upKeyState == 3) { // 0x472982
-        if (repeatDue()) {
-            if (cameraPanel)
-                SelectPrevEditTarget(app);
-            else
-                SelectPreviousDisplayBone(app);
-        }
-    }
-
-    // ---- DOWN (x86 0x4729D3): next edit target / display bone -----------
-    if (state.downKeyState == 1) { // 0x18/0x1C
-        if (cameraPanel)
-            SelectNextEditTarget(app); // 0x439520
-        else
-            SelectNextDisplayBone(app); // 0x438F50
-        repeat = 0.0f;
-    }
-    if (state.downKeyState == 3) { // 0x4729FA
-        if (repeatDue()) {
-            if (cameraPanel)
-                SelectNextEditTarget(app);
-            else
-                SelectNextDisplayBone(app);
-        }
-    }
+            bone(app);
+        if (button == key::Pressed)
+            state.keyRepeatTimer = 0;
+    };
+    cycle(state.upKeyState, SelectPrevEditTarget, SelectPreviousDisplayBone);
+    cycle(state.downKeyState, SelectNextEditTarget, SelectNextDisplayBone);
 }
 
 static void DragCamera(MMDApp* app) {
@@ -307,7 +267,7 @@ void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
         {1, kViewQuarterTurn, 0.0f},
     };
     for (const auto& preset : presets) {
-        if (app->state.numpadKeyState[preset.key] != 1)
+        if (app->state.numpadKeyState[preset.key] != key::Pressed)
             continue;
         if (app->CameraMode() != 0)
             ApplyNumpadCameraPreset(app, preset.pitch, preset.yaw);

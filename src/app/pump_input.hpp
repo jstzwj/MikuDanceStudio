@@ -14,9 +14,21 @@ using ViewportDragScalar = double; // x87 retains intermediate precision until t
 
 // Focus is sampled before the panel traversal. SetFocus and synchronous
 // commands may change live focus; later keys still consume this snapshot.
+namespace key {
+enum State : std::int32_t {
+    Up,
+    Pressed,
+    Released,
+    Held
+};
+}
+
 struct KeyboardInputContext {
     HWND focus{};
     bool focusNotInPanelEdit{};
+
+    bool HasFocus(const MMDApp& app) const;
+    bool AllowsShortcuts(const MMDApp& app) const;
 };
 
 void PollFrameInput(MMDApp* app);
@@ -27,13 +39,12 @@ void DragPhysicsAxis(MMDApp* app, int axis, bool rotation);
 void ConsumeKeyboardInput(MMDApp* app);
 void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input);
 bool PumpPanelFocusChain(MMDApp* app, HWND focus);
-void PumpInterpolationToggle(MMDApp* app, HWND focus, bool focusNotInPanelEdit);
-void PumpDeleteRebuild(MMDApp* app, HWND focus, bool focusNotInPanelEdit);
-void PumpTabCycle(MMDApp* app, HWND focus, bool focusNotInPanelEdit);
-void PumpFullscreenKeys(MMDApp* app, HWND focus, bool focusNotInPanelEdit);
-void PumpGlobalEnterRegister(MMDApp* app, HWND focus, bool focusNotInPanelEdit);
-void PumpModelEnterRegister(MMDApp* app);
-void PumpEscStop(MMDApp* app, bool focusNotInPanelEdit);
+void PumpInterpolationToggle(MMDApp* app, const KeyboardInputContext& input);
+void PumpDeleteRebuild(MMDApp* app, const KeyboardInputContext& input);
+void PumpTabCycle(MMDApp* app, const KeyboardInputContext& input);
+void PumpFullscreenKeys(MMDApp* app, const KeyboardInputContext& input);
+void PumpGlobalEnterRegister(MMDApp* app, const KeyboardInputContext& input);
+void PumpEscStop(MMDApp* app, const KeyboardInputContext& input);
 bool ViewportInputEnabled(const MMDApp& app);
 bool IsEditingCameraFollowTarget(const MMDApp& app);
 void SetCameraFollowHintHighlighted(MMDApp* app, bool highlighted);
@@ -42,7 +53,10 @@ void ConsumeArrowKeyNavigation(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input);
 void ConsumeRightButtonDrag(MMDApp* app);
 void ConsumeMiddleButtonPan(MMDApp* app);
-enum class PanSource { MiddleButton, Toolbar };
+enum class PanSource {
+    MiddleButton,
+    Toolbar
+};
 void PanViewport(MMDApp* app, PanSource source);
 ViewportDragScalar PositionDragStep(const MMDApp& app);
 

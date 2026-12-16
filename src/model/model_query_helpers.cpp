@@ -1,4 +1,4 @@
-// Model queries, display-bone navigation, accessory navigation and key polling.
+// Model queries, display-bone navigation and accessory navigation.
 // Model display groups and their bone/morph entries are runtime objects;
 // their indices and collapsed state are distinct from physics rigid bodies.
 #define WIN32_LEAN_AND_MEAN
@@ -17,29 +17,6 @@
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
-namespace {
-
-// VA 0x0040E3D0 - single-key edge detector, inlined into PollKeyboardStates below
-// (its only caller).  State cells hold 0=up, 1=just pressed, 3=held,
-// 2=just released; any 0->1 / active->2 transition latches app+658796=1.
-inline void KeyEdgeScan(MMDApp* app, int vk, std::uint32_t* cell) {
-    if ((GetKeyState(vk) & 0x80) == 0x80) { // 0x40E3E0 key down
-        if (*cell != 0u) {
-            *cell = 3; // 0x40E401 held repeat
-        } else {
-            *cell = 1;                  // 0x40E3ED press edge
-            app->state.messageSeen = 1; // 0x40E3F3
-        }
-    } else if (*cell == 1u || *cell == 3u) {
-        *cell = 2;                  // 0x40E425 release edge
-        app->state.messageSeen = 1; // 0x40E42B
-    } else {
-        *cell = 0; // 0x40E41B stayed up
-    }
-}
-
-} // namespace
-
 // ===========================================================================
 // VA 0x0041A1A0 - ReadBeWord  (__stdcall, no `this`)
 // ===========================================================================
@@ -85,78 +62,6 @@ int ReadFixedString(int fh, char* out, int len) {
     }
     scratch[i] = 0;                               // 0x41A253
     return sprintf_s(out, 0x3E8u, "%s", scratch); // 0x41A267
-}
-
-// ===========================================================================
-// VA 0x0042D3A0 - PollKeyboardStates  (__thiscall, this = MMDApp)
-// ===========================================================================
-// Frame-driver key polling: 63 edge scans pairing virtual keys with the
-// dword state cells at app+20..+196 (decompile's this[N] dword indices).
-// Several cells are fed by two keys (menu accelerator + letter twin); the
-// tables below cover every original 0x42D3AA..0x42D6B6 pairing, regrouped
-// into named cells / letter twins / numpad twins - observationally
-// identical because each scan writes only its own cell plus the
-// idempotent messageSeen latch.  Called once per frame from 0x46FF02.
-// =========================================================================//
-void PollKeyboardStates(MMDApp* app) {
-    struct KeyCell {
-        int vk;
-        std::int32_t MMDAppState::* cell;
-    };
-    static constexpr KeyCell kNamedCells[] = {
-        // 0x42D3AA..0x42D428 and the 0x42D5D6..0x42D6B6 non-numpad entries
-        {VK_UP, &MMDAppState::upKeyState},
-        {VK_DOWN, &MMDAppState::downKeyState},
-        {VK_LEFT, &MMDAppState::leftKeyState},
-        {VK_RIGHT, &MMDAppState::rightKeyState},
-        {VK_SHIFT, &MMDAppState::shiftModifierState},
-        {VK_SPACE, &MMDAppState::spaceKeyState},
-        {VK_CONTROL, &MMDAppState::ctrlModifierState},
-        {VK_DELETE, &MMDAppState::deleteKeyState},
-        {VK_ESCAPE, &MMDAppState::escKeyState},
-        {VK_TAB, &MMDAppState::tabKeyState},
-        {VK_LBUTTON, &MMDAppState::leftMouseButtonState},
-        {VK_RBUTTON, &MMDAppState::rightMouseButtonState},
-        {VK_MBUTTON, &MMDAppState::middleMouseButtonState},
-        {VK_RETURN, &MMDAppState::enterKeyState},
-        {VK_MENU, &MMDAppState::menuKeyState},
-        {221, &MMDAppState::keyState221},
-        {226, &MMDAppState::keyState226},
-    };
-    for (const KeyCell& e : kNamedCells)
-        KeyEdgeScan(app, e.vk, reinterpret_cast<std::uint32_t*>(&(app->state.*e.cell)));
-
-    // 0x42D435..0x42D525 (two keys per cell): letter hotkeys share the
-    // dialog re-entry guard ints (MMDAppState::letterKeyState, cells
-    // app+48..+116); lowercase/uppercase VK pairs fold onto one slot.
-    // Pairings verified against both binaries' poll tables: 'g' lands on
-    // slot 7 (x86 0x42D4CE writes 'g' to app+0x4C) and 's' on slot 8
-    // (0x42D4E5 writes 's' to app+0x50); the pump's frame-seek /
-    // shadow / fine-shadow three-way branch (x86 0x4726B2) gates on the
-    // 'G' cell.  'h' (slot 10) is scanned before 'i' (slot 9).
-    // frame_modes.cpp kLetterKeys carries the same pairing.
-    static constexpr struct {
-        int key;
-        LetterKey letterKey;
-    } kLetterKeys[] = {
-        {'x', LetterKey::X}, {'X', LetterKey::X}, {'z', LetterKey::Z}, {'Z', LetterKey::Z},
-        {'c', LetterKey::C}, {'C', LetterKey::C}, {'v', LetterKey::V}, {'V', LetterKey::V},
-        {'d', LetterKey::D}, {'D', LetterKey::D}, {'a', LetterKey::A}, {'A', LetterKey::A},
-        {'b', LetterKey::B}, {'B', LetterKey::B}, {'g', LetterKey::G}, {'G', LetterKey::G},
-        {'s', LetterKey::S}, {'S', LetterKey::S}, {'h', LetterKey::H}, {'H', LetterKey::H},
-        {'i', LetterKey::I}, {'I', LetterKey::I}, {'k', LetterKey::K}, {'K', LetterKey::K},
-        {'p', LetterKey::P}, {'P', LetterKey::P}, {'u', LetterKey::U}, {'U', LetterKey::U},
-        {'j', LetterKey::J}, {'J', LetterKey::J}, {'f', LetterKey::F}, {'F', LetterKey::F},
-        {'r', LetterKey::R}, {'R', LetterKey::R}, {'l', LetterKey::L}, {'L', LetterKey::L},
-    };
-    for (const auto& e : kLetterKeys)
-        KeyEdgeScan(app, e.key,
-                    reinterpret_cast<std::uint32_t*>(&app->LetterKeyState(e.letterKey)));
-
-    // 0x42D5D6..0x42D6B6 tail: VK_NUMPAD0..9 twin scans -> app+144..+180
-    for (int i = 0; i < 10; ++i)
-        KeyEdgeScan(app, VK_NUMPAD0 + i,
-                    reinterpret_cast<std::uint32_t*>(&app->state.numpadKeyState[i]));
 }
 
 // Scroll a displayed bone into view (x86 0x41A280, x64 RVA 0x717E0).

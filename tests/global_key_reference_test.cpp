@@ -3,6 +3,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/app/pump_input.hpp"
 
 #include <commctrl.h>
 #include <array>
@@ -230,6 +231,51 @@ void CompareCameraWheel(const OriginalPhysicsModule& image, MMDApp& app, MMDAppS
     app.CameraParentModel() = -1;
 }
 
+void CompareKeyboardPolling(const OriginalPhysicsModule& image) {
+    struct KeyboardState {
+        BYTE saved[256]{};
+        KeyboardState() { Check(GetKeyboardState(saved), "save thread keyboard state"); }
+        ~KeyboardState() { SetKeyboardState(saved); }
+    } keyboard;
+    using Poll = void(__thiscall*)(MMDAppState*);
+    const auto poll = image.Function<Poll>(Rva(0x2D3A0, 0x26AD0));
+    auto app = std::make_unique<MMDApp>();
+    auto native = std::make_unique<MMDAppState>(app->state);
+    constexpr auto start = offsetof(MMDAppState, upKeyState);
+    constexpr auto end = offsetof(MMDAppState, menuKeyState) + sizeof(std::int32_t);
+    int frames = 0;
+    const auto sample = [&](std::initializer_list<int> keys) {
+        BYTE down[256]{};
+        for (int key : keys)
+            down[key] = 0x80;
+        Check(SetKeyboardState(down), "set thread keyboard state");
+        app->MessageSeen() = native->messageSeen = 0;
+        poll(native.get());
+        PollFrameInput(app.get());
+        ++frames;
+        if (std::memcmp(&app->state.upKeyState, &native->upKeyState, end - start) ||
+            app->MessageSeen() != native->messageSeen) {
+            std::fprintf(stderr, "keyboard mismatch at sample %d\n", frames);
+            Check(false, "key transitions differ from MMD");
+        }
+    };
+    for (int key = 1; key < 256; ++key) {
+        sample({key});
+        sample({key});
+        sample({});
+        sample({key});
+        sample({});
+        sample({});
+    }
+    sample({VK_CONTROL, VK_SHIFT});
+    sample({VK_CONTROL, VK_SHIFT, 'V', 'C'});
+    sample({VK_CONTROL, 'X', VK_F9, VK_NUMPAD1, 'A'});
+    sample({VK_MENU, VK_RETURN, VK_LEFT, VK_RIGHT});
+    sample({});
+    sample({});
+    std::printf("%d keyboard samples match MMD\n", frames);
+}
+
 void CompareSceneControls(const OriginalPhysicsModule& image, MMDApp& app) {
     PanelDevice port, native;
     auto renderer = std::make_unique<D3DRenderer>();
@@ -417,6 +463,7 @@ int wmain(int argc, wchar_t** argv) {
             CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
         Check(app->MainWindow() != nullptr, "create panel");
         InitCommonControls();
+        CompareKeyboardPolling(image);
         AddControl(app->MainWindow(), panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
         CompareRegistrations(image, *app);
         for (int lane = 0; lane < 6; ++lane) {

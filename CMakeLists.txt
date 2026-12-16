@@ -193,6 +193,7 @@ add_library(mikudancestudio_core STATIC
     src/window/bone_pose_clipboard.cpp
     src/window/bone_pose_edit.cpp
     src/window/command_frame_register.cpp
+    src/window/command_viewport.cpp
     src/features/dialog_helpers.cpp
     src/features/audio_pose_helpers.cpp
     src/render/draw_glyph.cpp

@@ -20,17 +20,13 @@ namespace mikudancestudio {
 
 namespace {
 
-void PollKey(MMDApp* app, std::int32_t& keyState, int virtualKey) {
-    const std::int32_t oldState = keyState;
-    const bool down = (GetKeyState(virtualKey) & 0x8000) != 0;
-    std::int32_t state = 0;
-    if (down)
-        state = oldState == 0 ? 1 : 3;
-    else if (oldState == 1 || oldState == 3)
-        state = 2;
-    keyState = state;
-    if (state == 1 || state == 2)
-        app->state.messageSeen = 1;
+void PollKey(MMDApp& app, int virtualKey, std::int32_t& state) {
+    if (GetKeyState(virtualKey) & 0x80)
+        state = state == key::Up ? key::Pressed : key::Held;
+    else
+        state = state == key::Pressed || state == key::Held ? key::Released : key::Up;
+    if (state == key::Pressed || state == key::Released)
+        app.MessageSeen() = 1;
 }
 
 bool InsideButtonSpan(int pixel, int edge, int inset, int size, ViewportDragScalar scale) {
@@ -385,59 +381,46 @@ void EndViewportToolDrag(MMDApp* app, int clientWidth) {
 } // namespace
 
 void PollFrameInput(MMDApp* app) {
-    // 0x46FF02 -> 0x42D3A0 -> 0x40E3D0.  State values are exactly
-    // 0 idle, 1 pressed, 2 released, 3 held.
-    struct KeySlot {
-        int key;
-        std::int32_t MMDAppState::* state;
-    };
-    static constexpr KeySlot kKeySlots[] = {
-        {VK_UP, &MMDAppState::upKeyState},        {VK_DOWN, &MMDAppState::downKeyState},
-        {VK_LEFT, &MMDAppState::leftKeyState},    {VK_RIGHT, &MMDAppState::rightKeyState},
-        {VK_SPACE, &MMDAppState::spaceKeyState},  {VK_DELETE, &MMDAppState::deleteKeyState},
-        {VK_ESCAPE, &MMDAppState::escKeyState},   {VK_TAB, &MMDAppState::tabKeyState},
-        {VK_RETURN, &MMDAppState::enterKeyState}, {VK_MENU, &MMDAppState::menuKeyState},
-        {221, &MMDAppState::keyState221},         {226, &MMDAppState::keyState226},
-    };
-    for (const KeySlot& slot : kKeySlots)
-        PollKey(app, app->state.*slot.state, slot.key);
+    auto& state = app->state;
+    PollKey(*app, VK_UP, state.upKeyState);
+    PollKey(*app, VK_DOWN, state.downKeyState);
+    PollKey(*app, VK_LEFT, state.leftKeyState);
+    PollKey(*app, VK_RIGHT, state.rightKeyState);
+    PollKey(*app, VK_SHIFT, state.shiftModifierState);
+    PollKey(*app, VK_SPACE, state.spaceKeyState);
+    PollKey(*app, VK_CONTROL, state.ctrlModifierState);
+    PollKey(*app, VK_DELETE, state.deleteKeyState);
+    PollKey(*app, VK_ESCAPE, state.escKeyState);
+    PollKey(*app, VK_TAB, state.tabKeyState);
 
-    // Letter hotkeys share the dialog re-entry guard ints (see
-    // MMDAppState::letterKeyState): lowercase and uppercase VK pairs fold
-    // onto the same slot.
     static constexpr struct {
-        int key;
-        LetterKey letterKey;
-    } kLetterKeys[] = {
-        {'x', LetterKey::X}, {'X', LetterKey::X}, {'z', LetterKey::Z}, {'Z', LetterKey::Z},
-        {'c', LetterKey::C}, {'C', LetterKey::C}, {'v', LetterKey::V}, {'V', LetterKey::V},
-        {'d', LetterKey::D}, {'D', LetterKey::D}, {'a', LetterKey::A}, {'A', LetterKey::A},
-        {'b', LetterKey::B}, {'B', LetterKey::B}, {'g', LetterKey::G}, {'G', LetterKey::G},
-        {'s', LetterKey::S}, {'S', LetterKey::S}, {'i', LetterKey::I}, {'I', LetterKey::I},
-        {'h', LetterKey::H}, {'H', LetterKey::H}, {'k', LetterKey::K}, {'K', LetterKey::K},
-        {'p', LetterKey::P}, {'P', LetterKey::P}, {'u', LetterKey::U}, {'U', LetterKey::U},
-        {'j', LetterKey::J}, {'J', LetterKey::J}, {'f', LetterKey::F}, {'F', LetterKey::F},
-        {'r', LetterKey::R}, {'R', LetterKey::R}, {'l', LetterKey::L}, {'L', LetterKey::L},
+        char code;
+        LetterKey letter;
+    } letters[] = {
+        {'X', LetterKey::X}, {'Z', LetterKey::Z}, {'C', LetterKey::C}, {'V', LetterKey::V},
+        {'D', LetterKey::D}, {'A', LetterKey::A}, {'B', LetterKey::B}, {'S', LetterKey::S},
+        {'G', LetterKey::G}, {'H', LetterKey::H}, {'I', LetterKey::I}, {'K', LetterKey::K},
+        {'P', LetterKey::P}, {'U', LetterKey::U}, {'J', LetterKey::J}, {'F', LetterKey::F},
+        {'R', LetterKey::R}, {'L', LetterKey::L},
     };
-    for (const auto& slot : kLetterKeys)
-        PollKey(app, app->LetterKeyState(slot.letterKey), slot.key);
+    for (const auto& letter : letters) {
+        // The lowercase codes overlap numpad and function keys. MMD feeds
+        // both samples to the same state, in this order.
+        auto& value = app->LetterKeyState(letter.letter);
+        PollKey(*app, letter.code + ('a' - 'A'), value);
+        PollKey(*app, letter.code, value);
+    }
 
+    PollKey(*app, VK_LBUTTON, state.leftMouseButtonState);
+    PollKey(*app, VK_RBUTTON, state.rightMouseButtonState);
+    PollKey(*app, VK_MBUTTON, state.middleMouseButtonState);
+    PollKey(*app, VK_RETURN, state.enterKeyState);
+    PollKey(*app, VK_MENU, state.menuKeyState);
     for (int i = 0; i < 10; ++i)
-        PollKey(app, app->state.numpadKeyState[i], VK_NUMPAD0 + i);
-
-    PollKey(app, app->ShiftModifierState(), VK_SHIFT);
-    PollKey(app, app->CtrlModifierState(), VK_CONTROL);
-    PollKey(app, app->LeftMouseButtonState(), VK_LBUTTON);
-    PollKey(app, app->RightMouseButtonState(), VK_RBUTTON);
-    PollKey(app, app->MiddleMouseButtonState(), VK_MBUTTON);
-
-    // 0x46FF07..0x46FF32 immediately follows the 0x42D3A0 call: input is
-    // active when the foreground HWND is A0D38, or the main HWND when A0D38
-    // is null.
-    HWND active = app->FloatingWindow();
-    if (active == nullptr)
-        active = app->state.hwnd;
-    app->ViewportInputActive() = static_cast<std::uint8_t>(GetForegroundWindow() == active);
+        PollKey(*app, VK_NUMPAD0 + i, state.numpadKeyState[i]);
+    PollKey(*app, VK_OEM_6, state.keyState221);
+    PollKey(*app, VK_OEM_102, state.keyState226);
+    app->ViewportInputActive() = GetForegroundWindow() == ViewportWindow(app);
 }
 
 void ConsumeFrameInput(MMDApp* app) {

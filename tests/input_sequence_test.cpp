@@ -190,6 +190,41 @@ int main() {
     ConsumeKeyboardInput(app.get(), input);
     ok &= expect(commands.empty(), "A/S/D escaped the shared model-edit gate");
 
+    reset();
+    app->state.ctrlModifierState = key::Held;
+    app->state.shiftModifierState = key::Held;
+    app->LetterKeyState(LetterKey::V) = key::Pressed;
+    app->LetterKeyState(LetterKey::C) = key::Pressed;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.size() == 2 && commands[0].id == panel::kPasteButton &&
+                     commands[1].id == panel::kCopyFramesButton && !app->state.modelNonDisplayMode,
+                 "Ctrl+Shift+V must paste before copying on C");
+    app->PlaybackActive() = 1;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.size() == 2 && app->state.modelNonDisplayMode,
+                 "during playback Shift+V wins and copy is blocked");
+
+    reset();
+    app->state.ctrlModifierState = key::Pressed;
+    app->LetterKeyState(LetterKey::V) = key::Pressed;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.empty() && app->state.characterTransparentMode,
+                 "a newly pressed Ctrl is not yet held");
+    app->LetterKeyState(LetterKey::V) = key::Held;
+    app->state.ctrlModifierState = key::Held;
+    ConsumeKeyboardInput(app.get(), input);
+    ok &= expect(commands.empty() && app->state.characterTransparentMode,
+                 "held V must not retrigger the command");
+
+    reset();
+    app->ViewportInputActive() = 1;
+    app->state.ctrlModifierState = key::Held;
+    app->LetterKeyState(LetterKey::S) = key::Pressed;
+    app->LetterKeyState(LetterKey::V) = key::Pressed;
+    ConsumeKeyboardInput(app.get(), {edit, false});
+    ok &= expect(commands.size() == 1 && commands.front().id == MDS_CMD_SAVE_PROJECT,
+                 "panel edit focus allows Ctrl+S while blocking Ctrl+V");
+
     editor = nullptr;
     DestroyWindow(window);
     UnregisterClassW(cls.lpszClassName, cls.hInstance);
