@@ -18,6 +18,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "editor_state.hpp"
 
 namespace mikudancestudio {
 
@@ -430,8 +431,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         HMENU menu = GetMenu(hwnd);
         EnableMenuCommands(menu, kModeCommands, sizeof(kModeCommands) / sizeof(kModeCommands[0]),
                            MF_GRAYED);
-        EnableMenuItem(menu, MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
-                       app->ClipboardCounts().accessories != 0 ? MF_ENABLED : MF_GRAYED);
+        editor::RefreshPasteAtFrameMenu(*app);
         for (int id = MDS_CMD_LOAD_LIP_SYNC; id <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++id)
             EnableMenuItem(menu, id, MF_GRAYED);
         for (int id = MDS_CMD_SELECT_PHYSICS_BONES; id <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++id)
@@ -503,8 +503,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         HMENU menu = GetMenu(hwnd);
         EnableMenuCommands(menu, kModeCommands, sizeof(kModeCommands) / sizeof(kModeCommands[0]),
                            MF_ENABLED);
-        EnableMenuItem(menu, MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
-                       app->ClipboardCounts().bones != 0 ? MF_ENABLED : MF_GRAYED);
+        editor::RefreshPasteAtFrameMenu(*app);
         for (int id = MDS_CMD_LOAD_LIP_SYNC; id <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++id)
             EnableMenuItem(menu, id, MF_ENABLED);
         for (int id = MDS_CMD_SELECT_PHYSICS_BONES; id <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++id)

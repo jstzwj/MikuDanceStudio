@@ -11,6 +11,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "edit_history.hpp"
+#include "editor_state.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 
 namespace mikudancestudio {
@@ -30,24 +31,9 @@ void RefreshGlobalTracks(MMDApp* app) {
 namespace {
 
 void SnapshotAndClearPoseEdits(MMDApp* app) {
-    // x64 twins sub_7FF7CB4840E0 (0x430F20) / sub_7FF7CB484600 (0x4312E0)
-    // sweep all 255 slots (count-down from 0xFF at 0x7FF7CB484121).
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        mdl::ModelRecord* model = app->ModelSlot(slot);
-        if (model == nullptr)
-            continue;
-        const mdl::ModelRecord& record = *model;
-        const std::int32_t count = record.boneCount;
-        unsigned char* editFlags = record.bonePhysicsState;
-        int index = 0;
-        while (index < count && editFlags[index] == 0)
-            ++index;
-        if (index >= count)
-            continue;
-        SnapshotPoseBeforeFrameChange(model, app->state.currentFrame);
-        for (index = 0; index < count; ++index)
-            editFlags[index] = 0;
-    }
+    for (auto* model : app->state.modelSlots)
+        if (model)
+            editor::SavePendingPose(*model, app->CurrentFrame());
 }
 
 void SetFrameEditText(MMDApp* app) {

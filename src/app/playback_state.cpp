@@ -14,9 +14,11 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../window/window_timers.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "../window/edit_history.hpp"
+#include "../window/editor_state.hpp"
 
 namespace mikudancestudio {
 
@@ -126,18 +128,70 @@ void SetPlaybackControls(MMDApp* app, BOOL enabled) {
                 panel::kReadoutDistEdit, enabled);
 }
 
-void SavePlaybackUndoSnapshot(MMDApp& app, mdl::ModelRecord& model) {
-    auto* edits = model.bonePhysicsState;
-    if (!edits ||
-        std::none_of(edits, edits + model.boneCount, [](auto value) { return value != 0; }))
-        return;
-    SnapshotPoseBeforeFrameChange(&model, app.CurrentFrame());
-    std::fill_n(edits, model.boneCount, 0);
-    HWND hwnd = static_cast<HWND>(app.Hwnd());
-    editor::EnableUndo(hwnd);
+// The snapshot order is part of the project state layout. Curve paste is
+// visited before the two frame paste buttons but occupies slot four.
+constexpr struct {
+    int control;
+    int slot;
+} kPlaybackButtons[] = {
+    {panel::kBonePasteButton, 0}, {panel::kBoneReversePasteButton, 1},
+    {panel::kCurvePasteButton, 4}, {panel::kPasteButton, 2},
+    {panel::kReversePasteButton, 3}, {panel::kUndoButton, 5}, {panel::kRedoButton, 6},
+};
+
+int ReadPlaybackFrame(HWND window, int control) {
+    char text[8]{};
+    GetDlgItemTextA(window, control, text, sizeof text);
+    return std::atoi(text);
+}
+
+float FrameToSeconds(std::int32_t frame) {
+    return static_cast<float>(static_cast<std::uint32_t>(frame) / 30.0);
 }
 
 } // namespace
+
+void editor::TogglePlayback(MMDApp& app) {
+    const HWND hwnd = app.MainWindow();
+    if (app.PlaybackActive()) {
+        app.PlaybackActive() = 0;
+        StopPlayback(&app);
+        if (app.WaveEnabled()) {
+            CloseDataFile(app.Audio());
+            WaveStartPlayback(app.Audio());
+        }
+        return;
+    }
+
+    const int start = ReadPlaybackFrame(hwnd, panel::kPlayStartFrameEdit);
+    const int end = ReadPlaybackFrame(hwnd, panel::kPlayStopFrameEdit);
+    const int first = app.PlaybackStartsAtCurrentFrame() ? app.CurrentFrame() : start;
+    app.PlaybackStartSeconds() = FrameToSeconds(first);
+    if (first == app.CurrentFrame())
+        app.PlaybackFrameChanged() = 1;
+    app.PlaybackEndSeconds() = FrameToSeconds(end ? end : app.state.lastRegisteredFrame);
+    app.PlaybackCursorSeconds() = app.PlaybackStartSeconds();
+    for (const auto& button : kPlaybackButtons)
+        app.state.playbackEnabledSnapshot[button.slot] =
+            IsWindowEnabled(GetDlgItem(hwnd, button.control)) != FALSE;
+
+    app.PlaybackActive() = 1;
+    UpdateBoneFrames(&app); // 0x433A40
+    if (app.WaveEnabled() != 0) {
+        if (app.AudioSeekReady() != 0) {
+            app.AudioSeekReady() = 0;
+            KillTimer(hwnd, timer::kAudioSeek);
+            CloseDataFile(app.Audio());
+            WaveStartPlayback(app.Audio());
+        }
+        if (app.AutomaticFrameAdvanceEnabled() == 0) {
+            SetFrameNormalized(app.FrameNormalization());
+            WaveSeekAndFeed(app.Audio(), static_cast<double>(app.PlaybackStartSeconds()));
+        }
+    }
+    app.PlaybackClockAnchorLow() = app.TimeNowLow();
+    app.PlaybackClockAnchorHigh() = app.TimeNowHigh();
+}
 
 void UpdateBoneFrames(MMDApp* app) {
     app->SavedPlaybackPhysicsMode() = app->PlaybackPhysicsMode();
@@ -171,28 +225,18 @@ void StopPlayback(MMDApp* app) {
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     SetPlaybackControls(app, TRUE);
 
-    EnableWindow(GetDlgItem(hwnd, panel::kBonePasteButton), app->state.playbackEnabledSnapshot[0]);
-    EnableWindow(GetDlgItem(hwnd, panel::kBoneReversePasteButton),
-                 app->state.playbackEnabledSnapshot[1]);
-    EnableWindow(GetDlgItem(hwnd, panel::kCurvePasteButton), app->state.playbackEnabledSnapshot[4]);
-    EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), app->state.playbackEnabledSnapshot[2]);
-    EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton),
-                 app->state.playbackEnabledSnapshot[3]);
-    EnableWindow(GetDlgItem(hwnd, panel::kUndoButton), app->state.playbackEnabledSnapshot[5]);
-    EnableWindow(GetDlgItem(hwnd, panel::kRedoButton), app->state.playbackEnabledSnapshot[6]);
+    for (const auto& button : kPlaybackButtons)
+        EnableWindow(GetDlgItem(hwnd, button.control), app->state.playbackEnabledSnapshot[button.slot]);
 
-    const bool enable250 = (app->ClipboardCounts().bones == 0 || app->CameraMode() != 0) &&
-                           !(app->ClipboardCounts().accessories != 0 && app->CameraMode() != 0);
-    EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
-                   enable250 ? MF_ENABLED : MF_GRAYED);
+    editor::RefreshPasteAtFrameMenu(*app);
     RestorePlaybackMenus(app);
 
     app->PlaybackPhysicsMode() = app->SavedPlaybackPhysicsMode();
 
     mdl::ModelRecord* activeModel = app->SelectedModel();
     if (app->state.playbackReturnsToStartFrame != 0) {
-        if (activeModel != nullptr)
-            SavePlaybackUndoSnapshot(*app, *activeModel);
+        if (activeModel && editor::SavePendingPose(*activeModel, app->CurrentFrame()))
+            editor::EnableUndo(hwnd);
 #if defined(_M_X64)
 
         const int frame = static_cast<int>(app->PlaybackCursorSeconds() * 30.0f);

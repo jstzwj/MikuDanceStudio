@@ -21,6 +21,7 @@
 #include "interpolation_curve.hpp"
 #include "key_links.hpp"
 #include "../window/edit_history.hpp"
+#include "../window/editor_state.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -338,24 +339,30 @@ void RegisterSelectedBoneKeys(mdl::ModelRecord* model, int frame, int mode) {
     }
 }
 
-void SnapshotPoseBeforeFrameChange(mdl::ModelRecord* model, int frame) {
-    if (model == nullptr)
-        return;
-    const std::int32_t count = model->boneCount;
-    unsigned char* editFlags = model->bonePhysicsState;
-    std::int32_t first = 0;
-    while (first < count && editFlags[first] == 0)
-        ++first;
-    if (first >= count)
-        return;
-
-    auto pose = SnapshotPose(*model);
-    auto& undo = AdvanceUndo(*model);
+static bool SnapshotPendingPose(mdl::ModelRecord& model, int frame) {
+    const auto* edits = model.bonePhysicsState;
+    if (!edits || std::none_of(edits, edits + model.boneCount, [](auto flag) { return flag != 0; }))
+        return false;
+    auto pose = SnapshotPose(model);
+    auto& undo = AdvanceUndo(model);
     undo.operation = mdl::UndoOperation::BonePoseWithFrame;
-    undo.recordCount = count;
+    undo.recordCount = model.boneCount;
     undo.frame = frame;
     ::operator delete(undo.bonePose);
     undo.bonePose = pose.release();
+    return true;
+}
+
+void SnapshotPoseBeforeFrameChange(mdl::ModelRecord* model, int frame) {
+    if (model)
+        SnapshotPendingPose(*model, frame);
+}
+
+bool editor::SavePendingPose(mdl::ModelRecord& model, int frame) {
+    if (!SnapshotPendingPose(model, frame))
+        return false;
+    std::fill_n(model.bonePhysicsState, model.boneCount, 0);
+    return true;
 }
 
 void SnapshotBoneKeys(mdl::ModelRecord& model, int frame, const mdl::KeySlots& slots, HWND window) {

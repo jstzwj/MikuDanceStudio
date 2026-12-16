@@ -24,6 +24,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "editor_state.hpp"
 #include "edit_history.hpp"
 #include "frame_clipboard.hpp"
 #include "interpolation_panel.hpp"
@@ -202,13 +203,6 @@ static void ApplyViewPreset(MMDApp* app, std::uint16_t button) {
     app->CameraDistance() = -45.0f;
 }
 
-// The frame/30 conversion of case 408 (0x487446): fild (int -> double),
-// fadd 4294967296.0 when negative (i.e. unsigned re-interpretation), then
-// fdiv by 30.0 - stored as float.
-float FrameToSeconds(std::int32_t v) {
-    const double d = static_cast<double>(static_cast<std::uint32_t>(v));
-    return static_cast<float>(d / 30.0); // dbl_52BA68
-}
 
 template <typename Key>
 void SelectGlobalFrameRange(Key* keys, std::uint32_t from, std::uint32_t to) {
@@ -337,84 +331,6 @@ void editor::ApplyHistory(MMDApp& app, HWND window, int command, HistorySource s
     }
 }
 
-// ------------------------------------------------------------------
-// 408 (0x00487446): play-range edits.  When byte 0x330 != 0: clear it,
-// StopPlayback, and (byte 0xA06CC != 0) 0x4C2680/0x4C2760 on the 0xCC
-// subsystem.  Otherwise read the 0x199 (start) / 0x19A (end) edits via
-// atol; frameA/30 (0x9E654) comes from dword 0x980 when byte 0x9ED99
-// != 0 (0x9EDB6 = 1) or from the 0x199 edit (0x9EDB6 = 1 only when the
-// edit EQUALS 0x980 - x64 0x7FF7CB46B6DA cmp/jnz; the x86 jnz/jz was
-// transcribed inverted here before); frameB/30 (0x9E658) from the 0x19A edit
-// (fallback dword 0x9E16C when 0); 0x9E64C = frameA/30; snapshot
-// IsWindowEnabled of 0x1F1/0x1F2/0x1AF/0x1A5/0x1A6/0x190/0x191 into
-// 0x9EB77..0x9EB7D; byte 0x330 = 1; UpdateBoneFrames; then
-// KillTimer(0x64) + 0x4C2680/0x4C2760 when 0xA02B6, and 0x4C2B80 +
-// WaveSeekAndFeed((double)0x9E654) when 0xA03E9 == 0 (both gated on 0xA06CC);
-// finally timeGetTime copies 0x9EDA8/0x9EDAC.
-// ------------------------------------------------------------------
-static void ApplyPlaybackRangeEdits(MMDApp* app, HWND hwnd) {
-    if (app->PlaybackActive() != 0) {
-        app->PlaybackActive() = 0;
-        StopPlayback(app);
-        if (app->WaveEnabled() != 0) {
-            CloseDataFile(app->Audio());
-            WaveStartPlayback(app->Audio());
-        }
-        return; // was: break (switch exit)
-    }
-    char text[0x100];
-    GetWindowTextA(GetDlgItem(hwnd, panel::kPlayStartFrameEdit), text, 8);
-    const std::int32_t start = atol(text); // ebx
-    GetWindowTextA(GetDlgItem(hwnd, panel::kPlayStopFrameEdit), text, 8);
-    std::int32_t end = atol(text); // eax
-    if (app->PlaybackStartsAtCurrentFrame() != 0) {
-        app->PlaybackStartSeconds() = FrameToSeconds(app->state.currentFrame);
-        app->PlaybackFrameChanged() = 1;
-    } else {
-        app->PlaybackStartSeconds() = FrameToSeconds(start);
-        // x64 0x7FF7CB46B6DA: cmp start, currentFrame; jnz skip ->
-        // the changed-flag is set only when the typed start frame
-        // EQUALS the current frame (not "differs").
-        if (start == app->state.currentFrame) {
-            app->PlaybackFrameChanged() = 1;
-        }
-    }
-    if (end == 0) {
-        end = app->state.lastRegisteredFrame;
-    }
-    app->PlaybackEndSeconds() = FrameToSeconds(end);
-    app->PlaybackCursorSeconds() = app->PlaybackStartSeconds();
-    app->state.playbackEnabledSnapshot[0] =
-        IsWindowEnabled(GetDlgItem(hwnd, panel::kBonePasteButton)) ? 1 : 0;
-    app->state.playbackEnabledSnapshot[1] =
-        IsWindowEnabled(GetDlgItem(hwnd, panel::kBoneReversePasteButton)) ? 1 : 0;
-    app->state.playbackEnabledSnapshot[4] =
-        IsWindowEnabled(GetDlgItem(hwnd, panel::kCurvePasteButton)) ? 1 : 0;
-    app->state.playbackEnabledSnapshot[2] =
-        IsWindowEnabled(GetDlgItem(hwnd, panel::kPasteButton)) ? 1 : 0;
-    app->state.playbackEnabledSnapshot[3] =
-        IsWindowEnabled(GetDlgItem(hwnd, panel::kReversePasteButton)) ? 1 : 0;
-    app->state.playbackEnabledSnapshot[5] =
-        IsWindowEnabled(GetDlgItem(hwnd, panel::kUndoButton)) ? 1 : 0;
-    app->state.playbackEnabledSnapshot[6] =
-        IsWindowEnabled(GetDlgItem(hwnd, panel::kRedoButton)) ? 1 : 0;
-    app->PlaybackActive() = 1;
-    UpdateBoneFrames(app); // 0x433A40
-    if (app->WaveEnabled() != 0) {
-        if (app->AudioSeekReady() != 0) {
-            app->AudioSeekReady() = 0;
-            KillTimer(hwnd, 0x64);
-            CloseDataFile(app->Audio());
-            WaveStartPlayback(app->Audio());
-        }
-        if (app->AutomaticFrameAdvanceEnabled() == 0) {
-            SetFrameNormalized(app->FrameNormalization());
-            WaveSeekAndFeed(app->Audio(), static_cast<double>(app->PlaybackStartSeconds()));
-        }
-    }
-    app->PlaybackClockAnchorLow() = app->TimeNowLow();
-    app->PlaybackClockAnchorHigh() = app->TimeNowHigh();
-}
 
 static void SelectModelRange(mdl::ModelRecord& model, const char* scope, std::uint32_t from,
                              std::uint32_t to) {
@@ -833,8 +749,8 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
         SelectTimelineTrack(GlobalTimelineTrack::Camera);
         break;
 
-    case panel::kPlayButton: // play-range edits (0x00487446) -> ApplyPlaybackRangeEdits
-        ApplyPlaybackRangeEdits(app, hwnd);
+    case panel::kPlayButton:
+        editor::TogglePlayback(*app);
         break;
 
     // ------------------------------------------------------------------

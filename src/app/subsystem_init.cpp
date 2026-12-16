@@ -28,6 +28,7 @@
 
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../window/window_timers.hpp"
 #include "mikudancestudio/wave_audio_context.hpp"
 
 namespace mikudancestudio {
@@ -245,7 +246,7 @@ void WaveSeekAndFeed(WaveAudioContext* audio, double seconds) {
 // ---------------------------------------------------------------------------
 void WaveRestartAt(WaveAudioContext* audio, double seconds) { // VA 0x004C3530
     HWND hwnd = audio->mainWindow;                            // 0x4C3533
-    KillTimer(hwnd, 0x64);                                    // 0x4C3539
+    KillTimer(hwnd, timer::kAudioSeek);
     CloseDataFile(audio);                                     // 0x4C3541
     WaveStartPlayback(audio);                                 // 0x4C3548
     IDirectSoundBuffer* buffer = audio->streamingBuffer;
@@ -255,7 +256,7 @@ void WaveRestartAt(WaveAudioContext* audio, double seconds) { // VA 0x004C3530
     // volume never took effect.  DWORD cast = mov edx bit-pattern semantics.
     buffer->SetFrequency(static_cast<DWORD>(audio->volume)); // 0x4C355D
     WaveSeekAndFeed(audio, seconds);                         // 0x4C356B
-    SetTimer(hwnd, 0x64, 0x21, nullptr);                     // 0x4C3580
+    SetTimer(hwnd, timer::kAudioSeek, timer::kAudioSeekIntervalMs, nullptr);
 }
 
 } // namespace mikudancestudio

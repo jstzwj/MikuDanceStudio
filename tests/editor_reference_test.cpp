@@ -1,6 +1,7 @@
 #include "original_model.hpp"
 #include "../src/app/pump_input.hpp"
 #include "mikudancestudio/menu_commands.h"
+#include "mikudancestudio/screen_vertex.hpp"
 
 namespace mikudancestudio {
 void ApplyFrameRangeScale(HWND dialog);
@@ -25,6 +26,8 @@ LRESULT CALLBACK ConfirmPaste(int code, WPARAM window, LPARAM data) {
 // stores these buffers outside the image, so the two sides never share storage.
 struct NativeEditor {
     OriginalPhysicsModule& binary;
+    MMDAppState** global = binary.Function<MMDAppState**>(sizeof(void*) == 8 ? 0x1445F8 : 0x14593C);
+    MMDAppState* previous = *global;
     std::unique_ptr<MMDApp> app = std::make_unique<MMDApp>();
     NativeEditor(OriginalModelScene& original, MMDApp& port) : binary(original.module) {
         app->state = port.state;
@@ -41,9 +44,7 @@ struct NativeEditor {
         app->LightKeys()[0] = port.LightKeys()[0];
         app->ShadowKeys()[0] = port.ShadowKeys()[0];
         app->GravityKeys()[0] = port.GravityKeys()[0];
-#if defined(_M_X64)
-        *binary.Function<MMDAppState**>(0x1445F8) = &app->state;
-#endif
+        *global = &app->state;
         RebuildTimelineTrackPanel(app.get());
     }
     void Paint() {
@@ -110,12 +111,12 @@ struct NativeEditor {
 #endif
     }
     ~NativeEditor() {
+        *global = previous;
         ReleaseGlobalTimelineTracks(*app);
         for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
             ::operator delete(app->AccessoryKeys(slot));
         using Release = void (*)(void*);
 #if defined(_M_X64)
-        *binary.Function<MMDAppState**>(0x1445F8) = nullptr;
         auto release = reinterpret_cast<Release>(
             GetProcAddress(GetModuleHandleW(L"msvcr90.dll"), "??_V@YAXPEAX@Z"));
         constexpr auto first = 0x388;
@@ -862,6 +863,192 @@ void ExerciseCurves(Fixture& fixture, NativeEditor& editor) {
     std::printf("%d curve editor states match MMD\n", steps);
 }
 
+struct PlaybackPanel {
+    MMDApp& app;
+    MMDApp& native;
+    HMENU menu = CreateMenu();
+
+    void Initialize(IDirect3DDevice9* device) {
+        Check(AppendMenuA(menu, MF_STRING, MDS_CMD_PASTE_AT_DIFFERENT_FRAME, "Paste") &&
+                  SetMenu(app.MainWindow(), menu),
+              "editor menu");
+        for (auto* side : {&app, &native}) {
+            for (auto* buffer : {&side->LeftViewportVertices(), &side->RightViewportVertices()})
+                Check(SUCCEEDED(device->CreateVertexBuffer(kBackgroundQuadBytes, D3DUSAGE_WRITEONLY,
+                                                           kTexturedScreenVertexFvf,
+                                                           D3DPOOL_MANAGED, buffer, nullptr)),
+                      "viewport quad");
+        }
+    }
+
+    ~PlaybackPanel() {
+        for (auto* side : {&app, &native}) {
+            for (auto* buffer : {&side->LeftViewportVertices(), &side->RightViewportVertices()}) {
+                if (*buffer)
+                    (*buffer)->Release();
+                *buffer = nullptr;
+            }
+        }
+        SetMenu(app.MainWindow(), nullptr);
+        DestroyMenu(menu);
+    }
+};
+
+void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,
+                         const std::filesystem::path& path) {
+    auto& app = *fixture.app;
+    auto& native = *editor.app;
+    const HWND window = fixture.window;
+    TimelineSurface timeline(app), originalTimeline(native);
+    CurveSurface curves(app), originalCurves(native);
+    PlaybackPanel panelState{app, native};
+    panelState.Initialize(fixture.device);
+    const auto menu = panelState.menu;
+    const auto originalWindow =
+        editor.binary.Function<WNDPROC>(sizeof(void*) == 8 ? 0xDBBF0 : 0xC3A10);
+    constexpr int paste = MDS_CMD_PASTE_AT_DIFFERENT_FRAME;
+    fixture.LoadModelFile(path, 1, 1);
+    OriginalModelScene second(editor.binary, fixture, path, 1, true);
+    native.ModelSlot(1) = second.model.get();
+    SendDlgItemMessageA(window, panel::kMainComboModel, CB_RESETCONTENT, 0, 0);
+    for (const char* name : {"Camera", "A", "B"})
+        fixture.Add(panel::kMainComboModel, name);
+    fixture.Pick(panel::kMainComboModel, 1);
+    for (const char* name : {"X", "Y", "Z", "Rotation", "All"})
+        fixture.Add(panel::kInterpCurveCombo, name);
+    fixture.Pick(panel::kInterpCurveCombo, 3);
+    for (auto* side : {&app, &native}) {
+        side->SetSelectedModelSlot(0);
+        side->CameraMode() = 0;
+        side->state.mainModelComboSelection = 1;
+        side->CurrentFrame() = 7;
+        side->state.lastRegisteredFrame = 48;
+        side->PlaybackPhysicsMode() = 0;
+        side->PlaybackStartsAtCurrentFrame() = 0;
+        for (int slot : {0, 1}) {
+            auto& model = *side->ModelSlot(slot);
+            model.comboSelIndex = slot + 1;
+            model.UndoCursor() = model.LatestUndoCursor() = mdl::kUndoHistoryDepth - 1;
+            model.selectedBone = 1;
+            model.boneSelection[1] = 1;
+        }
+    }
+    const auto controls = [&] {
+        std::array<bool, 300> enabled{};
+        for (int i = 0; i < 300; ++i)
+            enabled[i] = IsWindowEnabled(GetDlgItem(window, 400 + i)) != FALSE;
+        return enabled;
+    };
+    int steps = 0;
+    const auto command = [&](int id, HWND ctrl = nullptr) {
+        ++steps;
+        const auto before = controls();
+        const auto menuBefore = GetMenuState(menu, paste, MF_BYCOMMAND);
+        const auto message = MAKEWPARAM(id, ctrl ? CBN_SELCHANGE : BN_CLICKED);
+        MainWndProc(window, WM_COMMAND, message, reinterpret_cast<LPARAM>(ctrl));
+        const auto actual = controls();
+        const auto pasteState = GetMenuState(menu, paste, MF_BYCOMMAND);
+        for (int i = 0; i < 300; ++i)
+            if (actual[i] != before[i])
+                EnableWindow(GetDlgItem(window, 400 + i), before[i]);
+        EnableMenuItem(menu, paste, menuBefore);
+        originalWindow(window, WM_COMMAND, message, reinterpret_cast<LPARAM>(ctrl));
+        const auto expected = controls();
+        for (int i = 0; i < 300; ++i) {
+            if (actual[i] != expected[i]) {
+                std::fprintf(stderr, "step %d command %d control %d\n", steps, id, 400 + i);
+                Check(false, "editor control availability");
+            }
+        }
+        Check(pasteState == GetMenuState(menu, paste, MF_BYCOMMAND), "paste-at-frame menu");
+        Check(!std::memcmp(app.state.playbackEnabledSnapshot, native.state.playbackEnabledSnapshot,
+                           sizeof app.state.playbackEnabledSnapshot),
+              "playback controls snapshot");
+        Check(app.PlaybackActive() == native.PlaybackActive() &&
+                  app.PlaybackCursorSeconds() == native.PlaybackCursorSeconds() &&
+                  app.PlaybackStartSeconds() == native.PlaybackStartSeconds() &&
+                  app.PlaybackEndSeconds() == native.PlaybackEndSeconds() &&
+                  app.SavedPlaybackPhysicsMode() == native.SavedPlaybackPhysicsMode() &&
+                  app.PlaybackFrameChanged() == native.PlaybackFrameChanged() &&
+                  app.PlaybackPhysicsMode() == native.PlaybackPhysicsMode() &&
+                  app.PhysicsResetPending() == native.PhysicsResetPending() &&
+                  app.CurrentFrame() == native.CurrentFrame(),
+              "playback state");
+        Check(app.CameraMode() == native.CameraMode() && app.EditMode() == native.EditMode() &&
+                  app.SelectedModelSlot() == native.SelectedModelSlot(),
+              "edit target");
+        for (int slot : {0, 1}) {
+            auto& left = *app.ModelSlot(slot);
+            auto& right = *native.ModelSlot(slot);
+            Check(left.UndoCursor() == right.UndoCursor() &&
+                      left.LatestUndoCursor() == right.LatestUndoCursor() &&
+                      left.undoDirty == right.undoDirty && left.redoDirty == right.redoDirty,
+                  "model undo history");
+            Check(!std::memcmp(left.bonePhysicsState, right.bonePhysicsState, left.boneCount) &&
+                      !std::memcmp(left.boneTable[1].trans, right.boneTable[1].trans,
+                                   3 * sizeof(float)),
+                  "model pose and pending edits");
+        }
+    };
+    SetDlgItemTextA(window, panel::kPlayStartFrameEdit, "4");
+    SetDlgItemTextA(window, panel::kPlayStopFrameEdit, "0");
+    EnableWindow(GetDlgItem(window, panel::kBoneReversePasteButton), FALSE);
+    EnableWindow(GetDlgItem(window, panel::kPasteButton), FALSE);
+    EnableWindow(GetDlgItem(window, panel::kRedoButton), FALSE);
+    for (bool followCursor : {false, true}) {
+        for (auto* side : {&app, &native}) {
+            side->state.playbackAlwaysOnOffMode = followCursor;
+            side->state.playbackReturnsToStartFrame = followCursor;
+            side->PlaybackStartsAtCurrentFrame() = followCursor;
+            for (int slot : {0, 1}) {
+                auto& model = *side->ModelSlot(slot);
+                model.boneTable[1].trans[0] = 13.0f + slot;
+                model.bonePhysicsState[1] = 1;
+            }
+        }
+        command(panel::kPlayButton);
+        app.PlaybackCursorSeconds() = native.PlaybackCursorSeconds() = 0.5f;
+        command(panel::kPlayButton);
+    }
+    const auto select = [&](int index) {
+        fixture.Pick(panel::kMainComboModel, index);
+        command(panel::kMainComboModel, GetDlgItem(window, panel::kMainComboModel));
+        Check(index ? app.SelectedModelSlot() == index - 1 : app.CameraMode() != 0,
+              "edit target selection");
+    };
+    select(2);
+    select(1);
+    command(panel::kUndoButton);
+    select(2);
+    select(1);
+    command(panel::kRedoButton);
+    select(2);
+    app.ClipboardCounts().bones = native.state.reservedClipboardCounts.bones = 1;
+    for (auto* side : {&app, &native}) {
+        side->SelectedModel()->bonePhysicsState[1] = 1;
+        side->SelectedModel()->boneTable[1].trans[0] = 27.0f;
+    }
+    command(panel::kPlayButton);
+    app.PlaybackCursorSeconds() = native.PlaybackCursorSeconds() = 0.8f;
+    command(panel::kPlayButton);
+    command(panel::kUndoButton);
+    select(1);
+    select(2);
+    command(panel::kRedoButton);
+    select(0);
+    for (int count : {0, 1}) {
+        app.ClipboardCounts().accessories = native.state.reservedClipboardCounts.accessories =
+            count;
+        command(panel::kPlayButton);
+        command(panel::kPlayButton);
+    }
+    select(1);
+    app.ClipboardCounts().bones = native.state.reservedClipboardCounts.bones = 0;
+    app.ClipboardCounts().accessories = native.state.reservedClipboardCounts.accessories = 0;
+    native.ModelSlot(1) = nullptr;
+    std::printf("%d playback and edit transitions match MMD\n", steps);
+}
+
 void ExerciseViewportHistory(MMDApp& app, NativeEditor& editor) {
     auto& port = *app.SelectedModel();
     auto& native = *editor.app->SelectedModel();
@@ -1107,7 +1294,9 @@ int main(int argc, char** argv) {
         const bool timeline = argc == 4 && std::string(argv[3]) == "--timeline";
         const bool viewport = argc == 4 && std::string(argv[3]) == "--viewport";
         const bool curves = argc == 4 && std::string(argv[3]) == "--curves";
-        Check((argc == 3 || timeline || viewport || curves) && std::string(argv[1]) == "--original",
+        const bool transitions = argc == 4 && std::string(argv[3]) == "--transitions";
+        Check((argc == 3 || timeline || viewport || curves || transitions) &&
+                  std::string(argv[1]) == "--original",
               "original MMD path");
         OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
         Fixture fixture(true);
@@ -1127,6 +1316,8 @@ int main(int argc, char** argv) {
             ExerciseViewportHistory(*fixture.app, editor);
         else if (curves)
             ExerciseCurves(fixture, editor);
+        else if (transitions)
+            ExerciseTransitions(fixture, editor, path);
         else
             Exercise(fixture, editor);
         Check(!dialogs, "unexpected dialogs");
