@@ -129,8 +129,6 @@ add_library(mikudancestudio_core STATIC
     src/render/fill_panel.cpp
     src/window/wm_paint.cpp
     src/window/ui_timeline_gfx.cpp
-    src/window/ui_control_text.cpp
-    src/window/ui_ctlcolor.cpp
     src/window/ui_edit_commit.cpp
     src/window/dialog_procs.cpp
     src/window/frame_range_apply.cpp

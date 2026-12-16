@@ -32,7 +32,7 @@ void Check(bool ok, const char* message) {
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_VSCROLL) {
         scrolls.push_back(LOWORD(wp));
-        mds::HandleVScroll(lp, wp);
+        mds::HandleVScroll(reinterpret_cast<HWND>(lp), wp);
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
@@ -231,7 +231,7 @@ void TestScroll() {
               f.app->state.scrollNPos == 5 &&
               f.app->state.scrollFMask == (SIF_RANGE | SIF_PAGE | SIF_POS),
           "paint refresh publishes the original scrollbar range, page and thumb baseline");
-    const LPARAM bar = reinterpret_cast<LPARAM>(GetDlgItem(f.window, mds::panel::kTimelineVScroll));
+    const HWND bar = GetDlgItem(f.window, mds::panel::kTimelineVScroll);
     mds::HandleVScroll(bar, MAKEWPARAM(SB_THUMBTRACK, 7));
     Check(f.model->boneListPos == 7,
           "thumb tracking applies a delta against the published position");
@@ -356,8 +356,7 @@ void TestAccessoryRows() {
     Check(f.app->state.scrollNPage == 2 && f.app->state.scrollNMax == 3 &&
               f.app->state.scrollNPos == 1,
           "accessory scrollbar range uses the accessory match count and its own position");
-    mds::HandleVScroll(reinterpret_cast<LPARAM>(GetDlgItem(f.window, mds::panel::kTimelineVScroll)),
-                       SB_PAGEUP);
+    mds::HandleVScroll(GetDlgItem(f.window, mds::panel::kTimelineVScroll), SB_PAGEUP);
     Check(f.app->DisplayObjectListScrollPosition() == 0,
           "accessory page scroll updates accessory state independently of the model list");
 }

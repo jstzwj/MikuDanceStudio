@@ -503,13 +503,8 @@ public:
     HBITMAP& PanelSpareBitmap() { return reinterpret_cast<HBITMAP&>(state.bmpPanelSpare); }
     HBITMAP& TimelineBitmap() { return reinterpret_cast<HBITMAP&>(state.bmpTimelineStrip); }
     HBITMAP& CurveBitmap() { return reinterpret_cast<HBITMAP&>(state.bmpInterpCurve); }
-    HBRUSH UiBrush(int index) const {
-        // brush handles are kept in 32-bit slots, as in the original state
-        return reinterpret_cast<HBRUSH>(static_cast<std::uintptr_t>(state.brushes[index]));
-    }
-    void SetUiBrush(int index, HBRUSH brush) {
-        state.brushes[index] = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(brush));
-    }
+    HBRUSH UiBrush(int index) const { return state.brushes[index]; }
+    void SetUiBrush(int index, HBRUSH brush) { state.brushes[index] = brush; }
     COLORREF& ThemeColor(UiThemeColor color) {
         return reinterpret_cast<COLORREF&>(state.themeColors[static_cast<int>(color)]);
     }

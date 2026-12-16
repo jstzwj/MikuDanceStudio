@@ -533,12 +533,7 @@ struct MMDAppState {
     float eulerX;
     float eulerY;
     float eulerZ;
-    std::uint32_t brushes[11];
-#if defined(_M_X64)
-    // the x64 blob carries eleven 8-byte brush handles (0xA14A4..0xA14FB);
-    // the port stores the low-dword handles above and reserves the rest
-    RawPad<48> pad276;
-#endif
+    HBRUSH brushes[11];
     // Historical 200-byte panel flag grid (+0xA04F8; x64 +0xA1500).
     // InitDefaults/ResetAppState clear 0xC8 bytes in the original. Live flags
     // are in SelectionRuntimeState, with room for joint rows [4..203].

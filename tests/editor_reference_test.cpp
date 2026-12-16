@@ -3,6 +3,10 @@
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/screen_vertex.hpp"
 
+#include <fstream>
+#include <iterator>
+#include <tuple>
+
 namespace mikudancestudio {
 void ApplyFrameRangeScale(HWND dialog);
 void ApplyPhysicsOnOff(int disabled);
@@ -902,6 +906,106 @@ struct PlaybackPanel {
     }
 };
 
+void CompareControlDrawing(Fixture& fixture, NativeEditor& editor, WNDPROC original) {
+    auto& app = *fixture.app;
+    auto& native = *editor.app;
+    const HWND window = fixture.window;
+    const auto draw = [&](UINT_PTR id, DWORD stage = CDDS_PREPAINT) {
+        NMCUSTOMDRAW notification{};
+        notification.hdr.hwndFrom = GetDlgItem(window, static_cast<int>(id));
+        notification.hdr.idFrom = id;
+        notification.hdr.code = NM_CUSTOMDRAW;
+        notification.dwDrawStage = stage;
+        notification.rc = {0, 0, 80, 22};
+        const auto paint = [&](MMDApp& side, WNDPROC proc) {
+            const HDC dc = side.PanelDC();
+            notification.hdc = dc;
+            PatBlt(dc, 0, 0, 80, 22, WHITENESS);
+            SetTextColor(dc, RGB(1, 2, 3));
+            SetBkMode(dc, OPAQUE);
+            const auto result =
+                proc(window, WM_NOTIFY, id, reinterpret_cast<LPARAM>(&notification));
+            return std::make_tuple(result, GetTextColor(dc), GetBkMode(dc));
+        };
+        const auto actual = paint(app, MainWndProc);
+        const auto expected = paint(native, original);
+        if (actual != expected) {
+            std::fprintf(stderr, "control %llu, draw result %lld vs %lld, color %lx vs %lx\n",
+                         static_cast<unsigned long long>(id),
+                         static_cast<long long>(std::get<0>(actual)),
+                         static_cast<long long>(std::get<0>(expected)), std::get<1>(actual),
+                         std::get<1>(expected));
+            Check(false, "custom draw notification");
+        }
+    };
+
+    draw(panel::kCameraDistanceButton, CDDS_POSTPAINT);
+    draw(panel::kCameraDistanceButton);
+    for (auto mode : {ViewportEditMode::Bone, ViewportEditMode::BoneBox, ViewportEditMode::Move,
+                      ViewportEditMode::Rotate, ViewportEditMode::None}) {
+        app.EditMode() = native.EditMode() = mode;
+        for (int id : {panel::kBoneSelectRadio, panel::kBoxSelectRadio, panel::kBoneMoveRadio,
+                       panel::kBoneRotateRadio})
+            draw(id);
+    }
+    for (int state : {1, 0}) {
+        for (auto* side : {&app, &native}) {
+            side->PlaybackActive() = state;
+            side->GroundGridEnabled() = state;
+            side->FpsOverlayEnabled() = state;
+            side->FrameVolumeControlEnabled() = state;
+            side->CameraPerspective() = state;
+            side->state.followCameraEnabled = state;
+            side->SelectedModel()->shadowEnabled = state;
+            side->SelectedModel()->additiveBlend = state;
+        }
+        for (int id : {panel::kPlayButton, panel::kInfoCheckbox, panel::kCoordAxisCheckbox,
+                       panel::kPerspectiveCheckbox, panel::kFollowCameraCheckbox,
+                       panel::kFrameVolumeCheckbox, panel::kShadowCheckbox,
+                       panel::kAddBlendCheckbox, panel::kPhysicsCheckbox,
+                       panel::kSelfShadowCheckbox, panel::kAccessoryAddBlendCheckbox})
+            draw(id);
+        for (int id = panel::kResetPositionXButton; id <= panel::kResetRotationZButton; ++id)
+            draw(id);
+    }
+    for (int mode : {1, 2, 0}) {
+        app.SelfShadowMode() = native.SelfShadowMode() = mode;
+        for (int id :
+             {panel::kEditOffCheckbox, panel::kEditMode1Checkbox, panel::kEditMode2Checkbox})
+            draw(id);
+    }
+}
+
+void CompareWindowSettings(Fixture& fixture, NativeEditor& editor, WNDPROC original) {
+    const auto previous = std::filesystem::current_path();
+    const auto save = [&](MMDApp& app, WNDPROC proc, const char* name) {
+        const auto root = std::filesystem::absolute(fixture.directory / name);
+        std::filesystem::create_directories(root / "Data");
+        wcscpy_s(app.state.exeDir, root.c_str());
+        wcscpy_s(app.state.dirModel, L"models");
+        wcscpy_s(app.state.dirAccs, L"accessories");
+        wcscpy_s(app.state.dirPose, L"poses");
+        wcscpy_s(app.state.dirWave, L"waves");
+        wcscpy_s(app.state.dirMotion, L"motions");
+        wcscpy_s(app.state.dirUser, L"user");
+        wcscpy_s(app.state.dirBg, L"backgrounds");
+        app.SidebarRatio() = 0.3125f;
+        app.FrameNormalization() = 41;
+        std::filesystem::current_path(root);
+        const auto result = proc(fixture.window, WM_DESTROY, 0, 0);
+        std::filesystem::current_path(previous);
+        MSG quit{};
+        while (PeekMessageA(&quit, nullptr, 0, 0, PM_REMOVE) && quit.message != WM_QUIT) {}
+        Check(result == 0 && quit.message == WM_QUIT && quit.wParam == 0, "window shutdown");
+        std::ifstream config(root / "Data" / "mmconfig.ini", std::ios::binary);
+        Check(config.good(), "window settings written");
+        return std::string(std::istreambuf_iterator<char>(config), {});
+    };
+    const auto actual = save(*fixture.app, MainWndProc, "port");
+    const auto expected = save(*editor.app, original, "original");
+    Check(!actual.empty() && actual == expected, "saved window settings");
+}
+
 void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
     auto& app = *fixture.app;
     auto& native = *editor.app;
@@ -971,6 +1075,18 @@ void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
               "low power menu and viewport checkbox");
     }
     send(WM_ERASEBKGND, 0);
+    for (int i = 0; i < 11; ++i) {
+        const auto brush = GetSysColorBrush(i);
+        app.SetUiBrush(i, brush);
+        native.SetUiBrush(i, brush);
+    }
+    for (int id : {panel::kFovSlider, panel::kFrameVolumeSlider, panel::kLightColorSliderR,
+                   panel::kLightColorSliderG, panel::kLightColorSliderB, panel::kLightDirSliderX,
+                   panel::kLightDirSliderY, panel::kLightDirSliderZ, panel::kMorphSlider0,
+                   panel::kMorphSlider1, panel::kMorphSlider2, panel::kMorphSlider3,
+                   panel::kSelfShadowRangeSlider, panel::kFovEdit, panel::kMorphEdit0})
+        send(WM_CTLCOLORSTATIC, reinterpret_cast<WPARAM>(app.PanelDC()),
+             reinterpret_cast<LPARAM>(GetDlgItem(window, id)));
     send(WM_TIMER, 102);
     app.AutoRepeatCount() = native.AutoRepeatCount() = 3;
     send(WM_TIMER, 101);
@@ -1111,6 +1227,8 @@ void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
                   "panel expansion");
         }
     }
+    CompareControlDrawing(fixture, editor, original);
+    CompareWindowSettings(fixture, editor, original);
 }
 
 void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,

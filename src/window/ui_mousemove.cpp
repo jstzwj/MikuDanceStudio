@@ -12,9 +12,9 @@
 
 namespace mikudancestudio {
 
-void HandleMouseMove(std::uint32_t lParam, int mouseY) {
+void HandleMouseMove(WORD mouseX, WORD mouseY) {
     MMDApp* app = g_Block;
-    const int x = LOWORD(lParam);
+    const int x = mouseX;
 
     if (app->state.ignoreMouseMovesOverViewControls != 0) {
         D3DRenderer* sub = app->Renderer();

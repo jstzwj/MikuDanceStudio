@@ -217,16 +217,15 @@ void StartAviRecordFullscreen(MMDApp*);                 // VA 0x00464760
 void ApplyFullscreenWindowState(MMDApp*);               // VA 0x004629D0
                                                         // (fullscreen enter/restore window mgr)
 void KickRecordPhysics(MMDApp*);                        // VA 0x00401BD0 physics kick
-void HandleTimer100(MMDApp*);                           // VA 0x00429770
 void HandleHScroll(HWND control, WPARAM scroll);
-void HandleVScroll(LPARAM lParam, WPARAM wParam);       // VA 0x0044BB30
-LRESULT HandleCtlColor(HWND control, HDC dc);           // VA 0x0040E0E0
-void HandleMouseMove(std::uint32_t lParam, int mouseY); // VA 0x00444CC0
+void HandleVScroll(HWND control, WPARAM scroll);
+HBRUSH ControlBackgroundBrush(HWND control);
+void HandleMouseMove(WORD x, WORD y);
 void HandleLButtonDown(MMDApp*);                        // VA 0x00446A70
 void HandleLButtonUp(MMDApp*);                          // VA 0x0044A9A0
 void HandleLButtonDblClk(MMDApp*);                      // VA 0x0044AAA0
 void HandleMouseActivate(MMDApp*);                      // VA 0x004632F0
-void HandleMouseWheel(int wheelDelta);                  // VA 0x0044BD70
+void HandleMouseWheel(short wheelDelta);
 void DispatchSeparateWindowCommand(MMDApp*, unsigned short id); // VA 0x004620A0
 void RefreshAfterFrameApply(MMDApp*);                           // VA 0x00432FA0
 void ScrollDisplayBoneIntoView(MMDApp*, int boneIndex);         // VA 0x0041A280
