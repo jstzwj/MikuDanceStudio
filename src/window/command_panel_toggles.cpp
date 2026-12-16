@@ -1,110 +1,6 @@
-// ===========================================================================
-// CommandDispatch family: control notifications 450..499 (0x47E8A0)
-// ===========================================================================
-// Cases 450..499 (0x1C2..0x1F3) of the 368-case switch in CommandDispatch
-// (0x47E8A0): editor-panel control notifications (buttons / combos / toggles
-// of the accessory, bone-selection and physics panels), plus value echo and
-// panel refresh chains.
-//
-// Case map (id -> behaviour -> original VA).  Index byte_48F650[id-0xC8]
-// selects the jump-table entry jpt_47E903 (0x48F30C); targets below are the
-// `jumptable 0047E903 case N` labels confirmed by IDA:
-//
-//   id  hex  VA            behaviour
-//   --- ---  ------------  ---------------------------------------------------
-//   450 1C2  def_47E903    default (no-op for this id - see default note)
-//   451 1C3  0x00486431    camera reset: pos/rot floats 0, gate app+0xA0430
-//                          (<0: posY 10, camangle -45; else 0), Refresh(-1),
-//                          PostViewRefresh
-//   452 1C4  0x0048681D    clear frame selection (4 arrays + 255 bone-frame
-//                          tables), Refresh(-1), RegisterCameraState,
-//                          PanelPaint, SelectionReeval
-//   453 1C5  0x0047E99F    opt flag byte 0x2F9 = 0; PostModelReload2,
-//                          HandleWindowSize, InvalidateRect
-//   454 1C6  0x0047E9C8    opt flag byte 0x2F9 = 1; same refresh chain
-//   455-466 1C7-1D2  def_47E903   default (no-op)
-//   467 1D3  0x0048648F    accessory reset: pos (-0.5,-1,0.5), pose blob
-//                          memset + kind 3, color 0.6, scene vtable 0xCC/0xD4,
-//                          echo %3d / %+3.1f into 461-466, TBM_SETPOS
-//                          455-460, Refresh(-2)
-//   468 1D4  0x004868C2    clear frame selection (like 452), Refresh(-2),
-//                          RegisterLightState, PanelPaint
-//   469 1D5  0x0047E9F1    opt flag byte 0x2FA = 0; same refresh chain
-//   470 1D6  0x0047EA06    opt flag byte 0x2FA = 1; same refresh chain
-//   471 1D7  def_47E903    default (no-op)
-//   472 1D8  0x00486A59    load accessory (OPENFILENAMEW, EN/JP filter,
-//                          menu-0x12D gate for initial dir, LoadAccessoryFile)
-//   473 1D9  0x00486BA7    delete accessory: CB_GETCURSEL(0x1D7) lookup in
-//                          slot table 0x9DD70, confirm MessageBox (EN/JP),
-//                          free + rebuild slot (0x927C0 blob), index fixup,
-//                          combo rebuild, EnableMenuItem 0xF9, RebuildCameraModePanel,
-//                          Refresh(-1), InvalidateSelectionReadouts
-//   474,475 1DA,1DB  def_47E903   default (no-op)
-//   476 1DC  0x00486F91    toggle accessory display byte 0x210,
-//                          BM_SETCHECK(0x1DC), Refresh(byte 0x9E170)
-//   477 1DD  0x0048A199    toggle accessory flag byte 0x49E (then default,
-//                          which is a no-op for this id)
-//   478-485 1DE-1E5  def_47E903   default (no-op)
-//   486 1E6  0x00487011    toggle accessory flag byte 0x49C,
-//                          BM_SETCHECK(0x1E6), Refresh(byte 0x9E170)
-//   487 1E7  0x0048696B    per-accessory checkbox sync 0x1DE..0x1E4 via
-//                          CommitEditControl, clear frame selection, Refresh(byte
-//                          0x9E170), RegisterAccessoryKey, PanelPaint
-//   488 1E8  0x0047EA2F    opt flag byte 0x2FB = 0; PostModelReload2,
-//                          HandleWindowSize, InvalidateRect
-//   489 1E9  0x0047EA58    opt flag byte 0x2FB = 1; same refresh chain
-//   490 1EA  0x0047ECD6    physics radio 0x1EA: uncheck 0x1EB/0x1EC/0x1ED,
-//                          app+0x914 = checked(0x1EA) ? 0 : 2
-//   491 1EB  0x0047ED57    physics radio 0x1EB: uncheck 0x1EA/0x1EC/0x1ED,
-//                          app+0x914 = checked(0x1EB) ? 1 : 2
-//   492 1EC  0x0047EDDA    physics radio 0x1EC: uncheck 0x1EB/0x1EA/0x1ED,
-//                          app+0x914 = checked(0x1EC) ? 4 : 2
-//   493 1ED  0x0047EE5E    physics radio 0x1ED: uncheck 0x1EB/0x1EC/0x1EA,
-//                          app+0x914 = checked(0x1ED) ? 3 : 2
-//   494 1EE  0x0047FB24    select all bones (flags at model+0x26BC, byte
-//                          +0x1E4 type / word +0x1F4 & 0x400 gate), check
-//                          radio 0x1EA, re-dispatch WM_COMMAND(0x1EA),
-//                          RebuildTimelineTrackPanel + InvalidateSelectionReadouts
-//   495 1EF  0x0047F3FA    reset selected bone poses (root-Y reset,
-//                          quaternion transform for parentless bones,
-//                          identity for parented bones, change detection,
-//                          bone-physics state updates,
-//                          PostViewRefresh)
-//   496 1F0  0x00481926    bone copy: count selected bones, enable 0x1F1/
-//                          0x1F2, allocate 0x30-stride record array (app+0x350)
-//                          with name/pos/quat snapshots
-//   497 1F1  0x00481B4B    bone paste: clear selection, paste-counter 0x31B4
-//                          wrap at 0x1E, undo records at model+0x26FC
-//                          (0x24-stride), name-match paste loop, SetFocus,
-//                          undo-flag 0x9EDB5 = 1
-//   498 1F2  0x0048203D    bone reverse paste (left/right suffix matching,
-//                          mirrored pose and undo snapshot)
-//   499 1F3  def_47E903    default (no-op)
-//
-// Default handler def_47E903 (0x482897): only acts when HIWORD(notify)==1
-// (BN_CLICKED) and the sending control equals GetDlgItem(hwnd, 0x1B4) (then
-// ApplyModelComboSelection when app+0xA0B50 == 0); otherwise the control-HWND compare chain
-// (0x1B4, 0x1BB, ...) is walked and always misses for the ids in this family
-// (450/452/455-466/471/474/475/478-485/499 are all > 0x1B4/0x1BB), so the
-// default is a no-op here.  `notify` (= HIWORD of the original wParam) is
-// therefore unused by the family; the parameter is kept for the shared
-// dispatch signature.
-//
-// Fidelity notes:
-//   * All float math follows the original x87 shape (double intermediates,
-//     float stores).  Constants: flt_52964C = -0.5f, flt_5295E8 = -1.0f,
-//     flt_52960C = 0.5f, flt_52C9A4 = 0.6f, flt_52A1E4 = 10.0f,
-//     flt_52A1E8 = -45.0f, dbl_52B9E8 = 256.0, dbl_52B8E0 = 100.0.
-//   * App-state members are named state fields; the accessory / model
-//     field offsets used by this family are declared below as
-//     file-local constants.
-//
-// Reference: ../translated/MikuMikuDance/fcn_0047e8a0.cpp
-//   (the translated file covers only cases 200..0xDC; this port follows the
-//   IDA decompilation of MikuMikuDance.exe 0x47E8A0 directly)
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "window_commands.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <commctrl.h>
@@ -290,9 +186,7 @@ static void DeleteSelectedAccessory(MMDApp* app, HWND hwnd) {
     InvalidateSelectionReadouts(app);
 }
 
-void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify) {
-    (void)notify; // see header: the default handler's notify gate can never
-                  // match any id of this family
+bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     switch (id) {
     // ------------------------------------------------------------------
     // 451 (0x00486431): camera reset - position/rotation floats cleared,
@@ -316,43 +210,6 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 453 / 454 (0x0047E99F / 0x0047E9C8): UI option flag byte 0x2F9 =
-    // 0 / 1, then PostModelReload2 + HandleWindowSize + InvalidateRect.
-    // 469 / 470 (0x0047E9F1 / 0x0047EA06): flag byte 0x2FA, same refresh
-    // chain.  488 / 489 (0x0047EA2F / 0x0047EA58): flag byte 0x2FB, same
-    // refresh chain.  Table-driven: the six bodies are identical except
-    // for the flag index and the value stored.
-    // ------------------------------------------------------------------
-    case panel::kCollapseCameraPanelButton:
-    case panel::kExpandCameraPanelButton:
-    case panel::kCollapseLightPanelButton:
-    case panel::kExpandLightPanelButton:
-    case panel::kCollapseAccessoryPanelButton:
-    case panel::kExpandAccessoryPanelButton: {
-        static const struct {
-            int id;
-            UiPanel panel;
-            unsigned char value; // optflag is unsigned char[7]
-        } kOptFlagRadios[] = {
-            {panel::kCollapseCameraPanelButton, UiPanel::Camera, 0},
-            {panel::kExpandCameraPanelButton, UiPanel::Camera, 1}, // 0x2F9
-            {panel::kCollapseLightPanelButton, UiPanel::Light, 0},
-            {panel::kExpandLightPanelButton, UiPanel::Light, 1}, // 0x2FA
-            {panel::kCollapseAccessoryPanelButton, UiPanel::Accessory, 0},
-            {panel::kExpandAccessoryPanelButton, UiPanel::Accessory, 1}, // 0x2FB
-        };
-        for (const auto& radio : kOptFlagRadios) {
-            if (radio.id == id) {
-                app->PanelExpanded(radio.panel) = radio.value;
-                break;
-            }
-        }
-        PostModelReload2(app);
-        HandleWindowSize(app);
-        InvalidateRect(hwnd, nullptr, FALSE);
-        break;
-    }
 
     // ------------------------------------------------------------------
     // 452 (0x0048681D): clear frame selection; SelectTimelineTrack(GlobalTimelineTrack::Camera),
@@ -687,12 +544,9 @@ void HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t 
     }
 
     default:
-        // def_47E903 (0x482897): only reachable actions are gated on
-        // notify==BN_CLICKED and the sending control being 0x1B4/0x1BB..., a
-        // compare chain that can never match ids 450/452/455-466/471/474/
-        // 475/478-485/499 - no-op for the whole family.
-        break;
+        return false;
     }
+    return true;
 }
 
 } // namespace mikudancestudio

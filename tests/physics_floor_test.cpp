@@ -2,15 +2,12 @@
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/window/window_commands.hpp"
 
 #include "btBulletDynamicsCommon.h"
 
 #include <cstdio>
 #include <memory>
-
-namespace mikudancestudio {
-void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
-}
 
 int main() {
     using namespace mikudancestudio;
@@ -46,7 +43,7 @@ int main() {
     // 0x48B779/0x48B7A9 replace the collision flags with exactly 1/-1.
     for (int i = 0; i < 4; ++i) {
         app->LetterKeyState(LetterKey::F) = 0;
-        CmdViewMenu(app.get(), window, MDS_CMD_TOGGLE_PHYSICS_FLOOR, 0);
+        CmdViewMenu(app.get(), window, MDS_CMD_TOGGLE_PHYSICS_FLOOR);
         const bool enabled = (i % 2) != 0;
         check(app->state.floorVisible == static_cast<unsigned char>(enabled),
               "Floor state toggles");

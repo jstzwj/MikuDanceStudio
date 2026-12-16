@@ -366,6 +366,19 @@ void TestCommandModelBoundary() {
             f.app->LastRegisteredFrame() == 37 && paints == 1,
         "morph command clears all three full pools, registers the sparse selected model, then paints");
 
+    const int registerButtons[] = {
+        mds::panel::kRegisterMorphButton0, mds::panel::kRegisterMorphButton1,
+        mds::panel::kRegisterMorphButton2, mds::panel::kRegisterMorphButton3};
+    for (int lane = 0; lane < 4; ++lane)
+        f.model->selectedMorphs[lane] = lane + 1;
+    for (int lane = 1; lane < 4; ++lane) {
+        f.app->CurrentFrame() = 37 + lane;
+        mds::CommandDispatch(nullptr, registerButtons[lane]);
+        const auto index = f.morphKeys[lane + 1].next;
+        Check(index != 0 && f.morphKeys[index].frame == 37 + lane,
+              "each register button targets its own morph row");
+    }
+
     HWND scope = Child(f.window, mds::panel::kRegisterScopeCombo, "COMBOBOX", CBS_DROPDOWNLIST);
     for (int i = 0; i < 4; ++i)
         Add(scope, "scope");

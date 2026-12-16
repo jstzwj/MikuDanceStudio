@@ -96,6 +96,14 @@ struct NativeEditor {
         binary.Function<Command>(0x7E8A0)(&app->state, control, message);
 #endif
     }
+    void SetEnglishNameDialog(HWND window) {
+#if defined(_M_X64)
+        static_assert(offsetof(MMDAppState, pad356) == 0xA1B98);
+        std::memcpy(&app->state.pad356, &window, sizeof window);
+#else
+        app->state.reservedEnglishNameDialog = window;
+#endif
+    }
     void SetPhysicsDisabled(bool disabled) {
 #if defined(_M_X64)
         binary.Function<void (*)(char)>(0x9ED40)(disabled);
@@ -894,6 +902,217 @@ struct PlaybackPanel {
     }
 };
 
+void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
+    auto& app = *fixture.app;
+    auto& native = *editor.app;
+    const HWND window = fixture.window;
+    TimelineSurface timeline(app), originalTimeline(native);
+    CurveSurface curves(app), originalCurves(native);
+    PlaybackPanel panelState{app, native};
+    panelState.Initialize(fixture.device);
+    const auto original = editor.binary.Function<WNDPROC>(sizeof(void*) == 8 ? 0xDBBF0 : 0xC3A10);
+    const auto send = [&](UINT msg, WPARAM w, LPARAM l = 0) {
+        const HWND sender = msg == WM_COMMAND ? reinterpret_cast<HWND>(l) : nullptr;
+        app.MessageSeen() = native.MessageSeen() = 0;
+        SetFocus(sender);
+        const auto actual = MainWndProc(window, msg, w, l);
+        const auto focus = GetFocus();
+        SetFocus(sender);
+        const auto expected = original(window, msg, w, l);
+        Check(actual == expected && app.MessageSeen() == native.MessageSeen() &&
+                  app.MessageSeen() == 1,
+              "window message result");
+        if (focus != GetFocus()) {
+            std::fprintf(stderr, "message %u, id %u, notify %u, focus %p vs %p\n", msg, LOWORD(w),
+                         HIWORD(w), focus, GetFocus());
+            Check(false, "focus after message");
+        }
+    };
+
+    const auto scope = GetDlgItem(window, panel::kRegisterScopeCombo);
+    fixture.Add(panel::kRegisterScopeCombo, "Selected");
+    fixture.Pick(panel::kRegisterScopeCombo, 0);
+    const auto command = [&](int id, int notification, HWND sender) {
+        app.SelectedModel()->frameRegistrationSelection = -1;
+        native.SelectedModel()->frameRegistrationSelection = -1;
+        send(WM_COMMAND, MAKEWPARAM(id, notification), reinterpret_cast<LPARAM>(sender));
+        Check(app.state.groundGridEnabled == native.state.groundGridEnabled,
+              "explicit command takes priority over combo notification");
+        Check(app.SelectedModel()->frameRegistrationSelection ==
+                  native.SelectedModel()->frameRegistrationSelection,
+              "combo sender identity");
+    };
+    command(panel::kRegisterScopeCombo, CBN_SELCHANGE, scope);
+    command(panel::kRegisterScopeCombo, CBN_CLOSEUP, scope);
+    command(panel::kMainComboModel, CBN_SELCHANGE, scope);
+    command(700, CBN_SELCHANGE, scope);
+    command(panel::kCoordAxisCheckbox, CBN_SELCHANGE, scope);
+    command(panel::kFrameVolumeSlider, CBN_SELCHANGE, scope);
+    command(panel::kGotoFrameEdit, CBN_SELCHANGE, scope);
+    command(MDS_CMD_TOGGLE_COORDINATE_AXIS, CBN_SELCHANGE, scope);
+    command(MDS_CMD_TOGGLE_COORDINATE_AXIS, 1, nullptr);
+    command(700, 1, nullptr);
+    command(700, CBN_SELCHANGE, GetDlgItem(window, panel::kCurrentFrameEdit));
+    app.EnglishNameDialog() = window;
+    editor.SetEnglishNameDialog(window);
+    command(panel::kMainComboModel, CBN_SELCHANGE, GetDlgItem(window, panel::kMainComboModel));
+    app.EnglishNameDialog() = nullptr;
+    editor.SetEnglishNameDialog(nullptr);
+    Check(AppendMenuA(panelState.menu, MF_STRING, MDS_CMD_TOGGLE_LOW_POWER, "Low power"),
+          "power menu");
+    for (int id : {MDS_CMD_TOGGLE_LOW_POWER, panel::kFrameVolumeCheckbox}) {
+        const auto before = GetMenuState(panelState.menu, MDS_CMD_TOGGLE_LOW_POWER, MF_BYCOMMAND);
+        MainWndProc(window, WM_COMMAND, id, 0);
+        const auto after = GetMenuState(panelState.menu, MDS_CMD_TOGGLE_LOW_POWER, MF_BYCOMMAND);
+        CheckMenuItem(panelState.menu, MDS_CMD_TOGGLE_LOW_POWER, before & MF_CHECKED);
+        original(window, WM_COMMAND, id, 0);
+        Check(after == GetMenuState(panelState.menu, MDS_CMD_TOGGLE_LOW_POWER, MF_BYCOMMAND) &&
+                  app.FrameVolumeControlEnabled() == native.FrameVolumeControlEnabled(),
+              "low power menu and viewport checkbox");
+    }
+    send(WM_ERASEBKGND, 0);
+    send(WM_TIMER, 102);
+    app.AutoRepeatCount() = native.AutoRepeatCount() = 3;
+    send(WM_TIMER, 101);
+    Check(app.AutoRepeatCount() == native.AutoRepeatCount(), "repeat timer cutoff");
+
+    const int registerMorphs[] = {panel::kRegisterMorphButton0, panel::kRegisterMorphButton1,
+                                  panel::kRegisterMorphButton2, panel::kRegisterMorphButton3};
+    for (int lane = 0; lane < 4; ++lane) {
+        for (auto* side : {&app, &native}) {
+            side->CurrentFrame() = 1 + lane;
+            auto& model = *side->SelectedModel();
+            for (int i = 0; i < 4; ++i)
+                model.selectedMorphs[i] = i == lane ? 1 : 2;
+            model.morphs[1].value = 0.125f * (lane + 1);
+        }
+        send(WM_COMMAND, registerMorphs[lane]);
+        const auto& a = *app.SelectedModel();
+        const auto& b = *native.SelectedModel();
+        const auto index = a.morphKeys[1].next;
+        Check(index != 0 && index == b.morphKeys[1].next &&
+                  a.morphKeys[2].next == b.morphKeys[2].next &&
+                  app.LastRegisteredFrame() == native.LastRegisteredFrame(),
+              "morph registration row");
+    }
+    for (int id : {panel::kFirstFrameButton, panel::kLastFrameButton, panel::kGoToFrameButton}) {
+        SetDlgItemTextA(window, panel::kGotoFrameEdit, "7");
+        send(WM_COMMAND, id);
+        Check(app.CurrentFrame() == native.CurrentFrame(), "frame navigation command");
+    }
+
+    for (auto* side : {&app, &native}) {
+        side->SidebarWidth() = 250;
+        side->state.timelineStartFrame = 10;
+        side->state.timelineScrollNPos = 10;
+        side->state.scrollNPos = 1;
+        side->SelectedModel()->boneListPos = 1;
+        side->SelectedModel()->selectedBone = 1;
+        side->SelectedModel()->boneSelection[1] = 1;
+    }
+    for (const auto point : {MAKELPARAM(140, 170), MAKELPARAM(-5, -2), MAKELPARAM(400, 200)}) {
+        send(WM_MOUSEMOVE, 0, point);
+        Check(app.MouseX() == native.MouseX() && app.MouseY() == native.MouseY(),
+              "mouse coordinates");
+    }
+    send(WM_HSCROLL, MAKEWPARAM(SB_THUMBTRACK, 13),
+         reinterpret_cast<LPARAM>(GetDlgItem(window, panel::kTimelineHScroll)));
+    Check(app.state.timelineStartFrame == native.state.timelineStartFrame, "horizontal thumb");
+    send(WM_VSCROLL, MAKEWPARAM(SB_THUMBTRACK, 3),
+         reinterpret_cast<LPARAM>(GetDlgItem(window, panel::kTimelineVScroll)));
+    Check(app.SelectedModel()->boneListPos == native.SelectedModel()->boneListPos,
+          "vertical thumb");
+    for (int delta : {-WHEEL_DELTA, WHEEL_DELTA}) {
+        app.MouseX() = native.MouseX() = 20;
+        send(WM_MOUSEWHEEL, MAKEWPARAM(0, delta));
+        Check(app.SelectedModel()->boneListPos == native.SelectedModel()->boneListPos,
+              "timeline wheel");
+        app.MouseX() = native.MouseX() = 360;
+        send(WM_MOUSEWHEEL, MAKEWPARAM(0, delta));
+        Check(app.CameraDistance() == native.CameraDistance(), "viewport wheel");
+    }
+
+    const auto separate = editor.binary.Function<WNDPROC>(sizeof(void*) == 8 ? 0xA48A0 : 0x66A10);
+    const HWND floating = CreateWindowExA(0, "STATIC", "", WS_POPUP, 0, 0, 400, 300, window,
+                                          nullptr, GetModuleHandleW(nullptr), nullptr);
+    Check(floating != nullptr, "viewport window");
+    const auto viewportCommand = [&](bool detached, int id) {
+        if (!detached) {
+            send(WM_COMMAND, id);
+            return;
+        }
+        app.MessageSeen() = native.MessageSeen() = 0;
+        const auto result = MicWndProc(floating, WM_COMMAND, id, 0);
+        const auto expected = separate(floating, WM_COMMAND, id, 0);
+        Check(result == expected && app.MessageSeen() == native.MessageSeen(),
+              "viewport command result");
+    };
+    for (bool detached : {false, true}) {
+        app.FloatingWindow() = native.FloatingWindow() = detached ? floating : nullptr;
+        for (int axis = 0; axis < 3; ++axis) {
+            for (auto* side : {&app, &native})
+                side->SelectedModel()->boneTable[1].trans[axis] = 10.0f;
+            viewportCommand(detached, panel::kResetPositionXButton + axis);
+            Check(app.SelectedModel()->boneTable[1].trans[axis] == 0.0f &&
+                      native.SelectedModel()->boneTable[1].trans[axis] == 0.0f,
+                  "viewport position reset");
+            for (auto* side : {&app, &native}) {
+                side->BoneRotationEditDegreesX() = 39.11f;
+                side->BoneRotationEditDegreesY() = 12.34567f;
+                side->BoneRotationEditDegreesZ() = -98.76543f;
+            }
+            viewportCommand(detached, panel::kResetRotationXButton + axis);
+            const auto& a = *app.SelectedModel();
+            const auto& b = *native.SelectedModel();
+            Check(!std::memcmp(a.boneTable[1].rotQuat, b.boneTable[1].rotQuat, sizeof(float) * 4),
+                  "viewport rotation quaternion");
+            Check(a.bonePhysicsState[1] == b.bonePhysicsState[1] &&
+                      a.UndoCursor() == b.UndoCursor(),
+                  "viewport rotation history");
+        }
+    }
+    for (bool detached : {false, true}) {
+        for (auto* side : {&app, &native}) {
+            side->FloatingWindow() = detached ? floating : nullptr;
+            side->CameraMode() = 1;
+            side->CameraDistance() = -12.0f;
+            side->ClearGlobalTimelineTrackSelection();
+        }
+        viewportCommand(detached, panel::kCameraDistanceButton);
+        Check(app.CameraDistance() == native.CameraDistance() &&
+                  app.GlobalTrackSelected(GlobalTimelineTrack::Camera) ==
+                      native.GlobalTrackSelected(GlobalTimelineTrack::Camera),
+              "viewport camera selection");
+    }
+    app.FloatingWindow() = native.FloatingWindow() = nullptr;
+    DestroyWindow(floating);
+
+    const struct {
+        UiPanel panel;
+        int expand;
+        int collapse;
+    } groups[] = {
+        {UiPanel::Camera, panel::kExpandCameraPanelButton, panel::kCollapseCameraPanelButton},
+        {UiPanel::Light, panel::kExpandLightPanelButton, panel::kCollapseLightPanelButton},
+        {UiPanel::Accessory, panel::kExpandAccessoryPanelButton,
+         panel::kCollapseAccessoryPanelButton},
+        {UiPanel::SelfShadow, panel::kExpandSelfShadowPanelButton,
+         panel::kCollapseSelfShadowPanelButton},
+        {UiPanel::Bone, panel::kExpandBonePanelButton, panel::kCollapseBonePanelButton},
+        {UiPanel::Morph, panel::kExpandMorphPanelButton, panel::kCollapseMorphPanelButton},
+    };
+    for (const auto& group : groups) {
+        app.CameraMode() = native.CameraMode() =
+            group.panel != UiPanel::Bone && group.panel != UiPanel::Morph;
+        for (int id : {group.expand, group.collapse}) {
+            send(WM_COMMAND, id);
+            Check(app.PanelExpanded(group.panel) == (id == group.expand) &&
+                      app.PanelExpanded(group.panel) == native.PanelExpanded(group.panel),
+                  "panel expansion");
+        }
+    }
+}
+
 void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,
                          const std::filesystem::path& path) {
     auto& app = *fixture.app;
@@ -1295,7 +1514,8 @@ int main(int argc, char** argv) {
         const bool viewport = argc == 4 && std::string(argv[3]) == "--viewport";
         const bool curves = argc == 4 && std::string(argv[3]) == "--curves";
         const bool transitions = argc == 4 && std::string(argv[3]) == "--transitions";
-        Check((argc == 3 || timeline || viewport || curves || transitions) &&
+        const bool messages = argc == 4 && std::string(argv[3]) == "--messages";
+        Check((argc == 3 || timeline || viewport || curves || transitions || messages) &&
                   std::string(argv[1]) == "--original",
               "original MMD path");
         OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
@@ -1318,6 +1538,8 @@ int main(int argc, char** argv) {
             ExerciseCurves(fixture, editor);
         else if (transitions)
             ExerciseTransitions(fixture, editor, path);
+        else if (messages)
+            ExerciseMessages(fixture, editor);
         else
             Exercise(fixture, editor);
         Check(!dialogs, "unexpected dialogs");

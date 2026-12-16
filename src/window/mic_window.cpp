@@ -18,11 +18,10 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../app/pump_input.hpp"
 
 namespace mikudancestudio {
 
-// WM_COMMAND child dispatch (0x004620A0) - full port in wndproc_aux_windows.cpp.
-void DispatchSeparateWindowCommand(MMDApp* app, unsigned short id); // VA 0x004620A0
 // Viewport overlay layout (0x0040CAC0) - ported in ui_viewport_layout.cpp.
 void LayoutViewportPanels(MMDApp* app); // VA 0x0040CAC0
 
@@ -72,75 +71,62 @@ int FilterSeparateWindowMouseMove(MMDApp* app, unsigned short x, unsigned short 
     return result;
 }
 
-// VA 0x00466A10 - separate ("Mic") window procedure.
 LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     MMDApp* app = g_Block;
-    auto& s = *app;
     switch (msg) {
-    case WM_MOUSEMOVE:                                                      // 0x466A36
-        s.MessageSeen() = 1;                                                // 0x466BDB
-        FilterSeparateWindowMouseMove(app, LOWORD(lParam), HIWORD(lParam)); // 0x466BF6
+    case WM_MOUSEMOVE:
+        app->MessageSeen() = 1;
+        FilterSeparateWindowMouseMove(app, LOWORD(lParam), HIWORD(lParam));
         return 0;
-    case WM_CLOSE:              // 0x466B8A
-        SaveFlagSubsystem(app); // 0x466BBD
+    case WM_CLOSE:
+        SaveFlagSubsystem(app);
         return 0;
-    case WM_COMMAND:                                        // 0x466B91
-        DispatchSeparateWindowCommand(app, LOWORD(wParam)); // 0x466B9E
+    case WM_COMMAND:
+        DispatchSeparateWindowCommand(app, LOWORD(wParam));
         return 0;
-    case WM_PAINT: { // 0x466AB7
+    case WM_PAINT: {
         RECT rc;
         GetClientRect(hwnd, &rc);
         PAINTSTRUCT ps;
         HDC hdc = BeginPaint(hwnd, &ps);
-        // Black out the four regions the detached panels no longer cover
-        // (the auto-hide margins saved at app+0xA0D40..0xA0D4C).
-        const RECT& viewport = s.ViewportRect();
-        BitBlt(hdc, 0, 0, rc.right, viewport.top, 0, 0, 0, 0x42);
-        BitBlt(hdc, 0, 0, viewport.left, rc.bottom, 0, 0, 0, 0x42);
-        BitBlt(hdc, viewport.right, 0, rc.right, rc.bottom, 0, 0, 0, 0x42);
-        BitBlt(hdc, 0, viewport.bottom, rc.right, rc.bottom, 0, 0, 0, 0x42);
-        PaintViewportStatus(hdc); // 0x466B60
+        const RECT& viewport = app->ViewportRect();
+        BitBlt(hdc, 0, 0, rc.right, viewport.top, 0, 0, 0, BLACKNESS);
+        BitBlt(hdc, 0, 0, viewport.left, rc.bottom, 0, 0, 0, BLACKNESS);
+        BitBlt(hdc, viewport.right, 0, rc.right, rc.bottom, 0, 0, 0, BLACKNESS);
+        BitBlt(hdc, 0, viewport.bottom, rc.right, rc.bottom, 0, 0, 0, BLACKNESS);
+        PaintViewportStatus(hdc);
         EndPaint(hwnd, &ps);
         return 0;
     }
-    case WM_MOVE:                           // 0x466A96
-        RefreshSeparateWindowViewport(app); // 0x466A96
+    case WM_MOVE:
+        RefreshSeparateWindowViewport(app);
         return 0;
-    case WM_SIZE:                           // 0x466A5C
-        s.MessageSeen() = 1;                // 0x466A5C
-        RefreshSeparateWindowViewport(app); // 0x466A6C
-        LayoutViewportPanels(app);          // 0x466A77
+    case WM_SIZE:
+        app->MessageSeen() = 1;
+        RefreshSeparateWindowViewport(app);
+        LayoutViewportPanels(app);
         return 0;
-    case WM_RBUTTONDBLCLK: // 0x7FF7CB4C4B29
-        // x64 twin sub_7FF7CB4C48A0 dispatches the panel-activation
-        // helper on WM_RBUTTONDBLCLK (0x206) and returns 0; WM_MOUSE-
-        // ACTIVATE (0x21) is not in its switch and falls to
-        // DefWindowProcA.  The old "0x466C6E = WM_MOUSEACTIVATE" note
-        // misread the case label.
+    case WM_RBUTTONDBLCLK:
         HandleMouseActivate(app);
         return 0;
-    case WM_LBUTTONDOWN: // 0x466C4E
-        SetCapture(s.FloatingWindow());
+    case WM_LBUTTONDOWN:
+        SetCapture(app->FloatingWindow());
         return 0;
-    case WM_LBUTTONUP: // 0x466C27
+    case WM_LBUTTONUP:
         ReleaseCapture();
         return 0;
     case WM_MOUSEWHEEL: {
-#if defined(_M_X64)
-        constexpr float distancePerUnit = 0.05f;
-#else
-        constexpr double distancePerUnit = 0.05f; // x87 uses the widened float constant.
-#endif
+        constexpr ViewportDragScalar distancePerUnit = 0.05f;
         const short delta = GET_WHEEL_DELTA_WPARAM(wParam);
-        s.CameraDistance() = static_cast<float>(delta * distancePerUnit + s.CameraDistance());
-        PostViewRefresh(app); // 0x466D00
+        app->CameraDistance() = static_cast<float>(delta * distancePerUnit + app->CameraDistance());
+        PostViewRefresh(app);
         return 0;
     }
-    case 792 /*WM_PALETTECHANGED*/: // 0x466CBC
+    case WM_PRINTCLIENT:
         PaintViewportStatus(reinterpret_cast<HDC>(wParam));
         return 0;
     default:
-        return DefWindowProcA(hwnd, msg, wParam, lParam); // 0x466A51
+        return DefWindowProcA(hwnd, msg, wParam, lParam);
     }
 }
 

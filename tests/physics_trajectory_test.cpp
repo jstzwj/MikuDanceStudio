@@ -1,5 +1,6 @@
 #include "original_model.hpp"
 #include "physics_tolerance.hpp"
+#include "../src/window/window_commands.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/math_runtime.hpp"
 #include "btBulletDynamicsCommon.h"
@@ -24,7 +25,6 @@ extern bool matrixToEulerXYZ(const btMatrix3x3&, btVector3&);
 
 namespace mikudancestudio {
 extern float g_CatchupDtBudget;
-void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
 }
 namespace {
 constexpr float kStep = 1.0f / 60.0f;
@@ -1235,8 +1235,7 @@ std::vector<Sample> Run(const std::filesystem::path& externalModel,
         if (app.PlaybackPhysicsMode() != mode || frame == 0)
             CmdViewMenu(&app, f.window,
                         mode == 0 ? MDS_CMD_PHYSICS_DISABLED
-                                  : (mode == 3 ? MDS_CMD_PHYSICS_TRACE : MDS_CMD_PHYSICS_ALWAYS),
-                        0);
+                                  : (mode == 3 ? MDS_CMD_PHYSICS_TRACE : MDS_CMD_PHYSICS_ALWAYS));
         const int cursor = frame == 180 ? 48 : frame % 120;
         SeekModelFrame(model, cursor, mode);
         app.PhysicsResetPending() = settle;
@@ -1371,7 +1370,7 @@ void CheckLifecycle(const std::filesystem::path& externalModel = {}) {
     app.GravityMagnitude() = 9.8f;
     app.GravityDirection()[0] = app.GravityDirection()[2] = 0;
     app.GravityDirection()[1] = -1;
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS);
     app.PhysicsResetPending() = 1;
     const auto step = [&] {
         g_CatchupDtBudget = kStep;
@@ -1422,7 +1421,7 @@ void CheckLifecycle(const std::filesystem::path& externalModel = {}) {
     step();
     Check(app.PhysicsResetPending() == 0, "stop settling was not consumed");
 
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_TRACE, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_TRACE);
     app.PhysicsResetPending() = 0;
     app.state.physicsBodiesMoved = 0;
     const auto idle = body->getWorldTransform();
@@ -1433,11 +1432,11 @@ void CheckLifecycle(const std::filesystem::path& externalModel = {}) {
     app.state.physicsBodiesMoved = 1;
     step();
     Check(app.state.physicsBodiesMoved == 0, "trace drag must consume the moved flag");
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_DISABLED, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_DISABLED);
     const auto disabled = body->getWorldTransform();
     step();
     Check(body->getWorldTransform() == disabled, "disabled physics must not advance bodies");
-    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS, 0);
+    CmdViewMenu(&app, f.window, MDS_CMD_PHYSICS_ALWAYS);
     SeekModelFrame(first, 12, 1);
     SeekModelFrame(second, 12, 1);
     app.PhysicsResetPending() = 1;

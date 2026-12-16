@@ -1,112 +1,7 @@
-// ===========================================================================
-// CommandDispatch family: File/Play/Edit/View menu cases (0x47E8A0)
-// ===========================================================================
-// Cases 200..250 (0xC8..0xFA) of the 368-case switch in CommandDispatch
-// (0x47E8A0): file open/save dialogs (GetOpenFileNameW/GetSaveFileNameW),
-// modal editor dialogs (DialogBoxParamA), menu check toggles
-// (CheckMenuItem), confirmations (MessageBox) and frame-maintenance loops.
-//   PORTING NOTE: stub migrated from src/app/late_ports.cpp (phase
-//   scaffolding); real body filled by parallel port.  Reference:
-//   ../translated/MikuMikuDance/fcn_0047e8a0.cpp
-//
-// Family semantics:
-//   * The dispatch is thiscall: ebp == the app object (0x47E8F4 mov ebp,ecx),
-//     so every [ebp+off] below is app field `off`.
-//   * The file-open cases share the CommandImpl pattern: SetCurrentDirectoryW
-//     (exe dir) -> OPENFILENAMEW with original filter/title strings ->
-//     loader call (stubbed, VA recorded) -> dirty flag byte 0xA0B0D.
-//   * DialogBoxParamA calls keep their original template ids (EN/JP) and
-//     unported dialog procs as file-local extern stubs (see "Unported
-//     dependencies" below; stubs.cpp must not be touched).
-//   * 0xD4/0xDB/0xDE gate on the UI option flag byte 0x2F8 (kByteOptflag0).
-//
-// Case map (id -> original VA, jumptable 0x48F30C / index byte 0x48F650
-// verified by coordinator - do not re-verify):
-//   200:0x48BCF9  201:0x48E17F  202:0x487A6A  203:0x48789C  204:0x4898F9
-//   205:0x489950  206:0x4876EC  207:0x489AF7  208:0x489B12  209:0x487E44
-//   210:0x487BD0  211:0x47EAC7  212:0x47E90A  213:0x487091  214:0x487FA0
-//   215:0x47FBF5  216:0x4871F9  217:0x4831EA  218:0x4832C8  219:0x48817E
-//   220:0x483258  221:0x47FC97  222:0x48835D  223:0x489C62  224:0x488AE8
-//   225:0x488DDE  226:0x488BD4  227:0x48944B  228:0x4890A7  229:0x48B4DF
-//   230:0x48DACB  231:0x489279  232:0x487266  233:0x4873DB  234:0x48801B
-//   235:0x488071  236:0x4880C7  237:0x483339  238:0x48338D  239:0x4833DA
-//   240:0x483427  241:0x483474  242:0x48811D  243:0x489760  244:0x4897CE
-//   245:0x489835  246:0x48989C  247:0x489E10  248:0x489F5B  249:0x48A03B
-//   250:0x485387
-//
-// Implemented elsewhere (SKIP, do not re-implement):
-//   200 (File: New), 0xC9 (About), 0xCA (load VPD), 0xCB (save VPD),
-//   0xCC (reset), 0xCD (open PMM), 0xCE (open WAV), 0xCF/0xD3 (play/pause),
-//   0xD0 (save PMM), 0xD1 (load VMD), 0xD2 (save VMD), 0xD5 (load AVI),
-//   0xD6/0xD7/0xD8 (display toggles), 0xD9/0xDA/0xDC (select-all frames) -
-//   all live in command_dispatch.cpp / command_impl.cpp.
-//
-// Ported in this file (id -> behaviour -> VA; all verified against the
-// IDA disassembly of sub_47E8A0):
-//   212 (0xD4, 0x47E90A)  screen-size dialog (sub_40ECE0, tpl 0x28D/0x25F);
-//                         on OK re-run model/physics/render init chain
-//   219 (0xDB, 0x48817E)  model-offset dialog (sub_40EEF0, tpl 0x28B/0x258);
-//                         on OK add app+0xA08E4/8/C to every root-bone frame
-//                         position, then PanelPaint + undo-record + dirty
-//   221 (0xDD, 0x47FC97)  model-panel display toggle: app+0x918 byte +
-//                         CheckMenuItem(0xDD, MF_CHECKED/UNCHECKED)
-//   222 (0xDE, 0x48835D)  delete unused frames: clear used-flags, walk the
-//                         bone/morph/accessory frame chains marking
-//                         duplicates (x87 "<=" idiom), DeleteMarkedKeyframes purge,
-//                         "%d point was deleted." report
-//   223 (0xDF, 0x489C62)  output AVI: GetSaveFileNameW ("AVI files(*.avi)",
-//                         Flags 6) + AVI-out options dialog (sub_40F2F0,
-//                         tpl 0x28E/0x260) + 0x464760/0x45E820
-//   224 (0xE0, 0x488AE8)  load VSQ: OPENFILENAMEW ("vsq files(*.vsq)",
-//                         "UserFile\Vsq", defext "vsq"), LoadVsqFile (VSQ load)
-//   225 (0xE1, 0x488DDE)  frame-shift dialog (sub_40F0B0,
-//                         tpl 0x28F/0x267): drop chain frames while
-//                         (frame0 + app+0xA08F4) <= 0
-//   226 (0xE2, 0x488BD4)  delete all mouth frames after confirmation
-//   227 (0xE3, 0x48944B)  randomly register blinking: find "まばたき" morph
-//                         (9-byte name), blink dialog (sub_40F1E0,
-//                         tpl 0x290/0x269), rand()-driven keyframes at
-//                         frame/+2/+3/+6 via RegisterMorphKeyCurrent
-//   228 (0xE4, 0x4890A7)  delete all eye frames after confirmation
-//   231 (0xE7, 0x489279)  delete all eyebrow frames after confirmation
-//   232 (0xE8, 0x487266)  load background picture (multi-format filter,
-//                         defext "bmp", DirBg/"UserFile\BackGround"),
-//                         LoadBackgroundPicture + dirty
-//   233 (0xE9, 0x4873DB)  accessory-bone display toggle (app+0x9E428 +
-//                         0xE9 menu check, gated on app+0x9E42C)
-//   234/235/236 (0xEA/0xEB/0xEC) FPS-cap radios: 1000/30/60 into
-//                         app+0xA08E0 + menu checks
-//   237..241 (0xED..0xF1) select-all frames of each family (bone/morph/
-//                         camera/accessory/255 acc tables; "record used or
-//                         first record" quirk) + PanelPaint
-//   242 (0xF2, 0x48811D)  camera-frame multiply dialog (sub_44D2D0, tpl 0x291/
-//                         0x26F); NOTE inverted gate (runs when 0x2F8 != 0)
-//   243..246 (0xF3..0xF6) panel-mode radios: app+0x9EB84 0..3 + menu checks
-//   247 (0xF7, 0x489E10)  undo on/off toggle: app+0x9ED98 + 0xF7 check +
-//                         0x217 checkbox, camera floats cleared, reload
-//                         chain + PostModelReload/PostViewRefresh/
-//                         InvalidateSelectionReadouts
-//   248 (0xF8, 0x489F5B)  modeless ground-shadow-color dialog (sub_42DFF0, tpl 0x292/0x270)
-//                         stored into app+0xA0B14, SW_SHOW
-//   249 (0xF9, 0x48A03B)  modal accessory-settings dialog (sub_44CA40, tpl 0x293/0x273)
-//   250 (0xFA, 0x485387)  paste to difference flame: confirm (accessary/
-//                         bone by 0x2F8), selection clears, accessary
-//                         record replay (app+0x370, 0x34 stride,
-//                         0x414110) or bone paste (undo records at
-//                         model+0x26EC..0x2700, 0x24 snapshots,
-//                         ResetBoneKeyCursor, record replay app+0x354, 0x54
-//                         stride, RegisterBoneKey) + refresh chain
-//   229 (0xE5, 0x48B4DF)  clear all frames: used-flags cleared, every
-//                         morph gets a frame-0 keyframe at the current
-//                         frame, watermark + undo record + refresh
-//   230 (0xE6, 0x48DACB)  reset morph weights: table weights zeroed,
-//                         panel morph sliders/edits (0x1F9..0x209) reset
-// TODO(port): cases 251..302 (View/option menu) live in
-//              command_view_menu.cpp; 282..287 menu toggles sit between
-//              0x48B624 and 0x48DACB in the original (out of scope here).
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "window_commands.hpp"
+#include "mikudancestudio/version.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
@@ -1007,9 +902,109 @@ LRESULT __stdcall GroundShadowColorEditSubclassProc(HWND hWnd, UINT uMsg, WPARAM
     return 0;
 }
 
-void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify) {
-    (void)notify;
+void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     switch (id) {
+    case MDS_CMD_EXIT:
+        app->LetterKeyState(LetterKey::X) = 1;
+        SendMessageA(hwnd, WM_CLOSE, 0, 0);
+        break;
+
+    case MDS_CMD_ABOUT: {
+        app->LetterKeyState(LetterKey::I) = 1;
+        app->state.enterKeyState = 1;
+        char text[256];
+#if defined(_M_X64)
+        constexpr auto arch = "(64bitOS Version)";
+#else
+        constexpr auto arch = "(DirectX9 Version)";
+#endif
+        const char* author = app->EnglishUI() ? "Yu Higuchi" : "\x94\xF3\x8C\xFB\x97\x44";
+        sprintf_s(text, "MikuDanceStudio Ver.%s\n  %s\n\nprogrammed by %s", kVersion, arch, author);
+        const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : hwnd;
+        MessageBoxA(owner, text, "About", MB_OK);
+        break;
+    }
+
+    case MDS_CMD_LOAD_POSE:
+        CmdLoadPose(app);
+        break;
+    case MDS_CMD_SAVE_POSE:
+        CmdSavePose(app);
+        break;
+    case MDS_CMD_NEW_PROJECT:
+        CmdResetState(app);
+        break;
+    case MDS_CMD_OPEN_PROJECT:
+        CmdOpenScene(app);
+        break;
+    case MDS_CMD_LOAD_WAVE:
+        CmdOpenWave(app);
+        break;
+    case MDS_CMD_SAVE_PROJECT:
+        app->LetterKeyState(LetterKey::S) = 1;
+        if (app->EnvFileName()[0] != L'\0') {
+            SaveSceneFile(app);
+        } else {
+            CmdSaveScene(app);
+        }
+        break;
+    case MDS_CMD_SAVE_PROJECT_AS:
+        CmdSaveScene(app);
+        break;
+    case MDS_CMD_LOAD_MOTION:
+        CmdLoadMotion(app);
+        break;
+    case MDS_CMD_SAVE_MOTION:
+        CmdSaveMotion(app);
+        break;
+    case MDS_CMD_TOGGLE_INFORMATION: {
+        app->LetterKeyState(LetterKey::D) = 1;
+        ToggleInformation(*app);
+        const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : hwnd;
+        CheckDlgButton(owner, panel::kInfoCheckbox, app->FpsOverlayEnabled());
+        break;
+    }
+    case MDS_CMD_LOAD_BACKGROUND_VIDEO:
+        CmdLoadAvi(app);
+        break;
+    case MDS_CMD_TOGGLE_MODEL_TRANSPARENCY: {
+        auto& flag = app->state.characterTransparentMode;
+        flag = flag ? 0 : 1;
+        CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MODEL_TRANSPARENCY,
+                      flag ? MF_CHECKED : MF_UNCHECKED);
+        for (int slot = 0; slot < kModelSlotCount; ++slot) {
+            mdl::ModelRecord* model = app->ModelSlot(slot);
+            if (model != nullptr)
+                model->displayState = flag;
+        }
+        break;
+    }
+    case MDS_CMD_TOGGLE_COORDINATE_AXIS: {
+        ToggleCoordinateAxis(*app);
+        const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : hwnd;
+        CheckDlgButton(owner, panel::kCoordAxisCheckbox, app->GroundGridEnabled());
+        break;
+    }
+    case MDS_CMD_TOGGLE_BACKGROUND_VIDEO: {
+        auto& flag = app->state.aviBackgroundEnabled;
+        if (flag == 1) {
+            flag = 0;
+            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, MF_UNCHECKED);
+        } else if (app->state.aviStream != 0) {
+            flag = 1;
+            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, MF_CHECKED);
+        }
+        break;
+    }
+    case MDS_CMD_SELECT_ALL_BONE_FRAMES:
+        SelectFrameGroup(app, FrameGroup::Bone);
+        break;
+    case MDS_CMD_SELECT_ALL_DISPLAY_FRAMES:
+        SelectFrameGroup(app, FrameGroup::Display);
+        break;
+    case MDS_CMD_SELECT_ALL_MORPH_FRAMES:
+        SelectFrameGroup(app, FrameGroup::Morph);
+        break;
     // ------------------------------------------------------------------
     // 212 (0x0047E90A): screen-size dialog.  DialogBoxParamA template
     // 0x28D (EN) / 0x25F (JP), proc sub_40ECE0 which stores the typed
@@ -1860,7 +1855,6 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     default:
-        // 200..211/213..218/220 handled by command_dispatch.cpp
         break;
     }
 }

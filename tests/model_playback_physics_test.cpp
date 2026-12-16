@@ -8,16 +8,13 @@
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../src/physics/physics_step.hpp"
+#include "../src/window/window_commands.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <vector>
-
-namespace mikudancestudio {
-void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
-}
 
 namespace {
 using namespace mikudancestudio;
@@ -536,7 +533,7 @@ bool CheckPhysicsMenuModes() {
                           {MDS_CMD_PHYSICS_ON_OFF, 2, 0, 2},
                           {MDS_CMD_PHYSICS_TRACE, 3, 0, 2}};
     for (const auto& test : cases) {
-        CmdViewMenu(app.get(), nullptr, test.command, 0);
+        CmdViewMenu(app.get(), nullptr, test.command);
         if (!Check(app->PlaybackPhysicsMode() == test.viewMode && rigids[0].mode == test.modeA &&
                        rigids[1].mode == test.modeB &&
                        bodyA.isKinematicObject() == (test.modeA == 0) &&
@@ -546,7 +543,7 @@ bool CheckPhysicsMenuModes() {
     }
     // Permanently static records remain excluded even when their bone participates.
     rigids[0].staticFlag = 1;
-    CmdViewMenu(app.get(), nullptr, MDS_CMD_PHYSICS_ALWAYS, 0);
+    CmdViewMenu(app.get(), nullptr, MDS_CMD_PHYSICS_ALWAYS);
     return Check(rigids[0].mode == 0 && bodyA.isKinematicObject(),
                  "physics menu preserves permanently static bodies");
 }

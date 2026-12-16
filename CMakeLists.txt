@@ -558,7 +558,9 @@ if(BUILD_TESTING)
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --curves)
         add_test(NAME transition_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --transitions)
-        set_tests_properties(editor_native timeline_native viewport_history_native curve_native transition_native PROPERTIES TIMEOUT 90)
+        add_test(NAME messages_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --messages)
+        set_tests_properties(editor_native timeline_native viewport_history_native curve_native transition_native messages_native PROPERTIES TIMEOUT 90)
         add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME viewport_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:viewport_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})

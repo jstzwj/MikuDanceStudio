@@ -1,206 +1,6 @@
-// ===========================================================================
-// CommandDispatch family: View/Edit option-menu cases 251..302 (0x47E8A0)
-// ===========================================================================
-// Cases 251..302 (0xFB..0x12E) of the 368-case switch in CommandDispatch
-// (0x47E8A0): display/physics option toggles (byte-flag flips), menu check
-// sync (CheckMenuItem) and enable state (EnableMenuItem), refresh tails
-// (0x42C810 / 0x40CAC0 / 0x414610 PanelPaint), modal editor dialogs
-// (DialogBoxParamA / CreateDialogParamA), the bone/camera rotation dialogs
-// (case 300) and the render-to-picture / save-enhanced-model / open-oni
-// file dialogs (cases 276/263/296).  Case 278 reloads the toon texture set
-// (0x424DC0, InitToonTextures).
-//
-// Calling convention of the original (sub_47E8A0): thiscall, this = app
-// (ebp = ecx at 0x47E8F4); arg_0 = sending control HWND (only used by the
-// default handler's notify==1 compare chain, which can never match a menu
-// id); arg_4 = wParam (id = LOWORD).  All `hwnd` uses in this family read
-// app+0xA06B8 (the main window), i.e. the `hwnd` parameter of the port.
-//
-// Case map (id -> behaviour -> original VA).  Index byte_48F650[id-0xC8]
-// selects the jump-table entry jpt_47E903 (0x48F30C); targets below are the
-// `jumptable 0047E903 case N` labels confirmed by IDA:
-//
-//   id  hex  VA            behaviour
-//   --- ---  ------------  ---------------------------------------------------
-//   251 0FB  0x0048A1CC    gate app+0x2F8: return if set; 0xBC=1; modal
-//                          "frame control" dialog (0x294 EN / 0x27C JP,
-//                          sub_44D3F0); return when it closes with 2,
-//                          else default (no-op)
-//   252 0FC  0x0048A219    same gate/flag; dialog 0x295 EN / 0x283 JP
-//                          (sub_44D510); same close handling
-//   253 0FD  0x00489FC8    if app+0xA0B44 (dialog) or app+0x2F8 set:
-//                          default (no-op); else CreateDialogParamA
-//                          (0x296 EN / 0x285 JP, sub_44C7F0), store
-//                          app+0xA0B44, ShowWindow(5) + UpdateWindow
-//   254 0FE  0x0048A26A    toggle physics-display byte app+0x9ED9A with
-//                          CheckMenuItem(GetMenu(hwnd), 0xFE, 0/8) -
-//                          same flag as menu 0xD8
-//   255 0FF  0x0048A883    0x54=1, sub_439E40(app), dirty 0xA0B0D=1
-//   256 100  0x0048A89B    0x5C=1, sub_43A650(app), dirty 0xA0B0D=1
-//   257 101  0x0048A8B3    0x64=1, sub_43B720(app), dirty 0xA0B0D=1
-//   258 102  0x0048A8CB    0x68=1, sub_43BB30(app), dirty 0xA0B0D=1
-//   259 103  0x0048A8E3    if app+0xA0B50 or app+0x2F8 set: default no-op;
-//                          else CreateDialogParamA (0x29A EN / 0x299 JP,
-//                          sub_464BD0) stored at app+0xA0B50, show+update
-//   260 104  0x0048A862    toggle English UI byte 0xA0B4C (setz), then
-//                          LocalizeUI (0x441AD0) + sub_40B5A0 (0x40B5A0)
-//   261 105  0x0048A958    gate app+0x2F8; 0xBC=1; modal "enhance model"
-//                          dialog (0x2AA EN / 0x2A9 JP, sub_43C9A0);
-//                          if closed with 2 return; MessageBoxA
-//                          "Please preserve the edit result as a new model
-//                          by 'save enhanced model'." (JP 0x52E724), caption
-//                          "enhance model" (JP 0x52E764), MB_TOPMOST;
-//                          0xA0B64=1
-//   262 106  0x0048A9EC    if app+0xA0B74 or app+0x2F8 set: default no-op /
-//                          return; 0x48=1, 0xBC=1; CreateDialogParamA
-//                          (0x2AC EN / 0x2AB JP, sub_465020) at app+0xA0B74
-//   263 107  0x0048AA6F    "save enhanced model": SetCurrentDirectoryW(exe),
-//                          swprintf_s(kEmptyPathFormat), OPENFILENAMEW (lStruct
-//                          0x4C, filter "Polygon Model files(*.pmd)" /
-//                          "*.pmd" / "All Files(*.*)", nFilterIndex 1,
-//                          Flags 6, defext "pmd", title "save enhanced
-//                          model" / JP 0x52F650, initial dir = DirModel
-//                          when menu 0x12D checked else "UserFile\Model");
-//                          dir-copy gate like 0x12D -> ExtractDirFromPath
-//                          (app+0x9F338) -> CopyDirPathW(DirModel);
-//                          sub_41EC10(app, path) (save model file)
-//   264 108  0x0048ABB0    0x40=1; toggle byte app+0xA0CC8 with
-//                          CheckMenuItem 0x108
-//   265 109  0x0048ACA7    app+0xA0CC4 = 1; check 0x109, uncheck
-//                          0x10D/0x10E/0x110; ApplyModelBonePhysicsMode(0x4B2210)
-//                          over the 100 model slots; 0x9EDB5=1
-//   266 10A  0x0048AEE1    if app+0xA0CCC set: return; 0x4C=1, 0xBC=1;
-//                          CreateDialogParamA (0x323 EN / 0x322 JP,
-//                          sub_479E90) at app+0xA0CCC
-//   267 10B  0x0048AF57    0x44=1; MessageBoxA "Bullet Physics Library
-//                          Ver.2.75\n\nhttp://www.bulletphysics.com/",
-//                          caption "about physical engine" (JP 0x52F5E0),
-//                          MB_TOPMOST
-//   268 10C  0x0048AECE    0x54=1, 0x9EDB5=1
-//   269 10D  0x0048AC0E    app+0xA0CC4 = 2; check 0x10D, uncheck
-//                          0x109/0x10E/0x110; kinematic sync loop;
-//                          0x9EDB5=1
-//   270 10E  0x0048AD38    app+0xA0CC4 = 3; check 0x10E, uncheck
-//                          0x10D/0x109/0x110; sync loop; 0x9EDB5=1
-//   271 10F  0x0048AE60    0x60=1; menu 0x10F (IK display) toggled from its
-//                          GetMenuState bit 8; byte app+0xA066D mirrors
-//   272 110  0x0048ADCC    app+0xA0CC4 = 0; check 0x110, uncheck
-//                          0x10D/0x109/0x10E; sync loop (no 0x9EDB5)
-//   273 111  0x0048DBFF    gate app+0x2F8; 0x48=1; per-bone selection:
-//                          sel[i] = (frames[i*0x25C+0x1EC] != 0),
-//                          curBone = i when visible; RebuildTimelineTrackPanel +
-//                          InvalidateSelectionReadouts
-//   274 112  0x0048DC96    gate app+0x2F8; 0x30=1; clear frame-selection
-//                          flags of morph (+0x10/0x14), other (+0x14/0x1C)
-//                          and bone (+0x38/0x3C) tables, then mark the
-//                          bone frames of every visible bone and its
-//                          parent chain (+0x38 when +0x39==0); PanelPaint
-//   275 113  0x0048DE30    0x38=1, 0xBC=1; modal dialog 0x32D EN / 0x32C JP
-//                          (sub_461CE0) - no close handling (always return)
-//   276 114  0x0048AFA4    "render to picture file": SetCurrentDirectoryW,
-//                          swprintf_s(kEmptyPathFormat), OPENFILENAMEW ("All
-//                          picture format" / JP 0x52F218, defext "bmp",
-//                          title "render to picture file" / JP 0x52F1D0,
-//                          initial dir DirUser / "UserFile" on menu 0x12D);
-//                          dir-copy gate, wcscpy_s(app+0x9F134, path);
-//                          grow locale render size (0x1D4E4/0x1D4E8 ->
-//                          0x1D4FC/0x1D500) + PostDeviceReset when render
-//                          W/H grew; CreateWindowExA "RecWindow" class
-//                          (title 0x52F1C0 "Rendering (0 frame)", style
-//                          0x80C80000, X = sidebar+0x32, Y = 0x64,
-//                          AdjustWindowRect 0x80C00000) stored at
-//                          app+0xA0D24; CreateWindow-failed MessageBox
-//                          (EN/JP 0x52DFF8); scene vtable+0x94 call when
-//                          locale+0x1D4F8 == 0; AviBgOverlayRefresh when (0x9EB84==3
-//                          || 0x91C==1) && 0x9E400!=0; RefreshMainWindowViewport;
-//                          InvalidateRect(&app+0xA0D40); 0xA03B7=1
-//   277 115  0x0048B2F7    0x58=1; menu 0x115 (shadow) toggled from
-//                          GetMenuState bit 8; scene vtable+0xE4(scene,
-//                          0xA1, on/off)
-//   278 116  0x0048B401    InitToonTextures (0x424DC0), sub_4076E0(locale
-//                          0xA06C4) - toon texture reload
-//   279 117  0x0048B393    0x60=1; menu 0x117 (self shadow) toggle;
-//                          byte app+0xA0188 mirrors
-//   280 118  0x0048B416    app+0xA0D38 ? SaveFlagSubsystem (0x461FA0)
-//                          : InitFlagSubsystem (0x461E00)
-//   281 119  0x0048B433    0x6C=1; menu 0x119 (transparent window) toggle;
-//                          SetWindowPos(app+0xA0D38, HWND_TOPMOST /
-//                          HWND_NOTOPMOST, 0,0,0,0, 0x43)
-//   282 11A  0x0048B624    0x40=1; toggle byte app+0xA0194 with
-//                          CheckMenuItem 0x11A
-//   283 11B  0x0048B682    0x44=1; toggle byte app+0xA0195 with
-//                          CheckMenuItem 0x11B
-//   284 11C  0x0048B6E0    0x6C=1; toggle byte app+0xA0196 with
-//                          CheckMenuItem 0x11C
-//   285 11D  0x0048B73E    0x6C=1; toggle byte app+0xA0197 with
-//                          CheckMenuItem 0x11D; sub048+0x44 -> ptr,
-//                          ptr+0xD4 = 1 / -1
-//   286 11E  0x0048B7B8    0x48=1, 0xBC=1; ChooseColorA (lStruct 0x24,
-//                          rgbResult from app+0xA0198/9C/A0, Flags 3,
-//                          cust colors app+0xA01A4); write R/G/B back,
-//                          SetModelColor(model, r, g, b) over the 100 slots
-//   287 11F  0x0048B8CF    toggle byte app+0xA01E4 with CheckMenuItem 0x11F
-//   288 120  0x0048A08F    0xBC=1; modal dialog 0x325 EN / 0x324 JP
-//                          (sub_4641F0); return when closed
-//   289 121  0x0048A0DF    0x38=1, 0xBC=1; modal dialog 0x32B EN / 0x32A JP
-//                          (sub_42E370); return when closed
-//   290 122  0x0048B926    app+0xA0274=1; sub_4629D0 (0x4629D0),
-//                          PostDeviceReset (0x440DB0)
-//   291 123  0x0048B93E    0x5C=1; app+0xA03B8 ? DisableKinect (0x42A020)
-//                          : OpenNiInit (0x429CB0) with 0
-//   292 124  0x0048B964    0x38=1; auto-record toggle (byte app+0xA0D68):
-//                          off->on: CheckMenuItem 0x124, SetTimer(hwnd,
-//                          0x65, 0x5DC), 0x9EDB5=1, model+0x38FD =
-//                          app+0xA03EA per slot; on->off: KillTimer(0x65),
-//                          uncheck, 0xA0B0D=1, 0x9EDB5=1
-//   293 125  0x0048BA1E    toggle byte app+0xA03DC with CheckMenuItem 0x125
-//   294 126  0x0048BA75    0x74=1; toggle byte app+0xA03DD with
-//                          CheckMenuItem 0x126
-//   295 127  0x0048BAD3    0x40=1; toggle byte app+0xA03DE with
-//                          CheckMenuItem 0x127
-//   296 128  0x0048BB31    "open oni data": app+0x2F8 set -> MessageBox
-//                          "Please select model!" (JP 0x52E2F4), caption
-//                          "open oni data" / "oni"; else GetOpenFileNameW
-//                          ("oni files(*.oni)", defext "oni", Flags
-//                          0x1000, initial dir "UserFile", owner
-//                          app+0xA0D38 ?: hwnd); DisableKinect when
-//                          0xA03B8; WideToSjisPath (0x407910) then
-//                          OpenNiInit (0x429CB0)
-//   297 129  0x0048BC9B    0x40=1; toggle byte app+0xA03E9 with
-//                          CheckMenuItem 0x129
-//   298 12A  0x0048BD18    menu 0x12A (2D/3D render) toggle; locale
-//                          byte +0x1D570 = on/off; InitRenderStates
-//                          (0x406E90) on the locale subobject
-//   299 12B  0x0048BDA1    menu 0x12B toggle; BM_SETCHECK(0xF1, on/off)
-//                          into GetDlgItem(app+0xA0D38 ?: hwnd, 0x228);
-//                          byte app+0xA4420 mirrors
-//   300 12C  0x0048A2C1    Numeric input for the camera or the selected bone.
-//   301 12D  0x0048D700    menu 0x12D (enhanced mode / accessory column)
-//                          toggle only
-//   302 12E  0x0048E0A6    "reset rotation": 0x34=1.  app+0x2F8 set:
-//                          cam2/3/4 = 0, dirty, PostViewRefresh.  else
-//                          cur bone (2D90 != -1): PushBoneEditUndo, identity
-//                          matrix, D3DXQuaternionRotationMatrix into the
-//                          bone quat, frameFlag[cur]=1, dirty,
-//                          PostViewRefresh (tail shared with case 300)
-//
-// Fidelity notes:
-//   * All flags/menu calls follow the original byte-for-byte (CheckMenuItem
-//     flags 0/8, SetWindowPos flags 0x43, BM_SETCHECK 0/1, MB_TOPMOST
-//     0x40000).  The `def_47E903` default handler only acts when
-//     HIWORD(wParam) == BN_CLICKED and the control equals
-//     GetDlgItem(hwnd, 0x1B4) - a no-op for every menu id in this family,
-//     so `break` == the original's `jmp def_47E903`.
-//   * `jmp loc_48F2E0` (function epilogue) is `return`.
-//   * Model-order and gravity dialogs live in dedicated translation units;
-//     this file opens those dialogs and keeps the remaining menu handlers.
-//
-// Reference: ../translated/MikuMikuDance/fcn_0047e8a0.cpp
-//   (the translated file covers only cases 200..0xDC; this port follows the
-//   IDA decompilation of MikuMikuDance.exe 0x47E8A0 directly)
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "window_commands.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
@@ -221,6 +21,7 @@
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "window_timers.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -660,9 +461,7 @@ void FineShadowModeNotice(MMDApp* app) {
                 english ? "fine shadow mode" : kCaptionFineShadowJp, 0);
 }
 
-void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify) {
-    (void)notify; // see header: the default handler's notify gate can never
-                  // match any id of this family
+void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     HINSTANCE hInst = static_cast<HINSTANCE>(app->HInstance());
     const bool english = app->state.englishUI != 0;
 
@@ -1443,7 +1242,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         if (app->state.autoRepeat == 0) {
             CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MOTION_CAPTURE, MF_CHECKED);
             app->state.autoRepeat = 1;
-            SetTimer(hwnd, 0x65, 0x5DC, nullptr);
+            SetTimer(hwnd, timer::kMotionCapture, timer::kMotionCaptureIntervalMs, nullptr);
             app->PhysicsResetPending() = 1;
             // x64 dispatcher twin (0x7FF7CB470326..0x7FF7CB47034F) walks all
             // 255 slots (movzx eax,[rbx+0A137Eh]; mov [rcx+3CA5h],al).
@@ -1454,7 +1253,7 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
                 }
             }
         } else {
-            KillTimer(hwnd, 0x65);
+            KillTimer(hwnd, timer::kMotionCapture);
             CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MOTION_CAPTURE, MF_UNCHECKED);
             app->state.autoRepeat = 0;
             app->SceneModified() = 1;
@@ -1584,24 +1383,9 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
         return;
     }
 
-    // ------------------------------------------------------------------
-    // 299 (0x0048BDA1): accessory-column toggle - menu 0x12B, checkbox
-    // 0x228 of the accessory window (app+0xA0D38 ?: main) via
-    // BM_SETCHECK, byte app+0xA4420 mirrors.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_LOW_POWER: {
-        HWND owner = app->state.floatingWindow != 0 ? app->state.floatingWindow : hwnd;
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_LOW_POWER, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_LOW_POWER, MF_CHECKED);
-            SendMessageA(GetDlgItem(owner, panel::kFrameVolumeCheckbox), BM_SETCHECK, 1, 0);
-            app->FrameVolumeControlEnabled() = 1;
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_LOW_POWER, MF_UNCHECKED);
-            SendMessageA(GetDlgItem(owner, panel::kFrameVolumeCheckbox), BM_SETCHECK, 0, 0);
-            app->FrameVolumeControlEnabled() = 0;
-        }
+    case MDS_CMD_TOGGLE_LOW_POWER:
+        ToggleLowPower(*app, app->FloatingWindow() ? app->FloatingWindow() : hwnd);
         return;
-    }
 
     // ------------------------------------------------------------------
     case MDS_CMD_NUMERIC_INPUT:
@@ -1659,9 +1443,6 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify)
     }
 
     default:
-        // def_47E903 (0x482897): only reachable actions are gated on
-        // notify == BN_CLICKED and the sending control being
-        // GetDlgItem(hwnd, 0x1B4) - a no-op for every menu id 251..302.
         break;
     }
 }

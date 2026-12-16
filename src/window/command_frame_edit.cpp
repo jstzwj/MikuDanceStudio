@@ -1,8 +1,6 @@
-// Keyframe editor commands: selection, undo, curves and model controls.
-// Clipboard operations and global registration live in their own modules.
-// Module boundaries and compatibility rules: docs/ARCHITECTURE.md.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "window_commands.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
@@ -24,8 +22,8 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
-#include "editor_state.hpp"
 #include "edit_history.hpp"
+#include "editor_state.hpp"
 #include "frame_clipboard.hpp"
 #include "interpolation_panel.hpp"
 #include "../model/selected_keys.hpp"
@@ -731,7 +729,7 @@ static void EditAccessoryAttachments(MMDApp* app, HWND hwnd) {
     SelectionReeval(app);
 }
 
-void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint16_t notify) {
+bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     switch (id) {
     case panel::kUndoButton:
     case panel::kRedoButton:
@@ -848,20 +846,6 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
 
     case panel::kLoadModelButton: // load model (0x0047EB7B) -> OpenModelFile
         OpenModelFile(app, hwnd);
-        break;
-
-    // ------------------------------------------------------------------
-    // 436 is handled by the original dispatcher's default chain rather
-    // than its command-ID jump table: CBN_SELCHANGE from the model combo
-    // enters ApplyModelComboSelection when the modal/model-load gate at 0xA0B50 is clear.
-    // ------------------------------------------------------------------
-    case panel::kMainComboModel:
-        if (notify == CBN_SELCHANGE && app->EnglishNameDialog() == nullptr) {
-            ApplyModelComboSelection(app);
-            // x86 0x48F2DA / x64 RVA 0x53DE0: return arrow keys to
-            // the editor after changing the selected model/camera.
-            SetFocus(app->MainWindow());
-        }
         break;
 
     case panel::kDeleteModelButton: // delete model (0x0047FCF5) -> DeleteSelectedModel
@@ -1017,10 +1001,9 @@ void HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id, std::uint1
     }
 
     default:
-        // Remaining controls in this family have no action in the original
-        // default chain.
-        break;
+        return false;
     }
+    return true;
 }
 
 } // namespace mikudancestudio

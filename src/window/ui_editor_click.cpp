@@ -12,7 +12,7 @@
 
 #include "timeline_selection.hpp"
 #include "interpolation_panel.hpp"
-#include "slider_position.hpp"
+#include "panel_input.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -67,20 +67,12 @@ void ClickGlobalTrackName(MMDApp& app, int row) {
 }
 
 void ShowSelectedMorph(HWND window, mdl::ModelRecord& model, int index) {
-    static constexpr struct {
-        int combo, slider, edit;
-    } controls[] = {
-        {panel::kMorphCombo0, panel::kMorphSlider0, panel::kMorphEdit0},
-        {panel::kMorphCombo1, panel::kMorphSlider1, panel::kMorphEdit1},
-        {panel::kMorphCombo2, panel::kMorphSlider2, panel::kMorphEdit2},
-        {panel::kMorphCombo3, panel::kMorphSlider3, panel::kMorphEdit3},
-    };
     const auto& morph = model.morphs[index];
     const auto lane = static_cast<unsigned>(morph.panel) - 1;
-    if (lane >= std::size(controls))
+    if (lane >= std::size(panel::kMorphRows))
         return;
     model.selectedMorphs[lane] = index;
-    const auto& ids = controls[lane];
+    const auto& ids = panel::kMorphRows[lane];
     const HWND combo = GetDlgItem(window, ids.combo);
     const auto count = SendMessageA(combo, CB_GETCOUNT, 0, 0);
     for (int i = 0; i < count; ++i) {
@@ -92,11 +84,7 @@ void ShowSelectedMorph(HWND window, mdl::ModelRecord& model, int index) {
         if (!std::strcmp(name, morph.name) || !std::strcmp(name, morph.nameEn))
             SendMessageA(combo, CB_SETCURSEL, i, 0);
     }
-    SendDlgItemMessageA(window, ids.slider, TBM_SETPOS, TRUE,
-                        SliderPositionInHundredths(morph.value));
-    char value[64];
-    sprintf_s(value, "%5.4f", static_cast<double>(morph.value));
-    SetDlgItemTextA(window, ids.edit, value);
+    panel::ShowMorphWeight(window, ids, morph.value);
 }
 
 void ClickModelTrackName(MMDApp& app, mdl::ModelRecord& model, int row) {

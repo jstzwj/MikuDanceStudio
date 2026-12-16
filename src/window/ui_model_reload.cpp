@@ -19,6 +19,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "editor_state.hpp"
+#include "window_commands.hpp"
 
 namespace mikudancestudio {
 
@@ -26,31 +27,52 @@ void SelectionReeval(MMDApp* app);          // 0x430510
 void ApplyGravityTrack(MMDApp* app);        // 0x412330
 void ApplyAccessoryTrack(MMDApp* app, int); // 0x413120
 
+int editor::FindModelSlotByComboId(const MMDApp& app, int comboId) {
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        const auto* model = app.ModelSlot(slot);
+        if (model && model->comboSelIndex == comboId)
+            return slot;
+    }
+    return -1;
+}
+
 namespace {
 
 HWND MainControl(MMDApp* app, int id) {
     return GetDlgItem(static_cast<HWND>(app->Hwnd()), id);
 }
 
-void ShowControlRange(MMDApp* app, int first, int last, bool show) {
-    for (int id = first; id <= last; ++id)
-        ShowWindow(MainControl(app, id), show ? SW_SHOWNORMAL : SW_HIDE);
-}
+struct PanelGroup {
+    UiPanel panel;
+    int firstControl;
+    int collapse;
+    int expand;
 
-mdl::ModelRecord* ModelAt(MMDApp* app, int slot) {
-    return app->ModelSlot(slot);
-}
-
-int FindModelSlotByComboId(MMDApp* app, int comboId) {
-    // x64 twin sub_7FF7CB486B10: both comboSelIndex (model+0x3108/x86 11644)
-    // scans run to 255 (cmp ecx, 0FFh at 0x7FF7CB48724D and 0x7FF7CB48735A).
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        mdl::ModelRecord* model = ModelAt(app, slot);
-        if (model != nullptr && model->comboSelIndex == comboId)
-            return slot;
+    void UpdateVisibility(MMDApp& app, bool active) const {
+        const bool visible = active && app.PanelExpanded(panel);
+        for (int id = firstControl; id <= collapse; ++id)
+            ShowWindow(MainControl(&app, id), visible ? SW_SHOWNORMAL : SW_HIDE);
+        ShowWindow(MainControl(&app, expand), active && !visible ? SW_SHOWNORMAL : SW_HIDE);
     }
-    return -1;
-}
+};
+
+constexpr PanelGroup kCameraPanels[] = {
+    {UiPanel::Camera, panel::kPerspectiveCheckbox, panel::kCollapseCameraPanelButton,
+     panel::kExpandCameraPanelButton},
+    {UiPanel::Light, panel::kLightColorSliderR, panel::kCollapseLightPanelButton,
+     panel::kExpandLightPanelButton},
+    {UiPanel::Accessory, panel::kAccessoryCombo, panel::kCollapseAccessoryPanelButton,
+     panel::kExpandAccessoryPanelButton},
+    {UiPanel::SelfShadow, panel::kSelfShadowRangeSlider, panel::kCollapseSelfShadowPanelButton,
+     panel::kExpandSelfShadowPanelButton},
+};
+
+constexpr PanelGroup kModelPanels[] = {
+    {UiPanel::Bone, panel::kBoneSelectRadio, panel::kCollapseBonePanelButton,
+     panel::kExpandBonePanelButton},
+    {UiPanel::Morph, panel::kMorphCombo0, panel::kCollapseMorphPanelButton,
+     panel::kExpandMorphPanelButton},
+};
 
 void EnableMenuCommands(HMENU menu, const int* ids, std::size_t count, UINT state) {
     for (std::size_t i = 0; i < count; ++i)
@@ -104,7 +126,7 @@ void PostModelReload(MMDApp* app) { // 0x41A650
 
     const int targetSlot = app->CameraParentModel();
     if (targetSlot >= 0) {
-        mdl::ModelRecord* targetModel = ModelAt(app, targetSlot);
+        mdl::ModelRecord* targetModel = app->ModelSlot(targetSlot);
         mikudancestudio::mdl::BoneRecord* targetBone = BoneAt(targetModel, app->CameraParentBone());
         auto& targetBasis = reinterpret_cast<d3dx::D3DXMATRIXF&>(app->CameraAttachmentBasis());
         const float* boneMatrix = reinterpret_cast<const float*>(&targetBone->matInit[0]);
@@ -189,33 +211,28 @@ void PostModelReload(MMDApp* app) { // 0x41A650
     app->CameraDistance() -= targetTranslation.m[3][2] - referenceTranslation.m[3][2];
 }
 
-// (0x41A650 was a local alias wrapper of PostModelReload above - removed;
-//  callers now use the PostModelReload name directly.)
-
-void PostModelReload2(MMDApp* app) { // 0x40D940
-    const bool cameraMode = app->CameraMode() != 0;
-
-    const struct {
-        int first;
-        int last;
-        int collapsed;
-        UiPanel panel;
-    } cameraGroups[] = {
-        {panel::kPerspectiveCheckbox, panel::kCollapseCameraPanelButton,
-         panel::kExpandCameraPanelButton, UiPanel::Camera},
-        {panel::kLightColorSliderR, panel::kCollapseLightPanelButton,
-         panel::kExpandLightPanelButton, UiPanel::Light},
-        {panel::kAccessoryCombo, panel::kCollapseAccessoryPanelButton,
-         panel::kExpandAccessoryPanelButton, UiPanel::Accessory},
-        {panel::kSelfShadowRangeSlider, panel::kCollapseSelfShadowPanelButton,
-         panel::kExpandSelfShadowPanelButton, UiPanel::SelfShadow},
+bool HandlePanelVisibilityCommand(MMDApp& app, std::uint16_t id) {
+    const auto apply = [&](const auto& groups) {
+        for (const auto& group : groups) {
+            if (id == group.expand || id == group.collapse) {
+                app.PanelExpanded(group.panel) = id == group.expand;
+                return true;
+            }
+        }
+        return false;
     };
-    for (const auto& group : cameraGroups) {
-        const bool expanded = cameraMode && app->PanelExpanded(group.panel) != 0;
-        ShowControlRange(app, group.first, group.last, expanded);
-        ShowWindow(MainControl(app, group.collapsed),
-                   cameraMode && !expanded ? SW_SHOWNORMAL : SW_HIDE);
-    }
+    if (!apply(kCameraPanels) && !apply(kModelPanels))
+        return false;
+    PostModelReload2(&app);
+    HandleWindowSize(&app);
+    InvalidateRect(app.MainWindow(), nullptr, FALSE);
+    return true;
+}
+
+void PostModelReload2(MMDApp* app) {
+    const bool cameraMode = app->CameraMode() != 0;
+    for (const auto& group : kCameraPanels)
+        group.UpdateVisibility(*app, cameraMode);
 
     const bool modelSelected =
         SendMessageA(MainControl(app, panel::kMainComboModel), CB_GETCURSEL, 0, 0) != 0;
@@ -224,23 +241,8 @@ void PostModelReload2(MMDApp* app) { // 0x40D940
     for (int id = panel::kDeleteModelButton; id <= panel::kIkOffRadio; ++id)
         EnableWindow(MainControl(app, id), modelSelected);
 
-    const struct {
-        int first;
-        int last;
-        int collapsed;
-        UiPanel panel;
-    } modelGroups[] = {
-        {panel::kBoneSelectRadio, panel::kCollapseBonePanelButton, panel::kExpandBonePanelButton,
-         UiPanel::Bone},
-        {panel::kMorphCombo0, panel::kCollapseMorphPanelButton, panel::kExpandMorphPanelButton,
-         UiPanel::Morph},
-    };
-    for (const auto& group : modelGroups) {
-        const bool expanded = !cameraMode && app->PanelExpanded(group.panel) != 0;
-        ShowControlRange(app, group.first, group.last, expanded);
-        ShowWindow(MainControl(app, group.collapsed),
-                   !cameraMode && !expanded ? SW_SHOWNORMAL : SW_HIDE);
-    }
+    for (const auto& group : kModelPanels)
+        group.UpdateVisibility(*app, !cameraMode);
 
     // 0x40DC3A..0x40DC6D: until the bone-copy buffer contains records,
     // paste and reverse-paste remain disabled.  A successful copy command
@@ -458,10 +460,10 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         if (app->state.coordinateSystem == ViewportCoordinates::Accessory)
             app->state.coordinateSystem = ViewportCoordinates::Local;
 
-        const int selectedSlot = FindModelSlotByComboId(app, selection);
+        const int selectedSlot = editor::FindModelSlotByComboId(*app, selection);
         if (selectedSlot >= 0) {
             app->SetSelectedModelSlot(static_cast<std::uint8_t>(selectedSlot));
-            mdl::ModelRecord* model = ModelAt(app, selectedSlot);
+            mdl::ModelRecord* model = app->ModelSlot(selectedSlot);
             PostLoadInit(model);
             model->skeletonCalibration.legLength = -1.0f;
             model->skeletonCalibration.heightScale = 90.0f;
@@ -479,7 +481,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
             const int oldSelection = app->state.mainModelComboSelection;
             int oldSlot = 0;
             if (oldSelection != 0) {
-                const int found = FindModelSlotByComboId(app, oldSelection);
+                const int found = editor::FindModelSlotByComboId(*app, oldSelection);
                 if (found >= 0)
                     oldSlot = found;
             }

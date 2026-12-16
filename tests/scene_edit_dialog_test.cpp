@@ -1,15 +1,12 @@
 #include "scene_fixture.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "../src/app/pump_input.hpp"
+#include "../src/window/window_commands.hpp"
 
 #include <colordlg.h>
 #include <algorithm>
 #include <cstdlib>
 #include <utility>
-
-namespace mikudancestudio {
-void CmdViewMenu(MMDApp*, HWND, std::uint16_t, std::uint16_t);
-}
 
 namespace {
 struct DialogReply {
@@ -59,7 +56,7 @@ LRESULT CALLBACK AnswerDialog(int code, WPARAM window, LPARAM data) {
 }
 
 void CheckNumeric(Fixture& f, std::initializer_list<float> expected) {
-    CmdViewMenu(f.app.get(), f.window, MDS_CMD_NUMERIC_INPUT, 0);
+    CmdViewMenu(f.app.get(), f.window, MDS_CMD_NUMERIC_INPUT);
     Check(reply.visits == 1 && reply.initial.size() == expected.size(), "numeric dialog fields");
     size_t field = 0;
     for (float value : expected)
