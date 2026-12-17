@@ -216,10 +216,6 @@ inline const wchar_t kWYMove[] = L"\xFF59\x79FB\x52D5";                // 0x52D3
 inline const wchar_t kWXMove[] = L"\xFF58\x79FB\x52D5";                // 0x52D3D4
 inline const wchar_t kWRot[] = L"\x56DE\x3000\x8EE2";                  // 0x52D470
 inline const wchar_t kWCamera[] = L"\x30AB\x30E1\x30E9";               // 0x52B784
-inline const wchar_t kWOpenFile[] = L"\x30D5\x30A1\x30A4\x30EB\x3092"
-                                    L"\x958B\x304F"; // 0x52DC84
-inline const wchar_t kWUserModel[] = L"UserFile\\Model";
-inline const wchar_t kWUserAcc[] = L"UserFile\\Accessory";
 inline const char kNon[] = "non"; // 0x52D38C
 
 // ---- SJIS box texts shared verbatim by both loader bodies ----------------

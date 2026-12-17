@@ -1,4 +1,12 @@
 #include "scene_fixture.hpp"
+#include "../src/window/file_dialog.hpp"
+#ifdef MDS_COMPARE_FILE_INPUT
+#include "original_physics_module.hpp"
+#include "reference_import.hpp"
+#endif
+#include <shellapi.h>
+#include <shlobj.h>
+#include <tuple>
 #include "mikudancestudio/menu_commands.h"
 #include <commdlg.h>
 #include <cwchar>
@@ -10,7 +18,50 @@ bool saveDialog;
 std::filesystem::path replacement;
 int modelPromptButton;
 
+struct DialogOptions {
+    HWND owner;
+    DWORD size, flags, index, capacity, titleCapacity;
+    bool titleBuffer;
+    std::wstring directory, title, extension, path;
+
+    auto Values() const {
+        return std::tie(owner, size, flags, index, capacity, titleCapacity, titleBuffer, directory,
+                        title, extension, path);
+    }
+};
+DialogOptions options{};
+std::vector<std::wstring> prompts;
+bool capturePrompts;
+
+HDROP MakeDrop(std::initializer_list<const wchar_t*> files) {
+    std::wstring paths;
+    for (auto* path : files) {
+        paths += path;
+        paths.push_back(L'\0');
+    }
+    const auto bytes = (paths.size() + 1) * sizeof(wchar_t);
+    auto memory = GlobalAlloc(GHND, sizeof(DROPFILES) + bytes);
+    auto* data = static_cast<DROPFILES*>(GlobalLock(memory));
+    Check(data != nullptr, "create file drop");
+    data->pFiles = sizeof(DROPFILES);
+    data->fWide = TRUE;
+    std::memcpy(data + 1, paths.c_str(), bytes);
+    GlobalUnlock(memory);
+    return reinterpret_cast<HDROP>(memory);
+}
+
 BOOL CaptureDialog(OPENFILENAMEW* dialog, bool save) {
+    options = {dialog->hwndOwner,
+               dialog->lStructSize,
+               dialog->Flags,
+               dialog->nFilterIndex,
+               dialog->nMaxFile,
+               dialog->nMaxFileTitle,
+               dialog->lpstrFileTitle != nullptr,
+               dialog->lpstrInitialDir,
+               dialog->lpstrTitle,
+               dialog->lpstrDefExt,
+               dialog->lpstrFile};
     saveDialog = save;
     fields.clear();
     for (const wchar_t* field = dialog->lpstrFilter; field && *field;
@@ -114,6 +165,88 @@ void CheckCommands(Fixture& f) {
     }
 }
 
+void CheckFileEntryPoints(Fixture& f) {
+    auto& app = *f.app;
+    auto& paths = app.PathWorkspace();
+    files::InitializeFolders(app);
+    auto menu = CreateMenu();
+    AppendMenuW(menu, MF_STRING | MF_CHECKED, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, L"Previous");
+    Check(SetMenu(f.window, menu), "install folder preference");
+    wcscpy_s(paths.projectDirectory, L"project base");
+    wcscpy_s(paths.executableDirectory, L"application base");
+    const auto checkRoots = [&] {
+        Check(!std::wcscmp(paths.projectDirectory, L"project base") &&
+                  !std::wcscmp(paths.executableDirectory, L"application base"),
+              "picking a file preserves resolution roots");
+    };
+
+    const auto scene = f.directory / L"file test.PMM";
+    const auto mixed = f.directory / L"file test.Pmm";
+    app.SceneModified() = 1;
+    app.EnvFileName()[0] = 0;
+    CommandDispatch(nullptr, MDS_CMD_SAVE_PROJECT);
+    Check(saveDialog && options.directory == L"UserFile" && app.SceneModified() &&
+              !*app.EnvFileName(),
+          "cancel first save without committing a path");
+    replacement = scene;
+    CommandDispatch(nullptr, MDS_CMD_SAVE_PROJECT_AS);
+    replacement.clear();
+    Check(scene == app.EnvFileName() && std::filesystem::file_size(scene) > 1000 &&
+              !app.SceneModified() && f.directory == app.DirUser(),
+          "save as commits file and previous folder");
+    checkRoots();
+
+    app.DirectSoundAvailable() = 0;
+    capturePrompts = true;
+    prompts.clear();
+    const auto audio = MakeDrop({L"unused.png", L"audio\\clip.Wav"});
+    MainWndProc(f.window, WM_DROPFILES, reinterpret_cast<WPARAM>(audio), 0);
+    capturePrompts = false;
+    Check(prompts.size() == 1 && !std::wcscmp(app.WavePath(), L"audio\\clip.Wav") &&
+              !std::wcscmp(app.DirWave(), L"audio") && app.SceneModified(),
+          "dropped wave remembers its path before playback");
+    checkRoots();
+    app.DirectSoundAvailable() = 1;
+
+    CheckMenuItem(menu, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_UNCHECKED);
+    wcscpy_s(app.state.dirUser, L"unchanged");
+    wcscpy_s(app.state.envFileName, mixed.c_str());
+    files::OpenStartupFile(app);
+    Check(app.SceneModified() && !std::wcscmp(app.DirUser(), L"unchanged"),
+          "startup ignores mixed-case PMM");
+    const auto quoted = L"\"" + scene.wstring() + L"\" ignored.vmd";
+    wcscpy_s(app.state.envFileName, quoted.c_str());
+    app.WindowLayoutReady() = 0;
+    files::OpenStartupFile(app);
+    Check(scene == app.EnvFileName() && app.WindowLayoutReady() && !app.SceneModified() &&
+              f.directory == app.DirUser(),
+          "startup opens the quoted project and sets its folder unconditionally");
+
+    app.WindowLayoutReady() = 0;
+    wcscpy_s(app.state.dirUser, L"unchanged");
+    MainWndProc(f.window, WM_DROPFILES, reinterpret_cast<WPARAM>(MakeDrop({mixed.c_str()})), 0);
+    Check(app.WindowLayoutReady() && mixed.native() == app.EnvFileName() &&
+              !std::wcscmp(app.DirUser(), L"unchanged"),
+          "drop accepts mixed case and honors disabled folder memory");
+
+    files::Path selected;
+    for (const auto& [path, expected] :
+         std::initializer_list<std::pair<const wchar_t*, const wchar_t*>>{
+             {L"name.vmd", L""},
+             {L"C:\\name.vmd", L"C:"},
+             {L"C:\\motions\\", L"C:\\motions"},
+             {L"dir/file.vmd", L""}}) {
+        CheckMenuItem(menu, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_CHECKED);
+        replacement = path;
+        Check(files::ChooseOutput(app, files::Output::Motion, selected) &&
+                  !std::wcscmp(app.DirMotion(), expected),
+              "only the last backslash splits a remembered folder");
+    }
+    replacement.clear();
+    SetMenu(f.window, nullptr);
+    DestroyMenu(menu);
+}
+
 void CheckMissingAccessories(Fixture& f) {
     const auto model = f.directory / L"model.pmd";
     const auto file = f.directory / L"original.x";
@@ -141,6 +274,17 @@ void CheckMissingAccessories(Fixture& f) {
 }
 
 LRESULT CALLBACK AnswerLoadPrompt(int code, WPARAM window, LPARAM data) {
+    if (code == HCBT_ACTIVATE && capturePrompts) {
+        HWND dialog = reinterpret_cast<HWND>(window);
+        if (GetDlgItem(dialog, IDOK)) {
+            wchar_t caption[256]{}, message[512]{};
+            GetWindowTextW(dialog, caption, _countof(caption));
+            GetDlgItemTextW(dialog, 0xFFFF, message, _countof(message));
+            prompts.emplace_back(std::wstring(caption) + L"\n" + message);
+            SendMessageW(dialog, WM_COMMAND, GetDlgItem(dialog, IDCANCEL) ? IDCANCEL : IDOK, 0);
+            return CallNextHookEx(nullptr, code, window, data);
+        }
+    }
     if (code == HCBT_ACTIVATE && modelPromptButton) {
         if (HWND button = GetDlgItem(reinterpret_cast<HWND>(window), modelPromptButton)) {
             modelPromptButton = 0;
@@ -188,6 +332,165 @@ BOOL WINAPI CaptureSave(OPENFILENAMEW* dialog) {
     return CaptureDialog(dialog, true);
 }
 
+#ifdef MDS_COMPARE_FILE_INPUT
+void CompareOriginal(Fixture& f, const wchar_t* path) {
+    OriginalPhysicsModule image(path);
+    ReferenceImport open(image, "GetOpenFileNameW", reinterpret_cast<FARPROC>(CaptureOpen));
+    ReferenceImport save(image, "GetSaveFileNameW", reinterpret_cast<FARPROC>(CaptureSave));
+    auto** global = image.Function<MMDAppState**>(sizeof(void*) == 8 ? 0x1445F8 : 0x14593C);
+    auto* saved = *global;
+    auto& app = *f.app;
+    auto native = std::make_unique<MMDAppState>();
+    *global = native.get();
+    const auto nativeWindow = image.Function<WNDPROC>(sizeof(void*) == 8 ? 0xDBBF0 : 0xC3A10);
+    auto dispatch = [&](int command) {
+#ifdef _M_X64
+        image.Function<void (*)(HWND, WPARAM)>(0x3F550)(nullptr, command);
+#else
+        using Command = void(__thiscall*)(MMDAppState*, HWND, WPARAM);
+        image.Function<Command>(0x7E8A0)(native.get(), nullptr, command);
+#endif
+    };
+    constexpr int commands[] = {MDS_CMD_OPEN_PROJECT,
+                                MDS_CMD_SAVE_PROJECT_AS,
+                                MDS_CMD_LOAD_MOTION,
+                                MDS_CMD_SAVE_MOTION,
+                                MDS_CMD_LOAD_POSE,
+                                MDS_CMD_SAVE_POSE,
+                                MDS_CMD_LOAD_WAVE,
+                                MDS_CMD_LOAD_BACKGROUND_IMAGE,
+                                panel::kLoadModelButton,
+                                panel::kLoadAccessoryButton,
+                                MDS_CMD_SAVE_ENHANCED_MODEL,
+                                MDS_CMD_LOAD_ONI,
+                                MDS_CMD_LOAD_BACKGROUND_VIDEO,
+                                MDS_CMD_RENDER_VIDEO,
+                                MDS_CMD_LOAD_LIP_SYNC,
+                                MDS_CMD_RENDER_IMAGE};
+    auto menu = CreateMenu();
+    AppendMenuW(menu, MF_STRING, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, L"Previous");
+    Check(SetMenu(f.window, menu), "install file menu");
+    auto floating =
+        CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    Check(floating != nullptr, "create floating window");
+    wcscpy_s(app.state.dirModel, L"models");
+    wcscpy_s(app.state.dirUser, L"projects");
+    wcscpy_s(app.state.dirPose, L"poses");
+    wcscpy_s(app.state.dirMotion, L"motions");
+    wcscpy_s(app.state.dirAccs, L"accessories");
+    wcscpy_s(app.state.dirWave, L"waves");
+    wcscpy_s(app.state.dirBg, L"backgrounds");
+    unsigned comparisons = 0;
+    int mismatches = 0;
+    capturePrompts = true;
+    for (int mode = 0; mode < 8; ++mode) {
+        app.EnglishUI() = mode & 1;
+        app.FloatingWindow() = (mode & 2) ? floating : nullptr;
+        CheckMenuItem(menu, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, (mode & 4) ? MF_CHECKED : MF_UNCHECKED);
+        for (int command : commands) {
+            app.state.enterKeyState = 0;
+            std::memset(app.state.letterKeyState, 0, sizeof app.state.letterKeyState);
+            *native = app.state;
+            fields.clear();
+            dispatch(command);
+            const auto expected = options;
+            const auto filter = fields;
+            const bool saveExpected = saveDialog;
+            fields.clear();
+            CommandDispatch(nullptr, command);
+            if (filter.empty() || fields != filter || saveDialog != saveExpected ||
+                options.Values() != expected.Values() ||
+                app.state.enterKeyState != native->enterKeyState ||
+                std::memcmp(app.state.letterKeyState, native->letterKeyState,
+                            sizeof native->letterKeyState)) {
+                std::fprintf(stderr, "file dialog mismatch for command %d, mode %d\n", command,
+                             mode);
+                ++mismatches;
+            }
+            ++comparisons;
+        }
+    }
+    app.FloatingWindow() = nullptr;
+    Check(!mismatches && prompts.empty(), "dialog parameters and keys match MMD");
+    for (bool english : {true, false}) {
+        app.EnglishUI() = english;
+        app.CameraMode() = 1;
+        app.SceneModified() = 1;
+        *native = app.state;
+        const auto checkPrompt = [&](int command) {
+            prompts.clear();
+            dispatch(command);
+            const auto original = prompts;
+            prompts.clear();
+            CommandDispatch(nullptr, command);
+            Check(original.size() == 1 && original == prompts, "file command prompt matches MMD");
+        };
+        checkPrompt(MDS_CMD_NEW_PROJECT);
+        checkPrompt(MDS_CMD_LOAD_ONI);
+        checkPrompt(MDS_CMD_OPEN_PROJECT);
+        app.DirectSoundAvailable() = native->directSoundAvailable = 0;
+        checkPrompt(MDS_CMD_LOAD_WAVE);
+        auto& model = *app.ModelSlot(0);
+        app.CameraMode() = native->optflag[0] = 0;
+        model.boneSelection[0] = 0;
+        checkPrompt(MDS_CMD_SAVE_POSE);
+        model.boneSelection[0] = 1;
+        app.CameraMode() = native->optflag[0] = 1;
+        checkPrompt(MDS_CMD_SAVE_MOTION);
+
+        // A failed PMM open still records the chosen path. Use a nonexistent file in the fixture.
+        const auto missing = f.directory / L"missing.pmm";
+        replacement = missing;
+        app.SceneModified() = native->sceneModified = 0;
+        checkPrompt(MDS_CMD_OPEN_PROJECT);
+        replacement.clear();
+        Check(missing == native->envFileName && missing == app.EnvFileName() &&
+                  f.directory == native->dirUser && f.directory == app.DirUser(),
+              "project name and remembered folder on open failure");
+
+        app.SceneModified() = native->sceneModified = 0;
+        const auto drop = [&](bool original) {
+            prompts.clear();
+            HDROP data = MakeDrop({L"ignored.pMm", L"pose.Vpd", L"lyric.VSQ", L"capture.oni",
+                                   L"folder\\clip.Wav", L"folder.Pmm\\test.Vpd", L"unreached.vpd"});
+            const auto procedure = original ? nativeWindow : MainWndProc;
+            const auto result =
+                procedure(f.window, WM_DROPFILES, reinterpret_cast<WPARAM>(data), 0);
+            Check(!result, "WM_DROPFILES result");
+            // Cancelling the unsaved-project prompt leaves ownership with this fixture.
+            GlobalFree(reinterpret_cast<HGLOBAL>(data));
+            return prompts;
+        };
+        const auto expected = drop(true);
+        const auto actual = drop(false);
+        Check(!std::wcscmp(native->dirWave, app.DirWave()) &&
+                  !std::wcscmp(native->wavPath, app.WavePath()) && app.SceneModified() &&
+                  native->sceneModified,
+              "wave path, folder and dirty state match MMD");
+        Check(expected.size() == 5 && expected == actual,
+              "drop prompts and cancellation match MMD");
+    }
+    const auto missingPicture = [&](WNDPROC proc) {
+        prompts.clear();
+        HDROP data =
+            MakeDrop({L"first\\missing.Bmp", L"second\\missing.Jpg", L"other\\ignored.png"});
+        proc(f.window, WM_DROPFILES, reinterpret_cast<WPARAM>(data), 0);
+        return prompts;
+    };
+    const auto expected = missingPicture(nativeWindow);
+    const auto actual = missingPicture(MainWndProc);
+    Check(expected.size() == 2 && expected == actual && !std::wcscmp(app.DirBg(), L"first") &&
+              !std::wcscmp(native->dirBg, app.DirBg()),
+          "JPEG drops leave the BMP directory intact");
+    *global = saved;
+    capturePrompts = false;
+    SetMenu(f.window, nullptr);
+    DestroyMenu(menu);
+    DestroyWindow(floating);
+    std::printf("%u file dialogs, command prompts and multi-file drops match MMD\n", comparisons);
+}
+#endif
+
 FARPROC WINAPI ResolveFileDialog(unsigned event, PDelayLoadInfo info) {
     if (event == dliNotePreGetProcAddress && info->dlp.fImportByName) {
         if (std::strcmp(info->dlp.szProcName, "GetOpenFileNameW") == 0)
@@ -204,9 +507,10 @@ extern "C" const PfnDliHook __pfnDliNotifyHook2 = ResolveFileDialog;
 
 int wmain(int argc, wchar_t** argv) {
     HMODULE resources =
-        argc == 2 ? LoadLibraryExW(argv[1], nullptr,
-                                   LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)
-                  : nullptr;
+        (argc == 2 || argc == 4)
+            ? LoadLibraryExW(argv[1], nullptr,
+                             LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE)
+            : nullptr;
     if (!resources)
         return 1;
     const HHOOK hook = SetWindowsHookExA(WH_CBT, AnswerLoadPrompt, nullptr, GetCurrentThreadId());
@@ -217,8 +521,16 @@ int wmain(int argc, wchar_t** argv) {
         Check(hook != nullptr, "answer scene load prompts");
         fixture.app->HInstance() = resources;
         CheckCommands(fixture);
-        CheckMissingAccessories(fixture);
-        CheckModelReplacement(fixture);
+#ifdef MDS_COMPARE_FILE_INPUT
+        if (argc == 4 && std::wcscmp(argv[2], L"--original") == 0) {
+            CompareOriginal(fixture, argv[3]);
+        } else
+#endif
+        {
+            CheckFileEntryPoints(fixture);
+            CheckMissingAccessories(fixture);
+            CheckModelReplacement(fixture);
+        }
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         result = 1;

@@ -1,12 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "file_dialog.hpp"
 #include "window_commands.hpp"
 #include "mikudancestudio/version.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <commctrl.h>
-#include <commdlg.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -142,30 +142,6 @@ static const char kMsgSelectBoneJp[] =
     "\x96\xCA\x8D\xB6\x8F\xE3\x82\xC9\x95\x5C\x8E\xA6\x29\x82\xF0\x91\x49"
     "\x91\xF0\x82\xB5\x82\xC4\x89\xBA\x82\xB3\x82\xA2";
 
-// 0x529688: swprintf_s format L"\0\0%s%s" - leading NULs make the original
-// call (which passes NO varargs) write an empty string; the %s slots are
-// never consumed.  Kept byte-identical; the two dummy args below are never
-// read (only silence the compiler's format-string warning).
-static const wchar_t kEmptyPathFormat[] = L"\x0\x0%s%s";
-
-#define MDS_BACKGROUND_PICTURE_FILTER_TYPES                                                        \
-    L"*.bmp;*.jpg;*.png;*.tga;*.dds;*.dib;*.pfm;*.hdr\0"                                           \
-    L"Bmp files(*.bmp)\0*.bmp\0"                                                                   \
-    L"Jpeg files(*.jpg)\0*.jpg\0"                                                                  \
-    L"Png files(*.png)\0*.png\0"                                                                   \
-    L"Tga files(*.tga)\0*.tga\0"                                                                   \
-    L"Dds files(*.dds)\0*.dds\0"                                                                   \
-    L"DIB files(*.dib)\0*.dib\0"                                                                   \
-    L"pfm files(*.pfm)\0*.pfm\0"                                                                   \
-    L"HDR files(*.hdr)\0*.hdr\0"                                                                   \
-    L"All Files(*.*)\0*.*\0"
-
-static constexpr wchar_t kBackgroundPictureFilterEn[] =
-    L"All Picture files\0" MDS_BACKGROUND_PICTURE_FILTER_TYPES;
-static constexpr wchar_t kBackgroundPictureFilterJp[] =
-    L"全ての対応フォーマット\0" MDS_BACKGROUND_PICTURE_FILTER_TYPES;
-#undef MDS_BACKGROUND_PICTURE_FILTER_TYPES
-
 // 0x52B834: "The size exceeds what this PC can handle" (canvas-size dialog
 // "too big for your PC!" JP text, 0x40ECE0; x64 0x7FF7CB54F9E8 is
 // byte-identical)
@@ -220,10 +196,6 @@ void LayoutViewportPanels(MMDApp* app);               // VA 0x0040CAC0
                                                       // (ui_viewport_layout.cpp)
 void DeleteMarkedKeyframes(MMDApp* app);              // VA 0x004316B0 frame
                                                       // cleanup (delete unused)
-void LoadVsqFile(MMDApp* app, const wchar_t* path);   // VA 0x00435FE0 VSQ load
-void CopyDirPathW(wchar_t* dest, const wchar_t* src); // VA 0x0042AE20 path copy
-// 0x42AE40 path copy - real port in src/media/media_load.cpp as CopyPathW
-void CopyPathW(wchar_t* dest, const wchar_t* src);
 void StartAviRecordFullscreen(MMDApp* app);      // VA 0x00464760 (avi_record_start.cpp)
 void StartAviRecordWindow(MMDApp* app);          // VA 0x0045E820 (avi_record_start.cpp)
 void RefreshLightPanel(MMDApp* app);             // VA 0x00411070 undo chain
@@ -232,8 +204,6 @@ void ApplyGravityTrack(MMDApp* app);             // VA 0x00412330 undo chain
 void ApplyAccessoryTrack(MMDApp* app, int slot); // VA 0x00413120 accessory
                                                  // reload (undo chain)
 void SyncAccessoryEditPanel(MMDApp* app);        // VA 0x004134E0 undo chain
-// 0x4337A0 picture load - real port in src/media/media_load.cpp
-void LoadBackgroundPicture(MMDApp* app);
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -926,36 +896,44 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     }
 
     case MDS_CMD_LOAD_POSE:
-        CmdLoadPose(app);
+        app->LetterKeyState(LetterKey::P) = 1;
+        app->state.enterKeyState = 1;
+        if (!app->CameraMode())
+            files::Open(*app, files::Type::Pose);
         break;
     case MDS_CMD_SAVE_POSE:
-        CmdSavePose(app);
+        files::SavePose(*app);
         break;
     case MDS_CMD_NEW_PROJECT:
-        CmdResetState(app);
+        files::NewProject(*app);
         break;
     case MDS_CMD_OPEN_PROJECT:
-        CmdOpenScene(app);
+        app->state.enterKeyState = 1;
+        if (files::ConfirmOpenProject(*app, true))
+            files::Open(*app, files::Type::Project);
         break;
     case MDS_CMD_LOAD_WAVE:
-        CmdOpenWave(app);
+        app->state.enterKeyState = 1;
+        if (CheckDirectSound(*app))
+            files::Open(*app, files::Type::Wave);
         break;
     case MDS_CMD_SAVE_PROJECT:
         app->LetterKeyState(LetterKey::S) = 1;
         if (app->EnvFileName()[0] != L'\0') {
             SaveSceneFile(app);
         } else {
-            CmdSaveScene(app);
+            files::SaveProjectAs(*app);
         }
         break;
     case MDS_CMD_SAVE_PROJECT_AS:
-        CmdSaveScene(app);
+        files::SaveProjectAs(*app);
         break;
     case MDS_CMD_LOAD_MOTION:
-        CmdLoadMotion(app);
+        app->state.enterKeyState = 1;
+        files::Open(*app, files::Type::Motion);
         break;
     case MDS_CMD_SAVE_MOTION:
-        CmdSaveMotion(app);
+        files::SaveMotion(*app);
         break;
     case MDS_CMD_TOGGLE_INFORMATION: {
         app->LetterKeyState(LetterKey::D) = 1;
@@ -965,7 +943,9 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
     case MDS_CMD_LOAD_BACKGROUND_VIDEO:
-        CmdLoadAvi(app);
+        app->LetterKeyState(LetterKey::L) = 1;
+        app->state.enterKeyState = 1;
+        files::Open(*app, files::Type::Video);
         break;
     case MDS_CMD_TOGGLE_MODEL_TRANSPARENCY: {
         auto& flag = app->state.characterTransparentMode;
@@ -1141,85 +1121,17 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 224 (0x00488AE8): load VSQ.  SetCurrentDirectoryW(exe dir), empty
-    // file buffer (kEmptyPathFormat), OPENFILENAMEW: filter "vsq files(*.vsq)",
-    // initial dir "UserFile\Vsq", defext "vsq", title "load vsq data"
-    // (EN) / JP, Flags 0x1000; on OK LoadVsqFile(app, path) (VSQ load) and
-    // dirty.  Owner = app+0xA0D38 when set, else the main window.
-    // ------------------------------------------------------------------
-    case MDS_CMD_LOAD_LIP_SYNC: {
-        SetCurrentDirectoryW(app->ExeDir());
-        app->state.enterKeyState = 1;
-        wchar_t path[0x100];
-        swprintf_s(path, 0x100, kEmptyPathFormat, L"", L"");
-        OPENFILENAMEW ofn;
-        memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = app->state.floatingWindow != 0
-                            ? reinterpret_cast<HWND>(app->state.floatingWindow)
-                            : MainHwnd(app);
-        ofn.lpstrFilter = L"vsq files(*.vsq)\0*.vsq\0"
-                          L"All Files(*.*)\0*.*\0";
-        ofn.lpstrFile = path;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = OFN_FILEMUSTEXIST;
-        ofn.lpstrInitialDir = L"UserFile\\Vsq";
-        ofn.lpstrDefExt = L"vsq";
-        wchar_t fileTitle[0x100];
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.lpstrTitle = app->EnglishUI() != 0 ? L"load vsq data"                      // 0x52FBF0
-                                               : L"vsq\x30C7\x30FC\x30BF\x8AAD\x8FBC"; // 0x52FBDC
-        if (GetOpenFileNameW(&ofn)) {
-            LoadVsqFile(app, path); // 0x435FE0 VSQ load
-            app->SceneModified() = 1;
-        }
+    case MDS_CMD_LOAD_LIP_SYNC:
+        files::Open(*app, files::Type::LipSync);
         break;
-    }
 
-    // ------------------------------------------------------------------
-    // 223 (0x00489C62): output AVI.  GetSaveFileNameW ("AVI files(*.avi)",
-    // defext "avi", Flags 6, initial dir "UserFile" or DirUser when the
-    // 0x12D menu gate is checked); dir-copy into DirUser + path-copy into
-    // app+0x9EB90, then the AVI-out options dialog (sub_40F2F0, tpl 0x28E EN /
-    // 0x260 JP) and 0x464760 / 0x45E820 depending on app+0xA0D61.
-    // ------------------------------------------------------------------
     case MDS_CMD_RENDER_VIDEO: {
         app->LetterKeyState(LetterKey::V) = 1;
         app->state.enterKeyState = 1;
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t path[0x100];
-        swprintf_s(path, 0x100, kEmptyPathFormat, L"", L"");
-        OPENFILENAMEW ofn;
-        memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = MainHwnd(app);
-        ofn.lpstrFilter = L"AVI files(*.avi)\0*.avi\0"
-                          L"All Files(*.*)\0*.*\0";
-        ofn.lpstrFile = path;
-        if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            ofn.lpstrInitialDir = app->DirUser(); // 0xA1540
-        } else {
-            ofn.lpstrInitialDir = L"UserFile"; // 0x529780
-        }
-        ofn.nFilterIndex = 1;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = (OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY);
-        ofn.lpstrDefExt = L"avi";
-        wchar_t fileTitle[0x100];
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.lpstrTitle = app->EnglishUI() != 0 ? L"output AVI file"  // 0x52F700
-                                               : L"AVI\x51FA\x529B"; // 0x52F6F4 "AVI output"
-        if (!GetSaveFileNameW(&ofn)) {
+        files::Path path;
+        if (!files::ChooseOutput(*app, files::Output::Video, path))
             break;
-        }
-        if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, path);
-            CopyDirPathW(app->DirUser(), dir); // 0x42AE20
-        }
-        CopyPathW(app->AviOutputPath(), path); // 0x42AE40
+        wcscpy_s(app->AviOutputPath(), _countof(path), path);
         app->state.enterKeyState = 1;
         const std::intptr_t r = DialogBoxParamA(
             static_cast<HINSTANCE>(app->HInstance()),
@@ -1567,54 +1479,10 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 232 (0x00487266): load background picture.  GetOpenFileNameW with
-    // the multi-part picture filter (EN "All Picture files" / JP "All supported
-    // formats", 8 extensions, defext "bmp"), initial dir
-    // "UserFile\BackGround" or DirBg when the 0x12D menu gate is checked;
-    // dir-copy into DirBg + path-copy into app+0x9E448, then
-    // LoadBackgroundPicture and the dirty flag.
-    // ------------------------------------------------------------------
-    case MDS_CMD_LOAD_BACKGROUND_IMAGE: {
+    case MDS_CMD_LOAD_BACKGROUND_IMAGE:
         app->state.enterKeyState = 1;
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t path[0x100];
-        swprintf_s(path, 0x100, kEmptyPathFormat, L"", L"");
-        OPENFILENAMEW ofn;
-        memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = app->state.floatingWindow != 0
-                            ? reinterpret_cast<HWND>(app->state.floatingWindow)
-                            : MainHwnd(app);
-        ofn.lpstrFilter = app->EnglishUI() ? kBackgroundPictureFilterEn : kBackgroundPictureFilterJp;
-        ofn.lpstrFile = path;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = OFN_FILEMUSTEXIST;
-        if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            ofn.lpstrInitialDir = app->DirBg(); // 0xA3C50
-        } else {
-            ofn.lpstrInitialDir = L"UserFile\\BackGround";
-        }
-        ofn.lpstrDefExt = L"bmp";
-        wchar_t fileTitle[0x100];
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.lpstrTitle = app->EnglishUI() != 0 ? L"load picture data"        // 0x530140
-                                               : L"\x80CC\x666F\x753B\x50CF" // background image
-                                                 L"\x30C7\x30FC\x30BF\x8AAD\x8FBC"; // load data
-        if (!GetOpenFileNameW(&ofn)) {
-            break;
-        }
-        if ((GetMenuState(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, path);
-            CopyDirPathW(app->DirBg(), dir); // 0x42AE20
-        }
-        CopyPathW(app->state.pictureBackgroundPath,
-                  path);            // 0x42AE40
-        LoadBackgroundPicture(app); // 0x4337A0 picture
-        app->SceneModified() = 1;
+        files::Open(*app, files::Type::Picture);
         break;
-    }
 
     case MDS_CMD_TOGGLE_BACKGROUND_IMAGE: {
         app->LetterKeyState(LetterKey::P) = 1;

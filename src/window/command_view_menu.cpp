@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "file_dialog.hpp"
 #include "window_commands.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
@@ -126,38 +127,6 @@ static const char kCaptionCreateWndJp[] =
     "\x90\xAC";
 // 0x52F1C0: window title "Rendering (0 frame)" (ANSI)
 static const char kRecWndTitle[] = "\x98\x5E\x89\xE6\x92\x86(0 frame)";
-// 0x52E2F4: "Select a model before loading oni data"
-static const char kMsgOpenOniJp[] =
-    "\x83\x4A\x83\x81\x83\x89\x81\x45\x8F\xC6\x96\xBE\x83\x82\x81\x5B"
-    "\x83\x68\x82\xC5\x82\xCD"
-    "oni"
-    "\x83\x66\x81\x5B\x83\x5E\x82\xCD"
-    "\x93\xC7\x82\xDF\x82\xDC\x82\xB9\x82\xF1";
-
-// 0x52F650: JP title "Save extended model"
-static const wchar_t kTitleSaveModelJp[] = L"\x62E1\x5F35\x30E2\x30C7\x30EB\x4FDD\x5B58";
-// 0x52F218 / x64 0x7FF7CB54F400: single NULs separate labels and
-// patterns; only the end of the complete filter list has a double NUL.
-#define MDS_PICTURE_FILTER_PATTERNS                                                                \
-    L"*.bmp;*.jpg;*.png;*.dds;*.dib;*.pfm;*.hdr\0"                                                 \
-    L"Bmp files(*.bmp)\0*.bmp\0"                                                                   \
-    L"Jpeg files(*.jpg)\0*.jpg\0"                                                                  \
-    L"Png files(*.png)\0*.png\0"                                                                   \
-    L"Dds files(*.dds)\0*.dds\0"                                                                   \
-    L"DIB files(*.dib)\0*.dib\0"                                                                   \
-    L"pfm files(*.pfm)\0*.pfm\0"                                                                   \
-    L"HDR files(*.hdr)\0*.hdr\0"                                                                   \
-    L"All Files(*.*)\0*.*\0"
-static const wchar_t kFilterPicEn[] = L"All picture format\0" MDS_PICTURE_FILTER_PATTERNS;
-static const wchar_t kFilterPicJp[] =
-    L"\x5168\x3066\x306E\x5BFE\x5FDC\x30D5\x30A9\x30FC\x30DE\x30C3\x30C8"
-    L"\0" MDS_PICTURE_FILTER_PATTERNS;
-#undef MDS_PICTURE_FILTER_PATTERNS
-// 0x52F1D0: JP title "Output image file"
-static const wchar_t kTitleRenderJp[] = L"\x753B\x50CF\x30D5\x30A1\x30A4\x30EB\x51FA\x529B";
-// 0x52DC84: JP title "Open file"
-static const wchar_t kTitleOpenJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x958B\x304F";
-
 // ---- dialog helpers retained in this translation unit ----------------------
 
 // VA 0x0041E9C0 - enhance-model dialog init: mirrors the ten 100-byte SJIS
@@ -656,47 +625,12 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         return;
     }
 
-    // ------------------------------------------------------------------
-    // 263 (0x0048AA6F): "save enhanced model" file dialog.
-    // Title EN "save enhanced model" / JP 0x52F650, defext "pmd",
-    // Flags 6, nFilterIndex 1; initial dir = DirModel when menu 0x12D is
-    // checked else "UserFile\Model" (0x52DCBC); on success the menu gate
-    // copies the directory into DirModel, then sub_41EC10 saves the file.
-    // ------------------------------------------------------------------
     case MDS_CMD_SAVE_ENHANCED_MODEL: {
         app->LetterKeyState(LetterKey::P) = 1;
         app->state.enterKeyState = 1;
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t fileBuf[0x100];
-        fileBuf[0] = L'\0';
-        OPENFILENAMEW ofn;
-        std::memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = hwnd;
-        ofn.nFilterIndex = 1;
-        ofn.lpstrFilter = L"Polygon Model files(*.pmd)\0*.pmd\0"
-                          L"All Files(*.*)\0*.*\0";
-        ofn.lpstrFile = fileBuf;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = (OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY);
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            ofn.lpstrInitialDir = app->DirModel();
-        } else {
-            ofn.lpstrInitialDir = L"UserFile\\Model";
-        }
-        ofn.lpstrDefExt = L"pmd";
-        wchar_t fileTitle[0x100];
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.lpstrTitle = english ? L"save enhanced model" : kTitleSaveModelJp;
-        if (!GetSaveFileNameW(&ofn)) {
-            return;
-        }
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, fileBuf);
-            CopyDirPathW(app->DirModel(), dir);
-        }
-        SaveEnhancedModel(app, fileBuf); // 0x41EC10
+        files::Path path;
+        if (files::ChooseOutput(*app, files::Output::Model, path))
+            SaveEnhancedModel(app, path);
         return;
     }
 
@@ -906,50 +840,13 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
                         hwnd, PhysicsOnOffFrameDlgProc, 0);
         return;
 
-    // ------------------------------------------------------------------
-    // 276 (0x0048AFA4): "render to picture file".  Save dialog with the
-    // picture filter (EN 0x52F3F8 / JP 0x52F218), defext "bmp", title "render
-    // to picture file" / JP 0x52F1D0, initial dir DirUser / "UserFile";
-    // dir gate 0x12D like 263; the chosen path goes to app+0x9F134 and
-    // the render target grows (locale screenWidth/screenHeight, 0x1D4E4/
-    // 0x1D4E8 -> presentParameters.BackBufferWidth/Height, 0x1D4FC/
-    // 0x1D500 + PostDeviceReset) when wider/taller; then the recording
-    // window ("RecWindow" class, title 0x52F1C0) is created at
-    // app+0xA0D24 and the refresh tail runs.
-    // ------------------------------------------------------------------
     case MDS_CMD_RENDER_IMAGE: {
         app->LetterKeyState(LetterKey::B) = 1;
         app->state.enterKeyState = 1;
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t fileBuf[0x100];
-        fileBuf[0] = L'\0';
-        OPENFILENAMEW ofn;
-        std::memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = hwnd;
-        ofn.lpstrFilter = english ? kFilterPicEn : kFilterPicJp;
-        ofn.lpstrFile = fileBuf;
-        ofn.nFilterIndex = 1;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = (OFN_OVERWRITEPROMPT | OFN_HIDEREADONLY);
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            ofn.lpstrInitialDir = app->DirUser();
-        } else {
-            ofn.lpstrInitialDir = L"UserFile";
-        }
-        ofn.lpstrDefExt = L"bmp";
-        wchar_t fileTitle[0x100];
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.lpstrTitle = english ? L"render to picture file" : kTitleRenderJp;
-        if (!GetSaveFileNameW(&ofn)) {
+        files::Path path;
+        if (!files::ChooseOutput(*app, files::Output::Picture, path))
             return;
-        }
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, fileBuf);
-            CopyDirPathW(app->DirUser(), dir);
-        }
-        wcscpy_s(app->CaptureSavePath(), 0x100, fileBuf);
+        wcscpy_s(app->CaptureSavePath(), _countof(path), path);
         D3DRenderer* locale = app->Renderer();
         const std::int32_t oldW = locale->screenWidth;  // 0x1D4E4
         const std::int32_t oldH = locale->screenHeight; // 0x1D4E8
@@ -1301,53 +1198,9 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         return;
     }
 
-    // ------------------------------------------------------------------
-    // 296 (0x0048BB31): "open oni data" - model-edit gate
-    // (app+0x2F8): message box "Please select model!" / JP 0x52E2F4,
-    // caption "open oni data" / "oni"; else the oni file dialog
-    // (filter 0x52F168, defext "oni", Flags 0x1000, initial dir
-    // "UserFile", owner app+0xA0D38 ?: hwnd), DisableKinect when
-    // app+0xA03B8, wide->SJIS conversion (0x407910) and OpenNiInit
-    // (0x429CB0).
-    // ------------------------------------------------------------------
-    case MDS_CMD_LOAD_ONI: {
-        if (app->CameraMode() != 0) {
-            if (english) {
-                MessageBoxA(hwnd, "Please select model!", "open oni data", MB_TOPMOST);
-            } else {
-                MessageBoxA(hwnd, kMsgOpenOniJp, "oni", MB_TOPMOST);
-            }
-            return;
-        }
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t fileBuf[0x100];
-        fileBuf[0] = L'\0';
-        OPENFILENAMEW ofn;
-        std::memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = app->state.floatingWindow != 0 ? app->state.floatingWindow : hwnd;
-        ofn.lpstrFilter = L"oni files(*.oni)\0*.oni\0"
-                          L"All Files(*.*)\0*.*\0";
-        ofn.lpstrFile = fileBuf;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = OFN_FILEMUSTEXIST;
-        ofn.lpstrInitialDir = L"UserFile";
-        ofn.lpstrDefExt = L"oni";
-        wchar_t fileTitle[0x100];
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.lpstrTitle = english ? L"open file data" : kTitleOpenJp;
-        if (!GetOpenFileNameW(&ofn)) {
-            return;
-        }
-        if (app->state.depthDeviceEnabled != 0) {
-            DisableKinect(app); // 0x42A020
-        }
-        char sjisPath[0x100];
-        WideToSjis(app->Renderer(), sjisPath, fileBuf, 0x100); // 0x407910
-        OpenNiInit(app, sjisPath);                             // 0x429CB0
+    case MDS_CMD_LOAD_ONI:
+        files::Open(*app, files::Type::OpenNI);
         return;
-    }
 
     // ------------------------------------------------------------------
     // 297 (0x0048BC9B): toggle byte app+0xA03E9 with CheckMenuItem 0x129.

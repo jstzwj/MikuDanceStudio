@@ -64,9 +64,6 @@ void ShutdownCleanup(MMDApp* app);
 // VA 0x0040AD00 - COLORREF lerp: a - (a - b) * t per channel, truncated.
 std::uint32_t ColorLerp(std::uint32_t a, std::uint32_t b, float t);
 
-// VA 0x00408960 - strip file part from a full path; returns the dir buffer.
-wchar_t* ExtractDirFromPath(wchar_t* destination, const wchar_t* fullPath);
-
 // ---- subsystem initialization ---------------------------------------------
 void RendererInit(D3DRenderer* renderer);             // VA 0x00406D40 (locale/font)
 void InitAudioContext(WaveAudioContext* audio);       // VA 0x004C2450
@@ -292,17 +289,6 @@ void RenderAccessoriesShadow(MMDApp*); // VA 0x004C52D0
 void RenderAccessoriesEffect(MMDApp*); // VA 0x004C55C0
 void RenderAccessoriesEffectRange(MMDApp*, int, int);
 
-// ---- command targets (0x0047E8A0 phase A) ----------------
-void CmdLoadPose(MMDApp*);   // 0xCA
-void CmdSavePose(MMDApp*);   // 0xCB
-void CmdResetState(MMDApp*); // 0xCC -> 0x0044E540
-void CmdOpenScene(MMDApp*);  // 0xCD -> 0x00458F80
-void CmdOpenWave(MMDApp*);   // 0xCE -> 0x00418500
-void CmdSaveScene(MMDApp*);  // 0xD0 -> 0x0041B080
-void CmdLoadMotion(MMDApp*); // 0xD1 -> 0x00434B60
-void CmdSaveMotion(MMDApp*); // 0xD2 -> 0x00419370
-void CmdLoadAvi(MMDApp*);    // 0xD5 -> 0x00433250
-
 // ---- D3D subsystem (phase 5) -----------------------------------------------
 bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule); // 0x00408020
 void InitRenderStates(MMDApp*);                                      // VA 0x00406E90
@@ -317,7 +303,8 @@ void SaveVpdFile(const wchar_t* path); // VA 0x00418750 (src/io/vpd_file.cpp)
 void ResetAppState(MMDApp*);           // VA 0x0044E540
 // Real bodies (src/media/): __thiscall(app) like the original - the path is
 // read from app storage (+0xD0 WAV, +0x9E1EC AVI, +0x9E448 picture).
-void LoadWaveFile(MMDApp* app);  // VA 0x00418500 (real)
+bool CheckDirectSound(MMDApp& app);
+void LoadWaveFile(MMDApp* app);
 void SaveSceneFile(MMDApp* app); // VA 0x0041B080 (src/io/pmm_save.cpp)
 void PathToProjectDir(wchar_t* destination, const wchar_t* source); // VA 0x00408870
 void LoadSceneV2(MMDApp* app, int fd);                   // VA 0x00450000 (v2 loader body,
@@ -427,13 +414,6 @@ void LoadBackgroundPicture(MMDApp* app);           // VA 0x004337A0 (real; the
                                                    //  was-0x4337A0 stub decl
                                                    //  above was superseded and
                                                    //  removed)
-void CopyPathW(wchar_t* dest, const wchar_t* src); // VA 0x0042AE40 (real; the
-                                                   //  0x42AE40 stub decl in
-                                                   //  stubs.cpp is unreferenced)
-void CopyDirPathW(wchar_t* dest, const wchar_t* src); // VA 0x0042AE20
-                                                      // (real; wcscpy_s with
-                                                      //  the 1000-wchar
-                                                      //  directory buffers)
 void SelectFrameGroup(MMDApp*, FrameGroup group);     // 0xD9/0xDA/0xDC target
 // Bone-pose operations (controls 495..498).
 void ResetSelectedBonePose(MMDApp* app);

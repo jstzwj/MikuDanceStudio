@@ -2,10 +2,10 @@
 // parent links have been reconciled, including links to models loaded later.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "../window/file_dialog.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
-#include <commdlg.h>
 #include <commctrl.h>
 #include <btBulletDynamicsCommon.h>
 #include <cmath>
@@ -18,7 +18,6 @@
 #include <cstdlib>
 #include <io.h>
 
-#include "mikudancestudio/accessory_file_filters.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
@@ -28,7 +27,6 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 #include "pmm_io_common.hpp"
@@ -184,8 +182,6 @@ struct PmmV2LoadContext {
     char text[0x100];        // name/EM_REPLACESEL scratch
     char mbPath[0x100];      // accessory/background path scratch
     wchar_t widePath[0x100]; // model path
-    wchar_t ofnFile[0x100];  // GetOpenFileName buffer
-    wchar_t ofnTitle[0x100];
     char lbText[0x100];     // CB_GETLBTEXT buffer
     // the four re-allocated global tracks (0x454C9A segment)
     std::int32_t maxFrame = 0; // 0x458098 read, success-tail frame edit
@@ -696,32 +692,10 @@ ModelAction AskModelAction(const PmmV2LoadContext& ctx, ModelProblem problem) {
 
 bool LocateAndLoadModel(PmmV2LoadContext& ctx, mdl::ModelRecord* model) {
     auto& app = *ctx.s;
-    const auto rememberFolder = [&] {
-        return (GetMenuState(GetMenu(ctx.main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_BYCOMMAND) &
-                MF_CHECKED) != 0;
-    };
-    SetCurrentDirectoryW(app.ExeDir());
-    ctx.ofnFile[0] = L'\0';
-    OPENFILENAMEW ofn{};
-    ofn.lStructSize = sizeof ofn;
-    ofn.hwndOwner = app.state.floatingWindow ? app.FloatingWindow() : ctx.main;
-    ofn.lpstrFilter = kModelFileFilter;
-    ofn.lpstrFile = ctx.ofnFile;
-    ofn.nMaxFile = _countof(ctx.ofnFile);
-    ofn.Flags = OFN_FILEMUSTEXIST;
-    ofn.lpstrInitialDir = rememberFolder() ? reinterpret_cast<LPCWSTR>(app.state.dirModel)
-                                          : kWUserModel;
-    ofn.lpstrDefExt = L"pmd;pmx";
-    ofn.nMaxFileTitle = _countof(ctx.ofnTitle);
-    ofn.lpstrFileTitle = ctx.ofnTitle;
-    ofn.lpstrTitle = app.EnglishUI() ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-    if (!GetOpenFileNameW(&ofn))
+    files::Path path;
+    if (!files::LocateModel(app, path))
         return false;
-    if (rememberFolder()) {
-        const auto* dir = ExtractDirFromPath(ctx.paths->projectDirectory, ctx.ofnFile);
-        wcscpy_s(reinterpret_cast<wchar_t*>(app.state.dirModel), 1000, dir);
-    }
-    if (ModelLoadPMD(model, ctx.main, ctx.ofnFile, ctx.wrap,
+    if (ModelLoadPMD(model, ctx.main, path, ctx.wrap,
                      static_cast<int>(reinterpret_cast<std::uintptr_t>(app.state.exeDir)),
                      0, app.EnglishUI(), app.Physics(), *ctx.paths))
         return true;

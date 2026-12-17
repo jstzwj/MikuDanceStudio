@@ -79,12 +79,9 @@ struct MMDAppState {
     RawPad<3> pad2;
     void* audioContext; // x64 pin 208
     wchar_t wavPath[256];
-#if defined(_M_X64)
-    RawPad<3> pad4;
-#endif
     unsigned char directSoundAvailable;
 #if defined(_M_X64)
-    RawPad<4> pad5;
+    RawPad<7> pad5;
 #else
     RawPad<3> pad5;
 #endif

@@ -21,6 +21,7 @@
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "file_dialog.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <commctrl.h>
@@ -103,13 +104,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     FontSubInit(app, app->ExeDir()); // 0x408E70
     _wsetlocale(0, L"japanese");     // LC_ALL
 
-    wcscpy_s(app->DirModel(), 0x3E8, L"UserFile\\Model"); // 0x47A822
-    wcscpy_s(app->DirAccs(), 0x3E8, L"UserFile\\Accessory");
-    wcscpy_s(app->DirBg(), 0x3E8, L"UserFile\\BackGround");
-    wcscpy_s(app->DirWave(), 0x3E8, L"UserFile\\Wave");
-    wcscpy_s(app->DirPose(), 0x3E8, L"UserFile\\Pose");
-    wcscpy_s(app->DirMotion(), 0x3E8, L"UserFile\\Motion");
-    wcscpy_s(app->DirUser(), 0x3E8, L"UserFile");
+    files::InitializeFolders(*app);
 
     // ---- phase 3: UI colour defaults, then Data\color.txt override ------
     s.UiTextRed() = 0xFF;
@@ -316,38 +311,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     // ---- phase 7: UI language pass + startup file dispatch + placement --
     LocalizeUI(app); // 0x441AD0
 
-    if (app->EnvFileName()[0] != L'\0') { // 0x47BD66
-        SetCurrentDirectoryW(app->ExeDir());
-        wchar_t destination[1000]; // original stack-local reuse, see
-                                   // ExtractDirFromPath deviation note
-        wcscpy_s(destination, 0x100, app->EnvFileName());
-        if (app->EnvFileName()[0] == 34 /* L'"' */) {
-            wchar_t* close = wcsstr(app->EnvFileName() + 1, L"\"");
-            if (close)
-                *close = L'\0';
-            wcscpy_s(destination, 0x100, app->EnvFileName() + 1);
-        }
-        // TODO(port): verify aP_7/aP_8/aP_9 (Shift-JIS) are the upper-case
-        // extensions ".PMM"/".PMD"/".PMX"; assumed from context.
-        // The original passes a separate 256-wchar stack local as
-        // ExtractDirFromPath's output (its +512 offset lands in an adjacent
-        // local); `destination` keeps the full path.  Port fix found by
-        // desktop runtime testing: use a dedicated dir buffer instead of
-        // truncating `destination` in place (docs/ARCHITECTURE.md §8).
-        wchar_t dirBuf[1000];
-        if (wcsstr(destination, L".pmm") || wcsstr(destination, L".PMM")) {
-            wcscpy_s(app->DirUser(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
-            wcscpy_s(app->EnvFileName(), 0x100, destination);
-            LoadSceneFile(); // 0x458F80
-        } else if (wcsstr(destination, L".pmd") || wcsstr(destination, L".PMD") ||
-                   wcsstr(destination, L".pmx") || wcsstr(destination, L".PMX")) {
-            wcscpy_s(app->DirModel(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
-            LoadModelFile(app, destination); // 0x460430
-        } else if (wcsstr(destination, L".x") || wcsstr(destination, L".X")) {
-            wcscpy_s(app->DirAccs(), 0x3E8, ExtractDirFromPath(dirBuf, destination));
-            LoadAccessoryFile(destination); // 0x460B30
-        }
-    }
+    files::OpenStartupFile(*app);
 
     WINDOWPLACEMENT wndpl; // 0x47BF79
     std::memset(&wndpl, 0, sizeof(wndpl));

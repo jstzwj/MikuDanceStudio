@@ -487,27 +487,21 @@ bool WaveStartPlayback(WaveAudioContext* audio) {
     return true; // 0x4C294B
 }
 
-// ---------------------------------------------------------------------------
-// VA 0x00418500 - LoadWaveFile(this=app).  Menu 0xCE tail (0x487890) and
-// the PMM v2 loader (0x456C5F) / drop-file flow reach it after storing the
-// chosen path at app+0xD0.
-// ---------------------------------------------------------------------------
+bool CheckDirectSound(MMDApp& app) {
+    if (app.DirectSoundAvailable())
+        return true;
+    MessageBoxA(app.MainWindow(),
+                app.EnglishUI() ? "You cannot play WAVE because failed initialization of DirectSound!"
+                                : kMsgWaveNoSoundJp,
+                app.EnglishUI() ? "DirectSound error" : kMsgWaveErrCaptionJp, MB_OK);
+    return false;
+}
+
 void LoadWaveFile(MMDApp* app) {
     auto& s = *app;
-    HWND hwnd = static_cast<HWND>(s.Hwnd());
-
-    if (s.DirectSoundAvailable() == 0) { // 0x418506
-        if (s.EnglishUI() != 0)          // 0x41850F
-            MessageBoxA(hwnd,
-                        "You cannot play WAVE because failed "
-                        "initialization of DirectSound!", // 0x52BB80
-                        "DirectSound error", 0);          // 0x52BBC4
-        else
-            MessageBoxA(hwnd, kMsgWaveNoSoundJp, kMsgWaveErrCaptionJp,
-                        0); // 0x52BB2C/68
+    if (!CheckDirectSound(s))
         return;
-    }
-
+    HWND hwnd = s.MainWindow();
     auto* audio = s.Audio(); // app+0xCC
     WaveCtxReset(audio);     // 0x4C2660
     const bool ok = WaveLoadFile(audio, s.WavePath(),

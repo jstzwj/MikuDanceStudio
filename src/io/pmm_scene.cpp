@@ -1,13 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "../window/file_dialog.hpp"
 #include <Windows.h>
 #include <commctrl.h>
-#include <commdlg.h>
 #include <btBulletDynamicsCommon.h>
 #include <cstdio>
 #include <cstring>
 
-#include "mikudancestudio/accessory_file_filters.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/mmd_app.hpp"
@@ -110,8 +109,7 @@ void ReadLightState(MMDApp& app, int fd) {
     }
 }
 
-SceneReadResult LocateAccessory(MMDApp& app, mdl::AccessoryRecord& accessory, const char* name,
-                                PmmStream version) {
+SceneReadResult LocateAccessory(MMDApp& app, mdl::AccessoryRecord& accessory, const char* name) {
     const HWND main = app.MainWindow();
     const bool english = app.EnglishUI() != 0;
     char text[256];
@@ -119,31 +117,9 @@ SceneReadResult LocateAccessory(MMDApp& app, mdl::AccessoryRecord& accessory, co
               english ? "Cannot open file:%s.\n\nPlease select accessory of %s." : kJpCannotOpenAcc,
               name, name);
     MessageBoxA(main, text, english ? "open file" : kJpOpenCaption, MB_OK);
-    const auto rememberFolder = [&] {
-        return (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_BYCOMMAND) &
-                MF_CHECKED) != 0;
-    };
-    SetCurrentDirectoryW(app.ExeDir());
-    wchar_t file[256]{}, title[256]{};
-    auto* folder = reinterpret_cast<wchar_t*>(app.state.dirAccs);
-    OPENFILENAMEW dialog{};
-    dialog.lStructSize = sizeof dialog;
-    dialog.hwndOwner = app.FloatingWindow() ? app.FloatingWindow() : main;
-    dialog.lpstrFilter = english ? kMissingAccessoryFilterEn : kAccessoryFilterJp;
-    dialog.lpstrFile = file;
-    dialog.nMaxFile = _countof(file);
-    dialog.Flags = OFN_FILEMUSTEXIST;
-    dialog.lpstrInitialDir = rememberFolder() ? folder : kWUserAcc;
-    dialog.lpstrDefExt = L"x";
-    dialog.nMaxFileTitle = _countof(title);
-    dialog.lpstrFileTitle = title;
-    dialog.lpstrTitle = english ? L"open file" : kWOpenFile;
-    if (!GetOpenFileNameW(&dialog))
+    files::Path file;
+    if (!files::LocateAccessory(app, file))
         return SceneReadResult::Cancelled;
-    if (rememberFolder()) {
-        auto* directory = version == PmmStream::V1 ? title : app.PathWorkspace().projectDirectory;
-        wcscpy_s(folder, 1000, ExtractDirFromPath(directory, file));
-    }
     return LoadAccessoryObject(&app, &accessory, file) ? SceneReadResult::Loaded
                                                        : SceneReadResult::AccessoryLoadFailed;
 }
@@ -202,7 +178,7 @@ SceneReadResult ReadAccessories(MMDApp& app, int fd, PmmStream version) {
         ResolveAnsiUserFile(app.Renderer(), path, resolved, _countof(resolved),
                             app.PathWorkspace());
         if (!LoadAccessoryObject(&app, object, resolved)) {
-            const auto result = LocateAccessory(app, *object, name, version);
+            const auto result = LocateAccessory(app, *object, name);
             if (result != SceneReadResult::Loaded)
                 return result;
         }

@@ -1,18 +1,17 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "file_dialog.hpp"
 #include "window_commands.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <commctrl.h>
 
-#include <commdlg.h>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <new>
 
-#include "mikudancestudio/accessory_file_filters.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -56,21 +55,11 @@ static const char kMsgDelAccessoryJp[] =
 static const char kCaptionDelAccessoryJp[] =
     "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x8D\xED\x8F\x9C";
 
-// 0x529688: swprintf_s format L"\0\0%s%s" - the leading NULs make the
-// original call (which passes NO varargs) write an empty string; the %s
-// slots are never consumed.  Kept byte-identical; the two dummy args below
-// are never read (only silence the compiler's format-string warning).
-static const wchar_t kEmptyPathFormat[] = L"\x0\x0%s%s";
-
-// 0x52DC84: JP dialog title "Open file"
-static const wchar_t kTitleOpenJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x958B\x304F";
-
 // ---------------------------------------------------------------------------
 // External targets ported in other translation units (declared here with
 // their original VAs; not yet registered in ported_funcs.hpp).
 // ---------------------------------------------------------------------------
 void PanelPaint(MMDApp* app);                         // VA 0x00414610
-void CopyDirPathW(wchar_t* dest, const wchar_t* src); // VA 0x0042AE20 path copy
 
 // ---------------------------------------------------------------------------
 // Shared panel-operation dependencies (implemented in their own modules).
@@ -276,53 +265,9 @@ bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 472 (0x00486A59): load accessory via OPENFILENAMEW; initial dir
-    // gated on menu item 0x12D, EN/JP filter + title, defext "x";
-    // dir-copy into app+0xA1D10 when the menu gate is set, then
-    // LoadAccessoryFile(app, path).
-    // ------------------------------------------------------------------
-    case panel::kLoadAccessoryButton: {
-        SetCurrentDirectoryW(app->ExeDir()); // 0xA06CE
-        wchar_t fileBuf[0x100];
-        swprintf_s(fileBuf, 0x100, kEmptyPathFormat, L"", L"");
-        OPENFILENAMEW ofn;
-        memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn);
-        ofn.hwndOwner = app->state.floatingWindow != 0
-                            ? reinterpret_cast<HWND>(app->state.floatingWindow)
-                            : hwnd;
-        if (app->state.englishUI != 0) {
-            ofn.lpstrFilter = kAccessoryFilterEn;
-            ofn.lpstrTitle = L"open file";
-        } else {
-            ofn.lpstrFilter = kAccessoryFilterJp;
-            ofn.lpstrTitle = kTitleOpenJp;
-        }
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            ofn.lpstrInitialDir = app->DirAccs(); // 0xA1D10
-        } else {
-            ofn.lpstrInitialDir = L"UserFile\\Accessory";
-        }
-        ofn.lpstrDefExt = L"x";
-        wchar_t fileTitle[0x100];
-        ofn.lpstrFile = fileBuf;
-        ofn.nMaxFile = 0x100;
-        ofn.lpstrFileTitle = fileTitle;
-        ofn.nMaxFileTitle = 0x100;
-        ofn.Flags = OFN_FILEMUSTEXIST;
-        if (!GetOpenFileNameW(&ofn)) {
-            break;
-        }
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            // ExtractDirFromPath(app+0x9F338, fileBuf) then copy into DirAccs
-            wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, fileBuf);
-            CopyDirPathW(app->DirAccs(), dir);
-        }
-        // original thiscall: LoadAccessoryFile(app, fileBuf)
-        LoadAccessoryFile(fileBuf);
+    case panel::kLoadAccessoryButton:
+        files::Open(*app, files::Type::Accessory);
         break;
-    }
 
     // ------------------------------------------------------------------
     // 473 (0x00486BA7): delete accessory selected in combo 0x1D7.

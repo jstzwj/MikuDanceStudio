@@ -1,11 +1,11 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "file_dialog.hpp"
 #include "window_commands.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 
-#include <commdlg.h>
 #include <cstdint>
 #include <new>
 #include <cstdio>
@@ -20,7 +20,6 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/view_preset_angles.hpp"
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "edit_history.hpp"
 #include "editor_state.hpp"
@@ -275,16 +274,6 @@ static const char kMsgDelModelEn[] = "Trying to delete Model(%s). \n"
                                      "All flame data about this model will be deleted too.\n"
                                      "(This operation cannot undo!!)\n\nAre you OK?";
 
-// Case-435 open-file strings (wide).
-// 0x52DCBC: "UserFile\\Model"
-static const wchar_t kInitDirModel[] = L"UserFile\\Model";
-// 0x52DCAC: "pmd;pmx" def-ext
-static const wchar_t kDefExtPmd[] = L"pmd;pmx";
-// 0x52DC94: "load model"
-static const wchar_t kTitleLoadModel[] = L"load model";
-// 0x52DC84: JP title "Open file"
-static const wchar_t kTitleOpenFileJp[] = L"\x30D5\x30A1\x30A4\x30EB\x3092\x958B\x304F";
-
 // ---------------------------------------------------------------------------
 // Editor actions preserve command notification and refresh order.
 // ---------------------------------------------------------------------------
@@ -471,47 +460,6 @@ static void SyncKeyframeSelection(MMDApp* app) {
         SyncModelSelection(*model);
     PanelPaint(app);
     SelectionReeval(app);
-}
-
-// ------------------------------------------------------------------
-// 435 (0x0047EB7B): load model.  SetCurrentDirectoryW(ExeDir), dirty
-// 0xBC, zeroed 0x200-wide file buffer + OPENFILENAMEW (0x4C),
-// owner = dword 0xA0D38 ?: hwnd, filter "All Model files(*.pmd,*.pmx)"
-// (both locales), initial dir = DirModel() when menu 0x12D checked
-// else "UserFile\\Model", def-ext "pmd;pmx", title "load model" (JP:
-// JP "Open file"); on OK and menu gate: ExtractDirFromPath(app+0x9F338,
-// path) -> CopyDirPathW(DirModel(), dir); LoadModelFile(app, path);
-// always SelectTimelineTrack(GlobalTimelineTrack::Camera) (also when cancelled).
-// ------------------------------------------------------------------
-static void OpenModelFile(MMDApp* app, HWND hwnd) {
-    SetCurrentDirectoryW(app->ExeDir());
-    app->state.enterKeyState = 1;
-    wchar_t fileBuf[0x100];
-    memset(fileBuf, 0, sizeof(fileBuf));
-    OPENFILENAMEW ofn;
-    memset(&ofn, 0, sizeof(ofn));
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner =
-        app->state.floatingWindow != 0 ? reinterpret_cast<HWND>(app->state.floatingWindow) : hwnd;
-    ofn.lpstrFilter = kModelFileFilter;
-    ofn.lpstrFile = fileBuf;
-    ofn.nMaxFile = 0x100;
-    ofn.Flags = OFN_FILEMUSTEXIST;
-    ofn.lpstrInitialDir = (GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0
-                              ? app->DirModel()
-                              : kInitDirModel;
-    ofn.lpstrDefExt = kDefExtPmd;
-    ofn.nMaxFileTitle = 0x100;
-    ofn.lpstrFileTitle = nullptr;
-    ofn.lpstrTitle = app->state.englishUI != 0 ? kTitleLoadModel : kTitleOpenFileJp;
-    if (GetOpenFileNameW(&ofn) != 0) {
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) != 0) {
-            wchar_t* dir = ExtractDirFromPath(app->PathWorkspace().projectDirectory, fileBuf);
-            CopyDirPathW(app->DirModel(), dir);
-        }
-        LoadModelFile(app, fileBuf);
-    }
-    SelectTimelineTrack(GlobalTimelineTrack::Camera);
 }
 // ------------------------------------------------------------------
 // 437 (0x0047FCF5): delete model selected in combo 0x1B4.  Gate
@@ -844,8 +792,9 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         ApplyInterpolationCurve(*app, CurveSource::Linear);
         break;
 
-    case panel::kLoadModelButton: // load model (0x0047EB7B) -> OpenModelFile
-        OpenModelFile(app, hwnd);
+    case panel::kLoadModelButton:
+        files::Open(*app, files::Type::Model);
+        SelectTimelineTrack(GlobalTimelineTrack::Camera);
         break;
 
     case panel::kDeleteModelButton: // delete model (0x0047FCF5) -> DeleteSelectedModel

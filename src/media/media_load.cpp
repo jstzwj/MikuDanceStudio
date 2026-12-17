@@ -1,6 +1,4 @@
 // ===========================================================================
-// VA 0x0042AE20 - CopyDirPathW         (original: sub_42AE20, 16 bytes)
-// VA 0x0042AE40 - CopyPathW         (original: sub_42AE40, 23 bytes)
 // VA 0x00433250 - LoadAviFile       (original: sub_433250, 0x53F bytes)
 // VA 0x004337A0 - LoadBackgroundPicture (original: sub_4337A0, 0x293 bytes)
 // ===========================================================================
@@ -123,24 +121,6 @@ void MediaAspect(MMDApp* app, std::int32_t width, std::int32_t height, float& sc
 }
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-// VA 0x0042AE20 - CopyDirPathW(dest, src): wcscpy_s(dest, 0x3E8, src) thunk
-// for the wchar_t[1000] UserFile directory buffers.  (Body moved here from
-// the command_view_menu.cpp placeholder per its TODO; real port.)
-// ---------------------------------------------------------------------------
-void CopyDirPathW(wchar_t* dest, const wchar_t* src) {
-    wcscpy_s(dest, 0x3E8, src); // 0x506292
-}
-
-// ---------------------------------------------------------------------------
-// VA 0x0042AE40 - CopyPathW(dest, src): wcscpy_s(dest, 0x100, src) thunk
-// for the wchar_t[256] media path buffers.  (Supersedes the was-0x42AE40
-// stub, since deleted from stubs.cpp.)
-// ---------------------------------------------------------------------------
-void CopyPathW(wchar_t* dest, const wchar_t* src) {
-    wcscpy_s(dest, 0x100, src); // 0x506292
-}
 
 // ---------------------------------------------------------------------------
 // VA 0x00433250 - LoadAviFile(this=app).  Reads the path from app+0x9E1EC

@@ -47,14 +47,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     app->state = MMDAppState{}; // original: memset(p, 0, 0xA4530)
     app->InitDefaults();        // 0x40A730
 
-    if (*lpCmdLine != '\0') {
-        wchar_t converted[256];            // `Source` local in the original (ebp-0x204)
-        ConvertAnsiToWide(app->Renderer(), // [Block+0xA06C4]
-                          lpCmdLine, converted, 0x100); // 0x407A70
-        wcscpy_s(app->EnvFileName(), 0x100, converted);
-    } else {
-        app->EnvFileName()[0] = L'\0';
-    }
+    auto& startupPath = app->state.envFileName;
+    ConvertAnsiToWide(app->Renderer(), lpCmdLine, startupPath, _countof(startupPath));
 
     if (!InitMainWindowAndD3D(g_Block, hInstance, nShowCmd)) // 0x47A5B0
         return 0;

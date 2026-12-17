@@ -1,9 +1,9 @@
 // PMM 0001 stores model names up front and appends newer settings in optional sections.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "../window/file_dialog.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
-#include <commdlg.h>
 #include <commctrl.h>
 #include <btBulletDynamicsCommon.h>
 #include <cmath>
@@ -18,7 +18,6 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/model_file_filter.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -92,8 +91,6 @@ struct PmmV1LoadContext {
     char box[0x3E8];         // 1000-byte message-box text (0x459994)
     char mbPath[0x100];      // accessory/background path scratch
     wchar_t widePath[0x100]; // model path
-    wchar_t ofnFile[0x100];  // GetOpenFileName buffer
-    wchar_t ofnTitle[0x100];
     explicit PmmV1LoadContext(MMDApp* app)
         : s(app), main(reinterpret_cast<HWND>(app->Hwnd())), paths(&app->PathWorkspace()),
           wrap(app->Renderer()), slots(app->ModelSlots()), accs(app->AccessorySlots()) {}
@@ -260,8 +257,6 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
     char* const box = ctx.box;
     char* const mbPath = ctx.mbPath;
     wchar_t* const widePath = ctx.widePath;
-    wchar_t* const ofnFile = ctx.ofnFile;
-    wchar_t* const ofnTitle = ctx.ofnTitle;
 
     unsigned char slotByte = 0;
     if (Rd(fd, &slotByte, 1) != 1 || slotByte >= kModelSlotCount || slots[slotByte])
@@ -289,33 +284,11 @@ static bool LoadSceneV1_ModelBlock(PmmV1LoadContext& ctx, int fd) {
                   name20);
         MessageBoxA(main, box, s->EnglishUI() != 0 ? "open file" : kJpOpenCaption,
                     0);                                                          // 0x4599ED
-        SetCurrentDirectoryW(reinterpret_cast<const wchar_t*>(s->state.exeDir)); // 0x4599FA
-        swprintf_s(ofnFile, 0x100, L"");                                         // 0x459A11
-        OPENFILENAMEW ofn;
-        std::memset(&ofn, 0, sizeof(ofn));
-        ofn.lStructSize = sizeof(ofn); // 0x459A22
-        ofn.hwndOwner =
-            s->state.floatingWindow ? reinterpret_cast<HWND>(s->state.floatingWindow) : main;
-        ofn.lpstrFilter = kModelFileFilter;
-        ofn.lpstrFile = ofnFile;
-        ofn.nMaxFile = 0x100;
-        ofn.Flags = OFN_FILEMUSTEXIST;
-        ofn.lpstrInitialDir = (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8)
-                                  ? reinterpret_cast<LPCWSTR>(s->state.dirModel)
-                                  : kWUserModel;
-        ofn.lpstrDefExt = L"pmd;pmx";
-        ofn.nMaxFileTitle = 0x100;
-        ofn.lpstrFileTitle = ofnTitle;
-        ofn.lpstrTitle =
-            s->EnglishUI() != 0 ? L"load model" : reinterpret_cast<LPCWSTR>(kWOpenFile);
-        if (!GetOpenFileNameW(&ofn))
+        files::Path path;
+        if (!files::LocateModel(*s, path))
             return false;
-        if (GetMenuState(GetMenu(main), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) {
-            ExtractDirFromPath(ofnTitle, ofnFile);                                    // 0x459B3F
-            wcscpy_s(reinterpret_cast<wchar_t*>(s->state.dirModel), 0x3E8, ofnTitle); // 0x459B51
-        }
         if (!ModelLoadPMD( // 0x459B94
-                model, main, ofnFile, wrap,
+                model, main, path, wrap,
                 static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)), 0,
                 s->EnglishUI(), s->Physics(), paths)) {
             // retry failed: box + CONTINUE (no abort)   // 0x459BCC

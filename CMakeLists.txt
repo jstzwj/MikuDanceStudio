@@ -62,7 +62,8 @@ add_library(mikudancestudio_core STATIC
     src/main/charset_conv.cpp
     src/math/color_lerp.cpp
     src/math/math_runtime.cpp
-    src/window/path_utils.cpp
+    src/window/file_dialog.cpp
+    src/window/file_input.cpp
     src/window/window_init.cpp
     src/window/ui_init.cpp
     src/window/ui_font.cpp
@@ -74,7 +75,7 @@ add_library(mikudancestudio_core STATIC
     src/media/wave_audio.cpp
     src/media/wave_data_chunk.cpp
     src/media/media_load.cpp
-    src/window/command_impl.cpp
+    src/window/command_files.cpp
     src/app/frame_driver.cpp
     src/app/playback_catchup.cpp
     src/app/playback_state.cpp
@@ -148,7 +149,6 @@ add_library(mikudancestudio_core STATIC
     src/window/ui_refresh.cpp
     src/window/ui_notify.cpp
     src/window/ui_hscroll.cpp
-    src/window/ui_dropfiles.cpp
     src/window/ui_panel_sweep.cpp
       src/window/ui_view_refresh.cpp
       src/window/ui_model_reload.cpp
@@ -515,6 +515,8 @@ if(BUILD_TESTING)
     set_tests_properties(file_dialog_filter PROPERTIES TIMEOUT 60)
     if(MDS_ORIGINAL_MMD_EXE)
         set(original_mmd_launcher)
+        target_compile_definitions(file_dialog_filter_test PRIVATE MDS_COMPARE_FILE_INPUT)
+        target_link_libraries(file_dialog_filter_test PRIVATE bcrypt)
         add_executable(global_key_reference_test tests/global_key_reference_test.cpp)
         target_link_libraries(global_key_reference_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         add_executable(bone_transform_reference_test tests/bone_transform_reference_test.cpp)
@@ -533,10 +535,14 @@ if(BUILD_TESTING)
             target_link_options(model_playback_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(motion_file_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(editor_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+            target_link_options(file_dialog_filter_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(draw_glyph_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             target_link_options(global_key_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             list(APPEND original_mmd_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
         endif()
+        add_test(NAME file_input_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:file_dialog_filter_test> $<TARGET_FILE:MikuDanceStudio> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(file_input_native PROPERTIES TIMEOUT 90)
         add_test(NAME draw_glyph_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:draw_glyph_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME global_key_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(global_key_native PROPERTIES TIMEOUT 60)
