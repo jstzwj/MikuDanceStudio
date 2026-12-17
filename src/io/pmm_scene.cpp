@@ -26,10 +26,7 @@ const char kJpCannotOpenAcc[] = "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x83\x7
                                 "\x28\x91\xE3\x91\xD6\x89\xC2\x29";
 
 void AllocateTracks(MMDApp& app) {
-    app.CameraKeys() = NewZeroedTrack<mdl::CameraKey>();
-    app.LightKeys() = NewZeroedTrack<mdl::LightKey>();
-    app.ShadowKeys() = NewZeroedTrack<mdl::SelfShadowKey>();
-    app.GravityKeys() = NewZeroedTrack<mdl::GravityKey>();
+    AllocateGlobalTimelineTracks(app);
     auto& shadow = app.ShadowKeys()[0];
     shadow.mode = app.Renderer()->postProcessEnabled ? 1 : 0;
     shadow.distance = 0.01125f;
@@ -41,15 +38,7 @@ void AllocateTracks(MMDApp& app) {
     gravity.direction[1] = -1.0f;
     for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
         app.CameraKeys()[i].parentModel = -1;
-    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-        auto* keys = NewZeroedTrack<mdl::AccessoryKey>();
-        app.AccessoryKeys(i) = keys;
-        keys[0].visible = 1;
-        keys[0].parentModel = -1;
-        keys[0].scale = 1.0f;
-        keys[0].opacity = 1.0f;
-        app.AccessorySlot(i) = nullptr;
-    }
+    AllocateAccessoryTracks(app);
 }
 
 void ReadCameraState(MMDApp& app, int fd) {
@@ -208,6 +197,61 @@ void RepairChain(Key* keys, std::uint32_t root, std::size_t capacity, Warn warn)
 
 } // namespace
 
+bool ReadSceneHeader(MMDApp& app, int fd, PmmStream version, unsigned char& modelCount) {
+    ReleaseSceneModels(app);
+    // V2 keeps the old tracks until all replacement models have been resolved.
+    if (version == PmmStream::V1) {
+        ReleaseGlobalTimelineTracks(app);
+        ReleaseAccessoriesAndTracks(app);
+    }
+
+    const HWND main = app.MainWindow();
+    const HMENU menu = GetMenu(main);
+    app.state.accessoryRenderSplitOrder = 0;
+    app.SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+    app.state.mainModelComboSelection = 0;
+    ResetCameraAttachment(app);
+    app.state.followCameraEnabled = 0;
+    CheckMenuItem(menu, MDS_CMD_TOGGLE_CAMERA_TRACKING, MF_UNCHECKED);
+    SendDlgItemMessageA(main, panel::kFollowCameraCheckbox, BM_SETCHECK, BST_UNCHECKED, 0);
+    app.ShadowDistance() = 0.01125f;
+    app.SelfShadowMode() = 0;
+    ClearVideoBackground(app);
+
+    std::int32_t sidebarWidth;
+    if (Rd(fd, &app.state.renderW, 4) != 4 || Rd(fd, &app.state.renderH, 4) != 4 ||
+        Rd(fd, &sidebarWidth, 4) != 4)
+        return false;
+    if (!app.FloatingWindow())
+        app.SidebarWidth() = sidebarWidth;
+    if (Rd(fd, &app.state.cameraFov, 4) != 4)
+        return false;
+
+    const int optionCount = version == PmmStream::V1 ? 6 : 7;
+    for (int i = 0; i < optionCount; ++i) {
+        unsigned char enabled;
+        if (Rd(fd, &enabled, 1) != 1)
+            return false;
+        app.UiOptionFlag(i) = enabled == 1;
+    }
+
+    for (int id = panel::kAccPosXEdit; id <= panel::kAccScaleEdit; ++id) {
+        const HWND edit = GetDlgItem(main, id);
+        SendMessageA(edit, EM_SETSEL, 0, GetWindowTextLengthA(edit));
+        SendMessageA(edit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(""));
+    }
+    for (int id : {panel::kShadowCheckbox, panel::kAddBlendCheckbox,
+                   panel::kAccessoryAddBlendCheckbox})
+        SendDlgItemMessageA(main, id, BM_SETCHECK, BST_UNCHECKED, 0);
+    CheckMenuItem(menu, MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY, MF_UNCHECKED);
+    EnableMenuItem(menu, MDS_CMD_MODEL_DRAW_ORDER, MF_GRAYED);
+    EnableMenuItem(menu, MDS_CMD_MODEL_CALCULATION_ORDER, MF_GRAYED);
+
+    app.state.projectedShadowBlendEnabled = 0;
+    return Rd(fd, &app.SelectedModelSlot(), 1) == 1 && Rd(fd, &modelCount, 1) == 1 &&
+           app.SelectedModelSlot() < kModelSlotCount;
+}
+
 SceneReadResult ReadSceneTracks(MMDApp& app, int fd, PmmStream version) {
     AllocateTracks(app);
     const auto readCamera = version == PmmStream::V1 ? ReadPmmCameraKey<PmmStream::V1>
@@ -219,6 +263,40 @@ SceneReadResult ReadSceneTracks(MMDApp& app, int fd, PmmStream version) {
         return SceneReadResult::Cancelled;
     ReadLightState(app, fd);
     return ReadAccessories(app, fd, version);
+}
+
+void SelectCameraParentBone(MMDApp& app) {
+    const int parent = app.CameraParentModel();
+    const int bone = app.CameraParentBone();
+    if (parent < 0 || parent >= kModelSlotCount)
+        return;
+    const auto* model = app.ModelSlot(parent);
+    if (!model || bone < 0 || static_cast<std::uint32_t>(bone) >= model->boneCount)
+        return;
+
+    const HWND combo = GetDlgItem(app.MainWindow(), panel::kBoneRegisterCombo);
+    const auto rows = SendMessageA(combo, CB_GETCOUNT, 0, 0);
+    for (LRESULT row = 0; row < rows; ++row) {
+        char name[256]{};
+        SendMessageA(combo, CB_GETLBTEXT, row, reinterpret_cast<LPARAM>(name));
+        if (!std::strcmp(name, model->boneTable[bone].name))
+            SendMessageA(combo, CB_SETCURSEL, row, 0);
+    }
+}
+
+bool ReadCameraParent(MMDApp& app, int fd) {
+    if (Rd(fd, &app.CameraParentModel(), 4) != 4 || Rd(fd, &app.CameraParentBone(), 4) != 4)
+        return false;
+
+    // A skipped model still has its saved slot until reference repair.
+    const int parent = app.CameraParentModel();
+    const auto* model = parent >= 0 && parent < kModelSlotCount ? app.ModelSlot(parent) : nullptr;
+    if (model)
+        SendDlgItemMessageA(app.MainWindow(), panel::kMainComboNormal, CB_SETCURSEL,
+                            model->comboSelIndex, 0);
+    RefillBoneRegisterCombo(&app, model ? parent : -1);
+    SelectCameraParentBone(app);
+    return true;
 }
 
 void RepairKeyChains(MMDApp& app) {
@@ -244,7 +322,6 @@ void RepairKeyChains(MMDApp& app) {
 
 void RestoreSceneEnvironment(MMDApp& app) {
     const HWND main = app.MainWindow();
-    wchar_t wndText[256];
     if (app.Renderer()->postProcessEnabled != 0) {
         RefreshSelfShadowPanel(&app);
     } else {
@@ -268,9 +345,7 @@ void RestoreSceneEnvironment(MMDApp& app) {
             physics->world->setGravity(btVector3(v[0], v[1], v[2]));
         }
     }
-    swprintf_s(wndText, 0x100, kAppTitleFormat,
-               reinterpret_cast<const wchar_t*>(app.state.envFileName));
-    SetWindowTextW(main, wndText);
+    SetProjectTitle(app);
 }
 
 void RestoreEditorControls(MMDApp& app, const int* lastFrame) {
@@ -345,7 +420,7 @@ void RefreshLoadedScene(MMDApp& app, PmmStream version) {
     InvalidateRect(app.MainWindow(), nullptr, FALSE);
     RelayoutSidebarControls(&app);
     app.PhysicsResetPending() = 1;
-    app.state.windowLayoutReady = 1;
+    app.WindowLayoutReady() = 1;
     app.ApplyTimelineLightState();
     TraceSceneLightState(&app, version == PmmStream::V1 ? "pmm-v1-load-tail" : "pmm-load-tail");
     PostViewRefresh(&app);

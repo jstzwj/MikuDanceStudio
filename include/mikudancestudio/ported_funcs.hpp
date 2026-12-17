@@ -73,13 +73,12 @@ bool InitAxisMesh(MMDApp* app);                       // VA 0x004C5150
 bool MakeLineGeometry(MMDApp* app);                   // VA 0x0040AF40 (was InitGridGeometry;
                                                       // full body incl. ground-quad VB + JP msg)
 void PhysicsSceneInit(PhysicsScene* scene);           // VA 0x00401360
-void FontSubInit(MMDApp* app, const wchar_t* exeDir); // VA 0x00408E70
+void InitializeProjectPaths(MMDApp& app);
 void LocalizeUI(MMDApp* app);                         // VA 0x00441AD0 (UI language pass)
 bool CreateUIControls(MMDApp* app, HWND hwnd);        // VA 0x00466D20 phase A
 void InitFlagSubsystem(MMDApp* app);                  // VA 0x00461E00
 
 // ---- file loaders reached from startup dispatch ---------------------------
-void LoadSceneFile();                                 // VA 0x00458F80 (.pmm)
 void LoadModelFile(MMDApp* app, const wchar_t* path); // VA 0x00460430 (.pmd/.pmx)
 void LoadAccessoryFile(const wchar_t* path);          // VA 0x00460B30 (.x)
 
@@ -305,12 +304,8 @@ void ResetAppState(MMDApp*);           // VA 0x0044E540
 // read from app storage (+0xD0 WAV, +0x9E1EC AVI, +0x9E448 picture).
 bool CheckDirectSound(MMDApp& app);
 void LoadWaveFile(MMDApp* app);
-void SaveSceneFile(MMDApp* app); // VA 0x0041B080 (src/io/pmm_save.cpp)
-void PathToProjectDir(wchar_t* destination, const wchar_t* source); // VA 0x00408870
-void LoadSceneV2(MMDApp* app, int fd);                   // VA 0x00450000 (v2 loader body,
-                                                         //  phase 1)
-void LoadSceneV1(MMDApp* app, int fd);                   // VA 0x0045916D..0x45E7F7 (v1
-                                                         //  loader body inside sub_458F80)
+void LoadSceneFile(MMDApp& app);
+void SaveSceneFile(MMDApp& app);
 void LoadVmdFile(const wchar_t* path);                   // wide-path wrapper of
                                                          //  LoadVmdMotion (VA 0x00434B60)
 int LoadVmdMotion(MMDApp* app, const wchar_t* fileName); // VA 0x00434B60 (wide

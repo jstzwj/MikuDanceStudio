@@ -78,7 +78,7 @@ void Load(MMDApp& app, Type type, const wchar_t* path, Source source,
     switch (type) {
     case Type::Project:
         wcscpy_s(app.state.envFileName, path);
-        LoadSceneFile();
+        LoadSceneFile(app);
         break;
     case Type::Model:
         LoadModelFile(&app, path);

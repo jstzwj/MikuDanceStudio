@@ -101,7 +101,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     _wsplitpath_s(exePath, drive, 3, dir, 0x100, fname, 0x100, ext, 0x100);
     swprintf_s(app->ExeDir(), 0x100, L"%s%s", drive, dir);
     SetCurrentDirectoryW(app->ExeDir());
-    FontSubInit(app, app->ExeDir()); // 0x408E70
+    InitializeProjectPaths(*app);
     _wsetlocale(0, L"japanese");     // LC_ALL
 
     files::InitializeFolders(*app);

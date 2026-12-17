@@ -18,8 +18,14 @@ template <typename Key> Key* NewZeroedTrack() {
     return keys;
 }
 
+void ResetCameraAttachment(MMDApp& app);
+void CloseSceneVideo(MMDApp& app);
+void ClearVideoBackground(MMDApp& app);
+
 // Preserve the reference executable's release order.  These are raw,
 // zero-initialized blocks allocated with operator new and released with operator delete.
+void AllocateGlobalTimelineTracks(MMDApp& app);
+void AllocateAccessoryTracks(MMDApp& app);
 void ReleaseSceneModels(MMDApp& app);
 void ReleaseGlobalTimelineTracks(MMDApp& app);
 void ReleaseAccessoriesAndTracks(MMDApp& app);

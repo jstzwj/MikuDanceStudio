@@ -553,6 +553,8 @@ void ModelMigration(Fixture& f) {
     f.app->CameraKeys()[0].distance = -27;
     f.app->CameraKeys()[0].parentModel = 0;
     f.app->CameraKeys()[0].parentBone = 2;
+    f.app->CameraParentModel() = 0;
+    f.app->CameraParentBone() = 2;
     f.Save(L"skip.pmm");
 
     const auto backup = f.directory / L"stored.pmx";
@@ -564,7 +566,7 @@ void ModelMigration(Fixture& f) {
             std::filesystem::rename(backup, path);
         reply = {button == skipMissing ? cancelMissing : cancelMismatch};
         wcscpy_s(f.app->EnvFileName(), 256, (f.directory / L"skip.pmm").c_str());
-        LoadSceneFile();
+        LoadSceneFile(*f.app);
         Check(reply.visits == 1 && !f.app->ModelSlot(0) && !f.app->ModelSlot(7) &&
                   f.app->CameraKeys() && f.app->CameraKeys()[0].parentModel == -1,
               "cancel migration resets the scene before loading the next model");
@@ -573,6 +575,8 @@ void ModelMigration(Fixture& f) {
         f.Reload(L"skip.pmm");
         Check(reply.visits == 1 && !f.app->ModelSlot(0) && f.app->ModelSlot(7),
               "skip first model and read second model");
+        Check(f.app->CameraParentModel() == -1 && f.app->CameraParentBone() == 0,
+              "a skipped parent model detaches the active camera");
         const auto& survivor = *f.app->ModelSlot(7);
         const auto& sparse = survivor.displayKeys[3];
         const auto& parent = mdl::SelectorStates(sparse)[0];
@@ -591,6 +595,8 @@ void ModelMigration(Fixture& f) {
     Check(reply.visits == 1 && f.app->ModelSlot(0) && f.app->ModelSlot(7),
           "fit the saved animation to the replacement model");
     const auto& fitted = *f.app->ModelSlot(0);
+    Check(f.app->CameraParentModel() == 0 && f.app->CameraParentBone() == 3,
+          "fit remaps the active camera's parent bone");
     Check(fitted.selectedBone == 3 && f.app->CameraKeys()[0].parentModel == 0 &&
               f.app->CameraKeys()[0].parentBone == 3,
           "fit remaps the selected bone and the camera by name");

@@ -44,7 +44,10 @@ bool LocateAccessory(MMDApp& app, Path& path);
 
 int JapaneseMessage(MMDApp& app, const wchar_t* message, const wchar_t* caption, unsigned flags);
 void NewProject(MMDApp& app);
+void OpenProject(MMDApp& app);
+void SaveProject(MMDApp& app);
 void SaveProjectAs(MMDApp& app);
+bool ConfirmClose(MMDApp& app);
 void SavePose(MMDApp& app);
 void SaveMotion(MMDApp& app);
 

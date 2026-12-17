@@ -14,7 +14,24 @@ class MMDApp;
 
 namespace mikudancestudio::pmm_io {
 
-// Stream dialect selector for the two parameterized readers.
+inline constexpr unsigned kHeaderSize = 30;
+
+class ProjectFile {
+  public:
+    ProjectFile(const wchar_t* path, int flags);
+    ProjectFile(const ProjectFile&) = delete;
+    ProjectFile& operator=(const ProjectFile&) = delete;
+    ~ProjectFile() { Close(); }
+
+    int Error() const { return error_; }
+    int Descriptor() const { return fd_; }
+    void Close();
+
+  private:
+    int fd_ = -1;
+    int error_;
+};
+
 enum class PmmStream {
     V1,
     V2
@@ -22,7 +39,15 @@ enum class PmmStream {
 
 enum class SceneReadResult { Loaded, Cancelled, AccessoryLoadFailed };
 
+SceneReadResult LoadSceneV1(MMDApp& app, ProjectFile& file);
+SceneReadResult LoadSceneV2(MMDApp& app, ProjectFile& file);
+void WriteSceneV2(MMDApp& app, int fd);
+void SetProjectTitle(MMDApp& app);
+
+bool ReadSceneHeader(MMDApp& app, int fd, PmmStream version, unsigned char& modelCount);
 SceneReadResult ReadSceneTracks(MMDApp& app, int fd, PmmStream version);
+bool ReadCameraParent(MMDApp& app, int fd);
+void SelectCameraParentBone(MMDApp& app);
 void RestoreSceneEnvironment(MMDApp& app);
 void RepairKeyChains(MMDApp& app);
 void RestoreEditorControls(MMDApp& app, const int* lastFrame);
@@ -194,13 +219,6 @@ inline void ReadPmmAccessoryKey(int fd, mdl::AccessoryKey& key) {
 }
 
 // AVIFIL32 imports used by both loader teardowns.
-extern "C" {
-__declspec(dllimport) std::int32_t __stdcall AVIStreamGetFrameClose(void* pg);
-__declspec(dllimport) std::int32_t __stdcall AVIStreamRelease(void* pavi);
-__declspec(dllimport) std::int32_t __stdcall AVIFileRelease(void* pfile);
-}
-
-// ---- UI strings (wide .rdata mirrors; VA recorded) -----------------------
 inline const wchar_t kWNashi[] = L"\x306A\x3057";  // 0x52D360
 inline const wchar_t kWGround[] = L"\x5730\x9762"; // 0x52D368
 inline const wchar_t kWCamLight[] = L"\xFF76\xFF92\xFF97\xFF65\x7167\x660E\xFF65"
@@ -226,6 +244,5 @@ inline const char kJpOpenCaption[] = "\x83\x74\x83\x40\x83\x43\x83\x8B\x93\xC7\x
 
 // Main-window title format set after every successful load/save (v1 load
 // tail 0x45E2A4 / v2 load tail 0x4582C2 / save tail 0x41E747).
-inline const wchar_t kAppTitleFormat[] = L"MikuDanceStudio [%s]";
 
 } // namespace mikudancestudio::pmm_io

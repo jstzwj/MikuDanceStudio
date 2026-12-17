@@ -139,7 +139,7 @@ add_library(mikudancestudio_core STATIC
     src/io/vpd_file.cpp
     src/io/vmd_load.cpp
     src/io/vmd_save.cpp
-    src/io/pmm_load_dispatch.cpp
+    src/io/pmm_project.cpp
     src/io/pmm_scene.cpp
     src/io/pmm_load_v2.cpp
     src/io/pmm_playback_options.cpp

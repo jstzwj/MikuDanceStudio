@@ -908,9 +908,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         files::NewProject(*app);
         break;
     case MDS_CMD_OPEN_PROJECT:
-        app->state.enterKeyState = 1;
-        if (files::ConfirmOpenProject(*app, true))
-            files::Open(*app, files::Type::Project);
+        files::OpenProject(*app);
         break;
     case MDS_CMD_LOAD_WAVE:
         app->state.enterKeyState = 1;
@@ -918,12 +916,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
             files::Open(*app, files::Type::Wave);
         break;
     case MDS_CMD_SAVE_PROJECT:
-        app->LetterKeyState(LetterKey::S) = 1;
-        if (app->EnvFileName()[0] != L'\0') {
-            SaveSceneFile(app);
-        } else {
-            files::SaveProjectAs(*app);
-        }
+        files::SaveProject(*app);
         break;
     case MDS_CMD_SAVE_PROJECT_AS:
         files::SaveProjectAs(*app);

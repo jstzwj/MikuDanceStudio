@@ -709,12 +709,12 @@ struct Fixture {
     }
     void Save(const wchar_t* name) {
         wcscpy_s(app->EnvFileName(), 256, (directory / name).c_str());
-        SaveSceneFile(app.get());
+        SaveSceneFile(*app);
         Check(std::filesystem::file_size(directory / name) > 1000, "saved full PMM");
     }
     void Reload(const wchar_t* name) {
         wcscpy_s(app->EnvFileName(), 256, (directory / name).c_str());
-        LoadSceneFile();
+        LoadSceneFile(*app);
         Check(app->state.windowLayoutReady == 1, "PMM load completed");
     }
 };

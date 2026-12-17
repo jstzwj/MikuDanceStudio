@@ -6,6 +6,7 @@
 #endif
 #include <shellapi.h>
 #include <shlobj.h>
+#include <algorithm>
 #include <tuple>
 #include "mikudancestudio/menu_commands.h"
 #include <commdlg.h>
@@ -32,6 +33,7 @@ struct DialogOptions {
 DialogOptions options{};
 std::vector<std::wstring> prompts;
 bool capturePrompts;
+bool acceptChanges;
 
 HDROP MakeDrop(std::initializer_list<const wchar_t*> files) {
     std::wstring paths;
@@ -165,6 +167,245 @@ void CheckCommands(Fixture& f) {
     }
 }
 
+std::wstring WindowTitle(HWND window) {
+    wchar_t title[512]{};
+    GetWindowTextW(window, title, _countof(title));
+    return title;
+}
+
+LRESULT CALLBACK ObserveLayout(HWND window, UINT message, WPARAM w, LPARAM l, UINT_PTR,
+                               DWORD_PTR data) {
+    if (message == WM_WINDOWPOSCHANGING) {
+        auto* moves = reinterpret_cast<unsigned*>(data);
+        ++moves[g_Block->WindowLayoutReady() != 0];
+    }
+    return DefSubclassProc(window, message, w, l);
+}
+
+void WriteHeader(const std::filesystem::path& path, std::string header) {
+    header.resize(30);
+    std::ofstream out(path, std::ios::binary);
+    out.write(header.data(), header.size());
+    Check(out.good(), "write test PMM header");
+}
+
+template <class Dispatch>
+std::vector<std::wstring> ExerciseProjectCommands(Fixture& f, MMDAppState& state, Dispatch dispatch,
+                                                  WNDPROC procedure) {
+    const auto original = f.directory / L"current.pmm";
+    const auto missing = f.directory / L"absent" / L"missing.pmm";
+    const auto invalid = f.directory / L"UserFile" / L"invalid.pmm";
+    std::filesystem::create_directories(invalid.parent_path());
+    const wchar_t* previous = L"previous";
+    const auto menu = GetMenu(f.window);
+    CheckMenuItem(menu, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_CHECKED);
+    capturePrompts = true;
+    prompts.clear();
+    const auto prepare = [&] {
+        fields.clear();
+        replacement.clear();
+        SetWindowTextW(f.window, L"Original title");
+        wcscpy_s(state.envFileName, original.c_str());
+        wcscpy_s(state.dirUser, previous);
+        state.windowLayoutReady = 1;
+        state.enhancedModelDirty = 1;
+        state.sceneModified = 1;
+        state.enterKeyState = 0;
+        std::memset(state.letterKeyState, 0, sizeof state.letterKeyState);
+    };
+    const auto unchanged = [&] {
+        return original == state.envFileName && !std::wcscmp(previous, state.dirUser) &&
+               state.windowLayoutReady && state.enhancedModelDirty &&
+               WindowTitle(f.window) == L"Original title";
+    };
+
+    for (bool english : {false, true}) {
+        state.englishUI = english;
+        for (int flags : {1, 2, 3}) {
+            prepare();
+            state.sceneModified = flags & 1;
+            state.enhancedModelDirty = (flags >> 1) & 1;
+            const auto before = prompts.size();
+            Check(procedure(f.window, WM_CLOSE, 0, 0) == 0 && IsWindow(f.window) &&
+                      prompts.size() == before + 1 && state.sceneModified == (flags & 1) &&
+                      state.enhancedModelDirty == (flags >> 1) && original == state.envFileName &&
+                      WindowTitle(f.window) == L"Original title",
+                  "cancel close leaves the active project intact");
+        }
+        Check(prompts.back() == prompts[prompts.size() - 2] &&
+                  prompts.back() != prompts[prompts.size() - 3],
+              "enhanced model warning takes precedence on close");
+
+        prepare();
+        state.sceneModified = state.enhancedModelDirty = 0;
+        const auto before = prompts.size();
+        dispatch(MDS_CMD_NEW_PROJECT);
+        Check(prompts.size() == before + 1 && state.enterKeyState && !state.sceneModified &&
+                  original == state.envFileName,
+              "New confirms even a clean scene");
+
+        prepare();
+        dispatch(MDS_CMD_OPEN_PROJECT);
+        Check(fields.empty() && unchanged() && state.sceneModified && state.enterKeyState,
+              "declining Open before the picker keeps the current scene");
+        acceptChanges = true;
+        dispatch(MDS_CMD_OPEN_PROJECT);
+        acceptChanges = false;
+        Check(!fields.empty() && !saveDialog && unchanged() && state.sceneModified,
+              "cancel Open after confirming unsaved changes");
+
+        prepare();
+        dispatch(MDS_CMD_SAVE_PROJECT_AS);
+        Check(!fields.empty() && saveDialog && state.enterKeyState && unchanged() &&
+                  state.sceneModified,
+              "cancel Save As keeps the previous name and folder");
+        prepare();
+        state.envFileName[0] = 0;
+        dispatch(MDS_CMD_SAVE_PROJECT);
+        Check(!fields.empty() && saveDialog && state.enterKeyState && !state.envFileName[0] &&
+                  state.sceneModified,
+              "first Save delegates to Save As");
+
+        prepare();
+        wcscpy_s(state.envFileName, L"\\blocked.pmm");
+        dispatch(MDS_CMD_SAVE_PROJECT);
+        Check(fields.empty() && !state.enterKeyState && state.sceneModified &&
+                  state.windowLayoutReady && WindowTitle(f.window) == L"Original title",
+              "leading backslash is rejected before clearing the modified flag");
+
+        prepare();
+        replacement = missing;
+        dispatch(MDS_CMD_SAVE_PROJECT_AS);
+        Check(!fields.empty() && saveDialog && !state.sceneModified && state.enhancedModelDirty &&
+                  missing == state.envFileName && missing.parent_path() == state.dirUser &&
+                  state.windowLayoutReady && WindowTitle(f.window) == L"Original title",
+              "Save As remembers the destination even when opening for write fails");
+        state.sceneModified = 1;
+        state.enterKeyState = 0;
+        fields.clear();
+        dispatch(MDS_CMD_SAVE_PROJECT);
+        Check(fields.empty() && !state.enterKeyState && !state.sceneModified &&
+                  state.windowLayoutReady && missing == state.envFileName,
+              "Save retries the selected path without opening the picker");
+
+        prepare();
+        replacement = missing;
+        acceptChanges = true;
+        dispatch(MDS_CMD_OPEN_PROJECT);
+        acceptChanges = false;
+        Check(!fields.empty() && !saveDialog && !state.sceneModified && state.enhancedModelDirty &&
+                  missing == state.envFileName && missing.parent_path() == state.dirUser &&
+                  state.windowLayoutReady && WindowTitle(f.window) == L"Original title",
+              "missing project clears the dirty flag before opening the file");
+
+        for (const auto* header :
+             {"invalid", "Polygon Movie maker 0002x", "!Polygon Movie maker 0003"}) {
+            prepare();
+            state.sceneModified = 0;
+            WriteHeader(invalid, header);
+            replacement = invalid;
+            const auto count = prompts.size();
+            dispatch(MDS_CMD_OPEN_PROJECT);
+            Check(prompts.size() == count + 1 && !fields.empty() && !state.windowLayoutReady &&
+                      state.enhancedModelDirty && invalid == state.envFileName &&
+                      WindowTitle(f.window) == L"Original title" &&
+                      std::filesystem::remove(invalid),
+                  "bad header closes the file without resetting the scene");
+        }
+        Check(prompts.back() == prompts[prompts.size() - 2] &&
+                  prompts.back() != prompts[prompts.size() - 3],
+              "invalid signature and unsupported version have distinct warnings");
+    }
+    for (int flags : {0, 1, 3}) {
+        const auto window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 100, 100, nullptr,
+                                          nullptr, nullptr, nullptr);
+        Check(window != nullptr, "create temporary close target");
+        state.hwnd = window;
+        state.sceneModified = flags & 1;
+        state.enhancedModelDirty = flags >> 1;
+        const auto count = prompts.size();
+        acceptChanges = true;
+        const auto result = procedure(window, WM_CLOSE, 0, 0);
+        acceptChanges = false;
+        state.hwnd = f.window;
+        Check(!result && !IsWindow(window) && prompts.size() == count + (flags != 0),
+              "clean and confirmed close reach default window destruction");
+    }
+    replacement.clear();
+    state.enhancedModelDirty = 0;
+    capturePrompts = false;
+    return prompts;
+}
+
+void ConfirmNewProject(Fixture& f) {
+    auto& app = *f.app;
+    app.SceneModified() = app.EnhancedModelDirty() = 1;
+    capturePrompts = acceptChanges = true;
+    prompts.clear();
+    CommandDispatch(nullptr, MDS_CMD_NEW_PROJECT);
+    capturePrompts = acceptChanges = false;
+    Check(prompts.size() == 1 && !app.SceneModified() && !app.EnhancedModelDirty() &&
+              !*app.EnvFileName() && !app.ModelSlot(0) && app.CameraMode() && app.CameraKeys() &&
+              app.LightKeys() && app.ShadowKeys() && app.GravityKeys() &&
+              WindowTitle(f.window) == L"MikuDanceStudio",
+          "confirmed New releases the model, resets tracks, name, title and both dirty flags");
+}
+
+void CheckProjectRecovery(Fixture& f) {
+    auto& app = *f.app;
+    Check(f.directory.native().size() < 244, "temporary directory fits PMM path");
+    const auto longPath =
+        f.directory / (std::wstring(244 - f.directory.native().size(), L'p') + L".pmm");
+    replacement = longPath;
+    CommandDispatch(nullptr, MDS_CMD_SAVE_PROJECT);
+    const auto title = L"MikuDanceStudio [" + longPath.native() + L"]";
+    Check(WindowTitle(f.window) == title && std::filesystem::file_size(longPath) > 1000,
+          "first Save allows the full project path in the title");
+
+    const auto floating =
+        CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 300, 300, nullptr, nullptr, nullptr, nullptr);
+    Check(floating != nullptr, "create separate project window");
+    app.FloatingWindow() = floating;
+    app.SeparateWindowSidebarWidth() = 499;
+    app.SceneModified() = 1;
+    capturePrompts = acceptChanges = true;
+    CommandDispatch(nullptr, MDS_CMD_OPEN_PROJECT);
+    capturePrompts = acceptChanges = false;
+    app.FloatingWindow() = nullptr;
+    DestroyWindow(floating);
+    Check(app.SeparateWindowSidebarWidth() == 499 && WindowTitle(f.window) == title &&
+              !app.SceneModified() && app.WindowLayoutReady(),
+          "Open keeps a separate window's sidebar width");
+
+    const auto broken = f.directory / L"broken.pmm";
+    replacement = broken;
+    capturePrompts = true;
+    for (const char* header : {"", "Polygon Movie maker 0002", "aaaaaaaaaaPolygon Movie maker"}) {
+        std::ofstream(broken, std::ios::binary) << header;
+        prompts.clear();
+        CommandDispatch(nullptr, MDS_CMD_OPEN_PROJECT);
+        Check(prompts.size() == 1 && !app.WindowLayoutReady() && WindowTitle(f.window) == title &&
+                  broken == app.EnvFileName() && std::filesystem::remove(broken),
+              "truncated or unterminated header cannot start a scene load");
+    }
+    capturePrompts = false;
+
+    for (const char* header : {"Polygon Movie maker 0001", "Polygon Movie maker 0002"}) {
+        WriteHeader(broken, header);
+        app.EnhancedModelDirty() = 1;
+        CommandDispatch(nullptr, MDS_CMD_OPEN_PROJECT);
+        Check(!app.SceneModified() && !app.EnhancedModelDirty() && !*app.EnvFileName() &&
+                  WindowTitle(f.window) == L"MikuDanceStudio" && app.CameraKeys() &&
+                  std::filesystem::remove(broken),
+              "truncation after a valid header resets the partial scene and closes the file");
+    }
+    replacement = longPath;
+    CommandDispatch(nullptr, MDS_CMD_OPEN_PROJECT);
+    replacement.clear();
+    Check(app.WindowLayoutReady() && WindowTitle(f.window) == title && !app.SceneModified(),
+          "valid Open recovers after cancelled loads");
+}
+
 void CheckFileEntryPoints(Fixture& f) {
     auto& app = *f.app;
     auto& paths = app.PathWorkspace();
@@ -172,6 +413,13 @@ void CheckFileEntryPoints(Fixture& f) {
     auto menu = CreateMenu();
     AppendMenuW(menu, MF_STRING | MF_CHECKED, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, L"Previous");
     Check(SetMenu(f.window, menu), "install folder preference");
+    const auto dispatch = [](int command) { CommandDispatch(nullptr, command); };
+    const auto* previousModel = app.ModelSlot(0);
+    ExerciseProjectCommands(f, app.state, dispatch, MainWndProc);
+    Check(previousModel == app.ModelSlot(0) &&
+              f.directory == std::filesystem::path(paths.projectDirectory).parent_path(),
+          "open errors keep scene ownership and update the UserFile base");
+    wcscpy_s(app.state.dirUser, L"UserFile");
     wcscpy_s(paths.projectDirectory, L"project base");
     wcscpy_s(paths.executableDirectory, L"application base");
     const auto checkRoots = [&] {
@@ -196,6 +444,17 @@ void CheckFileEntryPoints(Fixture& f) {
           "save as commits file and previous folder");
     checkRoots();
 
+    const auto title = L"MikuDanceStudio [" + scene.native() + L"]";
+    Check(WindowTitle(f.window) == title && app.WindowLayoutReady(), "Save As updates the title");
+    fields.clear();
+    app.SceneModified() = 1;
+    SetWindowTextW(f.window, L"before overwrite");
+    std::filesystem::resize_file(scene, 0);
+    dispatch(MDS_CMD_SAVE_PROJECT);
+    Check(fields.empty() && std::filesystem::file_size(scene) > 1000 &&
+              WindowTitle(f.window) == title && !app.SceneModified() && app.WindowLayoutReady(),
+          "direct Save writes to the active file without a picker");
+
     app.DirectSoundAvailable() = 0;
     capturePrompts = true;
     prompts.clear();
@@ -216,8 +475,16 @@ void CheckFileEntryPoints(Fixture& f) {
           "startup ignores mixed-case PMM");
     const auto quoted = L"\"" + scene.wstring() + L"\" ignored.vmd";
     wcscpy_s(app.state.envFileName, quoted.c_str());
+    unsigned moves[2]{};
+    const auto undo = GetDlgItem(f.window, panel::kUndoButton);
+    Check(SetWindowSubclass(undo, ObserveLayout, 1, reinterpret_cast<DWORD_PTR>(moves)),
+          "observe project layout");
+    SetWindowTextW(f.window, L"before load");
     app.WindowLayoutReady() = 0;
     files::OpenStartupFile(app);
+    RemoveWindowSubclass(undo, ObserveLayout, 1);
+    Check(WindowTitle(f.window) == title && moves[0] > 0 && !moves[1],
+          "PMM layout runs before the scene becomes ready");
     Check(scene == app.EnvFileName() && app.WindowLayoutReady() && !app.SceneModified() &&
               f.directory == app.DirUser(),
           "startup opens the quoted project and sets its folder unconditionally");
@@ -243,6 +510,8 @@ void CheckFileEntryPoints(Fixture& f) {
               "only the last backslash splits a remembered folder");
     }
     replacement.clear();
+    ConfirmNewProject(f);
+    CheckProjectRecovery(f);
     SetMenu(f.window, nullptr);
     DestroyMenu(menu);
 }
@@ -270,6 +539,23 @@ void CheckMissingAccessories(Fixture& f) {
             Check(loaded && replacement == loaded->sourcePath, "load the chosen replacement");
         }
     }
+    auto& app = *f.app;
+    capturePrompts = true;
+    for (const auto* scene : {L"v1.pmm", L"v2.pmm"}) {
+        for (bool cancel : {true, false}) {
+            replacement = cancel ? std::filesystem::path{} : f.directory / L"missing.x";
+            wcscpy_s(app.state.envFileName, (f.directory / scene).c_str());
+            prompts.clear();
+            fields.clear();
+            LoadSceneFile(app);
+            Check(!prompts.empty() && !fields.empty() && !app.ModelSlot(0) &&
+                      !app.AccessorySlot(3) && !app.SceneModified() && !*app.EnvFileName() &&
+                      app.CameraKeys() && app.AccessoryKeys(3) &&
+                      WindowTitle(f.window) == L"MikuDanceStudio",
+                  "cancelled or unusable accessory replacement resets the partial scene");
+        }
+    }
+    capturePrompts = false;
     replacement.clear();
 }
 
@@ -281,7 +567,8 @@ LRESULT CALLBACK AnswerLoadPrompt(int code, WPARAM window, LPARAM data) {
             GetWindowTextW(dialog, caption, _countof(caption));
             GetDlgItemTextW(dialog, 0xFFFF, message, _countof(message));
             prompts.emplace_back(std::wstring(caption) + L"\n" + message);
-            SendMessageW(dialog, WM_COMMAND, GetDlgItem(dialog, IDCANCEL) ? IDCANCEL : IDOK, 0);
+            SendMessageW(dialog, WM_COMMAND,
+                         !acceptChanges && GetDlgItem(dialog, IDCANCEL) ? IDCANCEL : IDOK, 0);
             return CallNextHookEx(nullptr, code, window, data);
         }
     }
@@ -482,6 +769,63 @@ void CompareOriginal(Fixture& f, const wchar_t* path) {
     Check(expected.size() == 2 && expected == actual && !std::wcscmp(app.DirBg(), L"first") &&
               !std::wcscmp(native->dirBg, app.DirBg()),
           "JPEG drops leave the BMP directory intact");
+    *native = app.state;
+    const auto originalPrompts = ExerciseProjectCommands(f, *native, dispatch, nativeWindow);
+    const auto portPrompts = ExerciseProjectCommands(
+        f, app.state, [](int command) { CommandDispatch(nullptr, command); }, MainWndProc);
+    Check(originalPrompts == portPrompts, "project confirmation and failure messages match MMD");
+    ConfirmNewProject(f);
+    const auto output = f.directory / L"fresh.pmm";
+    wcscpy_s(app.state.wavPath, L"audio\\clip.wav");
+    app.SceneModified() = app.EnhancedModelDirty() = 1;
+    *native = app.state;
+    std::memcpy(native->reservedLightDirection, app.LightDirection(),
+                sizeof native->reservedLightDirection);
+    std::memcpy(native->reservedLightColor, app.LightColor(), sizeof native->reservedLightColor);
+    const auto saveNew = [&](MMDAppState& state, auto saveCommand, const wchar_t* product) {
+        fields.clear();
+        replacement = output;
+        saveCommand(MDS_CMD_SAVE_PROJECT);
+        replacement.clear();
+        Check(!fields.empty() && saveDialog && output == state.envFileName &&
+                  !state.sceneModified && state.enhancedModelDirty && state.windowLayoutReady &&
+                  WindowTitle(f.window) == product + (L" [" + output.native() + L"]"),
+              "successful Save on a new scene");
+        std::ifstream file(output, std::ios::binary);
+        std::string bytes(std::istreambuf_iterator<char>(file), {});
+        file.close();
+        Check(bytes.size() > 1000 && std::filesystem::remove(output),
+              "save closes the output file");
+        // Only the bytes through the first NUL belong to a fixed-width PMM string.
+        const auto clearPadding = [&](size_t start, size_t width) {
+            const auto end = bytes.find('\0', start);
+            Check(start + width <= bytes.size() && end < start + width,
+                  "terminated PMM text field");
+            std::fill(bytes.begin() + end + 1, bytes.begin() + start + width, '\0');
+        };
+        clearPadding(0, 30);
+        // With no models, accessories or nonzero frames the paths have fixed positions.
+        constexpr size_t wave = 274;
+        constexpr size_t video = wave + 256 + 12;
+        constexpr size_t picture = video + 256 + 4 + 12;
+        clearPadding(wave, 256);
+        clearPadding(video, 256);
+        clearPadding(picture, 256);
+        return bytes;
+    };
+    const auto reference = saveNew(*native, dispatch, L"MikuMikuDance");
+    const auto port = saveNew(
+        app.state, [](int command) { CommandDispatch(nullptr, command); }, L"MikuDanceStudio");
+    Check(native->enterKeyState == app.state.enterKeyState &&
+              !std::memcmp(native->letterKeyState, app.state.letterKeyState,
+                           sizeof native->letterKeyState),
+          "first save key state matches MMD");
+    if (reference != port) {
+        const auto mismatch =
+            std::mismatch(reference.begin(), reference.end(), port.begin(), port.end());
+        throw std::runtime_error("first save differs from MMD at byte " +
+                                 std::to_string(mismatch.first - reference.begin()));
+    }
     *global = saved;
     capturePrompts = false;
     SetMenu(f.window, nullptr);

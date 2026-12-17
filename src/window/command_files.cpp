@@ -32,6 +32,26 @@ bool CanSaveMotion(MMDApp& app) {
 }
 } // namespace
 
+bool ConfirmClose(MMDApp& app) {
+    const bool enhanced = app.EnhancedModelDirty() != 0;
+    if (!enhanced && !app.SceneModified())
+        return true;
+
+    constexpr UINT flags = MB_OKCANCEL | MB_TOPMOST;
+    if (app.EnglishUI()) {
+        const char* message =
+            enhanced ? "There is a enhanced model not preserved by 'save enhanced model'.\n\n"
+                       "Do you realy quit?"
+                     : "There is a change point not preserved.\n\nDo you realy quit?";
+        return MessageBoxA(app.MainWindow(), message, "quit", flags) == IDOK;
+    }
+    const wchar_t* message =
+        enhanced
+            ? L"'拡張モデル保存'していない拡張編集したモデルがあります\n\n終了してよろしいですか？"
+            : L"保存していない変更点があります\n\n終了してよろしいですか？";
+    return JapaneseMessage(app, message, L"終了", flags) == IDOK;
+}
+
 bool ConfirmOpenProject(MMDApp& app, bool topmost) {
     if (!app.SceneModified())
         return true;
@@ -58,13 +78,27 @@ void NewProject(MMDApp& app) {
         ResetAppState(&app);
 }
 
+void OpenProject(MMDApp& app) {
+    app.state.enterKeyState = 1;
+    if (ConfirmOpenProject(app, true))
+        Open(app, Type::Project);
+}
+
+void SaveProject(MMDApp& app) {
+    app.LetterKeyState(LetterKey::S) = 1;
+    if (*app.EnvFileName())
+        SaveSceneFile(app);
+    else
+        SaveProjectAs(app);
+}
+
 void SaveProjectAs(MMDApp& app) {
     app.LetterKeyState(LetterKey::A) = 1;
     app.state.enterKeyState = 1;
     Path path;
     if (ChooseOutput(app, Output::Project, path)) {
         wcscpy_s(app.state.envFileName, path);
-        SaveSceneFile(&app);
+        SaveSceneFile(app);
     }
 }
 

@@ -40,15 +40,6 @@ using namespace pmm_io;
 
 namespace {
 
-// flt_52A1D8 (0x3C3851EC = 0.01125f) - the float the original seeds into
-// A0D2C/selfShadowDistance (see the reset run below).  C++17 has no
-// std::bit_cast; MSVC's __builtin_bit_cast is accepted in constant
-// expressions, so the static_assert pins the literal to the original
-// .rdata bit pattern.
-constexpr float kSelfShadowDistanceDefault = 0.01125f;
-static_assert(__builtin_bit_cast(std::uint32_t, kSelfShadowDistanceDefault) == 0x3C3851ECu,
-              "flt_52A1D8 bit-exact");
-
 struct NameMapping {
     char name[256]{};
     std::int32_t mappedIndex = -1;
@@ -177,12 +168,9 @@ struct PmmV2LoadContext {
     mdl::ModelRecord** slots;
     mdl::AccessoryRecord** accs;
     mdl::AccessoryKey** accTracks;
-    // shared scratch buffers (frame 0x218 / 0x318 / 0x380 / 0xdb8 in the
-    // original stack frame)
-    char text[0x100];        // name/EM_REPLACESEL scratch
+    char text[256]{};
     char mbPath[0x100];      // accessory/background path scratch
     wchar_t widePath[0x100]; // model path
-    char lbText[0x100];     // CB_GETLBTEXT buffer
     // the four re-allocated global tracks (0x454C9A segment)
     std::int32_t maxFrame = 0; // 0x458098 read, success-tail frame edit
 
@@ -192,100 +180,6 @@ struct PmmV2LoadContext {
           wrap(app->Renderer()), slots(app->ModelSlots()), accs(app->AccessorySlots()),
           accTracks(app->AccessoryKeyTracks()) {}
 };
-
-// ---- 0x450040..0x45044C: dispose + scene-state reset + menu/checkbox
-// reset + AVI teardown + header-field reads + UI clear run -------------
-static void LoadSceneV2_DisposeAndHeader(PmmV2LoadContext& ctx, int fd) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    char* const text = ctx.text;
-    ReleaseSceneModels(*s); // 0x450040
-
-    // ---- scene-state reset run (0x450093..0x450121) ----------------------
-    s->state.accessoryRenderSplitOrder = 0;
-    s->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
-    s->state.mainModelComboSelection = 0;
-    s->state.cameraParentModel = -1;
-    s->state.cameraParentBone = 0;
-    s->state.cameraAttachmentBasis[12] = 0.0f; // 0xA0468
-    s->state.cameraAttachmentBasis[11] = 0.0f; // 0xA0464
-    s->state.cameraAttachmentBasis[9] = 0.0f;  // 0xA045C
-    s->state.cameraAttachmentBasis[8] = 0.0f;  // 0xA0458
-    s->state.cameraAttachmentBasis[7] = 0.0f;  // 0xA0454
-    s->state.cameraAttachmentBasis[6] = 0.0f;  // 0xA0450
-    s->state.cameraAttachmentBasis[4] = 0.0f;  // 0xA0448
-    s->state.cameraAttachmentBasis[3] = 0.0f;  // 0xA0444
-    s->state.cameraAttachmentBasis[2] = 0.0f;  // 0xA0440
-    s->state.cameraAttachmentBasis[1] = 0.0f;  // 0xA043C
-    s->state.cameraAttachmentBasis[15] = 1.0f; // 0xA0474
-    s->state.cameraAttachmentBasis[10] = 1.0f; // 0xA0460
-    s->state.cameraAttachmentBasis[5] = 1.0f;  // 0xA044C
-    s->state.cameraAttachmentBasis[0] = 1.0f;  // 0xA0438
-    s->state.followCameraEnabled = 0;          // 0x9ED98
-
-    // ---- menu/checkbox reset (0x4500C4..0x45015B) ------------------------
-    CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_CAMERA_TRACKING, 0);
-    SendMessageA(GetDlgItem(main, panel::kFollowCameraCheckbox), BM_SETCHECK, 0, 0);
-
-    s->state.selfShadowMode = 0;                              // 0x450161
-    s->state.selfShadowDistance = kSelfShadowDistanceDefault; // flt_52A1D8
-
-    // ---- AVI teardown trio (0x45016D..0x4501B5) --------------------------
-    if (s->AviFrameReader() != nullptr) {
-        AVIStreamGetFrameClose(s->AviFrameReader());
-        s->AviFrameReader() = nullptr;
-    }
-    if (s->AviStream() != nullptr) {
-        AVIStreamRelease(s->AviStream());
-        s->AviStream() = nullptr;
-    }
-    if (s->AviFile() != nullptr) {
-        AVIFileRelease(s->AviFile());
-        s->AviFile() = nullptr;
-    }
-
-    s->AviBackgroundEnabled() = 0;
-    s->AviBackgroundPath()[0] = L'\0';
-
-    if (s->AviBackgroundTexture() != nullptr) { // 0x4501F0
-        s->AviBackgroundTexture()->Release();
-        s->AviBackgroundTexture() = nullptr;
-    }
-
-    // ---- header-field reads (0x450208..0x450331) -------------------------
-    Rd(fd, &s->state.renderW, 4); // A08D4
-    Rd(fd, &s->state.renderH, 4); // A08D8
-    {
-        std::int32_t editFlag = 0;
-        Rd(fd, &editFlag, 4);
-        if (s->state.floatingWindow == 0)
-            s->state.sidebarWidth = editFlag; // A06C8
-        else
-            s->state.separateWindowSidebarWidth = editFlag; // A0D3C
-    }
-    Rd(fd, &s->state.cameraFov, 4); // fov
-    for (int f = 0; f < 7; ++f) {
-        unsigned char b = 0;
-        Rd(fd, &b, 1);
-        s->UiOptionFlag(f) = (b == 1) ? 1 : 0; // 0x2F8..2FE
-    }
-    strcpy_s(text, 0x100, ""); // 0x450331
-
-    // ---- UI clear run (0x450334..0x45044C) -------------------------------
-    for (int id = panel::kAccPosXEdit; id <= panel::kAccScaleEdit; ++id) { // 0x450340
-        HWND item = GetDlgItem(main, id);
-        const int len = GetWindowTextLengthA(item);
-        SendMessageA(GetDlgItem(main, id), EM_SETSEL, 0, len);
-        SendMessageA(GetDlgItem(main, id), EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
-    }
-    SendMessageA(GetDlgItem(main, panel::kShadowCheckbox), BM_SETCHECK, 0, 0);   // 0x4503BF
-    SendMessageA(GetDlgItem(main, panel::kAddBlendCheckbox), BM_SETCHECK, 0, 0); // 0x4503DD
-    SendMessageA(GetDlgItem(main, panel::kAccessoryAddBlendCheckbox), BM_SETCHECK, 0,
-                 0);                                                            // 0x4503FB
-    CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY, 0); // 0x450418
-    EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, 1);                 // 0x450435
-    EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, 1);          // 0x45044C
-}
 
 bool ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace, mdl::DisplayKey* keys) {
     return ReadTrackSlots(fd, 1, [&](std::size_t index) {
@@ -874,7 +768,7 @@ static void ReleaseSceneTracks(PmmV2LoadContext& ctx, int fd) {
 
 // ---- 0x454230..0x454C8A: UI combo reset run + model re-population by
 // order byte + register list per edit mode ------------------------------
-static void LoadSceneV2_ResetCombos(PmmV2LoadContext& ctx) {
+static void ResetModelCombos(PmmV2LoadContext& ctx) {
     auto* const s = ctx.s;
     HWND const main = ctx.main;
     mdl::ModelRecord** const slots = ctx.slots;
@@ -1088,18 +982,7 @@ static void RestoreSceneMedia(PmmV2LoadContext& ctx, int fd, unsigned char& b) {
         Rd(fd, &s->AviBackgroundEnabled(), 4);
         s->AviBackgroundEnabled() = 0;
         CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, 0);
-        if (s->AviFrameReader() != nullptr) {
-            AVIStreamGetFrameClose(s->AviFrameReader());
-            s->AviFrameReader() = nullptr;
-        }
-        if (s->AviStream() != nullptr) {
-            AVIStreamRelease(s->AviStream());
-            s->AviStream() = nullptr;
-        }
-        if (s->AviFile() != nullptr) {
-            AVIFileRelease(s->AviFile());
-            s->AviFile() = nullptr;
-        }
+        CloseSceneVideo(*s);
     }
     std::int32_t p1 = 0, p2 = 0, p3 = 0;
     Rd(fd, &p1, 4); // 0x456E25
@@ -1316,7 +1199,6 @@ static bool ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char model
     auto* const s = ctx.s;
     HWND const main = ctx.main;
     mdl::ModelRecord** const slots = ctx.slots;
-    char* const lbText = ctx.lbText;
     auto* const selfShadowKeys = s->ShadowKeys();
     if (!ReadGlobalTrack(fd, s->GravityKeys(), ReadPmmGravityKey))
         return false;
@@ -1349,30 +1231,10 @@ static bool ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char model
         s->state.blackBackgroundEnabled = b ? 1 : 0;
         CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_BLACK_BACKGROUND, b ? 8 : 0);
     }
-    Rd(fd, &s->state.cameraParentModel, 4); // 0x457CD2
-    Rd(fd, &s->state.cameraParentBone, 4);
-    if (s->state.cameraParentModel >= 0) {
-        SendMessageA(GetDlgItem(main, panel::kMainComboNormal), CB_SETCURSEL,
-                     slots[s->state.cameraParentModel]->comboSelIndex, 0);
-    }
-    RefillBoneRegisterCombo(s, s->state.cameraParentModel); // 0x457D27
-    if (s->state.cameraParentModel >= 0) {
-        const LRESULT n =
-            SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_GETCOUNT, 0, 0);
-        mdl::ModelRecord* m = slots[s->state.cameraParentModel];
-        for (LRESULT i = 0; i < n; ++i) {
-            SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_GETLBTEXT,
-                         static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(lbText));
-            const mdl::BoneRecord& bone = m->boneTable[s->state.cameraParentBone];
-            if (strcmp(lbText, bone.name) == 0)
-                SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_SETCURSEL,
-                             static_cast<WPARAM>(i), 0);
-        }
-    }
-    // 16 config dwords (0x457E79..0x457F60)
-    Rd(fd, &s->state.cameraAttachmentBasis, 4); // 0xA0438
-    for (int i = 0; i < 15; ++i)
-        Rd(fd, &s->state.cameraAttachmentBasis[1 + i], 4); // 0xA043C..
+    if (!ReadCameraParent(*s, fd))
+        return false;
+    for (float& element : s->state.cameraAttachmentBasis)
+        Rd(fd, &element, sizeof element);
     {
         unsigned char b = 0;
         Rd(fd, &b, 1); // 0x457F6D
@@ -1424,7 +1286,6 @@ static void RestoreModelReferences(PmmV2LoadContext& ctx,
     auto** const slots = ctx.slots;
     auto** const accs = ctx.accs;
     auto** const accTracks = ctx.accTracks;
-    char* const lbText = ctx.lbText;
     auto* const cameraKeys = s->CameraKeys();
     for (const auto& workspace : models) {
         if (!workspace.skipped) {
@@ -1458,19 +1319,9 @@ static void RestoreModelReferences(PmmV2LoadContext& ctx,
                     }
                 }
             }
-            if (s->state.cameraParentModel == workspace.modelSlot) {
-                mdl::ModelRecord* m = slots[workspace.modelSlot];
-                s->state.cameraParentBone = remapBoneIndex(s->state.cameraParentBone);
-                const LRESULT n =
-                    SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_GETCOUNT, 0, 0);
-                for (LRESULT k = 0; k < n; ++k) {
-                    SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_GETLBTEXT,
-                                 static_cast<WPARAM>(k), reinterpret_cast<LPARAM>(lbText));
-                    const mdl::BoneRecord& bone = m->boneTable[s->state.cameraParentBone];
-                    if (strcmp(lbText, bone.name) == 0)
-                        SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_SETCURSEL,
-                                     static_cast<WPARAM>(k), 0);
-                }
+            if (s->CameraParentModel() == workspace.modelSlot) {
+                s->CameraParentBone() = remapBoneIndex(s->CameraParentBone());
+                SelectCameraParentBone(*s);
             }
             for (std::size_t keyIndex = 0; keyIndex < kGlobalKeyCapacity; ++keyIndex) {
                 mdl::CameraKey& key = cameraKeys[keyIndex];
@@ -1563,11 +1414,8 @@ static void RestoreModelReferences(PmmV2LoadContext& ctx,
 SceneReadResult ReadScene(PmmV2LoadContext& ctx, int fd,
                           std::vector<PmmModelLoadWorkspace>& models) {
     auto& app = *ctx.s;
-    LoadSceneV2_DisposeAndHeader(ctx, fd);
-    app.state.projectedShadowBlendEnabled = 0;
-    unsigned char modelCount = 0;
-    if (Rd(fd, &app.SelectedModelSlot(), 1) != 1 || Rd(fd, &modelCount, 1) != 1 ||
-        app.SelectedModelSlot() >= kModelSlotCount)
+    unsigned char modelCount;
+    if (!ReadSceneHeader(app, fd, PmmStream::V2, modelCount))
         return SceneReadResult::Cancelled;
 
     models.resize(modelCount);
@@ -1577,7 +1425,7 @@ SceneReadResult ReadScene(PmmV2LoadContext& ctx, int fd,
     }
 
     ReleaseSceneTracks(ctx, fd);
-    LoadSceneV2_ResetCombos(ctx);
+    ResetModelCombos(ctx);
     const auto result = ReadSceneTracks(app, fd, PmmStream::V2);
     if (result != SceneReadResult::Loaded)
         return result;
@@ -1588,26 +1436,19 @@ SceneReadResult ReadScene(PmmV2LoadContext& ctx, int fd,
 
 } // namespace
 
-void LoadSceneV2(MMDApp* app, int fd) {
-    PmmV2LoadContext ctx(app);
-    SceneReadResult result;
-    {
-        std::vector<PmmModelLoadWorkspace> models;
-        result = ReadScene(ctx, fd, models);
-        _close(fd);
-        if (result == SceneReadResult::Loaded) {
-            RestoreSceneEnvironment(*app);
-            mme::NotifyPmmLoaded(app);
-            RestoreModelReferences(ctx, models);
-            RepairKeyChains(*app);
-            RestoreEditorControls(*app, &ctx.maxFrame);
-        }
+SceneReadResult pmm_io::LoadSceneV2(MMDApp& app, ProjectFile& file) {
+    PmmV2LoadContext ctx(&app);
+    std::vector<PmmModelLoadWorkspace> models;
+    const auto result = ReadScene(ctx, file.Descriptor(), models);
+    file.Close();
+    if (result == SceneReadResult::Loaded) {
+        RestoreSceneEnvironment(app);
+        mme::NotifyPmmLoaded(&app);
+        RestoreModelReferences(ctx, models);
+        RepairKeyChains(app);
+        RestoreEditorControls(app, &ctx.maxFrame);
     }
-    if (result == SceneReadResult::Loaded)
-        RefreshLoadedScene(*app, PmmStream::V2);
-    else
-        ResetFailedScene(*app, result);
-        HandleWindowSize(app);
+    return result;
 }
 
 } // namespace mikudancestudio

@@ -1,10 +1,15 @@
 // ===========================================================================
 // MikuDanceStudio - scene-resident allocation teardown
 // ===========================================================================
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <Windows.h>
+#include <vfw.h>
 #include <cstdio>
 #include <cstdlib>
 #include <new>
 
+#include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
@@ -36,10 +41,59 @@ inline void TraceAccessoryRelease(int, const char*, const void*) {
 
 } // namespace
 
+void ResetCameraAttachment(MMDApp& app) {
+    app.CameraParentModel() = -1;
+    app.CameraParentBone() = 0;
+    auto& basis = app.CameraAttachmentBasis();
+    basis = {};
+    basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
+}
+
+void CloseSceneVideo(MMDApp& app) {
+    if (app.AviFrameReader()) {
+        AVIStreamGetFrameClose(static_cast<PGETFRAME>(app.AviFrameReader()));
+        app.AviFrameReader() = nullptr;
+    }
+    if (app.AviStream()) {
+        AVIStreamRelease(static_cast<PAVISTREAM>(app.AviStream()));
+        app.AviStream() = nullptr;
+    }
+    if (app.AviFile()) {
+        AVIFileRelease(static_cast<PAVIFILE>(app.AviFile()));
+        app.AviFile() = nullptr;
+    }
+}
+
+void ClearVideoBackground(MMDApp& app) {
+    CloseSceneVideo(app);
+    app.AviBackgroundEnabled() = 0;
+    app.AviBackgroundPath()[0] = L'\0';
+    if (app.AviBackgroundTexture()) {
+        app.AviBackgroundTexture()->Release();
+        app.AviBackgroundTexture() = nullptr;
+    }
+}
+
+void AllocateGlobalTimelineTracks(MMDApp& app) {
+    app.CameraKeys() = NewZeroedTrack<mdl::CameraKey>();
+    app.LightKeys() = NewZeroedTrack<mdl::LightKey>();
+    app.ShadowKeys() = NewZeroedTrack<mdl::SelfShadowKey>();
+    app.GravityKeys() = NewZeroedTrack<mdl::GravityKey>();
+}
+
+void AllocateAccessoryTracks(MMDApp& app) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+        auto* keys = NewZeroedTrack<mdl::AccessoryKey>();
+        app.AccessoryKeys(slot) = keys;
+        keys[0].visible = 1;
+        keys[0].parentModel = -1;
+        keys[0].scale = 1.0f;
+        keys[0].opacity = 1.0f;
+        app.AccessorySlot(slot) = nullptr;
+    }
+}
+
 void ReleaseSceneModels(MMDApp& app) {
-    // x64 teardown sub_7FF7CB42BD40+0x42C130: 255-count do/while over the
-    // model slots (app+0xBE8), each entry through sub_7FF7CB4C8D50
-    // (ModelDispose twin) then operator delete - kModelSlotCount wide.
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         mdl::ModelRecord*& model = app.ModelSlot(slot);
         if (model == nullptr)
@@ -70,7 +124,7 @@ void ReleaseGlobalTimelineTracks(MMDApp& app) {
 }
 
 void ReleaseAccessoriesAndTracks(MMDApp& app) {
-    for (int slot = 0; slot < 255; ++slot) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
         mdl::AccessoryRecord*& accessory = app.AccessorySlot(slot);
         if (accessory != nullptr) {
             DisposeAccessory(accessory);

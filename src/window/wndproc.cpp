@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <cstdlib>
 
+#include "file_dialog.hpp"
 #include "window_timers.hpp"
 
 #include "mikudancestudio/mmd_app.hpp"
@@ -13,36 +14,6 @@
 
 namespace mikudancestudio {
 namespace {
-
-static const char kMsgQuitEnhancedJp[] =
-    "\x27\x8A\x67\x92\xA3\x83\x82\x83\x66\x83\x8B\x95\xDB\x91\xB6\x27"
-    "\x82\xB5\x82\xC4\x82\xA2\x82\xC8\x82\xA2\x8A\x67\x92\xA3\x95\xD2\x8F\x57"
-    "\x82\xB5\x82\xBD\x83\x82\x83\x66\x83\x8B\x82\xAA\x82\xA0\x82\xE8\x82\xDC"
-    "\x82\xB7\n\n"
-    "\x8F\x49\x97\xB9\x82\xB5\x82\xC4\x82\xE6\x82\xEB\x82\xB5\x82\xA2\x82\xC5"
-    "\x82\xB7\x82\xA9\x81\x48";
-static const char kMsgQuitModifiedJp[] =
-    "\x95\xDB\x91\xB6\x82\xB5\x82\xC4\x82\xA2\x82\xC8\x82\xA2\x95\xCF\x8D\x58"
-    "\x93\x5F\x82\xAA\x82\xA0\x82\xE8\x82\xDC\x82\xB7\n\n"
-    "\x8F\x49\x97\xB9\x82\xB5\x82\xC4\x82\xE6\x82\xEB\x82\xB5\x82\xA2\x82\xC5"
-    "\x82\xB7\x82\xA9\x81\x48";
-static const char kCaptionQuitJp[] = "\x8F\x49\x97\xB9";
-
-bool ConfirmClose(MMDApp& app, HWND window) {
-    const bool enhanced = app.EnhancedModelDirty() != 0;
-    if (!enhanced && !app.SceneModified())
-        return true;
-
-    const char* message = enhanced ? kMsgQuitEnhancedJp : kMsgQuitModifiedJp;
-    if (app.EnglishUI()) {
-        message =
-            enhanced
-                ? "There is a enhanced model not preserved by 'save enhanced model'.\n\nDo you realy quit?"
-                : "There is a change point not preserved.\n\nDo you realy quit?";
-    }
-    return MessageBoxA(window, message, app.EnglishUI() ? "quit" : kCaptionQuitJp,
-                       MB_OKCANCEL | MB_TOPMOST) == IDOK;
-}
 
 void SaveWindowSettings(MMDApp& app, HWND hwnd) {
     WINDOWPLACEMENT placement{};
@@ -112,7 +83,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             std::exit(1);
         return 0;
     case WM_CLOSE:
-        if (!ConfirmClose(*app, hwnd))
+        if (!files::ConfirmClose(*app))
             return 0;
         break;
     case WM_DESTROY:
