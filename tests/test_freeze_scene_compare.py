@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from compare_project_saves import difference
 from freeze_scene_compare import freeze, inspect_pmm
 
 
@@ -51,6 +52,30 @@ def scene(asset):
 
 
 class ComparisonInputs(unittest.TestCase):
+    def test_comparison_ignores_only_fixed_text_padding(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            original, port = folder / "mmd.pmm", folder / "port.pmm"
+            data, physics = scene(folder / "fixture.x")
+            original.write_bytes(data)
+            modified = bytearray(data)
+            modified[29] = 0xCC
+            name = data.index(b"fixture.x")
+            modified[name + 99] = 0xDD
+            port.write_bytes(modified)
+            self.assertIsNone(difference(original, port))
+            modified[physics] = 3
+            port.write_bytes(modified)
+            diff = difference(original, port)
+            self.assertEqual(diff["offset"], physics)
+            self.assertEqual(diff["fields"], ["physics_mode"])
+            modified[name] = ord("F")
+            port.write_bytes(modified)
+            self.assertEqual(difference(original, port)["offset"], name)
+            port.write_bytes(data[:-1])
+            with self.assertRaisesRegex(ValueError, "truncated PMM"):
+                difference(original, port)
+
     def test_freeze_changes_only_physics_and_keeps_mapping(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)

@@ -349,6 +349,7 @@ void WriteAccessory(const std::filesystem::path& path) {
     Check(out.good(), "write accessory fixture");
 }
 enum class BrokenLegacyChain { None, Display, Bone };
+enum class LegacyTail { None, Extended, InvalidCameraParent };
 
 struct LegacyAccessory {
     std::filesystem::path path;
@@ -358,7 +359,8 @@ struct LegacyAccessory {
 
 void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::path& modelPath,
                       BrokenLegacyChain broken = BrokenLegacyChain::None,
-                      const LegacyAccessory* accessory = nullptr) {
+                      const LegacyAccessory* accessory = nullptr, LegacyTail tail = LegacyTail::None) {
+    const bool extended = tail != LegacyTail::None;
     Bytes b;
     b.Text("Polygon Movie maker 0001", 30);
     b.U(640);
@@ -460,22 +462,29 @@ void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::
     }
     b.F(0);
     b.F(.625f);
-    b.U(0);
-    b.U(0);
-    b.U(0);
-    b.F(-45);
-    for (int i = 0; i < 6; ++i)
-        b.F(i == 1 ? 10.0f : 0.0f);
-    for (int i = 0; i < 6; ++i) {
-        b.U(20, 1);
-        b.U(20, 1);
-        b.U(107, 1);
-        b.U(107, 1);
+    const auto camera = [&](int frame, int next) {
+        b.U(frame);
+        b.U(0);
+        b.U(next);
+        b.F(-45);
+        for (int i = 0; i < 6; ++i)
+            b.F(i == 1 ? 10.0f : 0.0f);
+        for (int i = 0; i < 6; ++i) {
+            b.U(20, 1);
+            b.U(20, 1);
+            b.U(107, 1);
+            b.U(107, 1);
+        }
+        b.U(0, 1);
+        b.U(30);
+        b.U(0, 1);
+    };
+    camera(0, extended ? 5 : 0);
+    b.U(extended ? 1 : 0);
+    if (extended) {
+        b.U(5);
+        camera(24, 0);
     }
-    b.U(0, 1);
-    b.U(30);
-    b.U(0, 1);
-    b.U(0);
     for (int i = 0; i < 9; ++i)
         b.F(i == 1 ? 10 : (i == 5 ? -45 : 0));
     b.U(0, 1);
@@ -540,7 +549,61 @@ void WriteLegacyScene(const std::filesystem::path& path, const std::filesystem::
     b.U(1, 1);
     b.F(60);
     b.U(0);
-    // The earliest v1 files end here; every later section is read-gated.
+    // The earliest v1 files end here. Later releases append flag-delimited sections.
+    if (extended) {
+        b.U(1);                 // accessory render split
+        b.F(.375f);             // projected shadow intensity
+        b.U(1, 1);              // model additive blend
+        if (accessory)
+            b.U(1, 1);
+        b.F(.75f);              // global edge thickness
+        b.U(1, 1);              // transparent shadows
+        b.U(1, 1);
+        b.F(1.375f);            // per-model edge thickness
+        b.U(1, 1);
+        b.U(2, 1);              // playback physics
+        b.F(7.5f);
+        b.U(17);
+        for (float value : {.25f, -1.f, .5f})
+            b.F(value);
+        b.U(1, 1);
+        b.U(1, 1);              // self-shadow settings
+        b.U(2, 1);
+        b.F(.0125f);
+        b.U(1, 1);              // model shadow
+        b.U(1, 1);              // self-shadow track
+        b.U(0);
+        b.U(0);
+        b.U(0);
+        b.U(2, 1);
+        b.F(.0125f);
+        b.U(1, 1);
+        b.U(0);
+        b.U(1, 1);              // outline color
+        b.U(0);
+        b.U(0);
+        b.U(0);
+        b.U(1, 1);
+        b.U(1, 1);              // black background
+        b.U(1, 1);              // camera parents
+        b.U(tail == LegacyTail::InvalidCameraParent ? -2 : -1);
+        b.U(0);
+        b.U(1);
+        b.U(5);                 // slot 5 at frame 24 follows the child bone
+        b.U(0);
+        b.U(1);
+        b.U(0);                 // live camera
+        b.U(1);
+        b.U(1, 1);
+        for (int i = 0; i < 16; ++i)
+            b.F(i % 5 == 0 ? 1.f : (i == 13 ? 3.25f : 0.f));
+        b.U(1, 1);              // follow camera
+        b.U(1, 1);              // suppress attachment transform
+        b.U(1, 1);
+        b.U(1, 1);              // floor
+        b.U(1, 1);
+        b.U(1, 1);              // display order
+    }
     b.Save(path);
 }
 template <class T> T* Track() {
@@ -718,5 +781,19 @@ struct Fixture {
         Check(app->state.windowLayoutReady == 1, "PMM load completed");
     }
 };
+
+mdl::AccessoryRecord& AddFixtureAccessory(Fixture& f, int slot, const std::filesystem::path& path,
+                                          const char* name) {
+    auto* accessory = new mdl::AccessoryRecord{};
+    f.app->AccessorySlot(slot) = accessory;
+    InitAccessoryRecord(accessory);
+    Check(LoadAccessoryObject(f.app.get(), accessory, path.c_str()), "load fixture accessory");
+    strcpy_s(accessory->name, name);
+    const auto order = SendDlgItemMessageA(f.window, panel::kAccessoryCombo, CB_ADDSTRING, 0,
+                                           reinterpret_cast<LPARAM>(name));
+    Check(order >= 0, "add accessory to combo");
+    accessory->order = static_cast<unsigned char>(order);
+    return *accessory;
+}
 
 } // namespace

@@ -5,7 +5,6 @@
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <commctrl.h>
-#include <btBulletDynamicsCommon.h>
 #include <cmath>
 
 #include <cstdint>
@@ -75,14 +74,13 @@ struct PmmV1LoadContext {
     PathResolutionWorkspace* paths;
     D3DRenderer* wrap;
     mdl::ModelRecord** slots;
-    mdl::AccessoryRecord** accs;
     char text[256]{};
     char box[0x3E8];         // 1000-byte message-box text (0x459994)
     char mbPath[0x100];      // accessory/background path scratch
     wchar_t widePath[0x100]; // model path
     explicit PmmV1LoadContext(MMDApp* app)
         : s(app), main(reinterpret_cast<HWND>(app->Hwnd())), paths(&app->PathWorkspace()),
-          wrap(app->Renderer()), slots(app->ModelSlots()), accs(app->AccessorySlots()) {}
+          wrap(app->Renderer()), slots(app->ModelSlots()) {}
 };
 
 bool ReadLegacyModelNames(PmmV1LoadContext& ctx, int fd, unsigned char modelCount) {
@@ -571,39 +569,22 @@ static void ReadLegacyConfiguration(PmmV1LoadContext& ctx, int fd) {
         CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 8);
         break;
     }
-    // physics defaults + combos (0x45D1C8..0x45D265)
-    s->state.gravityMagnitude = 9.8000002f; // 0x52A1DC
-    s->state.gravityNoiseTimer = 0.0f;
-    s->state.gravityX = 0.0f;
-    s->state.gravityY = -1.0f; // 0x5295E8
-    s->state.gravityNoiseEnabled = 0;
-    s->state.gravityNoise = 10;
-    s->state.gravityZ = 0.0f;
-    s->state.rigidBodyDisplayEnabled = 0;
-    s->state.modelOutlineColorRed = 0;
-    s->state.modelOutlineColorGreen = 0;
-    s->state.modelOutlineColorBlue = 0;
-    SendMessageA(GetDlgItem(main, panel::kMainComboNormal), CB_SETCURSEL, 0, 0);   // 0x45D248
-    SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_SETCURSEL, 0, 0); // 0x45D262
-
+    ResetPhysicsSettings(*s, PmmStream::V1);
     LogV1Stage("physics-defaults-done", _tell(fd));
 }
 
-// Each extension is present only when the preceding section ends with a 1.
-// Older PMM files can end at any of these boundaries.
-bool HasExtension(int fd) {
-    unsigned char present = 0;
-    return Rd(fd, &present, 1) == 1 && present == 1;
+bool ReadLegacyFlag(int fd) {
+    unsigned char flag = 0;
+    return Rd(fd, &flag, 1) == 1 && flag == 1;
 }
 
-bool ReadLegacyCameraParents(PmmV1LoadContext& ctx, int fd) {
-    auto& app = *ctx.s;
+bool ReadLegacyCameraParents(MMDApp& app, int fd) {
     auto* keys = app.CameraKeys();
     if (Rd(fd, &keys[0].parentModel, 4) != 4 || Rd(fd, &keys[0].parentBone, 4) != 4)
         return false;
     if (keys[0].parentBone < 0 || keys[0].parentBone >= 10000 ||
-        keys[0].parentModel < 0 || keys[0].parentModel >= 1000)
-        return true;
+        keys[0].parentModel < -1 || keys[0].parentModel >= 1000)
+        return false;
 
     std::int32_t count = 0;
     if (Rd(fd, &count, 4) != 4 || count < 0)
@@ -618,173 +599,78 @@ bool ReadLegacyCameraParents(PmmV1LoadContext& ctx, int fd) {
     return ReadCameraParent(app, fd);
 }
 
-void ReadLegacyExtensions(PmmV1LoadContext& ctx, int fd) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    auto** slots = ctx.slots;
-    auto** accs = ctx.accs;
-    if (Rd(fd, &s->state.accessoryRenderSplitOrder, 4) <= 0)
+void ReadLegacyExtensions(MMDApp& app, int fd) {
+    const HWND main = app.MainWindow();
+    if (Rd(fd, &app.state.accessoryRenderSplitOrder, 4) <= 0)
         return;
-    Rd(fd, &s->ProjectedShadowAmbientIntensity(), 4);
-    s->SetProjectedShadowAmbient(s->ProjectedShadowAmbientIntensity());
+    Rd(fd, &app.ProjectedShadowAmbientIntensity(), 4);
+    app.SetProjectedShadowAmbient(app.ProjectedShadowAmbientIntensity());
+
     for (int i = 0; i < kModelSlotCount; ++i) {
-        if (slots[i] != nullptr) {
-            unsigned char b = 0;
-            Rd(fd, &b, 1);
-            slots[i]->additiveBlend = (b == 1) ? 1 : 0;
-        }
+        if (auto* model = app.ModelSlot(i))
+            model->additiveBlend = ReadLegacyFlag(fd);
     }
-    if (slots[s->SelectedModelSlot()] != nullptr &&
-        slots[s->SelectedModelSlot()]->additiveBlend != 0 && s->CameraMode() == 0)
-        SendMessageA(GetDlgItem(main, panel::kAddBlendCheckbox), BM_SETCHECK, 1,
-                     0);
+    const auto* selected = app.SelectedModel();
+    if (selected && selected->additiveBlend && !app.CameraMode())
+        SendDlgItemMessageA(main, panel::kAddBlendCheckbox, BM_SETCHECK, BST_CHECKED, 0);
     for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-        if (accs[i] != nullptr) {
-            unsigned char b = 0;
-            Rd(fd, &b, 1);
-            accs[i]->additiveBlend = (b == 1) ? 1 : 0;
-        }
+        if (auto* accessory = app.AccessorySlot(i))
+            accessory->additiveBlend = ReadLegacyFlag(fd);
     }
-    {
-        const unsigned char cur = s->SelectedAccessorySlot();
-        if (accs[cur] != nullptr && accs[cur]->additiveBlend != 0)
-            SendMessageA(GetDlgItem(main, panel::kAccessoryAddBlendCheckbox), BM_SETCHECK, 1,
-                         0);
-    }
+    const auto* accessory = app.AccessorySlot(app.SelectedAccessorySlot());
+    if (accessory && accessory->additiveBlend)
+        SendDlgItemMessageA(main, panel::kAccessoryAddBlendCheckbox, BM_SETCHECK, BST_CHECKED, 0);
 
     float scale = 0;
     if (Rd(fd, &scale, sizeof scale) <= 0)
         return;
     for (int i = 0; i < kModelSlotCount; ++i) {
-        if (slots[i])
-            slots[i]->edgeScale = scale;
+        if (auto* model = app.ModelSlot(i))
+            model->edgeScale = scale;
     }
-    unsigned char blend = 0;
-    Rd(fd, &blend, 1);
-    s->state.projectedShadowBlendEnabled = blend == 1;
-    if (blend == 1)
+    app.state.projectedShadowBlendEnabled = ReadLegacyFlag(fd);
+    if (app.state.projectedShadowBlendEnabled)
         CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY, MF_CHECKED);
 
-    if (!HasExtension(fd))
+    // Each later section starts with a presence flag. Older files may end at any boundary.
+    if (!ReadLegacyFlag(fd))
         return;
     for (int i = 0; i < kModelSlotCount; ++i) {
-        if (slots[i]) {
+        if (auto* model = app.ModelSlot(i)) {
             float individual = 0;
             Rd(fd, &individual, sizeof individual);
-            slots[i]->edgeScale = individual;
+            model->edgeScale = individual;
         }
     }
 
-    if (!HasExtension(fd))
+    if (!ReadLegacyFlag(fd))
         return;
-    Rd(fd, &s->PlaybackPhysicsMode(), 1);
-    switch (s->PlaybackPhysicsMode()) {
-    case 0:
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ON_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ALWAYS, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_TRACE, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_DISABLED, 8);
-        break;
-    case 1:
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ON_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ALWAYS, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_TRACE, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_DISABLED, 0);
-        break;
-    case 2:
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ON_OFF, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ALWAYS, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_TRACE, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_DISABLED, 0);
-        break;
-    default:
-        break;
-    }
-
-    Rd(fd, &s->state.gravityMagnitude, 4);
-    Rd(fd, &s->state.gravityNoise, 4);
-    Rd(fd, &s->state.gravityX, 4);
-    Rd(fd, &s->state.gravityY, 4);
-    Rd(fd, &s->state.gravityZ, 4);
-    unsigned char gravityNoiseFlag = 0;
-    Rd(fd, &gravityNoiseFlag, 1);
-    s->state.gravityNoiseEnabled = (gravityNoiseFlag == 1) ? 1 : 0;
-
-    if (!HasExtension(fd))
+    ReadPhysicsSettings(app, fd, PmmStream::V1);
+    if (!ReadLegacyFlag(fd))
         return;
-    auto* selfShadowKeys = s->ShadowKeys();
-    unsigned char selfShadowMode = 0;
-    Rd(fd, &selfShadowMode, 1);
-    s->state.selfShadowMode = selfShadowMode;
-    s->state.selfShadowEnabled = (selfShadowMode != 0) ? 1 : 0;
-    Rd(fd, &s->state.selfShadowDistance,
-       4);
-    selfShadowKeys[0].mode =
-        static_cast<unsigned char>(s->state.selfShadowMode);
-    selfShadowKeys[0].distance = s->state.selfShadowDistance;
+    ReadSelfShadowSettings(app, fd);
     for (int i = 0; i < kModelSlotCount; ++i) {
-        if (slots[i] != nullptr) {
-            unsigned char b = 0;
-            Rd(fd, &b, 1);
-            slots[i]->shadowEnabled = (b == 1) ? 1 : 0;
-        }
+        if (auto* model = app.ModelSlot(i))
+            model->shadowEnabled = ReadLegacyFlag(fd);
     }
-
-    if (!HasExtension(fd) || !ReadGlobalTrack(fd, selfShadowKeys, ReadPmmSelfShadowKey))
+    if (!ReadLegacyFlag(fd) || !ReadGlobalTrack(fd, app.ShadowKeys(), ReadPmmSelfShadowKey))
         return;
-    if (!HasExtension(fd))
+    if (!ReadLegacyFlag(fd))
         return;
-    Rd(fd, &s->state.modelOutlineColorRed, 4);
-    Rd(fd, &s->state.modelOutlineColorGreen, 4);
-    Rd(fd, &s->state.modelOutlineColorBlue, 4);
-    if (s->state.modelOutlineColorRed != 0 ||
-        s->state.modelOutlineColorGreen != 0 ||
-        s->state.modelOutlineColorBlue != 0) {
-        for (int i = 0; i < kModelSlotCount; ++i)
-            if (slots[i] != nullptr)
-                SetModelColor(slots[i],
-                              s->state.modelOutlineColorRed,
-                              s->state.modelOutlineColorGreen,
-                              s->state.modelOutlineColorBlue);
-    }
-
-    if (!HasExtension(fd))
+    ReadOutlineColor(app, fd);
+    if (!ReadLegacyFlag(fd))
         return;
-    unsigned char blackBackgroundFlag = 0;
-    Rd(fd, &blackBackgroundFlag, 1);
-    s->state.blackBackgroundEnabled =
-        (blackBackgroundFlag != 0) ? 1 : 0;
-    CheckMenuItem(GetMenu(main),
-                  MDS_CMD_TOGGLE_BLACK_BACKGROUND,
-                  blackBackgroundFlag ? 8 : 0);
+    ReadBlackBackground(app, fd);
 
-    if (!HasExtension(fd) || !ReadLegacyCameraParents(ctx, fd) || !HasExtension(fd))
+    if (!ReadLegacyFlag(fd) || !ReadLegacyCameraParents(app, fd))
         return;
-    for (float& element : s->state.cameraAttachmentBasis)
-        Rd(fd, &element, sizeof element);
-    unsigned char follow = 0;
-    Rd(fd, &follow, 1);
-    s->state.followCameraEnabled = follow == 1;
-    CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_CAMERA_TRACKING,
-                  follow == 1 ? MF_CHECKED : MF_UNCHECKED);
-    SendDlgItemMessageA(main, panel::kFollowCameraCheckbox, BM_SETCHECK, follow == 1, 0);
-    unsigned char suppress = 0;
-    Rd(fd, &suppress, 1);
-    s->state.cameraAttachmentTransformSuppressed = suppress == 1;
-
-    if (!HasExtension(fd))
+    if (!ReadLegacyFlag(fd) || !ReadCameraAttachmentAndFloor(app, fd, PmmStream::V1))
         return;
-    unsigned char floor = 0;
-    Rd(fd, &floor, 1);
-    CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_PHYSICS_FLOOR, floor ? MF_CHECKED : MF_UNCHECKED);
-    s->state.floorVisible = floor != 0;
-    s->Physics()->groundBody->setDeactivationTime(floor ? 1.0f : -1.0f);
-
-    if (!HasExtension(fd))
+    if (!ReadLegacyFlag(fd))
         return;
     for (int i = 0; i < kModelSlotCount; ++i) {
-        if (slots[i])
-            Rd(fd, &slots[i]->comboSelIndex2, 1);
+        if (auto* model = app.ModelSlot(i))
+            Rd(fd, &model->comboSelIndex2, 1);
     }
 }
 
@@ -805,7 +691,7 @@ SceneReadResult ReadLegacyScene(PmmV1LoadContext& ctx, int fd) {
     if (result != SceneReadResult::Loaded)
         return result;
     ReadLegacyConfiguration(ctx, fd);
-    ReadLegacyExtensions(ctx, fd);
+    ReadLegacyExtensions(*ctx.s, fd);
     return SceneReadResult::Loaded;
 }
 

@@ -20,6 +20,7 @@ bool HandleViewportCommand(MMDApp& app, HWND window, std::uint16_t id);
 
 void JumpToFrame(MMDApp& app, int frame);
 void GoToEnteredFrame(MMDApp& app, HWND window);
+void SetPhysicsFloor(MMDApp& app, bool enabled);
 void ToggleInformation(MMDApp& app);
 void ToggleCoordinateAxis(MMDApp& app);
 void ToggleLowPower(MMDApp& app, HWND checkboxOwner);

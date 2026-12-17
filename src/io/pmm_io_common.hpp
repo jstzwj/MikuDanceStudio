@@ -46,6 +46,12 @@ void SetProjectTitle(MMDApp& app);
 
 bool ReadSceneHeader(MMDApp& app, int fd, PmmStream version, unsigned char& modelCount);
 SceneReadResult ReadSceneTracks(MMDApp& app, int fd, PmmStream version);
+void ResetPhysicsSettings(MMDApp& app, PmmStream version);
+void ReadPhysicsSettings(MMDApp& app, int fd, PmmStream version, unsigned char noiseFlag = 0);
+void ReadSelfShadowSettings(MMDApp& app, int fd);
+void ReadOutlineColor(MMDApp& app, int fd);
+void ReadBlackBackground(MMDApp& app, int fd);
+bool ReadCameraAttachmentAndFloor(MMDApp& app, int fd, PmmStream version);
 bool ReadCameraParent(MMDApp& app, int fd);
 void SelectCameraParentBone(MMDApp& app);
 void RestoreSceneEnvironment(MMDApp& app);

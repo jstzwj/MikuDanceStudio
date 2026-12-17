@@ -1,10 +1,12 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "../window/file_dialog.hpp"
+#include "../window/window_commands.hpp"
 #include <Windows.h>
 #include <commctrl.h>
 #include <btBulletDynamicsCommon.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "mikudancestudio/d3dx_api.hpp"
@@ -282,6 +284,112 @@ void SelectCameraParentBone(MMDApp& app) {
         if (!std::strcmp(name, model->boneTable[bone].name))
             SendMessageA(combo, CB_SETCURSEL, row, 0);
     }
+}
+
+void ResetPhysicsSettings(MMDApp& app, PmmStream version) {
+    auto& state = app.state;
+    state.gravityMagnitude = 9.8f;
+    if (version == PmmStream::V1)
+        state.gravityNoiseTimer = 0.0f;
+    state.gravityX = 0.0f;
+    state.gravityY = -1.0f;
+    state.gravityZ = 0.0f;
+    state.gravityNoiseEnabled = 0;
+    state.gravityNoise = 10;
+    state.rigidBodyDisplayEnabled = 0;
+    state.modelOutlineColorRed = 0;
+    state.modelOutlineColorGreen = 0;
+    state.modelOutlineColorBlue = 0;
+    SendDlgItemMessageA(app.MainWindow(), panel::kMainComboNormal, CB_SETCURSEL, 0, 0);
+    SendDlgItemMessageA(app.MainWindow(), panel::kBoneRegisterCombo, CB_SETCURSEL, 0, 0);
+}
+
+void ReadPhysicsSettings(MMDApp& app, int fd, PmmStream version, unsigned char noiseFlag) {
+    unsigned char mode = 0;
+    Rd(fd, &mode, 1);
+    app.PlaybackPhysicsMode() = mode;
+    // PMM 1.0 has no trace mode. Unknown values leave its menu unchanged.
+    if (mode <= 2 || version == PmmStream::V2) {
+        const auto menu = GetMenu(app.MainWindow());
+        CheckMenuItem(menu, MDS_CMD_PHYSICS_ON_OFF, mode == 2 ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu, MDS_CMD_PHYSICS_ALWAYS, mode == 1 ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu, MDS_CMD_PHYSICS_TRACE, mode > 2 ? MF_CHECKED : MF_UNCHECKED);
+        CheckMenuItem(menu, MDS_CMD_PHYSICS_DISABLED, mode == 0 ? MF_CHECKED : MF_UNCHECKED);
+    }
+    if (version == PmmStream::V2) {
+        for (int i = 0; i < kModelSlotCount; ++i) {
+            if (auto* model = app.ModelSlot(i))
+                ApplyModelBonePhysicsMode(model, mode);
+        }
+    }
+
+    auto& state = app.state;
+    Rd(fd, &state.gravityMagnitude, 4);
+    Rd(fd, &state.gravityNoise, 4);
+    Rd(fd, &state.gravityX, 4);
+    Rd(fd, &state.gravityY, 4);
+    Rd(fd, &state.gravityZ, 4);
+    Rd(fd, &noiseFlag, 1);
+#ifdef MIKUDANCESTUDIO_DIAG
+    if (std::getenv("MIKUDANCESTUDIO_TRACE_NOISE_OFF"))
+        std::fprintf(stderr, "noise byte file offset=%ld value=%d\n", static_cast<long>(_tell(fd)),
+                     static_cast<int>(noiseFlag));
+#endif
+    state.gravityNoiseEnabled = noiseFlag == 1;
+}
+
+void ReadSelfShadowSettings(MMDApp& app, int fd) {
+    unsigned char mode = 0;
+    Rd(fd, &mode, 1);
+    app.state.selfShadowMode = mode;
+    app.state.selfShadowEnabled = mode != 0;
+    Rd(fd, &app.state.selfShadowDistance, 4);
+    auto& root = app.ShadowKeys()[0];
+    root.mode = mode;
+    root.distance = app.state.selfShadowDistance;
+}
+
+void ReadOutlineColor(MMDApp& app, int fd) {
+    auto& state = app.state;
+    Rd(fd, &state.modelOutlineColorRed, 4);
+    Rd(fd, &state.modelOutlineColorGreen, 4);
+    Rd(fd, &state.modelOutlineColorBlue, 4);
+    if (!state.modelOutlineColorRed && !state.modelOutlineColorGreen && !state.modelOutlineColorBlue)
+        return;
+    for (int i = 0; i < kModelSlotCount; ++i) {
+        if (auto* model = app.ModelSlot(i))
+            SetModelColor(model, state.modelOutlineColorRed, state.modelOutlineColorGreen,
+                          state.modelOutlineColorBlue);
+    }
+}
+
+void ReadBlackBackground(MMDApp& app, int fd) {
+    unsigned char enabled = 0;
+    Rd(fd, &enabled, 1);
+    app.state.blackBackgroundEnabled = enabled != 0;
+    CheckMenuItem(GetMenu(app.MainWindow()), MDS_CMD_TOGGLE_BLACK_BACKGROUND,
+                  enabled ? MF_CHECKED : MF_UNCHECKED);
+}
+
+bool ReadCameraAttachmentAndFloor(MMDApp& app, int fd, PmmStream version) {
+    for (float& element : app.state.cameraAttachmentBasis)
+        Rd(fd, &element, sizeof element);
+
+    // Successive flags share a byte. A short read retains the preceding value.
+    unsigned char flag = version == PmmStream::V1;
+    Rd(fd, &flag, 1);
+    app.state.followCameraEnabled = flag == 1;
+    CheckMenuItem(GetMenu(app.MainWindow()), MDS_CMD_TOGGLE_CAMERA_TRACKING,
+                  flag == 1 ? MF_CHECKED : MF_UNCHECKED);
+    SendDlgItemMessageA(app.MainWindow(), panel::kFollowCameraCheckbox, BM_SETCHECK, flag == 1, 0);
+    Rd(fd, &flag, 1);
+    app.state.cameraAttachmentTransformSuppressed = flag == 1;
+
+    if (version == PmmStream::V1 && (Rd(fd, &flag, 1) != 1 || flag != 1))
+        return false;
+    Rd(fd, &flag, 1);
+    SetPhysicsFloor(app, flag == 1);
+    return true;
 }
 
 bool ReadCameraParent(MMDApp& app, int fd) {

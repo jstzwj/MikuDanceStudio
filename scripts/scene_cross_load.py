@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import struct
 
+from compare_project_saves import difference
 from unicorn import UC_HOOK_CODE
 from unicorn.x86_const import (
     UC_X86_REG_RAX, UC_X86_REG_RCX, UC_X86_REG_RDX, UC_X86_REG_R8,
@@ -24,9 +25,11 @@ def cross_load_scene(context):
     uc, base, stub = (context[name] for name in ('uc', 'base', 'stub'))
     metadata, directory = context['metadata'], context['directory']
     put, integer, read_int, string = (context[name] for name in ('put', 'integer', 'read_int', 'string'))
-    heap_start, heap_size = 0x20000000, 0x18000000
-    uc.mem_map(heap_start, heap_size)
-    context['pages'].update(range(heap_start, heap_start + heap_size, 4096))
+    heap_start, scene_size = 0x20000000, 0x18000000
+    uc.mem_map(heap_start, 4096)
+    context['pages'].add(heap_start)
+    limit = heap_start + 4096
+    scene = 0
     cursor = heap_start
     counts, descriptors, buffers = {}, {}, {}
     enabled, refresh_calls = {}, []
@@ -34,8 +37,10 @@ def cross_load_scene(context):
     next_fd = 10
     controls = {}
     checks = {}
-    input_bytes = (directory / 'port.pmm').read_bytes()
-    descriptors[3] = [input_bytes, 30]
+    input_bytes = b''
+    project_fd = 3
+    project_path = metadata['project_path_address']
+    project_end = None
     accessory = read_int(metadata['accessory_slots_address'] + 3 * 8)
     accessory_template = bytes(uc.mem_read(accessory, 0x4C0))
 
@@ -43,7 +48,7 @@ def cross_load_scene(context):
         nonlocal cursor
         address = cursor
         cursor += (size + 31) & ~15
-        if cursor > heap_start + heap_size:
+        if cursor > limit:
             raise ValueError('original loader exceeded its fixture allocation budget')
         return address
 
@@ -128,7 +133,6 @@ def cross_load_scene(context):
     skipped = {
         0xA8D50: 'ModelDispose', 0xC4E0: 'DisposeAccessory',
         0x21E10: 'RefreshFrameControls', 0xF200: 'ClearTimelineAndCurveDCs',
-        0x1D250: 'RebuildTimelineTrackPanel',
         0x216A0: 'RefreshMainWindowViewport', 0x1FA90: 'LayoutViewportPanels',
         0x5F7F0: 'TimelinePainting',
         0x5CAF0: 'RefreshSelfShadowPanel', 0x60EA0: 'PanelPaint',
@@ -138,7 +142,7 @@ def cross_load_scene(context):
     }
 
     def handle(address):
-        nonlocal next_fd
+        nonlocal next_fd, project_end
         a, b, c, d = arguments()
         rva = address - base
         if rva in (0x11A712, 0x127758):
@@ -195,6 +199,11 @@ def cross_load_scene(context):
             return False
         name = context['bridges'][address]
         counts[name] = counts.get(name, 0) + 1
+        if name in ('GetWindowRect', 'GetClientRect'):
+            put(b, struct.pack('<4i', 0, 0, 900, 900))
+            return finish(1)
+        if name == 'IsWindowVisible':
+            return finish(0)
         if name == 'EnableWindow':
             enabled[a] = b != 0
             return finish(1)
@@ -205,6 +214,17 @@ def cross_load_scene(context):
             values = [struct.unpack('<f', struct.pack('<I', uc.reg_read(reg) & 0xFFFFFFFF))[0]
                       for reg in (UC_X86_REG_XMM0, UC_X86_REG_XMM1)[:count]]
             uc.reg_write(UC_X86_REG_XMM0, struct.unpack('<I', struct.pack('<f', fn(*values)))[0])
+            return finish()
+        if name in ('strstr', 'wcsstr'):
+            wide_text = name == 'wcsstr'
+            haystack = string(a, wide_text)
+            index = haystack.find(string(b, wide_text))
+            return finish(0 if index < 0 else a + len(haystack[:index].encode(
+                'utf-16-le' if wide_text else 'cp932')))
+        if name == '_close':
+            if a == project_fd:
+                project_end = descriptors[a][1]
+            descriptors.pop(a, None)
             return finish()
         if name == '_read':
             data, position = descriptors[a]
@@ -217,6 +237,10 @@ def cross_load_scene(context):
             if c & 1:
                 integer(a, next_fd, 4)
                 next_fd += 1
+                return finish()
+            if b == project_path:
+                descriptors[project_fd] = [input_bytes, 0]
+                integer(a, project_fd, 4)
                 return finish()
             if not path.is_file():
                 raise ValueError(f'original requested a missing asset: {path}')
@@ -233,7 +257,7 @@ def cross_load_scene(context):
             wide(a, string(c, True)[:b - 1])
             return finish()
         if name in ('MessageBoxA', 'DialogBoxParamA'):
-            raise ValueError(f'original loader opened a dialog at file offset {descriptors[3][1]}')
+            raise ValueError(f'original loader opened a dialog at file offset {descriptors.get(project_fd, (None, 0))[1]}')
         if name == 'SetWindowTextA':
             controls.setdefault(a, {})['text'] = string(b)
             return finish(1)
@@ -296,16 +320,44 @@ def cross_load_scene(context):
     context['extension']['handler'] = handle
     for rva in [*skipped, 0x95C0, 0x9C00, 0xDC560, 0x127830, 0x11A712, 0x127758]:
         uc.hook_add(UC_HOOK_CODE, context['hook'], begin=base + rva, end=base + rva)
-    try:
-        context['invoke'](0x78E30, metadata['app'], 3)
-    except Exception:
-        print(f'loader RIP={uc.reg_read(UC_X86_REG_RIP):#x}, file={descriptors[3][1]}, services={counts}')
-        sp = uc.reg_read(UC_X86_REG_RSP)
-        print('return addresses:', [hex(v - base) for v in struct.unpack('<128Q', uc.mem_read(sp, 1024))
-                                    if base <= v < base + 0x130000])
-        raise
-    if descriptors[3][1] != len(input_bytes):
-        raise ValueError('original PMM loader did not consume the complete fixture')
+
+    def load_project(path, *, stop_before=None):
+        nonlocal input_bytes, project_end, cursor, limit, scene
+        # Disposal of graphics resources is stubbed. Keep the current scene alive
+        # during replacement, and recycle the preceding scene's storage.
+        cursor = heap_start + 4096 + (scene % 2) * scene_size
+        limit = cursor + scene_size
+        if scene >= 2:
+            uc.mem_unmap(cursor, scene_size)
+        uc.mem_map(cursor, scene_size)
+        context['pages'].update(range(cursor, limit, 4096))
+        scene += 1
+        input_bytes = path.read_bytes()
+        filename = str(path.resolve())
+        if len(filename.encode('utf-16-le')) >= 256 * 2:
+            raise ValueError(f'project path too long: {path}')
+        wide(project_path, filename)
+        project_end = None
+        try:
+            context['invoke'](0x82C10, metadata['app'])
+        except Exception:
+            print(f'loader RIP={uc.reg_read(UC_X86_REG_RIP):#x}, file={path}, '
+                  f'offset={descriptors.get(project_fd, (None, 0))[1]}')
+            raise
+        expected = len(input_bytes) if stop_before is None else input_bytes.rindex(stop_before)
+        if project_end != expected:
+            raise ValueError(f'original closed {path} at {project_end}, expected {expected}')
+        return project_end
+
+    def save_project(path):
+        chunks = context['chunks']
+        chunks.clear()
+        context['invoke'](0x750A0, metadata['app'])
+        path.write_bytes(b''.join(data for _, data in chunks))
+
+    bytes_read = load_project(directory / 'port.pmm')
+    if read_int(ground + 0xE0, 4) != 0xFFFFFFFF:
+        raise ValueError('original loader did not disable floor collisions')
     mismatches, frames = [], []
     model = read_int(metadata['model_slots_address'])
     bone_table, morph_table = read_int(model + 10056), read_int(model + 10072)
@@ -349,11 +401,10 @@ def cross_load_scene(context):
     context['invoke'](0xCBD90, model, 24, 2)
     context['invoke'](0x59C30, metadata['app'])
     context['invoke'](0x5E150, metadata['app'], 3)
-    context['chunks'].clear()
-    context['invoke'](0x750A0, metadata['app'])
+    reloaded = directory / 'original-reloaded.pmm'
+    save_project(reloaded)
     chunks = context['chunks']
-    original = b''.join(payload for _, payload in chunks)
-    (directory / 'original-reloaded.pmm').write_bytes(original)
+    original = reloaded.read_bytes()
     expected = (directory / 'assets/reloaded.pmm').read_bytes()
     offset = 0
     for caller, payload in chunks:
@@ -366,25 +417,7 @@ def cross_load_scene(context):
         offset += width
     if len(original) != len(expected):
         mismatches.append({'original_size': len(original), 'port_size': len(expected)})
-    port_resaves = []
-    names = ('original-port-resaved.pmm', 'original-reloaded-port-resaved.pmm') if context['verify_resaves'] else ()
     native_directory = context['native_resave_directory'] or directory
-    for name in names:
-        path = native_directory / 'assets' / name
-        if not path.is_file():
-            raise ValueError(f'missing native cross-load result: {path}')
-        data, offset, differences = path.read_bytes(), 0, []
-        for caller, payload in chunks:
-            width = len(payload)
-            meaningful = payload.index(0) + 1 if caller in context['string_writes'] and 0 in payload else width
-            if data[offset:offset + meaningful] != payload[:meaningful]:
-                differences.append({'offset': offset, 'caller_rva': hex(caller)})
-            offset += width
-        if len(data) != offset:
-            differences.append({'port_size': len(data), 'original_size': offset})
-        port_resaves.append({'file': name, 'matches': not differences})
-        if differences:
-            mismatches.append({'port_resave': name, 'differences': differences})
     # Replay the same production button-command sequence against a freshly
     # parsed original model. Only painting/curve presentation are sinks.
     ui_results = []
@@ -437,8 +470,48 @@ def cross_load_scene(context):
             ui_results.append({'id': command, 'matches': matches, 'refresh_calls': list(refresh_calls)})
             if not matches or not refresh_matches:
                 mismatches.append({'ui_step': index, 'actual': actual, 'expected': snapshot})
-    print(f'original PMM reload: read {descriptors[3][1]}, wrote {len(original)}, differences {len(mismatches)}')
-    return {'bytes_read': descriptors[3][1], 'asset_opens': model_opens, 'fixed_frames': frames,
+    legacy = []
+    if not metadata.get('complex'):
+        for case in ('legacy', 'legacy-attached', 'legacy-ground', 'legacy-extended'):
+            size = load_project(directory / 'assets' / (case + '.pmm'))
+            if case == 'legacy-extended' and read_int(ground + 0xE0, 4) != 1:
+                raise ValueError('original legacy loader did not enable floor collisions')
+            result = directory / (case + '-original.pmm')
+            save_project(result)
+            target = directory / 'assets' / (case.replace('legacy', 'upgraded') + '.pmm')
+            diff = difference(result, target)
+            if diff:
+                mismatches.append({'legacy': case, **diff})
+            legacy.append({'name': case, 'bytes_read': size, 'bytes_written': result.stat().st_size})
+
+        # Invalid v1 parents terminate the extensions before the first sparse
+        # parent record (count 1, slot 5, model 0, bone 1).
+        invalid = directory / 'assets' / 'legacy-invalid-parent.pmm'
+        stopped = load_project(invalid, stop_before=struct.pack('<4i', 1, 5, 0, 1))
+        legacy.append({'name': invalid.stem, 'bytes_read': stopped, 'size': invalid.stat().st_size})
+
+    port_resaves = []
+    if context['verify_resaves']:
+        cases = {'original': reloaded, 'original-reloaded': reloaded}
+        if not metadata.get('complex'):
+            cases['legacy-extended'] = directory / 'legacy-extended-original.pmm'
+        for case, baseline in cases.items():
+            path = native_directory / 'assets' / (case + '-port-resaved.pmm')
+            diff = difference(baseline, path)
+            if diff:
+                mismatches.append({'port_resave': path.name, **diff})
+            size = load_project(path)
+            reopened = native_directory / (case + '-reopened.pmm')
+            save_project(reopened)
+            final_diff = difference(reopened, path)
+            if final_diff:
+                mismatches.append({'reopened': path.name, **final_diff})
+            port_resaves.append({'file': path.name, 'bytes_read': size,
+                                 'matches': not diff and not final_diff})
+    if mismatches:
+        print('first PMM reload difference:', mismatches[0])
+    print(f'original PMM reload: read {bytes_read}, wrote {len(original)}, differences {len(mismatches)}')
+    return {'bytes_read': bytes_read, 'legacy': legacy, 'asset_opens': model_opens, 'fixed_frames': frames,
             'ui_commands': ui_results, 'port_resaves': port_resaves,
             'native_resave_directory': str(native_directory),
             'services': counts, 'mismatches': mismatches}

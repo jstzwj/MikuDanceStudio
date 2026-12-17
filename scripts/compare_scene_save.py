@@ -399,7 +399,7 @@ def compare(binary, directory, cross_load=False, verify_resaves=False, native_re
         mismatches.extend(report["cross_load"]["mismatches"])
     report_name = 'comparison-x86-port.json' if native_resave_directory else 'comparison.json'
     (directory / report_name).write_text(json.dumps(report, indent=2))
-    print(f"original bytes={len(original)}, writes={len(chunks)}, mismatches={len(mismatches)}")
+    print(f"original bytes={len(original)}, writes={report['writes']}, mismatches={len(mismatches)}")
     return not mismatches
 
 
@@ -430,7 +430,10 @@ if __name__ == "__main__":
             for directory in directories:
                 target = x86_reference / directory.relative_to(reference)
                 target.mkdir(parents=True, exist_ok=True)
-                for name in ('original.pmm', 'original-reloaded.pmm'):
+                names = ['original.pmm', 'original-reloaded.pmm']
+                if directory == reference:
+                    names.append('legacy-extended-original.pmm')
+                for name in names:
                     shutil.copyfile(directory / name, target / name)
             subprocess.run([str(args.port_test_x86.resolve()), '--cross-check', str(x86_reference)], check=True)
             if json.loads((x86_reference / 'input.json').read_text())['pointer_width'] != 4:

@@ -19,8 +19,9 @@ def sha256(data):
 
 
 class Reader:
-    def __init__(self, data):
+    def __init__(self, data, padding=None):
         self.data, self.pos = data, 0
+        self.padding = padding
 
     def take(self, size):
         if size < 0 or self.pos + size > len(self.data):
@@ -42,7 +43,11 @@ class Reader:
         return count
 
     def text(self, size=None):
-        return self.take(self.one("B") if size is None else size).split(b"\0", 1)[0].decode("cp932")
+        raw = self.take(self.one("B") if size is None else size)
+        value, _, tail = raw.partition(b"\0")
+        if size is not None and tail and self.padding is not None:
+            self.padding.append((self.pos - len(tail), self.pos))
+        return value.decode("cp932")
 
     def track(self, record_size, dense=1):
         start = self.pos
@@ -53,9 +58,9 @@ class Reader:
                 "sha256": sha256(self.data[start:self.pos])}
 
 
-def inspect_pmm(data):
-    r = Reader(data)
-    if r.take(30).split(b"\0", 1)[0] != b"Polygon Movie maker 0002":
+def inspect_pmm(data, *, padding=None):
+    r = Reader(data, padding)
+    if r.text(30) != "Polygon Movie maker 0002":
         raise ValueError("expected PMM v2")
     result = {"render_size": r.values("ii"), "sidebar_width": r.one("i"),
               "camera_fov": r.one("f"), "ui_flags": r.values("7B"),
@@ -65,19 +70,17 @@ def inspect_pmm(data):
         m = {"slot": r.one("B"), "name": r.text(), "english_name": r.text(),
              "path": r.text(256), "group_count": r.one("B")}
         bones = r.count()
-        for _ in range(bones):
-            r.text()
+        m["bone_names"] = [r.text() for _ in range(bones)]
         morphs = r.count()
-        for _ in range(morphs):
-            r.text()
+        m["morph_names"] = [r.text() for _ in range(morphs)]
         iks = r.count()
-        r.take(iks * 4)
+        m["ik_bones"] = r.values(f"{iks}i")
         selectors = r.count()
-        r.take(selectors * 4)
+        m["parent_bones"] = r.values(f"{selectors}i")
         m.update(bones=bones, morphs=morphs, ik_chains=iks, parent_selectors=selectors,
                  combo_selection=r.one("B"), load_complete=r.one("B"), selected_bone=r.one("i"),
                  selected_morphs=r.values("4i"))
-        r.take(r.one("B"))  # Expanded display groups.
+        m["expanded_groups"] = list(r.take(r.one("B")))
         m.update(bone_list_position=r.one("i"), max_frame=r.one("i"))
         m["bone_keys"] = r.track(58, bones)
         m["morph_keys"] = r.track(17, morphs)
@@ -136,7 +139,7 @@ def inspect_pmm(data):
                          "direction": r.values("3f"), "noise_enabled": r.one("B")}
     result["gravity_keys"] = r.track(34)
     result["self_shadow"] = {"enabled": r.one("B"), "distance": r.one("f"), "keys": r.track(18)}
-    result.update(outline_color=r.values("3f"), black_background=r.one("B"),
+    result.update(outline_color=r.values("3i"), black_background=r.one("B"),
                   camera_parent_model=r.one("i"), camera_parent_bone=r.one("i"),
                   camera_parent_basis=r.values("16f"), follow_camera=r.one("B"),
                   suppress_attachment_transform=r.one("B"), floor_visible=r.one("B"),

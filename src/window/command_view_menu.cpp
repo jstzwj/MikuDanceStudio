@@ -430,6 +430,13 @@ void FineShadowModeNotice(MMDApp* app) {
                 english ? "fine shadow mode" : kCaptionFineShadowJp, 0);
 }
 
+void SetPhysicsFloor(MMDApp& app, bool enabled) {
+    app.state.floorVisible = enabled;
+    CheckMenuItem(GetMenu(app.MainWindow()), MDS_CMD_TOGGLE_PHYSICS_FLOOR,
+                  enabled ? MF_CHECKED : MF_UNCHECKED);
+    app.Physics()->groundBody->setCollisionFlags(enabled ? 1 : -1);
+}
+
 void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     HINSTANCE hInst = static_cast<HINSTANCE>(app->HInstance());
     const bool english = app->state.englishUI != 0;
@@ -1009,23 +1016,10 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         return;
     }
 
-    case MDS_CMD_TOGGLE_PHYSICS_FLOOR: {
+    case MDS_CMD_TOGGLE_PHYSICS_FLOOR:
         app->LetterKeyState(LetterKey::F) = 1;
-        btRigidBody* groundBody = app->Physics()->groundBody;
-        // x64 0x7FF7CB4700BC/0x7FF7CB4700FB (+0xE0), x86
-        // 0x48B779/0x48B7A9 (+0xD4): replace m_collisionFlags exactly.
-        // Bullet's setter is a plain assignment in both native layouts.
-        if (app->state.floorVisible != 0) {
-            app->state.floorVisible = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PHYSICS_FLOOR, MF_UNCHECKED);
-            groundBody->setCollisionFlags(-1);
-        } else {
-            app->state.floorVisible = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PHYSICS_FLOOR, MF_CHECKED);
-            groundBody->setCollisionFlags(1);
-        }
+        SetPhysicsFloor(*app, !app->state.floorVisible);
         return;
-    }
 
     // ------------------------------------------------------------------
     // 286 (0x0048B7B8): edge-color picker - ChooseColorA with the

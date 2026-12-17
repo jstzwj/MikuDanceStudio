@@ -555,6 +555,15 @@ void ModelMigration(Fixture& f) {
     f.app->CameraKeys()[0].parentBone = 2;
     f.app->CameraParentModel() = 0;
     f.app->CameraParentBone() = 2;
+    const auto mesh = f.directory / L"parented.x";
+    WriteAccessory(mesh);
+    auto& accessory = AddFixtureAccessory(f, 3, mesh, "parented");
+    accessory.parentModel = 0;
+    accessory.parentBone = 2;
+    accessory.visible = 1;
+    f.app->SelectedAccessorySlot() = 3;
+    f.Pick(panel::kAccessoryCombo, 0);
+    RegisterAccessoryKey(f.app.get(), 24, 3);
     f.Save(L"skip.pmm");
 
     const auto backup = f.directory / L"stored.pmx";
@@ -577,6 +586,13 @@ void ModelMigration(Fixture& f) {
               "skip first model and read second model");
         Check(f.app->CameraParentModel() == -1 && f.app->CameraParentBone() == 0,
               "a skipped parent model detaches the active camera");
+        const auto* object = f.app->AccessorySlot(3);
+        const auto* keys = f.app->AccessoryKeys(3);
+        const auto& attached = keys[keys[0].next];
+        Check(object && object->parentModel == -1 && object->parentBone == 0 &&
+                  attached.frame == 24 && attached.parentModel == -1 &&
+                  attached.parentBone == 2 && !attached.visible,
+              "skip detaches the accessory and hides its key without dropping its bone number");
         const auto& survivor = *f.app->ModelSlot(7);
         const auto& sparse = survivor.displayKeys[3];
         const auto& parent = mdl::SelectorStates(sparse)[0];
@@ -595,6 +611,12 @@ void ModelMigration(Fixture& f) {
     Check(reply.visits == 1 && f.app->ModelSlot(0) && f.app->ModelSlot(7),
           "fit the saved animation to the replacement model");
     const auto& fitted = *f.app->ModelSlot(0);
+    const auto* object = f.app->AccessorySlot(3);
+    const auto* keys = f.app->AccessoryKeys(3);
+    const auto& attached = keys[keys[0].next];
+    Check(object && object->parentModel == 0 && object->parentBone == 3 &&
+              attached.frame == 24 && attached.parentModel == 0 && attached.parentBone == 3 &&
+              attached.visible, "fit remaps live and keyed accessory parents by bone name");
     Check(f.app->CameraParentModel() == 0 && f.app->CameraParentBone() == 3,
           "fit remaps the active camera's parent bone");
     Check(fitted.selectedBone == 3 && f.app->CameraKeys()[0].parentModel == 0 &&

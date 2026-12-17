@@ -7,7 +7,6 @@
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 #include <commctrl.h>
-#include <btBulletDynamicsCommon.h>
 #include <cmath>
 
 #include <cstdint>
@@ -157,7 +156,6 @@ const char kJpStructFmt[] = // 0x52DBB8
     "\x82\xE0\x70\x6D\x6D\x95\xDB\x91\xB6\x8E\x9E\x82\xCC\x22\x25\x73"
     "\x22\x82\xCC\x82\xE0\x82\xCC\x82\xC6\x88\xD9\x82\xC8\x82\xE8"
     "\x82\xDC\x82\xB7";
-constexpr std::size_t kGlobalKeyCapacity = mdl::kTimelineKeyCapacity;
 
 struct PmmV2LoadContext {
     MMDApp* s;
@@ -167,18 +165,15 @@ struct PmmV2LoadContext {
     D3DRenderer* wrap;
     mdl::ModelRecord** slots;
     mdl::AccessoryRecord** accs;
-    mdl::AccessoryKey** accTracks;
     char text[256]{};
     char mbPath[0x100];      // accessory/background path scratch
     wchar_t widePath[0x100]; // model path
-    // the four re-allocated global tracks (0x454C9A segment)
-    std::int32_t maxFrame = 0; // 0x458098 read, success-tail frame edit
+    std::int32_t maxFrame = 0;
 
     explicit PmmV2LoadContext(MMDApp* app)
         : s(app), main(reinterpret_cast<HWND>(app->Hwnd())),
           hInst(static_cast<HINSTANCE>(app->HInstance())), paths(&app->PathWorkspace()),
-          wrap(app->Renderer()), slots(app->ModelSlots()), accs(app->AccessorySlots()),
-          accTracks(app->AccessoryKeyTracks()) {}
+          wrap(app->Renderer()), slots(app->ModelSlots()), accs(app->AccessorySlots()) {}
 };
 
 bool ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace, mdl::DisplayKey* keys) {
@@ -1097,20 +1092,7 @@ static void RestoreScenePhysics(PmmV2LoadContext& ctx, int fd, unsigned char& b)
     HWND const main = ctx.main;
     mdl::ModelRecord** const slots = ctx.slots;
     mdl::AccessoryRecord** const accs = ctx.accs;
-    // physics defaults + combos (0x45736C..0x4573FE)
-    s->state.gravityNoiseEnabled = 0;
-    s->state.gravityNoise = 10;
-    s->state.gravityMagnitude = 9.8000002f;
-    s->state.rigidBodyDisplayEnabled = 0;
-    s->state.gravityX = 0.0f;
-    s->state.gravityY = -1.0f;
-    s->state.gravityZ = 0.0f;
-    s->state.modelOutlineColorRed = 0;
-    s->state.modelOutlineColorGreen = 0;
-    s->state.modelOutlineColorBlue = 0;
-    SendMessageA(GetDlgItem(main, panel::kMainComboNormal), CB_SETCURSEL, 0, 0);
-    SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_SETCURSEL, 0, 0);
-    // 0xA0B20 + shadow distance copies (0x45740E..0x457443)
+    ResetPhysicsSettings(*s, PmmStream::V2);
     Rd(fd, &s->state.accessoryRenderSplitOrder, 4);
     Rd(fd, &s->ProjectedShadowAmbientIntensity(), 4);
     s->SetProjectedShadowAmbientRgb(s->ProjectedShadowAmbientIntensity());
@@ -1131,55 +1113,7 @@ static void RestoreScenePhysics(PmmV2LoadContext& ctx, int fd, unsigned char& b)
     } else {
         s->state.projectedShadowBlendEnabled = 0;
     }
-    unsigned char pmode = 0;
-    Rd(fd, &pmode, 1); // 0x457523
-    // 0x457523 targets app+0xA0CC4 itself.  The upper bytes are already
-    // zero in the original/default state; assign the complete dword here
-    // so a previously loaded scene cannot leak stale physics mode bits.
-    s->PlaybackPhysicsMode() = pmode;
-    switch (pmode) {
-    case 0:
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ON_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ALWAYS, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_TRACE, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_DISABLED, 8);
-        break;
-    case 1:
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ON_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ALWAYS, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_TRACE, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_DISABLED, 0);
-        break;
-    case 2:
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ON_OFF, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ALWAYS, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_TRACE, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_DISABLED, 0);
-        break;
-    default:
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ON_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_ALWAYS, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_TRACE, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_PHYSICS_DISABLED, 0);
-        break;
-    }
-    // x64 twin: 255-slot walk (0xFF counter at 0x7FF7CB4A1131).
-    for (int i = 0; i < kModelSlotCount; ++i) // 0x4576C7
-        if (slots[i] != nullptr)
-            ApplyModelBonePhysicsMode(slots[i], s->PlaybackPhysicsMode());
-    // physics reads (0x457713..0x45776E)
-    Rd(fd, &s->state.gravityMagnitude, 4);
-    Rd(fd, &s->state.gravityNoise, 4);
-    Rd(fd, &s->state.gravityX, 4);
-    Rd(fd, &s->state.gravityY, 4);
-    Rd(fd, &s->state.gravityZ, 4);
-    Rd(fd, &b, 1); // 0x45775C
-#ifdef MIKUDANCESTUDIO_DIAG
-    if (std::getenv("MIKUDANCESTUDIO_TRACE_NOISE_OFF") != nullptr)
-        std::fprintf(stderr, "noise byte file offset=%ld value=%d\n", static_cast<long>(_tell(fd)),
-                     static_cast<int>(b));
-#endif
-    s->state.gravityNoiseEnabled = (b == 1) ? 1 : 0;
+    ReadPhysicsSettings(*s, fd, PmmStream::V2, b);
 }
 
 // Keep file reads interleaved with UI/media effects: messages may observe
@@ -1196,216 +1130,104 @@ static void RestoreSceneConfiguration(PmmV2LoadContext& ctx, int fd) {
 }
 
 static bool ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char modelCount) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    mdl::ModelRecord** const slots = ctx.slots;
-    auto* const selfShadowKeys = s->ShadowKeys();
-    if (!ReadGlobalTrack(fd, s->GravityKeys(), ReadPmmGravityKey))
+    auto& app = *ctx.s;
+    if (!ReadGlobalTrack(fd, app.GravityKeys(), ReadPmmGravityKey))
         return false;
-    {
-        unsigned char b = 0; // 0x4579FA
-        Rd(fd, &b, 1);
-        s->state.selfShadowMode = b;
-        s->state.selfShadowEnabled = (b != 0) ? 1 : 0;
-    }
-    Rd(fd, &s->state.selfShadowDistance, 4); // 0x457A22
-    selfShadowKeys[0].mode = static_cast<unsigned char>(s->state.selfShadowMode);
-    selfShadowKeys[0].distance = s->state.selfShadowDistance;
-    if (!ReadGlobalTrack(fd, selfShadowKeys, ReadPmmSelfShadowKey))
+    ReadSelfShadowSettings(app, fd);
+    if (!ReadGlobalTrack(fd, app.ShadowKeys(), ReadPmmSelfShadowKey))
         return false;
-    // model color sweep (0x457BEE..0x457C76)
-    Rd(fd, &s->state.modelOutlineColorRed, 4);
-    Rd(fd, &s->state.modelOutlineColorGreen, 4);
-    Rd(fd, &s->state.modelOutlineColorBlue, 4);
-    if (s->state.modelOutlineColorRed != 0 || s->state.modelOutlineColorGreen != 0 ||
-        s->state.modelOutlineColorBlue != 0) {
-        // x64 twin: 255-slot color sweep (0xFF counter at 0x7FF7CB4A1792).
-        for (int i = 0; i < kModelSlotCount; ++i)
-            if (slots[i] != nullptr)
-                SetModelColor(slots[i], s->state.modelOutlineColorRed,
-                              s->state.modelOutlineColorGreen, s->state.modelOutlineColorBlue);
-    }
-    {
-        unsigned char b = 0;
-        Rd(fd, &b, 1); // 0x457C80
-        s->state.blackBackgroundEnabled = b ? 1 : 0;
-        CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_BLACK_BACKGROUND, b ? 8 : 0);
-    }
-    if (!ReadCameraParent(*s, fd))
+    ReadOutlineColor(app, fd);
+    ReadBlackBackground(app, fd);
+    if (!ReadCameraParent(app, fd))
         return false;
-    for (float& element : s->state.cameraAttachmentBasis)
-        Rd(fd, &element, sizeof element);
-    {
-        unsigned char b = 0;
-        Rd(fd, &b, 1); // 0x457F6D
-        if (b == 1) {
-            s->state.followCameraEnabled = 1; // 0x9ED98
-            CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_CAMERA_TRACKING, 8);
-            SendMessageA(GetDlgItem(main, panel::kFollowCameraCheckbox), BM_SETCHECK, 1, 0);
-        } else {
-            s->state.followCameraEnabled = 0;
-            CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_CAMERA_TRACKING, 0);
-            SendMessageA(GetDlgItem(main, panel::kFollowCameraCheckbox), BM_SETCHECK, 0, 0);
-        }
-        Rd(fd, &b, 1); // 0x457FFD
-        s->state.cameraAttachmentTransformSuppressed = (b == 1) ? 1 : 0;
-        Rd(fd, &b, 1); // 0x458018
-        btRigidBody* const groundBody = s->Physics()->groundBody;
-        if (b == 1) {
-            CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_PHYSICS_FLOOR, 8);
-            s->state.floorVisible = 1;
-            groundBody->setDeactivationTime(1.0f);
-        } else {
-            CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_PHYSICS_FLOOR, 0);
-            s->state.floorVisible = 0;
-            groundBody->setDeactivationTime(-1.0f);
-        }
-    }
-    {
-        unsigned char b = 0;
-        Rd(fd, &ctx.maxFrame, 4);      // 0x458098
-        const int got = Rd(fd, &b, 1); // 0x4580A5
-        if (got > 0 && b == 1) {
-            for (unsigned char i = 0; i < modelCount; ++i) {
-                unsigned char mslot = 0;
-                Rd(fd, &mslot, 1); // 0x4580DB
-                std::int32_t selection = 0;
-                if (Rd(fd, &selection, sizeof selection) == sizeof selection &&
-                    mslot < kModelSlotCount && slots[mslot])
-                    slots[mslot]->frameRegistrationSelection = selection;
-            }
+    ReadCameraAttachmentAndFloor(app, fd, PmmStream::V2);
+
+    Rd(fd, &ctx.maxFrame, 4);
+    unsigned char hasSelections = 0;
+    if (Rd(fd, &hasSelections, 1) == 1 && hasSelections == 1) {
+        for (int i = 0; i < modelCount; ++i) {
+            unsigned char slot = 0;
+            std::int32_t selection = 0;
+            Rd(fd, &slot, 1);
+            if (Rd(fd, &selection, sizeof selection) == sizeof selection &&
+                slot < kModelSlotCount && app.ModelSlot(slot))
+                app.ModelSlot(slot)->frameRegistrationSelection = selection;
         }
     }
     return true;
 }
 
-static void RestoreModelReferences(PmmV2LoadContext& ctx,
-                                   const std::vector<PmmModelLoadWorkspace>& models) {
-    auto* const s = ctx.s;
-    HWND const main = ctx.main;
-    auto** const slots = ctx.slots;
-    auto** const accs = ctx.accs;
-    auto** const accTracks = ctx.accTracks;
-    auto* const cameraKeys = s->CameraKeys();
-    for (const auto& workspace : models) {
-        if (!workspace.skipped) {
-            if (workspace.bonesMatch != 0)
-                continue; // table matched: identity map
-            const auto remapBoneIndex = [&](std::int32_t sourceIndex) {
-                const auto mapped = workspace.mappedBone(sourceIndex);
-                return mapped < 0 ? 0 : mapped;
-            };
-            // Remap external-parent bone indices through the name translation table.
-            for (int mi = 0; mi < kModelSlotCount; ++mi) {
-                mdl::ModelRecord* m = slots[mi];
-                if (m == nullptr)
-                    continue;
-                mdl::BoneOrderEntry* const selectors = m->boneOrderTable;
-                for (std::uint32_t r = 0; r < m->boneOrderCount; ++r) {
-                    mdl::BoneOrderEntry& selector = selectors[r];
-                    if (selector.linkedModel == workspace.modelSlot) {
-                        selector.linkedBone = remapBoneIndex(selector.linkedBone);
-                    }
-                }
-                mdl::DisplayKey* const displayKeys = m->displayKeys;
-                for (std::size_t keyIndex = 0; keyIndex < mdl::kDisplayKeyCapacity; ++keyIndex) {
-                    mdl::BoneReference* const references =
-                        mdl::SelectorStates(displayKeys[keyIndex]);
-                    for (std::uint32_t k = 0; k < m->boneOrderCount; ++k) {
-                        mdl::BoneReference& reference = references[k];
-                        if (reference.modelIndex == workspace.modelSlot) {
-                            reference.boneIndex = remapBoneIndex(reference.boneIndex);
-                        }
-                    }
-                }
-            }
-            if (s->CameraParentModel() == workspace.modelSlot) {
-                s->CameraParentBone() = remapBoneIndex(s->CameraParentBone());
-                SelectCameraParentBone(*s);
-            }
-            for (std::size_t keyIndex = 0; keyIndex < kGlobalKeyCapacity; ++keyIndex) {
-                mdl::CameraKey& key = cameraKeys[keyIndex];
-                if (key.parentModel == workspace.modelSlot) {
-                    key.parentBone = remapBoneIndex(key.parentBone);
-                }
-            }
-            for (int ai = 0; ai < 255; ++ai) {
-                if (accs[ai] == nullptr)
-                    continue;
-                mdl::AccessoryRecord& accessory = *mdl::Accessory(accs[ai]);
-                if (accessory.parentModel == workspace.modelSlot) {
-                    accessory.parentBone = remapBoneIndex(accessory.parentBone);
-                }
-                auto* const keys = reinterpret_cast<mdl::AccessoryKey*>(accTracks[ai]);
-                for (std::size_t i = 0; i < kGlobalKeyCapacity; ++i) {
-                    if (keys[i].parentModel == workspace.modelSlot) {
-                        keys[i].parentBone = remapBoneIndex(keys[i].parentBone);
-                    }
-                }
-            }
+static void RestoreModelReferences(MMDApp& app, const PmmModelLoadWorkspace& source) {
+    if (!source.skipped && source.bonesMatch)
+        return;
+
+    const auto restore = [&](std::int32_t& slot, std::int32_t& bone) {
+        if (slot != source.modelSlot)
+            return;
+        if (source.skipped) {
+            slot = -1;
+            bone = 0;
         } else {
-            // skipped model: gray menus + reference removal sweep
-            EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, 1); // 0x45833E
-            EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, 1);
-            for (int mi = 0; mi < kModelSlotCount; ++mi) {
-                mdl::ModelRecord* m = slots[mi];
-                if (m == nullptr)
-                    continue;
-                EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, 0);
-                EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, 0);
-                if (m->comboSelIndex > workspace.displayOrder)
-                    m->comboSelIndex -= 1;
-                if (m->comboSelIndex2 > workspace.previousDisplayOrder)
-                    m->comboSelIndex2 -= 1;
-                mdl::BoneOrderEntry* const selectors = m->boneOrderTable;
-                for (std::uint32_t r = 0; r < m->boneOrderCount; ++r) {
-                    mdl::BoneOrderEntry& selector = selectors[r];
-                    if (selector.linkedModel == workspace.modelSlot) {
-                        selector.linkedModel = -1;
-                        selector.linkedBone = 0;
-                    }
-                }
-                mdl::DisplayKey* const displayKeys = m->displayKeys;
-                for (std::size_t keyIndex = 0; keyIndex < mdl::kDisplayKeyCapacity; ++keyIndex) {
-                    mdl::BoneReference* const references =
-                        mdl::SelectorStates(displayKeys[keyIndex]);
-                    for (std::uint32_t k = 0; k < m->boneOrderCount; ++k) {
-                        mdl::BoneReference& reference = references[k];
-                        if (reference.modelIndex == workspace.modelSlot) {
-                            reference.modelIndex = -1;
-                            reference.boneIndex = 0;
-                        }
-                    }
-                }
-            }
-            if (s->state.cameraParentModel == workspace.modelSlot) {
-                s->state.cameraParentModel = -1;
-                s->state.cameraParentBone = 0;
-                SendMessageA(GetDlgItem(main, panel::kMainComboNormal), CB_SETCURSEL, 0, 0);
-                SendMessageA(GetDlgItem(main, panel::kBoneRegisterCombo), CB_RESETCONTENT, 0, 0);
-            }
-            for (std::size_t keyIndex = 0; keyIndex < kGlobalKeyCapacity; ++keyIndex) {
-                mdl::CameraKey& key = cameraKeys[keyIndex];
-                if (key.parentModel == workspace.modelSlot) {
-                    key.parentModel = -1;
-                    key.parentBone = 0;
-                }
-            }
-            for (int ai = 0; ai < 255; ++ai) {
-                if (accs[ai] == nullptr)
-                    continue;
-                mdl::AccessoryRecord& accessory = *mdl::Accessory(accs[ai]);
-                if (accessory.parentModel == workspace.modelSlot) {
-                    accessory.parentModel = -1;
-                    accessory.parentBone = 0;
-                }
-                auto* const keys = reinterpret_cast<mdl::AccessoryKey*>(accTracks[ai]);
-                for (std::size_t i = 0; i < kGlobalKeyCapacity; ++i) {
-                    if (keys[i].parentModel == workspace.modelSlot) {
-                        keys[i].parentModel = -1;
-                        keys[i].visible = 0;
-                    }
-                }
+            const int mapped = source.mappedBone(bone);
+            bone = mapped < 0 ? 0 : mapped;
+        }
+    };
+
+    const auto main = app.MainWindow();
+    if (source.skipped) {
+        EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, MF_GRAYED);
+        EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, MF_GRAYED);
+    }
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        auto* model = app.ModelSlot(slot);
+        if (!model)
+            continue;
+        if (source.skipped) {
+            EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, MF_ENABLED);
+            EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, MF_ENABLED);
+            if (model->comboSelIndex > source.displayOrder)
+                --model->comboSelIndex;
+            if (model->comboSelIndex2 > source.previousDisplayOrder)
+                --model->comboSelIndex2;
+        }
+        for (std::uint32_t i = 0; i < model->boneOrderCount; ++i) {
+            auto& parent = model->boneOrderTable[i];
+            restore(parent.linkedModel, parent.linkedBone);
+        }
+        for (std::size_t i = 0; i < mdl::kDisplayKeyCapacity; ++i) {
+            auto* parents = mdl::SelectorStates(model->displayKeys[i]);
+            for (std::uint32_t j = 0; j < model->boneOrderCount; ++j)
+                restore(parents[j].modelIndex, parents[j].boneIndex);
+        }
+    }
+
+    if (app.CameraParentModel() == source.modelSlot) {
+        restore(app.CameraParentModel(), app.CameraParentBone());
+        if (source.skipped) {
+            SendDlgItemMessageA(main, panel::kMainComboNormal, CB_SETCURSEL, 0, 0);
+            SendDlgItemMessageA(main, panel::kBoneRegisterCombo, CB_RESETCONTENT, 0, 0);
+        } else {
+            SelectCameraParentBone(app);
+        }
+    }
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+        auto& key = app.CameraKeys()[i];
+        restore(key.parentModel, key.parentBone);
+    }
+
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+        auto* accessory = app.AccessorySlot(slot);
+        if (!accessory)
+            continue;
+        restore(accessory->parentModel, accessory->parentBone);
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+            auto& key = app.AccessoryKeys(slot)[i];
+            if (source.skipped && key.parentModel == source.modelSlot) {
+                // A detached accessory key keeps its bone number and becomes hidden.
+                key.parentModel = -1;
+                key.visible = 0;
+            } else {
+                restore(key.parentModel, key.parentBone);
             }
         }
     }
@@ -1444,7 +1266,8 @@ SceneReadResult pmm_io::LoadSceneV2(MMDApp& app, ProjectFile& file) {
     if (result == SceneReadResult::Loaded) {
         RestoreSceneEnvironment(app);
         mme::NotifyPmmLoaded(&app);
-        RestoreModelReferences(ctx, models);
+        for (const auto& source : models)
+            RestoreModelReferences(app, source);
         RepairKeyChains(app);
         RestoreEditorControls(app, &ctx.maxFrame);
     }
