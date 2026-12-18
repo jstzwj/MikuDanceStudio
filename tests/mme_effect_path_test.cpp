@@ -1,6 +1,7 @@
 // Exercise the production loader with real D3DX, files and include resolution.
 // Native references: x86 MMEffect RVA 0xCD10 (A), x64 RVA 0xC16A (W).
 #include "effect_engine.h"
+#include "d3d9_device_fixture.hpp"
 #include "mme_context.h"
 #include "sas_exec.h"
 #include "mme_globals.h"
@@ -12,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 void Check(bool ok, const char* message) {
@@ -197,6 +199,120 @@ void CheckFileTextures(IDirect3DDevice9* device, const std::filesystem::path& di
     Check(previous.expired(), "last user releases old texture");
 }
 
+// An effect without shaders needs only a device description and reference
+// counting. Keep the D3DX compiler, parameter table and techniques real.
+struct ScriptDevice : SnapshotDeviceFixture {
+    ScriptDevice() : SnapshotDeviceFixture(nullptr) {}
+    ~ScriptDevice() { mme::MmeEngineClearCaches(); }
+    unsigned restoredTargets = 0;
+    unsigned restoredViewports = 0;
+    HRESULT STDMETHODCALLTYPE SetRenderTarget(DWORD slot, IDirect3DSurface9* target) override {
+        if (slot == 1 && !target)
+            ++restoredTargets;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9*) override {
+        ++restoredViewports;
+        return S_OK;
+    }
+    ULONG refs = 1;
+    HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(const D3DVERTEXELEMENT9*,
+                                                       IDirect3DVertexDeclaration9**) override {
+        return D3DERR_NOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE GetViewport(D3DVIEWPORT9* view) override {
+        *view = {0, 0, 64, 64, 0, 1};
+        return S_OK;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE GetDeviceCaps(D3DCAPS9* caps) override {
+        *caps = {};
+        caps->DeviceType = D3DDEVTYPE_HAL;
+        caps->VertexShaderVersion = D3DVS_VERSION(3, 0);
+        caps->PixelShaderVersion = D3DPS_VERSION(3, 0);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCreationParameters(D3DDEVICE_CREATION_PARAMETERS* args) override {
+        *args = {};
+        args->DeviceType = D3DDEVTYPE_HAL;
+        args->BehaviorFlags = D3DCREATE_SOFTWARE_VERTEXPROCESSING;
+        return S_OK;
+    }
+};
+
+void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& directory) {
+    const auto path = directory / "loops.fx";
+    Write(path, R"(
+        int OuterCount = 2;
+        int InnerCount = 2;
+        int OuterIndex = 0;
+        int InnerIndex = 0;
+        int Disabled = -1;
+        technique Main { pass A {} pass B {} }
+    )");
+    auto source = mme::MmeEngineLoadEffectFile(device, mme::MmeWideToAnsi(path.c_str()));
+    Check(source && source->sas && source->sas->techniques.size() == 1, "load loop effect");
+    const auto name = mme::MmeWideToAnsi(path.c_str());
+    Check(mme::MmeEngineLoadEffectFile(device, name) == source, "same file version reuses effect");
+    const auto stamp = std::filesystem::last_write_time(path);
+    std::filesystem::last_write_time(path, stamp + std::chrono::seconds(2));
+    auto next = mme::MmeEngineLoadEffectFile(device, name);
+    Check(next && next != source && next->effect && next->fileStamp != source->fileStamp,
+          "a new assignment sees the updated file while the old effect is alive");
+    mme::MmeEngineUnloadEffectFile(name, source);
+    Check(mme::MmeEngineLoadEffectFile(device, name) == next,
+          "retiring an older assignment preserves the new file version");
+    auto* sas = source->sas;
+    auto& tech = sas->techniques.front();
+    tech.hasScript = true;
+    const char* script =
+        "LoopByCount=Disabled;LoopByCount=InnerCount;Pass=A;LoopEnd=;LoopEnd=;"
+        "LoopByCount=OuterCount;LoopGetIndex=OuterIndex;Pass=B;"
+        "LoopByCount=InnerCount;LoopGetIndex=InnerIndex;ScriptExternal=Color;"
+        "Pass=A;LoopEnd=;LoopEnd=;Pass=B;";
+    Check(!mme::SasCompileScript(sas, script, tech.handle, nullptr, tech.name, "", &tech.cmds),
+          "compile nested loops and named passes");
+
+    std::vector<int> passes;
+    mme::SasHostCallbacks host{};
+    host.ctx = &passes;
+    host.RunPass = [](void* ctx, mme::SasEffect*, int, int pass) -> HRESULT {
+        static_cast<std::vector<int>*>(ctx)->push_back(pass);
+        return S_OK;
+    };
+    mme::SasSetHostCallbacks(host);
+    mme::SasRunState state;
+    Check(mme::SasExecuteTechniqueStep(sas, &tech, device, &state) &&
+              state.loopStack.size() == 2 && passes == std::vector<int>{1},
+          "skip disabled loop and suspend inside the inner loop");
+    const auto hr = mme::SasResumeTechnique(sas, &tech, device, &state);
+    mme::SasSetHostCallbacks({});
+    Check(hr == S_OK && !state.suspended && state.loopStack.empty() &&
+              state.commandIndex == tech.cmds.size() &&
+              passes == std::vector<int>{1, 0, 0, 1, 0, 0, 1},
+          "resume each named pass in loop order");
+    int outer = -1, inner = -1;
+    Check(sas->effect->GetInt("OuterIndex", &outer) == S_OK && outer == 1 &&
+              sas->effect->GetInt("InnerIndex", &inner) == S_OK && inner == 1,
+          "loop indices use the innermost active loop");
+
+    passes.clear();
+    host.RunPass = [](void* ctx, mme::SasEffect*, int, int pass) -> HRESULT {
+        static_cast<std::vector<int>*>(ctx)->push_back(pass);
+        return E_FAIL;
+    };
+    mme::SasRunState failed;
+    failed.redirectedMask = 1u << 2;  // color target 1
+    mme::SasSetHostCallbacks(host);
+    const auto failure = mme::SasResumeTechnique(sas, &tech, device, &failed);
+    mme::SasSetHostCallbacks({});
+    Check(failure == E_FAIL && sas->runFailed && passes == std::vector<int>{1} &&
+              !failed.suspended && !failed.redirectedMask && device->restoredTargets == 1 &&
+              device->restoredViewports == 1,
+          "failed pass stops dispatch and restores targets and viewport once");
+}
+
 void Exercise(IDirect3DDevice9* device) {
     Files files;
     const auto nonAscii = NonAsciiName();
@@ -278,6 +394,12 @@ int main(int argc, char** argv) {
     try {
         if (argc == 2 && std::strcmp(argv[1], "--compiler") == 0) {
             CompilePaths();
+            Files files;
+            std::filesystem::create_directories(files.directory);
+            ScriptDevice device;
+            CheckScriptPasses(&device, files.directory);
+            mme::MmeEngineClearCaches();
+            Check(device.refs == 1, "script effect releases its device");
             return 0;
         }
         Window window;

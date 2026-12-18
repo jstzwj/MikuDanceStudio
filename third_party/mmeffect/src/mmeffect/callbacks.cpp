@@ -810,9 +810,8 @@ void __cdecl OnLostDevice(IDirect3DDevice9* /*device*/)
     //      Reset fail.
     if (g_context != nullptr) {
         for (ModelData* model : g_context->models) {
-            if (model != nullptr && model->runState() != nullptr) {
-                SasDestroyRunState(model->runState());
-                model->setRunState(nullptr);
+            if (model != nullptr) {
+                model->endSceneRun();
             }
         }
     }

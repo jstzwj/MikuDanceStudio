@@ -409,6 +409,11 @@ struct SasLoopFrame {
 };
 
 struct SasRunState {
+    explicit SasRunState(IDirect3DDevice9* device = nullptr);
+    ~SasRunState();
+    SasRunState(const SasRunState&) = delete;
+    SasRunState& operator=(const SasRunState&) = delete;
+
     unsigned int commandIndex = 0;            // +0x00 next command to run
     unsigned int redirectedMask = 0;          // +0x04 bit0 = depth,
                                               //      bits 1..4 = color 0..3

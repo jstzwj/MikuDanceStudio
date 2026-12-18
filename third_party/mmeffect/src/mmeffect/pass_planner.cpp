@@ -445,238 +445,63 @@ static void MmeApplyRecordStateBlock(ModelData* record,
     device->SetViewport(&viewport);                       // slot 0x178
 }
 
-// [FUN_18005a410] Step the CURRENT TURN binding's first technique.
-// A fresh run state captures the current targets, and ScriptExternal parks
-// that state until the matching resume. Resource ownership does not select
-// this binding; the wrapper-keyed map lookup above does.
-static void MmeStepSceneRecord(ModelData* record, int techIndex)
+enum class ScenePhase { BeforeScene, AfterScene, Full };
+
+static void MmeRunSceneRecord(ModelData* record, ScenePhase phase, int techIndex = -1)
 {
-    IDirect3DDevice9* device = nullptr;
     MmeContext* ctx = g_context;
-    if (ctx != nullptr) {
-        device = ctx->device;
-    }
-    if (record == nullptr || device == nullptr) {
+    if (!ctx || !ctx->device || !record) {
         return;
     }
-    MaterialBinding* binding = MmeSceneRecordBinding(record);
-    if (binding == nullptr || binding->sas == nullptr ||
-        techIndex < 0 ||
-        techIndex >=
-            static_cast<int>(binding->sas->techniques.size())) {
+    auto* device = ctx->device;
+    auto* binding = MmeSceneRecordBinding(record);
+    auto* sas = binding ? binding->sas : nullptr;
+    if (phase == ScenePhase::Full && binding) {
+        techIndex = binding->sceneTechIndex;
+    }
+    if (!sas || techIndex < 0 || techIndex >= static_cast<int>(sas->techniques.size())) {
+        if (phase == ScenePhase::AfterScene) {
+            record->endSceneRun();
+        }
         return;
     }
-    // [0x18005a4eb-0x18005a51f, inside the binding/sas-valid branch] the
-    // +0x158 state-block prelude: MME_UpdateModelRenderSnapshot
-    // [FUN_180059ba0 L36-41] stores a POOLED binding-context state block at
-    // ModelData+0x158 (Captured) on the first whole-object host draw of
-    // every render-class 1/2 carrier - plan-B records are render-class 2, so
-    // the slot is LIVE for them, not vacuous. GetViewport -> Apply ->
-    // SetViewport: the block's device state is restored while the CURRENT
-    // viewport is preserved over it.
+
+    if (phase == ScenePhase::AfterScene && !record->runState()) {
+        return;
+    }
     MmeApplyRecordStateBlock(record, device);
-    // [0x18005a410] no suspended check and no completed-state exception: a
-    // step is the ownership transfer point for +0x358. Whatever state a
-    // PREVIOUS step left there (suspended at ScriptExternal, or completed
-    // with the index past the last command) is discarded now - the original
-    // overwrites the slot and leaks the old 0x88 object; the port releases
-    // it (no device restore is issued in either: the orphaned original
-    // state's epilogue never runs). The state created below is the one the
-    // P0-4 lifecycle protects: it stays at +0x358 until the post-walk
-    // resume (MmeFinishSceneRecord), the planner's viewport-change reset or
-    // the teardown destroys it.
-    if (record->runState() != nullptr) {
-        SasDestroyRunState(record->runState());
-        record->setRunState(nullptr);
+    if (phase == ScenePhase::BeforeScene) {
+        record->beginSceneRun(device);
     }
-    SasRunState* state = SasCreateRunState(device);
-    record->setRunState(state);
-    // [0x18005a50f] `*(dword*)(record+0xE8) = *(dword*)(record+0x168)` -
-    // re-sync the draw-type index (+0xE8) to the CACHED snapshot's
-    // draw_type_index (ModelData+0x168 = snapshot+0x30, the normalized type
-    // of the record the draw path last cached at +0x138). This makes the
-    // FUN_18005a1e0 change detector (drawTypeIndex vs the incoming record's
-    // +0x30) re-run the binding refresh on the record's next host draw after
-    // a different pass drew last.
-    record->setDrawTypeIndex(record->snapshot().draw_type_index);
-    // [0x18005a513] sub_18005A020(record, a2, record+0x138): model+0xE0 =
-    // &model+0x138 (the snapshot-pointer store; the +0xE0 slot is implicit
-    // in the port) + the whole-object binding's sub_18001B340 parameter
-    // walk - the matrix family (ids 0-23/52-54 via host vt+0/+8, the
-    // CONTROLOBJECT arrays 24-27 via vt+0x18), VIEWPORTPIXELSIZE (33 via
-    // vt+0x30), the step-time bools (60/62/69 via vt+0x60) and the ints
-    // (67/68 via vt+0x68) - reading the carrier's cached snapshot block.
-    // The port's unified binder (MmeBindStandardParameters ->
-    // MmeBindSemanticParameters) covers exactly those families through the
-    // same snapshot; this is the ONLY step-time bind and its values persist
-    // across the ScriptExternal suspension (the resume never re-runs A020).
-    // The per-subset A020 loop (sub_18002A210 walk, gated on
-    // !model+0x364 && materialCount > 0) never runs for scene carriers -
-    // the port's MmeSelectMaterialEffectBinding keeps it for renderClass 0.
-    MmeBindStandardParameters(record, binding, record->snapshot());
-    SasTechnique& tech = binding->sas->techniques[
-        static_cast<size_t>(techIndex)];
-    size_t logBefore = binding->sas->log.size();
-    // The walk parks at ScriptExternal (suspended) or runs to completion -
-    // either way the original (FUN_18005a410) keeps the 0x88 state at
-    // +0x358; it never frees it here. A completed walk leaves the index
-    // past the last command, so the post-walk resume (FUN_18005a5c0) runs
-    // no commands and only re-applies the restore epilogue
-    // (FUN_18001bbc0 LABEL_12 -> LABEL_13) before destroying the state.
-    // Freeing the completed state would null +0x358 at the resume and make
-    // the post walk re-run the whole technique a second time.
-    // [FUN_18005a410 0x18005a586 `cmp byte ptr [rdi+39h], 0` -> the
-    // `!(effect && tech && !sas+0x39)` walk gate] the step-mode walk is
-    // additionally skipped while the script run-failed latch is set - the
-    // state-block prelude, the fresh run state, the +0xE8 re-sync and the
-    // sub_18005A020 bind above have already run by then; ONLY the walk
-    // is gated.
-    if (!binding->sas->runFailed) {
-        // The walk's host slots (FUN_18005a740 / 0x18005A9C0 / the Clear
-        // dispatcher sub_18005AEE0) receive the carrier's ModelData self;
-        // the port publishes it for the walk's duration (R3/R8 seam).
+    if (phase != ScenePhase::AfterScene) {
+        record->setDrawTypeIndex(record->snapshot().draw_type_index);
+        MmeBindStandardParameters(record, binding, record->snapshot());
+    }
+
+    if (!sas->runFailed) {
+        auto& tech = sas->techniques[techIndex];
+        const size_t logBefore = sas->log.size();
+        auto* previous = ctx->sceneWalkCarrier;
         ctx->sceneWalkCarrier = record;
-        SasExecuteTechniqueStep(binding->sas, &tech, device, state);
-        ctx->sceneWalkCarrier = nullptr;
-        MmeFlushSasLogDelta(binding->sas, logBefore);
+        switch (phase) {
+            case ScenePhase::BeforeScene:
+                SasExecuteTechniqueStep(sas, &tech, device, record->runState());
+                break;
+            case ScenePhase::AfterScene:
+                SasResumeTechnique(sas, &tech, device, record->runState());
+                break;
+            case ScenePhase::Full: {
+                SasRunState state(device);
+                SasResumeTechnique(sas, &tech, device, &state);
+                break;
+            }
+        }
+        ctx->sceneWalkCarrier = previous;
+        MmeFlushSasLogDelta(sas, logBefore);
     }
-    // DefaultEffect belongs to the current queue wrapper. Script target
-    // redirects do not replace the turn's object-to-effect assignment map.
-}
-
-// [FUN_18005a5c0] resume the record's stepped technique to completion: the
-// post-scene commands run (the lighting/composite passes), the redirected
-// targets and the viewport restore, the run state is destroyed. The
-// technique comes from the caller's wrapper key (a2+56 -> the (id, carrier)
-// binding record's techniques[0]; FUN_18005e210's planB walk passes
-// ctx+0x168 at 0x18005e46a) - the SAME technique the step parked. A state
-// whose walk already completed (no ScriptExternal) resumes as a harmless
-// empty walk - only the restore epilogue re-applies - and is destroyed
-// here as well.
-static void MmeFinishSceneRecord(ModelData* record, int techIndex)
-{
-    IDirect3DDevice9* device = nullptr;
-    MmeContext* ctx = g_context;
-    if (ctx != nullptr) {
-        device = ctx->device;
+    if (phase == ScenePhase::AfterScene) {
+        record->endSceneRun();
     }
-    // The current turn's binding must survive through all carrier resumes.
-    // It is released at the turn boundary, after MmeRunPostEffect completes.
-    if (record == nullptr || device == nullptr) {
-        return;
-    }
-    MaterialBinding* binding = MmeSceneRecordBinding(record);
-    if (binding == nullptr || binding->sas == nullptr ||
-        techIndex < 0 ||
-        techIndex >=
-            static_cast<int>(binding->sas->techniques.size())) {
-        return;
-    }
-    SasTechnique& tech = binding->sas->techniques[
-        static_cast<size_t>(techIndex)];
-    if (record->runState() == nullptr) {
-        // The original (FUN_18005a5c0) passes +0x358 straight into
-        // FUN_18001bbc0 with no null check - a null state dereferences at
-        // `v17 = *a3` the moment the command list is non-empty. The
-        // structural invariant is that every resumed record was stepped
-        // first: FUN_18005a410 always leaves a state at +0x358 (suspended
-        // at ScriptExternal, or completed with the index past the last
-        // command). The port cannot reproduce the crash; a violation of
-        // that invariant is a no-op.
-        return;
-    }
-    // [0x18005a63b-0x18005a65f, inside the binding/sas-valid branch] the
-    // same +0x158 state-block prelude as the step (GetViewport -> Apply ->
-    // SetViewport; see MmeApplyRecordStateBlock). NOTE the resume has NO
-    // +0xE8 re-sync and NO sub_18005A020/B340 refresh - the step-time
-    // semantic values persist in the effect across the suspension. The ONLY
-    // context store is [0x18005a6c9] `*(record+0xE0) = record+0x138` (the
-    // current-subset pointer onto the cached snapshot) so the walk's per
-    // -pass B5B0 slot binds (0x18005a840 / 0x18005abc3) read THIS record -
-    // the port's equivalent is publishing ctx->sceneWalkCarrier around the
-    // walk below.
-    MmeApplyRecordStateBlock(record, device);
-    size_t logBefore = binding->sas->log.size();
-    // [FUN_18005a5c0 0x18005a5f2 `cmp byte ptr [rax+39h], 0` -> the
-    // `!(effect && tech && !sas+0x39)` walk gate] the post-scene walk is
-    // skipped while the run-failed latch is set, but the run state at +0x358
-    // is destroyed UNCONDITIONALLY right after (the original passes the
-    // destroy straight through the flagged branch).
-    if (!binding->sas->runFailed) {
-        ctx->sceneWalkCarrier = record;   // [0x18005a6c9] the walk host-self
-        SasResumeTechnique(binding->sas, &tech, device, record->runState());
-        ctx->sceneWalkCarrier = nullptr;
-        MmeFlushSasLogDelta(binding->sas, logBefore);
-    }
-    SasDestroyRunState(record->runState());
-    record->setRunState(nullptr);
-}
-
-// [FUN_18005a2c0] run the record's whole scene technique in one go:
-// FUN_18001bab0 stack-constructs a fresh 0x88 run state, walks the
-// technique via FUN_18001bbc0 in full mode (a4 = 0 - ScriptExternal is a
-// no-op, nothing suspends) and destroys the state. Unlike the step/resume
-// pair this never touches +0x358: preprocess-class records are not stepped.
-static void MmeFullRunSceneRecord(ModelData* record)
-{
-    IDirect3DDevice9* device = nullptr;
-    MmeContext* ctx = g_context;
-    if (ctx != nullptr) {
-        device = ctx->device;
-    }
-    if (record == nullptr || device == nullptr) {
-        return;
-    }
-    MaterialBinding* binding = MmeSceneRecordBinding(record);
-    if (binding == nullptr || binding->sas == nullptr ||
-        binding->sceneTechIndex < 0 ||
-        binding->sceneTechIndex >=
-            static_cast<int>(binding->sas->techniques.size())) {
-        return;
-    }
-    // [0x18005a313-0x18005a337, inside the binding/sas-valid branch] the
-    // same +0x158 state-block prelude as the step/resume pair (GetViewport
-    // -> Apply -> SetViewport; see MmeApplyRecordStateBlock), then the SAME
-    // +0xE8 re-sync and sub_18005A020 binding refresh the step does
-    // (`*(dword*)(record+0xE8) = *(dword*)(record+0x168)`; the A020 refresh
-    // = the entry resolve above + the Phase 3 per-subset seam).
-    MmeApplyRecordStateBlock(record, device);
-    record->setDrawTypeIndex(record->snapshot().draw_type_index);
-    // [0x18005a3d4] sub_18005A020(record, a2, record+0x138) - the SAME step
-    // -time semantic bind as MmeStepSceneRecord (the whole-object binding's
-    // sub_18001B340 walk over the carrier's cached snapshot), running BEFORE
-    // FUN_18001BAB0 - whose run-failed head gate below therefore fires only
-    // after the bind, exactly the original's ordering.
-    MmeBindStandardParameters(record, binding, record->snapshot());
-    // [FUN_18001BAB0 0x18001bb01 `!effect || !tech || sas+0x39 -> return 0`]
-    // the full-run entry checks the run-failed latch at its HEAD, before the
-    // run state is constructed: a latched effect draws NOTHING here (no
-    // walk, no restore - 05a2c0's prelude/re-sync/bind above have already
-    // run, mirroring the original calling BAB0 after them).
-    if (binding->sas->runFailed) {
-        return;
-    }
-    // The original resolves the full-run technique through the same wrapper
-    // key as the step/resume pair (sub_18005A2C0's a2 = ctx+0x168, passed by
-    // FUN_18005da50's planA walk at 0x18005e170 - the (turn id, carrier)
-    // binding record's techniques[0]; the record stores no per-turn
-    // technique choice, so the walk is ALWAYS the binding's first
-    // technique). The caller's MmeSceneWalkTechIndex gate already enforced
-    // the (id, carrier) hit: a hidden or unassigned carrier
-    // never reaches this body.
-    const int techIndex = binding->sceneTechIndex;
-    SasTechnique& tech = binding->sas->techniques[
-        static_cast<size_t>(techIndex)];
-    SasRunState* state = SasCreateRunState(device);
-    size_t logBefore = binding->sas->log.size();
-    // The walk host-self publication (same as the step/resume pair): the
-    // full run's Draw=Buffer/Geometry slots and Clear commands resolve THIS
-    // carrier (R3/R8 seam).
-    ctx->sceneWalkCarrier = record;
-    SasResumeTechnique(binding->sas, &tech, device, state);
-    ctx->sceneWalkCarrier = nullptr;
-    MmeFlushSasLogDelta(binding->sas, logBefore);
-    SasDestroyRunState(state);
 }
 
 } // namespace
@@ -714,20 +539,8 @@ void MmeResetObjectPlanState(ModelData* model)
     snap.toon_used = 0;                                 // +0x18c word [L72230]
     snap.effect_file_used = 0;
     snap.base_texture_present = 0;                      // +0x18e byte [L72231]
-    // [L72232-72235] release the Phase 3 SAS binding object at ModelData+0x358;
-    // the Phase 2 manager bindings are owned by the manager map.  The
-    // original sub_1800599A0 tail (0x180059a05..0x180059a16):
-    //   sub_180059A30(*(this+856)); *(this+856) = 0;
-    // i.e. destroy the run state parked at the slot and null it.  No device
-    // restore is issued - the orphaned state's epilogue never ran in the
-    // original either (a state destroyed here is one the post-walk resume
-    // never reached; step re-creates fresh, so the next walk re-captures).
-    // This is also the ownership anchor the MmeStepSceneRecord comment
-    // documents ("the planner's viewport-change reset ... destroys it").
-    if (model->runState() != nullptr) {
-        SasDestroyRunState(model->runState());
-        model->setRunState(nullptr);
-    }
+    // A viewport reset can interrupt a script before its scene resumes.
+    model->endSceneRun();
 }
 
 void MmeRefreshObjectPlan(ModelData* model, int hostIndex)
@@ -2270,7 +2083,7 @@ void MmeRunPostEffect(MmeContext* ctx)
         if (techIndex < 0) {
             continue;
         }
-        MmeFinishSceneRecord(record, techIndex);
+        MmeRunSceneRecord(record, ScenePhase::AfterScene, techIndex);
     }
 
     if (!hadBinding) {
@@ -2345,7 +2158,7 @@ void MmeReportDrawError(MmeContext* ctx)
         if (techIndex < 0) {
             continue;
         }
-        MmeStepSceneRecord(record, techIndex);
+        MmeRunSceneRecord(record, ScenePhase::BeforeScene, techIndex);
         if (record->runState() != nullptr) {
             bindingErrorFlags |= record->runState()->redirectedMask;
         }
@@ -2444,7 +2257,7 @@ void MmeReportDrawError(MmeContext* ctx)
         if (MmeSceneWalkTechIndex(ctx, ctx->passPlanA[i]) < 0) {
             continue;
         }
-        MmeFullRunSceneRecord(ctx->passPlanA[i]);
+        MmeRunSceneRecord(ctx->passPlanA[i], ScenePhase::Full);
     }
 
     // [L75426] FUN_18005d5c0: replay every queued background record so the

@@ -51,7 +51,6 @@ ModelData::ModelData(IDirect3DDevice9* device,
     , reserved_(nullptr)
     , cachedPerVertexValue_(-1)          // [180058c70 L77] +0x3c = -1
     , drawTypeIndex_(-1)                 // [L76] +0xe8 = -1
-    , runState_(nullptr)                 // [L363] +0x358 = 0
     , scriptClass_(0)
     , renderClass_(0)                    // +0x364
     , drawsGeometry_(1)                        // [L79] +0x368 = 1
@@ -106,10 +105,7 @@ ModelData::~ModelData()
 
 void ModelData::ClearSasBinding()
 {
-    if (runState_ != nullptr) {
-        SasDestroyRunState(runState_);
-        runState_ = nullptr;
-    }
+    endSceneRun();
     scriptClass_ = 0;
     renderClass_ = 0;
     drawsGeometry_ = 1;

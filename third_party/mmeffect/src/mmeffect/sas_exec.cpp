@@ -32,6 +32,7 @@
 #include <string.h>
 
 #include <cctype>
+#include <string_view>
 #include <unordered_map>
 
 // effect_engine.cpp exports this [0x180093660]; the script failure reporter
@@ -182,53 +183,6 @@ void SasNoteRunFailureFirstCause(SasEffect* sas, const char* where,
 }
 
 } // namespace
-
-// ===========================================================================
-// Script normalization [FUN_180018200 L19885-19941]
-// ===========================================================================
-
-// append ';' ; regex_replace("\\s*(;\\s*)+", ";") [DAT_1800b46b8] ;
-// regex_replace("^;", "") [DAT_1800b3d2c]. The fold only eats whitespace
-// ADJACENT to a ';' run - whitespace inside a token or around the '='
-// SURVIVES and is consumed by the tokenizer's own \s* anchors ("draw =
-// geometry;" is legal), while whitespace inside a value or command word
-// fails the token regex (see SasCompileTokenizer). Do NOT copy
-// FUN_18000c470's "\s+"-stripping STANDARDSGLOBAL normalization here.
-static std::string SasNormalizeScriptExec(const std::string& in) {
-    std::string s = in;
-    s += ';';
-    std::string out;
-    out.reserve(s.size());
-    size_t i = 0;
-    while (i < s.size()) {
-        size_t j = i;
-        while (j < s.size() && isspace(static_cast<unsigned char>(s[j]))) {
-            ++j;
-        }
-        if (j < s.size() && s[j] == ';') {
-            // [i, k) matches "\s*(;\s*)+": the whitespace run at i plus the
-            // whole following ';'/whitespace run collapses to one ';'.
-            size_t k = j;
-            while (k < s.size() && (s[k] == ';' ||
-                                    isspace(static_cast<unsigned char>(s[k])))) {
-                ++k;
-            }
-            out += ';';
-            i = k;
-        } else {
-            out += s[i];
-            ++i;
-        }
-    }
-    if (!out.empty() && out[0] == ';') {
-        out = out.substr(1);  // regex_replace("^;", "")
-    }
-    return out;
-}
-
-// ===========================================================================
-// FUN_180018200 - the compiler (flat command list, no loop unrolling)
-// ===========================================================================
 
 namespace {
 
@@ -601,102 +555,41 @@ static bool SasCompileToken(SasCompiler* c, const std::string& command,
     return true;  // warnings never abort the compile
 }
 
-// The tokenizer loop [FUN_180018200 L19956-21052]. Commands compile flat -
-// the loop commands stay in the list and execute at runtime with the loop
-// stack (the original's runtime state machine, FUN_18001bbc0 cases
-// 0xD/0xE/0xF).
-//
-// [0x1800188f0-0x180018d78] every token dispatches through FOUR submatch
-// extractions - wrapper slots m[3]/m[4]/m[5]/m[6] (the original's regex
-// wrapper reserves m[0..2], so the pattern's own groups 1..4 land at slots
-// 3..6): m[3] = the whole "cmd=value", m[4] = the command (\w+), m[5] = the
-// raw value, m[6] = the rest after ';'.
-//
-// [LABEL_188] every HARD compile error (unknown pass name, unknown texture
-// name, invalid target type, loop parameter missing/mistyped, clearsetcolor
-// parameter missing) logs its line, sets v29 = 1 and CONTINUES the loop -
-// already-pushed commands are kept and later tokens still compile (the
-// partial script still runs). Warnings (LABEL_238) continue without v29.
-//
-// [0x18001ae60 tail] when the regex stops matching and the residue is
-// non-empty, the residue is truncated at the FIRST ';' (sub_18001FA80 is a
-// forward memchr-based find, sub_18001E6D0 the substr - NOT rfind),
-// "Error: script syntax error: <residue>  <ctx>\n" is logged and v29 = 1;
-// nothing after the failure point compiles.
-static bool SasCompileTokenizer(SasCompiler* c, const std::string& script,
-                                std::vector<SasScriptCmd>* out) {
-    bool hadErrors = false;
-    std::string rest = script;
-    while (!rest.empty()) {
-        // regex ^\s*((\w+)\s*=\s*([^=;\s]*))\s*;\s*(.*) over the folded
-        // text. Greedy spans need no backtracking: a [^=;\s] char can never
-        // be consumed by a \s*, so a failed "\s*;" after the value or a
-        // failed "\s*=" after the command fails the whole match.
-        size_t i = 0;
-        while (i < rest.size() && isspace(static_cast<unsigned char>(rest[i]))) {
-            ++i;  // ^\s* (leading whitespace survived the fold)
+static bool ScriptSpace(char c) {
+    return isspace(static_cast<unsigned char>(c)) != 0;
+}
+
+static void SkipScriptSpace(std::string_view& text) {
+    while (!text.empty() && ScriptSpace(text.front())) {
+        text.remove_prefix(1);
+    }
+}
+
+// The value may be empty (LoopEnd=), but cannot contain spaces or another '='.
+static bool ParseCommand(std::string_view text, std::string& name, std::string& value) {
+    SkipScriptSpace(text);
+    name.clear();
+    while (!text.empty()) {
+        const auto c = static_cast<unsigned char>(text.front());
+        if (!isalnum(c) && c != '_') {
+            break;
         }
-        size_t cmdStart = i;
-        while (i < rest.size() &&
-               (isalnum(static_cast<unsigned char>(rest[i])) || rest[i] == '_')) {
-            ++i;  // (\w+) - at least one word char before the '='
-        }
-        if (i == cmdStart) {
-            break;  // no match -> tail (e.g. "=x;")
-        }
-        size_t cmdEnd = i;
-        while (i < rest.size() && isspace(static_cast<unsigned char>(rest[i]))) {
-            ++i;  // \s* before '='
-        }
-        if (i >= rest.size() || rest[i] != '=') {
-            break;  // no match -> tail (whitespace inside the command word)
-        }
-        ++i;  // '='
-        while (i < rest.size() && isspace(static_cast<unsigned char>(rest[i]))) {
-            ++i;  // \s* after '='
-        }
-        size_t valStart = i;
-        while (i < rest.size() && rest[i] != '=' && rest[i] != ';' &&
-               !isspace(static_cast<unsigned char>(rest[i]))) {
-            ++i;  // ([^=;\s]*) - e.g. "a=b=c;" fails below
-        }
-        size_t valEnd = i;
-        size_t j = i;
-        while (j < rest.size() && isspace(static_cast<unsigned char>(rest[j]))) {
-            ++j;  // \s* before ';'
-        }
-        if (j >= rest.size() || rest[j] != ';') {
-            break;  // no match -> tail (whitespace inside the value)
-        }
-        ++j;  // ';'
-        while (j < rest.size() && isspace(static_cast<unsigned char>(rest[j]))) {
-            ++j;  // \s* after ';'
-        }
-        std::string whole = rest.substr(cmdStart, valEnd - cmdStart);    // m[3]
-        std::string command = rest.substr(cmdStart, cmdEnd - cmdStart);  // m[4]
-        std::string value = rest.substr(valStart, valEnd - valStart);    // m[5]
-        rest = rest.substr(j);                                           // m[6]
-        // 0x180018E7E -> 0x180027610 -> ctype<char>::tolower precedes dispatch.
-        for (size_t k = 0; k < command.size(); ++k) {
-            command[k] = static_cast<char>(
-                tolower(static_cast<unsigned char>(command[k])));
-        }
-        // A false return now means "error line logged" - the loop continues
-        // either way (LABEL_188).
-        if (!SasCompileToken(c, command, value, whole, out)) {
-            hadErrors = true;
+        name.push_back(static_cast<char>(tolower(c)));
+        text.remove_prefix(1);
+    }
+    SkipScriptSpace(text);
+    if (name.empty() || text.empty() || text.front() != '=') {
+        return false;
+    }
+    text.remove_prefix(1);
+    SkipScriptSpace(text);
+    for (char c : text) {
+        if (ScriptSpace(c) || c == '=') {
+            return false;
         }
     }
-    if (!rest.empty()) {
-        size_t semi = rest.find(';');
-        if (semi != std::string::npos) {
-            rest = rest.substr(0, semi);
-        }
-        SasLogFormat(c->sas, "Error: script syntax error: %s  %s\n",
-                     rest.c_str(), c->ContextSuffix().c_str());
-        hadErrors = true;
-    }
-    return hadErrors;
+    value.assign(text);
+    return true;
 }
 
 }  // namespace
@@ -705,27 +598,38 @@ bool SasCompileScript(SasEffect* sas, const std::string& script,
                       D3DXHANDLE technique, D3DXHANDLE pass,
                       const std::string& techniqueName, const std::string& passName,
                       std::vector<SasScriptCmd>* out) {
-    (void)pass;
     if (sas == nullptr || out == nullptr) {
         return false;
     }
     out->clear();
-    SasCompiler c;
-    c.sas = sas;
-    c.techniqueHandle = technique;
-    c.techniqueName = techniqueName;
-    c.passName = passName;
-    c.hasPass = (pass != nullptr);
+    SasCompiler compiler{sas, technique, techniqueName, passName, pass != nullptr};
+    bool hadErrors = false;
+    std::string name, value;
+    std::string_view remaining(script);
+    while (!remaining.empty()) {
+        const size_t end = remaining.find(';');
+        auto token = remaining.substr(0, end);
+        remaining.remove_prefix(end == std::string_view::npos ? remaining.size() : end + 1);
+        SkipScriptSpace(remaining);
+        while (!token.empty() && ScriptSpace(token.back())) {
+            token.remove_suffix(1);
+        }
+        if (token.empty()) {
+            continue;
+        }
 
-    std::string normalized = SasNormalizeScriptExec(script);
-    if (normalized.empty()) {
-        return false;
+        // A syntax error ends the script. A bad reference only rejects this command.
+        if (!ParseCommand(token, name, value)) {
+            SasLogFormat(sas, "Error: script syntax error: %s  %s\n",
+                         std::string(token).c_str(), compiler.ContextSuffix().c_str());
+            hadErrors = true;
+            break;
+        }
+        SkipScriptSpace(token);
+        if (!SasCompileToken(&compiler, name, value, std::string(token), out)) {
+            hadErrors = true;
+        }
     }
-    // v29: nonzero once ANY hard error was logged (the compile itself always
-    // runs to completion). FUN_1800169D0/FUN_180017A80 OR it into their error
-    // returns and sub_18000BC0 merely SKIPS the sub_18001DD20 scan step - the
-    // effect is not rejected.
-    bool hadErrors = SasCompileTokenizer(&c, normalized, out);
     if (hadErrors) {
         sas->hasErrors = true;
     }
@@ -736,39 +640,37 @@ bool SasCompileScript(SasEffect* sas, const std::string& script,
 // FUN_18001b7b0 / FUN_180059a30 - the run state
 // ===========================================================================
 
-SasRunState* SasCreateRunState(IDirect3DDevice9* device) {
-    SasRunState* state = new SasRunState();
-    if (device != nullptr) {
-        for (int i = 0; i < 4; ++i) {
-            device->GetRenderTarget(static_cast<UINT>(i), &state->savedColor[i]);
-        }
-        device->GetDepthStencilSurface(&state->savedDepth);
-        device->GetViewport(&state->savedViewport);
-        // [FUN_18001b7b0 0x18001b883-0x18001ba1] the "current" viewport mirror
-        // starts as a full copy of the saved viewport (all six fields).
-        state->currentViewport = state->savedViewport;
-        // [FUN_18001b7b0 L56-59] stage the host clear defaults (MMHack
-        // GetClearColor / z = 1.0).
-        if (g_host.GetClearColor != nullptr) {
-            state->clearColor = g_host.GetClearColor(g_host.ctx);
-        }
-        state->clearDepth = 1.0f;
+SasRunState::SasRunState(IDirect3DDevice9* device) {
+    if (!device) {
+        return;
     }
-    return state;
+    for (UINT i = 0; i < 4; ++i) {
+        device->GetRenderTarget(i, &savedColor[i]);
+    }
+    device->GetDepthStencilSurface(&savedDepth);
+    device->GetViewport(&savedViewport);
+    currentViewport = savedViewport;
+    if (g_host.GetClearColor) {
+        clearColor = g_host.GetClearColor(g_host.ctx);
+    }
+}
+
+SasRunState::~SasRunState() {
+    for (auto* target : savedColor) {
+        if (target) {
+            target->Release();
+        }
+    }
+    if (savedDepth) {
+        savedDepth->Release();
+    }
+}
+
+SasRunState* SasCreateRunState(IDirect3DDevice9* device) {
+    return new SasRunState(device);
 }
 
 void SasDestroyRunState(SasRunState* state) {
-    if (state == nullptr) {
-        return;
-    }
-    for (int i = 0; i < 4; ++i) {
-        if (state->savedColor[i] != nullptr) {
-            state->savedColor[i]->Release();
-        }
-    }
-    if (state->savedDepth != nullptr) {
-        state->savedDepth->Release();
-    }
     delete state;
 }
 
@@ -1242,62 +1144,38 @@ static void SasReportError(SasEffect* sas, const SasTechnique* tech,
     SasLogLine(sas, "Failed to run the effect script:\n");
 }
 
-// ===========================================================================
-// FUN_18001bf80 - one pass entry
-// ===========================================================================
-
 HRESULT SasRunPassCommands(SasEffect* sas, SasTechnique* tech, SasPass* pass,
                            IDirect3DDevice9* device, SasRunState* state) {
-    if (sas == nullptr || device == nullptr || state == nullptr) {
+    if (!sas || !pass || !device || !state) {
         return E_POINTER;
     }
-    HRESULT finalHr = S_OK;
+    const D3DXHANDLE technique = tech ? tech->handle : nullptr;
     if (!pass->hasScript) {
-        // [FUN_18001bf80 no-script path 0x18001bffd-0x18001c012] the pass-script
-        // default is Draw=Geometry (REFERENCE.txt L1300): SetTechnique + host
-        // slot 0.
-        sas->effect->SetTechnique(tech != nullptr ? tech->handle : nullptr);
-        if (g_host.RunPass != nullptr) {
-            HRESULT hr = g_host.RunPass(g_host.ctx, sas, 0, pass->index);
-            if (hr != S_OK) {
-                SasReportError(sas, tech, pass, hr);
-                finalHr = hr;
-            }
+        sas->effect->SetTechnique(technique);
+        if (!g_host.RunPass) {
+            return S_OK;
         }
-        return finalHr;
-    }
-    // [FUN_18001bf80 0x18001bfef / 0x18001c047] When hasScript is true and the command list is empty
-    // ((end-begin)/24==0), return 0 immediately without drawing: a pass with an empty script
-    // does not use default host drawing (only passes without a Script annotation draw by default).
-    // The command loop below naturally does nothing for an empty list and returns S_OK, matching the original.
-    for (size_t i = 0; i < pass->cmds.size(); ++i) {
-        HRESULT hr = SasApplyCommandImpl(sas, pass->cmds[i], device, state,
-                                         tech != nullptr ? tech->handle : nullptr,
-                                         pass->index);
+        const HRESULT hr = g_host.RunPass(g_host.ctx, sas, 0, pass->index);
         if (hr != S_OK) {
-            // [FUN_18001bf80 0x18001c11f-0x18001c129] ids 1..9 return WITHOUT
-            // the pass-level report - the applier already produced the
-            // render-target failure report (LABEL_44/LABEL_160). Only the
-            // draw= failures take the FUN_18001BF80 report (LABEL_16).
-            if (pass->cmds[i].id == kSasCmdDrawGeometry ||
-                pass->cmds[i].id == kSasCmdDrawBuffer) {
+            SasReportError(sas, tech, pass, hr);
+        }
+        return hr;
+    }
+
+    for (const auto& cmd : pass->cmds) {
+        const HRESULT hr = SasApplyCommandImpl(sas, cmd, device, state, technique, pass->index);
+        if (hr != S_OK) {
+            if (cmd.id == kSasCmdDrawGeometry || cmd.id == kSasCmdDrawBuffer) {
                 SasReportError(sas, tech, pass, hr);
             }
-            finalHr = hr;
-            break;
+            return hr;
         }
     }
-    return finalHr;
+    return S_OK;
 }
-
-// ===========================================================================
-// FUN_18001bbc0 - the technique command walk (runtime state machine)
-// ===========================================================================
 
 namespace {
 
-// [FUN_18001bbc0 case 0xD skip-forward] when the runtime count is <= 0, jump
-// past the matching LoopEnd (nesting-aware static scan of the flat list).
 static unsigned int SasSkipLoopBody(const std::vector<SasScriptCmd>& cmds,
                                     unsigned int loopAtIndex) {
     unsigned int i = loopAtIndex + 1;
@@ -1318,207 +1196,120 @@ static unsigned int SasSkipLoopBody(const std::vector<SasScriptCmd>& cmds,
 }
 
 SasPass* SasFindPassByIndex(SasTechnique* tech, int index) {
-    for (size_t p = 0; p < tech->passes.size(); ++p) {
-        if (tech->passes[p].index == index) {
-            return &tech->passes[p];
+    auto& passes = tech->passes;
+    if (index >= 0 && static_cast<size_t>(index) < passes.size() &&
+        passes[index].index == index) {
+        return &passes[index];
+    }
+    // A missing D3DX pass leaves a gap in the original indices.
+    for (auto& pass : passes) {
+        if (pass.index == index) {
+            return &pass;
         }
     }
     return nullptr;
 }
 
-// The shared walk. stepMode = FUN_18001bbc0's a4: in step mode the
-// ScriptExternal command suspends (store the next index, return WITHOUT the
-// restore epilogue so the scene renders into the bound targets); in full
-// mode it is a no-op and the run completes with the LABEL_13 restore.
-HRESULT SasRunTechniqueWalk(SasEffect* sas, SasTechnique* tech,
-                            IDirect3DDevice9* device, SasRunState* state,
-                            bool stepMode, bool* suspendedOut) {
-    if (sas == nullptr || tech == nullptr || device == nullptr || state == nullptr) {
-        return E_POINTER;
-    }
-    ID3DXEffect* effect = sas->effect;
-    const std::vector<SasScriptCmd>& cmds = tech->cmds;
-    HRESULT finalHr = S_OK;
-    if (suspendedOut != nullptr) {
-        *suspendedOut = false;
-    }
-
-    if (!tech->hasScript) {
-        // [FUN_18001bbc0 0x18001bc22-0x18001bc8b] a technique with NO Script
-        // annotation has no compiled command table. In step mode (a4=1) the
-        // walk returns 0 immediately at 0x18001bc2a - no suspension, no
-        // restore - so the technique "completes" for the step recorder. In
-        // full mode (a4=0) the walk takes GetTechniqueDesc.Passes
-        // (vtable+40) and runs every pass through ID3DXEffect::GetPass
-        // (vtable+112) + FUN_18001bf80, stopping at the first failure, then
-        // reaches the LABEL_13 restore epilogue.
-        if (stepMode) {
-            return S_OK;
-        }
-        for (size_t p = 0; p < tech->passes.size(); ++p) {
-            HRESULT hr = SasRunPassCommands(sas, tech, &tech->passes[p], device,
-                                            state);
-            if (hr != S_OK) {
-                finalHr = hr;
-                break;
-            }
-        }
-        state->suspended = false;
-        SasRestoreRunState(device, state);   // LABEL_13
-        // [FUN_18001bbc0 tail 0x18001bdb7] a walk that ends at LABEL_13 with
-        // a nonzero result latches the sas+0x39 run-failed flag (one-way
-        // until the effect is unloaded; see SasEffect::runFailed).
-        if (finalHr != S_OK) {
-            SasNoteRunFailureFirstCause(sas, "technique pass loop",
-                                        -1, -1, finalHr);
-            sas->runFailed = true;
-        }
-        return finalHr;
-    }
-
-    // A technique WITH a Script annotation walks its (possibly empty - e.g.
-    // renderport-only) compiled table; an exhausted list falls straight
-    // through to the epilogue like the original's 0x18001bccc bounds check.
-    while (state->commandIndex < cmds.size()) {
-        const SasScriptCmd& cmd = cmds[state->commandIndex];
-        bool advance = true;
+HRESULT RunScript(SasEffect* sas, SasTechnique* tech, IDirect3DDevice9* device,
+                  SasRunState* state, bool stopAtExternal) {
+    auto& loops = state->loopStack;
+    unsigned int next = state->commandIndex;
+    while (next < tech->cmds.size()) {
+        const unsigned int index = next++;
+        const auto& cmd = tech->cmds[index];
+        HRESULT hr = S_OK;
         switch (cmd.id) {
-            case kSasCmdPass: {
-                // [case 0] FUN_18001bf80 for the named pass.
-                SasPass* pass = SasFindPassByIndex(tech, cmd.value);
-                if (pass != nullptr) {
-                    HRESULT hr = SasRunPassCommands(sas, tech, pass, device, state);
-                    if (hr != S_OK) {
-                        finalHr = hr;
-                        // LABEL_13 early-out: latch the run-failed flag.
-                        SasNoteRunFailureFirstCause(
-                            sas, "Pass command loop",
-                            static_cast<int>(state->commandIndex),
-                            kSasCmdPass, hr);
-                        sas->runFailed = true;
-                        SasRestoreRunState(device, state);
-                        return finalHr;
-                    }
+            case kSasCmdPass:
+                if (auto* pass = SasFindPassByIndex(tech, cmd.value)) {
+                    hr = SasRunPassCommands(sas, tech, pass, device, state);
                 }
                 break;
-            }
             case kSasCmdScriptExternal:
-                if (stepMode) {
-                    // [case 0xC, a4 = 1] store the next command index and
-                    // return - the suspension point. The redirects stay
-                    // bound so the host scene turn renders into them.
+                if (stopAtExternal) {
+                    state->commandIndex = next;
                     state->suspended = true;
-                    if (suspendedOut != nullptr) {
-                        *suspendedOut = true;
-                    }
                     return S_OK;
                 }
-                // [a4 = 0] full mode: the scene render already happened
-                // between the step and this resume - a no-op.
                 break;
             case kSasCmdLoopByCount: {
-                // [case 0xD] evaluate the count at runtime; <= 0 skips the
-                // whole body, > 0 pushes a loop frame.
                 int count = 0;
-                if (!SasReadLoopParameterNow(effect, cmd.param, &count) ||
-                    count <= 0) {
-                    state->commandIndex = SasSkipLoopBody(cmds, state->commandIndex);
-                    advance = false;
-                    break;
+                if (SasReadLoopParameterNow(sas->effect, cmd.param, &count) && count > 0) {
+                    loops.push_back({static_cast<int>(index), 0, count});
+                } else {
+                    next = SasSkipLoopBody(tech->cmds, index);
                 }
-                SasLoopFrame frame;
-                frame.commandIndex = static_cast<int>(state->commandIndex);
-                frame.iteration = 0;
-                frame.count = count;
-                state->loopStack.push_back(frame);
                 break;
             }
-            case kSasCmdLoopGetIndex: {
-                // [case 0xE 0x18001bd7c-0x18001bd94] the SetInt is
-                // UNCONDITIONAL: v30 starts at 0 and only takes the top
-                // frame's counter when the loop stack is non-empty - an empty
-                // stack writes 0.
-                int iteration = 0;
-                if (!state->loopStack.empty()) {
-                    iteration = state->loopStack.back().iteration;
-                }
-                effect->SetInt(cmd.param, iteration);
+            case kSasCmdLoopGetIndex:
+                sas->effect->SetInt(cmd.param, loops.empty() ? 0 : loops.back().iteration);
                 break;
-            }
-            case kSasCmdLoopEnd: {
-                // [case 0xF] advance the counter; pop when exhausted,
-                // otherwise jump back to just after the LoopByCount entry.
-                if (!state->loopStack.empty()) {
-                    SasLoopFrame& frame = state->loopStack.back();
-                    frame.iteration += 1;
-                    if (frame.iteration >= frame.count) {
-                        state->loopStack.pop_back();
+            case kSasCmdLoopEnd:
+                if (!loops.empty()) {
+                    auto& loop = loops.back();
+                    if (++loop.iteration < loop.count) {
+                        next = loop.commandIndex + 1;
                     } else {
-                        state->commandIndex =
-                            static_cast<unsigned int>(frame.commandIndex);
-                        advance = true;  // the ++ below lands after LoopByCount
-                        break;
+                        loops.pop_back();
                     }
                 }
                 break;
-            }
-            case kSasCmdDrawGeometry:
-            case kSasCmdDrawBuffer:
-                // Technique level: pass-script-only commands per REFERENCE.txt
-                // (FUN_18001bbc0's default case skips them).
-                break;
-            default: {
+            default:
                 if (cmd.id >= kSasCmdRenderColorTarget0 && cmd.id <= kSasCmdClearEx) {
-                    // [cases 1..9] FUN_18001c760 against the shared state.
-                    // On failure the walk goes STRAIGHT to the LABEL_13
-                    // epilogue - no extra report here (the applier's own
-                    // render-target report is the only one) - and the
-                    // run-failed flag latches like every LABEL_13 exit with
-                    // a nonzero result.
-                    HRESULT hr = SasApplyCommandImpl(sas, cmd, device, state,
-                                                     tech->handle, -1);
-                    if (hr != S_OK) {
-                        finalHr = hr;
-                        SasNoteRunFailureFirstCause(
-                            sas, "script command",
-                            static_cast<int>(state->commandIndex),
-                            cmd.id, hr);
-                        sas->runFailed = true;
-                        SasRestoreRunState(device, state);   // LABEL_13 early-out
-                        return finalHr;
-                    }
+                    hr = SasApplyCommandImpl(sas, cmd, device, state, tech->handle, -1);
                 }
                 break;
-            }
         }
-        if (advance) {
-            state->commandIndex += 1;
+        if (hr != S_OK) {
+            const char* source = cmd.id == kSasCmdPass ? "Pass command loop" : "script command";
+            SasNoteRunFailureFirstCause(sas, source, static_cast<int>(index), cmd.id, hr);
+            return hr;
+        }
+    }
+    state->commandIndex = next;
+    return S_OK;
+}
+
+HRESULT RunTechnique(SasEffect* sas, SasTechnique* tech, IDirect3DDevice9* device,
+                     SasRunState* state, bool stopAtExternal) {
+    if (!sas || !tech || !device || !state) {
+        return E_POINTER;
+    }
+    state->suspended = false;
+    HRESULT hr = S_OK;
+    if (tech->hasScript) {
+        hr = RunScript(sas, tech, device, state, stopAtExternal);
+        if (state->suspended) {
+            // The scene must draw into the targets selected by the script.
+            return S_OK;
+        }
+    } else if (!stopAtExternal) {
+        for (auto& pass : tech->passes) {
+            hr = SasRunPassCommands(sas, tech, &pass, device, state);
+            if (hr != S_OK) {
+                SasNoteRunFailureFirstCause(sas, "technique pass loop", -1, -1, hr);
+                break;
+            }
         }
     }
 
-    // Script complete: the LABEL_13 epilogue (restore redirects + viewport).
-    state->suspended = false;
+    if (hr != S_OK) {
+        sas->runFailed = true;
+    }
     SasRestoreRunState(device, state);
-    return finalHr;
+    return hr;
 }
 
 }  // namespace
 
 bool SasExecuteTechniqueStep(SasEffect* sas, SasTechnique* tech,
                              IDirect3DDevice9* device, SasRunState* state) {
-    bool suspended = false;
-    SasRunTechniqueWalk(sas, tech, device, state, true, &suspended);
-    return suspended;
+    return RunTechnique(sas, tech, device, state, true) == S_OK && state->suspended;
 }
 
 HRESULT SasResumeTechnique(SasEffect* sas, SasTechnique* tech,
                            IDirect3DDevice9* device, SasRunState* state) {
-    return SasRunTechniqueWalk(sas, tech, device, state, false, nullptr);
+    return RunTechnique(sas, tech, device, state, false);
 }
-
-// ===========================================================================
-// Parent-facing execution wrapper (object-class techniques)
-// ===========================================================================
 
 void SasExecuteTechnique(SasEffect* sas, IDirect3DDevice9* device, int techIndex,
                          int subset) {
@@ -1542,9 +1333,8 @@ void SasExecuteTechnique(SasEffect* sas, IDirect3DDevice9* device, int techIndex
     if (!SasIsSubsetAllowed(sas, techIndex, subset)) {
         return;
     }
-    SasRunState* state = SasCreateRunState(device);
-    SasResumeTechnique(sas, &t, device, state);
-    SasDestroyRunState(state);
+    SasRunState state(device);
+    SasResumeTechnique(sas, &t, device, &state);
 }
 
 // ===========================================================================

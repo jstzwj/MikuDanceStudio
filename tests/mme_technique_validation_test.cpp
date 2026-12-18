@@ -3,6 +3,7 @@
 #include "../third_party/mmeffect/src/mmeffect/effect_engine.cpp"
 #include "../third_party/mmeffect/src/mmeffect/emm_manager.cpp"
 #include "sas_exec.h"
+#include "d3d9_device_fixture.hpp"
 
 #include <cstdio>
 #include <cstdint>
@@ -42,6 +43,26 @@ void Order(mme::SasEffect& sas) {
     for (const auto& technique : sas.techniques) {
         sas.techniqueOrder.push_back(technique.handle);
     }
+}
+
+void ScriptContinuation() {
+    SnapshotDeviceFixture device(nullptr);
+    mme::SasEffect effect;
+    mme::SasTechnique technique;
+    technique.hasScript = true;
+    mme::SasRunState state;
+    const char* script = " ; ScriptExternal = Color ; ; scriptexternal=color ";
+    Check(!mme::SasCompileScript(&effect, script, nullptr, nullptr, "Main", "",
+                                 &technique.cmds) && technique.cmds.size() == 2,
+          "two external commands should compile");
+    for (unsigned next = 1; next <= 2; ++next) {
+        Check(mme::SasExecuteTechniqueStep(&effect, &technique, &device, &state) &&
+                  state.suspended && state.commandIndex == next,
+              "a step should stop immediately after each external command");
+    }
+    Check(!mme::SasExecuteTechniqueStep(&effect, &technique, &device, &state) &&
+              !state.suspended && state.commandIndex == 2,
+          "stepping past the last external command should finish");
 }
 
 void AssignmentFailures() {
@@ -170,6 +191,7 @@ void AssignmentFailures() {
 }
 
 int main() {
+    ScriptContinuation();
     const bool oldSkip = mme::g_skipValidation;
     mme::g_skipValidation = false;
     auto source = std::make_shared<mme::LoadedEffect>();

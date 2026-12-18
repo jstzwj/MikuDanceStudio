@@ -10,6 +10,7 @@
 #include "object_plan_state.h"
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -74,8 +75,11 @@ public:
     // no commands); resumed + destroyed by the post walk. Also destroyed by
     // the plan-state reset / shutdown walks. A null state at the resume is
     // impossible in the original (FUN_18001bbc0 would dereference null).
-    SasRunState* runState() const { return runState_; }
-    void setRunState(SasRunState* value) { runState_ = value; }
+    SasRunState* runState() const { return runState_.get(); }
+    void beginSceneRun(IDirect3DDevice9* device) {
+        runState_ = std::make_unique<SasRunState>(device);
+    }
+    void endSceneRun() { runState_.reset(); }
 
     // Reset the SAS binding fields (effect unassigned / model unregistered):
     // destroy a suspended run state and restore the plain-object class flags
@@ -215,7 +219,7 @@ private:
     std::vector<std::wstring> materialNamesEn_; // +0xc0
     int                   cachedPerVertexValue_;// +0x3c (init -1)
     int                   drawTypeIndex_;      // +0xe8 (init -1)
-    SasRunState*          runState_;            // +0x358 (0)
+    std::unique_ptr<SasRunState> runState_;
     unsigned char         postEffectSnapshotGate_ = 0;  // orig +0x3c byte
     unsigned char         postEffectFailedFlag_ = 0;    // orig +0x3d byte
     int                   scriptClass_;      // +0x360 (scriptClass when a
