@@ -50,40 +50,60 @@ struct SasSemanticEntry {
 };
 
 const SasSemanticEntry kSemanticTable[] = {
-    {0x00, "World", 2, 3, 16}, {0x01, "WorldInverse", 2, 3, 16},
-    {0x02, "WorldTranspose", 2, 3, 16}, {0x03, "WorldInverseTranspose", 2, 3, 16},
-    {0x04, "View", 2, 3, 16}, {0x05, "ViewInverse", 2, 3, 16},
-    {0x06, "ViewTranspose", 2, 3, 16}, {0x07, "ViewInverseTranspose", 2, 3, 16},
-    {0x08, "Projection", 2, 3, 16}, {0x09, "ProjectionInverse", 2, 3, 16},
-    {0x0A, "ProjectionTranspose", 2, 3, 16}, {0x0B, "ProjectionInverseTranspose", 2, 3, 16},
-    {0x0C, "WorldView", 2, 3, 16}, {0x0D, "WorldViewInverse", 2, 3, 16},
-    {0x0E, "WorldViewTranspose", 2, 3, 16}, {0x0F, "WorldViewInverseTranspose", 2, 3, 16},
-    {0x10, "ViewProjection", 2, 3, 16}, {0x11, "ViewProjectionInverse", 2, 3, 16},
-    {0x12, "ViewProjectionTranspose", 2, 3, 16}, {0x13, "ViewProjectionInverseTranspose", 2, 3, 16},
-    {0x14, "WorldViewProjection", 2, 3, 16}, {0x15, "WorldViewProjectionInverse", 2, 3, 16},
-    {0x16, "WorldViewProjectionTranspose", 2, 3, 16},
-    {0x17, "WorldViewProjectionInverseTranspose", 2, 3, 16},
-    {0x18, "Diffuse", 1, 3, 4}, {0x19, "Ambient", 1, 3, 4},
-    {0x1A, "Emissive", 1, 3, 4}, {0x1B, "Specular", 1, 3, 4},
-    {0x1F, "Position", 1, 3, 4}, {0x20, "Direction", 1, 3, 4},
-    {0x1C, "ToonColor", 1, 3, 4}, {0x1D, "EdgeColor", 1, 3, 4},
-    {0x1E, "SpecularPower", 1, 3, 255}, {0x21, "ViewportPixelSize", 1, 3, 2},
-    {0x22, "Time", 0, 3, 1}, {0x23, "ElapsedTime", 0, 3, 1},
-    {0x24, "Time2", 0, 3, 1}, {0x25, "ElapsedTime2", 0, 3, 1},
-    {0x26, "RenderColorTarget", 4, 5, 0}, {0x27, "RenderDepthStencilTarget", 4, 5, 0},
-    {0x28, "ControlObject", 1, 3, 255}, {0x29, "MaterialTexture", 4, 5, 0},
-    {0x2A, "MaterialSphereMap", 4, 5, 0}, {0x2B, "MaterialToonTexture", 4, 5, 0},
-    {0x2F, "MousePosition", 1, 3, 2}, {0x30, "LeftMouseDown", 1, 3, 4},
-    {0x31, "MiddleMouseDown", 1, 3, 4}, {0x32, "RightMouseDown", 1, 3, 4},
-    {0x2D, "AnimatedTexture", 4, 5, 0}, {0x2E, "OffScreenRenderTarget", 4, 5, 0},
-    {0x33, "TextureValue", 1, 3, 4},
-    {0x4A, "AddingTexture", 1, 3, 4}, {0x4B, "MultiplyingTexture", 1, 3, 4},
-    {0x4C, "AddingSphereTexture", 1, 3, 4}, {0x4D, "MultiplyingSphereTexture", 1, 3, 4},
-    {0x4E, "GroundShadowColor", 1, 3, 4}
+    {kSasWorld, "World", 2, 3, 16}, {kSasWorldInverse, "WorldInverse", 2, 3, 16},
+    {kSasWorldTranspose, "WorldTranspose", 2, 3, 16}, {kSasWorldInverseTranspose, "WorldInverseTranspose", 2, 3, 16},
+    {kSasView, "View", 2, 3, 16}, {kSasViewInverse, "ViewInverse", 2, 3, 16},
+    {kSasViewTranspose, "ViewTranspose", 2, 3, 16}, {kSasViewInverseTranspose, "ViewInverseTranspose", 2, 3, 16},
+    {kSasProjection, "Projection", 2, 3, 16}, {kSasProjectionInverse, "ProjectionInverse", 2, 3, 16},
+    {kSasProjectionTranspose, "ProjectionTranspose", 2, 3, 16}, {kSasProjectionInverseTranspose, "ProjectionInverseTranspose", 2, 3, 16},
+    {kSasWorldView, "WorldView", 2, 3, 16}, {kSasWorldViewInverse, "WorldViewInverse", 2, 3, 16},
+    {kSasWorldViewTranspose, "WorldViewTranspose", 2, 3, 16}, {kSasWorldViewInverseTranspose, "WorldViewInverseTranspose", 2, 3, 16},
+    {kSasViewProjection, "ViewProjection", 2, 3, 16}, {kSasViewProjectionInverse, "ViewProjectionInverse", 2, 3, 16},
+    {kSasViewProjectionTranspose, "ViewProjectionTranspose", 2, 3, 16}, {kSasViewProjectionInverseTranspose, "ViewProjectionInverseTranspose", 2, 3, 16},
+    {kSasWorldViewProjection, "WorldViewProjection", 2, 3, 16}, {kSasWorldViewProjectionInverse, "WorldViewProjectionInverse", 2, 3, 16},
+    {kSasWorldViewProjectionTranspose, "WorldViewProjectionTranspose", 2, 3, 16},
+    {kSasWorldViewProjectionInverseTranspose, "WorldViewProjectionInverseTranspose", 2, 3, 16},
+    {kSasDiffuse, "Diffuse", 1, 3, 4}, {kSasAmbient, "Ambient", 1, 3, 4},
+    {kSasEmissive, "Emissive", 1, 3, 4}, {kSasSpecular, "Specular", 1, 3, 4},
+    {kSasPosition, "Position", 1, 3, 4}, {kSasDirection, "Direction", 1, 3, 4},
+    {kSasToonColor, "ToonColor", 1, 3, 4}, {kSasEdgeColor, "EdgeColor", 1, 3, 4},
+    {kSasSpecularPower, "SpecularPower", 1, 3, 255}, {kSasViewportPixelSize, "ViewportPixelSize", 1, 3, 2},
+    {kSasTime, "Time", 0, 3, 1}, {kSasElapsedTime, "ElapsedTime", 0, 3, 1},
+    {kSasTime2, "Time2", 0, 3, 1}, {kSasElapsedTime2, "ElapsedTime2", 0, 3, 1},
+    {kSasRenderColorTarget, "RenderColorTarget", 4, 5, 0}, {kSasRenderDepthStencilTarget, "RenderDepthStencilTarget", 4, 5, 0},
+    {kSasControlObject, "ControlObject", 1, 3, 255}, {kSasMaterialTexture, "MaterialTexture", 4, 5, 0},
+    {kSasMaterialSphereMap, "MaterialSphereMap", 4, 5, 0}, {kSasMaterialToonTexture, "MaterialToonTexture", 4, 5, 0},
+    {kSasMousePosition, "MousePosition", 1, 3, 2}, {kSasLeftMouseDown, "LeftMouseDown", 1, 3, 4},
+    {kSasMiddleMouseDown, "MiddleMouseDown", 1, 3, 4}, {kSasRightMouseDown, "RightMouseDown", 1, 3, 4},
+    {kSasAnimatedTexture, "AnimatedTexture", 4, 5, 0}, {kSasOffScreenRenderTarget, "OffScreenRenderTarget", 4, 5, 0},
+    {kSasTextureValue, "TextureValue", 1, 3, 4},
+    {kSasAddingTexture, "AddingTexture", 1, 3, 4}, {kSasMultiplyingTexture, "MultiplyingTexture", 1, 3, 4},
+    {kSasAddingSphereTexture, "AddingSphereTexture", 1, 3, 4}, {kSasMultiplyingSphereTexture, "MultiplyingSphereTexture", 1, 3, 4},
+    {kSasGroundShadowColor, "GroundShadowColor", 1, 3, 4}
 };
 
 // [0x1800B36A0..0x1800B39A8] parameter-name table, 24 entries of 32 bytes
 // (matWorld..SphCMul): matched by _stricmp against D3DXPARAMETER_DESC.Name.
+static const SasSemanticEntry* FindSemantic(const D3DXPARAMETER_DESC& parameter) {
+    if (!parameter.Semantic)
+        return nullptr;
+    for (const auto& entry : kSemanticTable) {
+        if (_stricmp(parameter.Semantic, entry.name) != 0)
+            continue;
+        if (parameter.Class == D3DXPC_OBJECT &&
+            ((entry.id >= kSasDiffuse && entry.id <= kSasSpecular) ||
+             (entry.id >= kSasSpecularPower && entry.id <= kSasDirection)))
+            return nullptr;
+        return &entry;
+    }
+    return nullptr;
+}
+
+SasSemanticId SasParameterSemantic(const D3DXPARAMETER_DESC& parameter) {
+    const auto* entry = FindSemantic(parameter);
+    return entry ? static_cast<SasSemanticId>(entry->id) : kSasUnknownSemantic;
+}
+
 const SasSemanticEntry kNameTable[] = {
     {0x34, "matWorld", 2, 3, 16}, {0x14, "matWorldViewProj", 2, 3, 16},
     {0x35, "matLightViewProj", 2, 3, 16}, {0x36, "matRotate", 2, 3, 16},
@@ -1227,6 +1247,22 @@ static bool SasValidateAgainstEntry(const SasSemanticEntry& e,
     return true;
 }
 
+const char* SasNamedParameter(const D3DXPARAMETER_DESC& parameter) {
+    if (!parameter.Name)
+        return nullptr;
+    for (const auto& entry : kNameTable) {
+        if (_stricmp(parameter.Name, entry.name) != 0)
+            continue;
+        if (SasValidateAgainstEntry(entry, parameter, true))
+            return entry.name;
+        if (entry.id >= 0x3F && entry.id <= 0x42)
+            MmeLogWrite((std::string("Error: type of parameter '") + parameter.Name +
+                         "' is invalid.\n").c_str(), 0);
+        break;
+    }
+    return nullptr;
+}
+
 // [FUN_18000c470 L12284-12306 + L19885-19917] script normalization:
 // append ';', remove "\s+" (c470) / collapse "\s*(;\s*)+" -> ";" (18200),
 // strip a leading ';'. This port uses the combined c470 behavior for the
@@ -1387,7 +1423,6 @@ static void SasValidateParameters(SasEffect* sas) {
             continue;
         }
         const char* name = (pd.Name != nullptr) ? pd.Name : "(null)";
-        const char* semantic = (pd.Semantic != nullptr) ? pd.Semantic : "";
 
         bool matched = false;
         bool invalid = false;
@@ -1397,34 +1432,19 @@ static void SasValidateParameters(SasEffect* sas) {
         // table carries the per-semantic exceptions (float3 for float4,
         // scalar/matrix ControlObject, ...) - SasValidateAgainstEntry runs
         // non-strict here, strict=false.
-        for (size_t k = 0; k < sizeof(kSemanticTable) / sizeof(kSemanticTable[0]); ++k) {
-            if (_stricmp(semantic, kSemanticTable[k].name) != 0) {
-                continue;
-            }
-            // [0x18000e4e9-0x18000e52c] Class==D3DXPC_OBJECT with one of
-            // DIFFUSE/AMBIENT/EMISSIVE/SPECULAR/SPECULARPOWER/POSITION/
-            // DIRECTION skips the table A validation entirely (NO error)
-            // and falls through to the name table B walk below.
-            if (pd.Class == D3DXPC_OBJECT &&
-                (kSemanticTable[k].id == 0x18 || kSemanticTable[k].id == 0x19 ||
-                 kSemanticTable[k].id == 0x1A || kSemanticTable[k].id == 0x1B ||
-                 kSemanticTable[k].id == 0x1E || kSemanticTable[k].id == 0x1F ||
-                 kSemanticTable[k].id == 0x20)) {
-                break;  // leave matched=false -> table B runs
-            }
+        if (const auto* entry = FindSemantic(pd)) {
             matched = true;
-            semanticId = kSemanticTable[k].id;
-            if (!SasValidateAgainstEntry(kSemanticTable[k], pd, false)) {
+            semanticId = entry->id;
+            if (!SasValidateAgainstEntry(*entry, pd, false)) {
                 invalid = true;
                 // [L12508-12515] "Error: type of parameter '%s' is invalid
                 // (semantic: %s).\n"
                 SasLogFormat(sas,
                              "Error: type of parameter '%s' is invalid (semantic: %s).\n",
-                             name, kSemanticTable[k].name);
+                             name, entry->name);
             } else if (SasRegisterSemantic(sas, semanticId, param) != 0) {
                 invalid = true;
             }
-            break;
         }
 
         // Table B: name match [L12559-12576]; strict, no exceptions
@@ -1485,6 +1505,12 @@ static void SasValidateParameters(SasEffect* sas) {
             } else {
                 SasControlObject control;
                 control.param = param;
+                if (pd.Type == D3DXPT_BOOL)
+                    control.output = ControlOutput::Visibility;
+                else if (pd.Class == D3DXPC_MATRIX_ROWS || pd.Class == D3DXPC_MATRIX_COLUMNS)
+                    control.output = ControlOutput::Matrix;
+                else if (pd.Class == D3DXPC_VECTOR)
+                    control.output = pd.Columns == 4 ? ControlOutput::Vector4 : ControlOutput::Vector3;
                 if (SasGetAnnotationString(effect, param, "Name", 1,
                                            &control.objectName, sas)) {
                     std::string item;

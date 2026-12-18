@@ -1,6 +1,12 @@
 // Exercise the production loader with real D3DX, files and include resolution.
 // Native references: x86 MMEffect RVA 0xCD10 (A), x64 RVA 0xC16A (W).
 #include "effect_engine.h"
+#include "material_bind.h"
+#include "model_data.h"
+#include "mikudancestudio/globals.hpp"
+#include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/model.hpp"
+#include <cmath>
 #include "d3d9_device_fixture.hpp"
 #include "mme_context.h"
 #include "sas_exec.h"
@@ -241,6 +247,157 @@ struct ScriptDevice : SnapshotDeviceFixture {
     }
 };
 
+void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& directory) {
+    const auto path = directory / "parameters.fx";
+    Write(path, R"fx(
+        float4x4 W : WORLD;
+        float4x4 MatWorld;
+        float4x4 matRotate : VIEWPROJECTION;
+        float4x4 Inv : WORLDINVERSETRANSPOSE;
+        float4x4 VP : VIEWPROJECTION;
+        float4x4 WVP : WORLDVIEWPROJECTION;
+        float4x4 Shadow : VIEWPROJECTION < string Object = "Light"; >;
+        float4x4 ShadowWVP : WORLDVIEWPROJECTION < string Object = "Light"; >;
+        float3 Eye : POSITION < string Object = "Camera"; >;
+        float4 Sun : DIFFUSE < string Object = "Light"; >;
+        float4 Tint : MULTIPLYINGTEXTURE;
+        float3 MaterialColor : DIFFUSE;
+        float4x4 Bone : CONTROLOBJECT < string name = "(self)"; string item = "hand"; >;
+        float Morph : CONTROLOBJECT < string name = "(self)"; string item = "smile"; >;
+        float T : TIME;
+        float DT : ELAPSEDTIME;
+        float T2 : TIME2;
+        float DT2 : ELAPSEDTIME2;
+        bool Visible : CONTROLOBJECT < string name = "(self)"; >;
+        float3 Location : CONTROLOBJECT < string name = "(OffscreenOwner)"; >;
+        float Scale : CONTROLOBJECT < string name = "(self)"; >;
+        float4x4 ParentBone : CONTROLOBJECT <
+            string name = "(AttachedModel)"; string item = "(AttachedBone)"; >;
+        float Fallback : CONTROLOBJECT < string name = "missing.x"; >;
+        technique Main { pass P {} }
+    )fx");
+    auto source = mme::MmeEngineLoadEffectFile(device, mme::MmeWideToAnsi(path.c_str()));
+    Check(source && source->effect && source->sas, "compile semantic parameters");
+    auto* effect = source->effect;
+    mme::MaterialBinding binding;
+    binding.effect = effect;
+    binding.sas = source->sas;
+    auto app = std::make_unique<mikudancestudio::MMDApp>();
+    std::memset(&app->state, 0, sizeof app->state);
+    mikudancestudio::g_Block = app.get();
+    auto record = std::make_unique<mikudancestudio::mdl::ModelRecord>();
+    mikudancestudio::mdl::BoneRecord bone{};
+    mikudancestudio::mdl::MorphRecord morph{};
+    mikudancestudio::mdl::ModelMaterialRecord material{};
+    strcpy_s(bone.name, "hand");
+    bone.position[0] = 3.0f;
+    bone.matInit[0] = bone.matInit[5] = bone.matInit[10] = bone.matInit[15] = 1;
+    bone.matInit[12] = 4.0f;
+    strcpy_s(morph.name, "smile");
+    morph.value = 0.375f;
+    material.diffuse[1] = 0.625f;
+    record->boneTable = &bone;
+    record->morphs = &morph;
+    record->materials = &material;
+    record->boneCount = record->morphCount = record->materialCount = 1;
+    record->loadComplete = 1;
+    app->ModelSlot(2) = record.get();
+    mme::ModelData model(nullptr, reinterpret_cast<uintptr_t>(record.get()), "model.pmx", 1, 0, nullptr);
+    model.passPlanScratch().passKey = 0;
+    mme::ModelData owner(nullptr, 2, "owner.pmx", 1, 0, nullptr);
+    auto& snap = model.snapshot();
+    snap.draw_type = 2;
+    snap.effect_file_used = 1;
+    snap.subset_index = 0;
+    snap.texture_multiply = {0.25f, 0.5f, 0.75f, 1.0f};
+    D3DXMATRIX world, camera, projection, shadow, lightWorld;
+    D3DXMatrixScaling(&world, 2, 4, 8);
+    D3DXMatrixTranslation(&camera, -1, -2, -3);
+    D3DXMatrixTranslation(&projection, 4, 5, 6);
+    D3DXMatrixTranslation(&shadow, 7, 8, 9);
+    D3DXMatrixTranslation(&lightWorld, 10, 11, 12);
+    snap.model_world = world;
+    snap.effect_world = lightWorld;
+    snap.rotation = shadow;
+    snap.light_view_projection = lightWorld;
+    mme::g_worldViewMatrix = camera;
+    mme::g_viewProjMatrix = projection;
+    mme::g_lightViewProjMatrix = shadow;
+    mme::g_cachedLight.Diffuse = {0.5f, 0.25f, 0.0f, 0.125f};
+    auto matrix = [&](const char* name) {
+        D3DXMATRIX result;
+        Check(effect->GetMatrix(name, &result) == S_OK, name);
+        return result;
+    };
+    auto advance = [&](DWORD tick, float cursor, bool edit, float time, float delta, float dt2) {
+        mme::g_effectTime.advance(tick, cursor, edit);
+        mme::MmeBindStandardParameters(&model, &binding, snap);
+        Check(Read(effect, "T") == time && Read(effect, "DT") == delta &&
+                  Read(effect, "T2") == cursor && Read(effect, "DT2") == dt2,
+              "time semantics during editing, playback, seek and stop");
+    };
+    mme::g_effectTime = {};
+    advance(0xfffffff0u, 2.0f, true, 0.0f, 1.0f / 30, 0.0f);
+    advance(9, 3, true, 0.025f, 0.025f, 1);
+    advance(109, 3, false, 3, 0.1f, 0);
+    advance(200, 1, false, 1, -2, -2);
+    advance(325, 1, true, 0, 0.125f, 0);
+    D3DXMATRIX inverseTranspose;
+    D3DXMatrixInverse(&inverseTranspose, nullptr, &world);
+    D3DXMatrixTranspose(&inverseTranspose, &inverseTranspose);
+    Check(matrix("MatWorld")._41 == 10 && matrix("matRotate")._41 == 4,
+          "legacy names ignore case and explicit semantics have priority");
+    Check(matrix("W")._22 == 4 && matrix("Inv")._33 == inverseTranspose._33 &&
+              matrix("VP")._41 == 4 && matrix("WVP")._42 == 5 &&
+              matrix("Shadow")._43 == 9 && matrix("ShadowWVP")._41 == 10,
+          "camera and light matrix sources");
+    float v[4]{};
+    Check(effect->GetFloatArray("Eye", v, 3) == S_OK &&
+              std::abs(v[0] - 1) < 1e-5f && std::abs(v[1] - 2) < 1e-5f &&
+              std::abs(v[2] - 3) < 1e-5f,
+          "camera position from inverse view");
+    Check(effect->GetFloatArray("Sun", v, 4) == S_OK && v[0] == 0.5f && v[3] == 1,
+          "light color forces opaque alpha");
+    Check(effect->GetFloatArray("Tint", v, 4) == S_OK && v[2] == 0.75f,
+          "per-material texture modulation");
+    Check(effect->GetFloatArray("MaterialColor", v, 3) == S_OK && v[1] == 0.625f,
+          "material color follows the current subset");
+    model.passPlanScratch().flag = 1;
+    model.planMatrix() = world;
+    owner.planMatrix() = shadow;
+    mme::MmeUpdateControlObjects(&model, &binding, &owner);
+    BOOL visible = FALSE;
+    Check(effect->GetBool("Visible", &visible) == S_OK && visible &&
+              Read(effect, "Scale") == 2 && Read(effect, "Fallback") == 10,
+          "control visibility, scale and missing accessory");
+    Check(effect->GetFloatArray("Location", v, 3) == S_OK && v[0] == 7 && v[2] == 9,
+          "offscreen owner translation");
+    Check(matrix("Bone")._41 == 7 && Read(effect, "Morph") == 0.375f,
+          "control items resolve bone transforms and morph weights");
+    morph.value = 0.875f;
+    model.passPlanScratch().flag = 0;
+    mme::MmeUpdateControlObjects(&model, &binding, nullptr);
+    Check(Read(effect, "Morph") == 0.875f, "same binding reads the new morph value");
+    Check(effect->GetBool("Visible", &visible) == S_OK && !visible &&
+              effect->GetFloatArray("Location", v, 3) == S_OK && v[0] == 0 && v[2] == 0,
+          "refresh visibility and clear a departed owner");
+
+    mme::MmeContext context(nullptr);
+    context.modelRegistry.emplace(model.objectId(), &model);
+    mikudancestudio::mdl::AccessoryRecord accessory{};
+    accessory.parentModel = 0;
+    accessory.parentBone = 0;
+    mme::ModelData child(nullptr, reinterpret_cast<uintptr_t>(&accessory), "prop.x", 0, 0, nullptr);
+    mme::g_context = &context;
+    mme::MmeUpdateControlObjects(&child, &binding, nullptr);
+    Check(matrix("ParentBone")._41 == 7, "attached model and bone resolve together");
+    accessory.parentModel = -1;
+    mme::MmeUpdateControlObjects(&child, &binding, nullptr);
+    Check(matrix("ParentBone")._41 == 0, "detach clears the previous bone transform");
+    mme::g_context = nullptr;
+    mikudancestudio::g_Block = nullptr;
+}
+
 void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& directory) {
     const auto path = directory / "loops.fx";
     Write(path, R"(
@@ -398,6 +555,7 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(files.directory);
             ScriptDevice device;
             CheckScriptPasses(&device, files.directory);
+            CheckSemanticParameters(&device, files.directory);
             mme::MmeEngineClearCaches();
             Check(device.refs == 1, "script effect releases its device");
             return 0;

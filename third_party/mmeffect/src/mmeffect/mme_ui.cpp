@@ -285,7 +285,7 @@ void MmeMouseTail(HWND window, UINT msg, LPARAM lParam)
         g_mouseClickPos[0][0] = g_mouseX;
         g_mouseClickPos[0][1] = g_mouseY;
         g_mouseClickZ[0] = 1.0f;            // DAT_1800b5b28
-        g_mouseClickTime[0] = g_frameTimeBase;   // DAT_1800d9904
+        g_mouseClickTime[0] = g_effectTime.time;   // DAT_1800d9904
         break;
     case WM_LBUTTONUP:       // 0x202
         g_mouseClickZ[0] = 0.0f;
@@ -294,7 +294,7 @@ void MmeMouseTail(HWND window, UINT msg, LPARAM lParam)
         g_mouseClickPos[1][0] = g_mouseX;
         g_mouseClickPos[1][1] = g_mouseY;
         g_mouseClickZ[1] = 1.0f;
-        g_mouseClickTime[1] = g_frameTimeBase;
+        g_mouseClickTime[1] = g_effectTime.time;
         break;
     case WM_RBUTTONUP:       // 0x205
         g_mouseClickZ[1] = 0.0f;
@@ -303,7 +303,7 @@ void MmeMouseTail(HWND window, UINT msg, LPARAM lParam)
         g_mouseClickPos[2][0] = g_mouseX;
         g_mouseClickPos[2][1] = g_mouseY;
         g_mouseClickZ[2] = 1.0f;
-        g_mouseClickTime[2] = g_frameTimeBase;
+        g_mouseClickTime[2] = g_effectTime.time;
         break;
     case WM_MBUTTONUP:       // 0x208
         g_mouseClickZ[2] = 0.0f;

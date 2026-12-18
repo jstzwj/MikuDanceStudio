@@ -9,6 +9,7 @@
 #include <memory>
 
 extern "C" {
+float ExpGetFrameTime();
 int ExpGetPmdNum();
 int ExpGetPmdOrder(int);
 int ExpGetPmdMatNum(int);
@@ -50,6 +51,16 @@ int main() {
     auto last = std::make_unique<mdl::ModelRecord>();
     std::memset(&app->state, 0, sizeof app->state);
     g_Block = app.get();
+
+    app->state.currentFrame = 16777219;
+    Check(ExpGetFrameTime() == (sizeof(void*) == 8 ? 559240.6875f : 559240.625f),
+          "edit frame conversion preserves the host's precision");
+    app->state.playbackActive = 1;
+    app->state.playbackCursorSeconds = 1.125f;
+    Check(ExpGetFrameTime() == 1.125f, "playback supplies the continuous cursor");
+    app->state.playbackActive = 0;
+    app->state.playbackCursorSeconds = 0;
+    app->state.currentFrame = 0;
     app->ModelSlot(3) = first.get();
     app->ModelSlot(kModelSlotCount - 1) = last.get();
     first->comboSelIndex = 2;

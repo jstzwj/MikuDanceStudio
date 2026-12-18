@@ -91,15 +91,23 @@ extern D3DMATRIX    g_lightViewProjMatrix; // DAT_1800d9ef0 (out 3)
 // --- per-frame flags ---
 extern unsigned char g_insideModelDraw;    // DAT_1800d99df (cleared in OnBeginScene, set in OnDrawIndexedPrimitive)
 
-// --- frame timing (FUN_180056f80 globals) ---
-extern DWORD         g_timeBase;         // DAT_1800d990c
-extern DWORD         g_lastTick;         // DAT_1800d9908
-extern float         g_frameDelta;       // DAT_1800d98f8
-extern float         g_lastFrameTime;    // DAT_1800d98fc
-extern float         g_deltaSeconds;     // DAT_1800d9900
-extern float         g_frameTimeBase;    // DAT_1800d9904
-extern unsigned char g_timeInitialized;  // DAT_1800d9911
-extern unsigned char g_wasEditMode;      // DAT_1800d9910
+// TIME follows the edit clock or playback. TIME2 always follows the timeline.
+struct EffectTime {
+    float time = 0.0f;
+    float elapsed = 0.0f;
+    float timeline = 0.0f;
+    float timelineDelta = 0.0f;
+
+    void advance(DWORD tick, float frameTime, bool editing);
+
+private:
+    DWORD editStart = 0;
+    DWORD previousTick = 0;
+    bool initialized = false;
+    bool wasEditing = false;
+};
+
+extern EffectTime g_effectTime;
 
 // --- begin-scene viewport + mouse capture (the FUN_180055b10 subclass tail;
 //     captured NDC coordinates feed the MME mouse standard parameters) ---
@@ -108,7 +116,7 @@ extern float g_mouseX;                   // DAT_1800d9bc0 (NDC x of the cursor)
 extern float g_mouseY;                   // DAT_1800d9bc4 (NDC y, y-up)
 extern float g_mouseClickPos[3][2];      // DAT_1800d9bc8/bcc (left), bd8/bdc (right), be8/bec (middle)
 extern float g_mouseClickZ[3];           // DAT_1800d9bd0/be0/bf0 (1.0 while down, 0 after up)
-extern float g_mouseClickTime[3];        // DAT_1800d9bd4/be4/bf4 (g_frameTimeBase at down)
+extern float g_mouseClickTime[3];        // DAT_1800d9bd4/be4/bf4
 
 // [0x180056f80] per-frame time bookkeeping (full port; OnBeginScene).
 void MmeUpdateFrameTime();

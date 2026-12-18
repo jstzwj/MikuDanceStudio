@@ -30,7 +30,71 @@
 
 namespace mme {
 
-struct SasEffect;  // opaque parsed representation (defined in sas_exec.h)
+struct SasEffect;
+
+enum SasSemanticId {
+    kSasUnknownSemantic = -1,
+    kSasWorld = 0x00,
+    kSasWorldInverse = 0x01,
+    kSasWorldTranspose = 0x02,
+    kSasWorldInverseTranspose = 0x03,
+    kSasView = 0x04,
+    kSasViewInverse = 0x05,
+    kSasViewTranspose = 0x06,
+    kSasViewInverseTranspose = 0x07,
+    kSasProjection = 0x08,
+    kSasProjectionInverse = 0x09,
+    kSasProjectionTranspose = 0x0A,
+    kSasProjectionInverseTranspose = 0x0B,
+    kSasWorldView = 0x0C,
+    kSasWorldViewInverse = 0x0D,
+    kSasWorldViewTranspose = 0x0E,
+    kSasWorldViewInverseTranspose = 0x0F,
+    kSasViewProjection = 0x10,
+    kSasViewProjectionInverse = 0x11,
+    kSasViewProjectionTranspose = 0x12,
+    kSasViewProjectionInverseTranspose = 0x13,
+    kSasWorldViewProjection = 0x14,
+    kSasWorldViewProjectionInverse = 0x15,
+    kSasWorldViewProjectionTranspose = 0x16,
+    kSasWorldViewProjectionInverseTranspose = 0x17,
+    kSasDiffuse = 0x18,
+    kSasAmbient = 0x19,
+    kSasEmissive = 0x1A,
+    kSasSpecular = 0x1B,
+    kSasToonColor = 0x1C,
+    kSasEdgeColor = 0x1D,
+    kSasSpecularPower = 0x1E,
+    kSasPosition = 0x1F,
+    kSasDirection = 0x20,
+    kSasViewportPixelSize = 0x21,
+    kSasTime = 0x22,
+    kSasElapsedTime = 0x23,
+    kSasTime2 = 0x24,
+    kSasElapsedTime2 = 0x25,
+    kSasRenderColorTarget = 0x26,
+    kSasRenderDepthStencilTarget = 0x27,
+    kSasControlObject = 0x28,
+    kSasMaterialTexture = 0x29,
+    kSasMaterialSphereMap = 0x2A,
+    kSasMaterialToonTexture = 0x2B,
+    kSasAnimatedTexture = 0x2D,
+    kSasOffScreenRenderTarget = 0x2E,
+    kSasMousePosition = 0x2F,
+    kSasLeftMouseDown = 0x30,
+    kSasMiddleMouseDown = 0x31,
+    kSasRightMouseDown = 0x32,
+    kSasTextureValue = 0x33,
+    kSasAddingTexture = 0x4A,
+    kSasMultiplyingTexture = 0x4B,
+    kSasAddingSphereTexture = 0x4C,
+    kSasMultiplyingSphereTexture = 0x4D,
+    kSasGroundShadowColor = 0x4E,
+};
+
+SasSemanticId SasParameterSemantic(const D3DXPARAMETER_DESC& parameter);
+const char* SasNamedParameter(const D3DXPARAMETER_DESC& parameter);
+  // opaque parsed representation (defined in sas_exec.h)
 
 // [0x18000c470 L12055-12139] STANDARDSGLOBAL "ScriptClass" annotation values.
 // Stored at sas+0x30 in the original (0=object, 1=scene, 2=sceneorobject).

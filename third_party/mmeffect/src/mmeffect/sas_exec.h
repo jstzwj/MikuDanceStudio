@@ -274,10 +274,13 @@ struct SasResource {
 // sub_180057BC0). `param` is the effect parameter handle; objectName/itemName
 // come from the "Name"/"Item" string annotations [0x1800B40F8/0x1800B4100,
 // case-insensitive; Name mandatory, Item optional].
+enum class ControlOutput { Visibility, Scalar, Vector3, Vector4, Matrix };
+
 struct SasControlObject {
     D3DXHANDLE  param = 0;
     std::string objectName;
     std::string itemName;
+    ControlOutput output = ControlOutput::Scalar;
 };
 
 // Per-pass record (FUN_180017a80, stored in the original's pass map sas+0xd8).

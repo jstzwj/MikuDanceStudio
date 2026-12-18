@@ -1532,7 +1532,7 @@ void MmeAnimeTick(MmeContext* ctx)
             // clock since the mode switch). x86 cross-check: slot 14 via
             // vtbl+0x38 (0x100AB3A4 -> sub_10050E30 @ 0x10050E36) returns
             // flt_100BB798 (= GetCurrentFrameTime() at 0x1004FD2E).
-            time = g_lastFrameTime;
+            time = g_effectTime.timeline;
         }
         entry->object->SetFrame(time);
         entry->effect->SetTexture(entry->param, entry->object->GetTexture());

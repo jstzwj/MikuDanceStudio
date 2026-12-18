@@ -66,6 +66,7 @@
 #include <d3dx9.h>
 
 #include "render_snapshot.h"
+#include "sas_interpreter.h"
 
 namespace mme {
 
@@ -87,18 +88,7 @@ struct MaterialBinding {
     bool missingOnce = false;
     // Resource names are scoped to an assignment, never to the engine cache.
     std::map<std::string, unsigned int> offscreenTurns;
-    // The name-table handles (the original's 0x1800B36A0 table: matWorld ..
-    // SphCMul plus use_*/opadd/VertexCount/SubsetCount). Keyed by the table's
-    // canonical spelling and resolved once per binding by ENUMERATING the
-    // effect's parameters and _stricmp-matching desc.Name (0x18000e811) -
-    // case variants like `Matworld` bind, exactly like the original.
-    // [Allocation-free hot path] std::less<> is transparent: find(literal) directly compares string and
-    // const char* through operator<, without a temporary std::string (the original
-    // sub_18001B5B0 uses a precompiled ID table, allocating nothing per pass; this table matches that cost model;
-    // rayMMD's ~31 passes x 10 turns x 30fps amplify any per-pass allocation into
-    // hundreds of thousands of malloc/free operations per second; see the related MmeBindSemanticParameters comment).
     std::map<std::string, D3DXHANDLE, std::less<>> namedHandles;
-    bool namesResolved;                               // namedHandles enumeration ran
     D3DXHANDLE   technique;                           // legacy slot (kept null: the
                                                      // original has no MainTec0
                                                      // convention - a null per-draw
@@ -137,28 +127,18 @@ struct MaterialBinding {
     std::vector<std::pair<D3DXHANDLE, unsigned int> > drawTechniques[5];
     bool drawTableBuilt;
 
-    // Semantic-resolved handles (the SAS standard parameters ray-mmd style
-    // effects declare: float4x4 matWorldViewProject : WORLDVIEWPROJECTION
-    // etc.). Resolved once per binding through GetParameterBySemantic.
-    // [Allocation-free hot path] semanticFast caches each semantic parameter's dispatch decision (kind/base/
-    // flags/light) once on first binding; the per-pass binding loop only dispatches with switch,
-    // without string construction or annotation reads (matching original sub_18001B5B0's precompiled
-    // ID-table cost model). semanticHandles remains only for compatibility with the old path.
-    struct SemanticBind {
-        D3DXHANDLE    handle;
-        unsigned char kind;    // Dispatch category (kSem* constants, material_bind.cpp)
-        unsigned char base;    // Matrix basis/material ID/time index/texture slot/mouse button
-        unsigned char flags;   // Matrix: bit0=INVERSE bit1=TRANSPOSE; modulation: bit0=mul bit1=sphere
-        unsigned char light;   // 1 = Light/Light0 family
+    struct Parameter {
+        D3DXHANDLE handle;
+        SasSemanticId semantic;
+        UINT columns;
+        bool light;
     };
-    std::vector<SemanticBind> semanticFast;
-    std::vector<D3DXHANDLE> semanticHandles;
-    bool semanticsResolved;
+    std::vector<Parameter> parameters;
+    bool parametersResolved = false;
 
     MaterialBinding()
         : effect(nullptr), technique(nullptr), passCount(0),
-          sas(nullptr), sceneTechIndex(-1), drawTableBuilt(false),
-          namesResolved(false), semanticsResolved(false) {
+          sas(nullptr), sceneTechIndex(-1), drawTableBuilt(false) {
         for (int i = 0; i < 6; ++i) {
             techniques[i] = nullptr;
             passCounts[i] = 0;

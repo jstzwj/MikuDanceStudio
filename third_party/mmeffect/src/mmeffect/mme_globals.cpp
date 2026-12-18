@@ -88,15 +88,7 @@ D3DMATRIX    g_lightViewProjMatrix; // DAT_1800d9ef0
 // --- per-frame flags ---
 unsigned char g_insideModelDraw = 0;   // DAT_1800d99df
 
-// --- frame timing ---
-DWORD         g_timeBase = 0;          // DAT_1800d990c
-DWORD         g_lastTick = 0;          // DAT_1800d9908
-float         g_frameDelta = 0.0f;     // DAT_1800d98f8
-float         g_lastFrameTime = 0.0f;  // DAT_1800d98fc
-float         g_deltaSeconds = 0.0f;   // DAT_1800d9900
-float         g_frameTimeBase = 0.0f;  // DAT_1800d9904
-unsigned char g_timeInitialized = 0;   // DAT_1800d9911
-unsigned char g_wasEditMode = 0;       // DAT_1800d9910
+EffectTime g_effectTime;
 
 // --- begin-scene viewport + mouse capture (the FUN_180055b10 mouse tail) ---
 D3DVIEWPORT9 g_beginViewport = { 0, 0, 0, 0, 0.0f, 0.0f };  // DAT_1800d9878
@@ -117,43 +109,41 @@ bool MmeIsEnglishUiMode()
     return g_uiJapaneseFlag == 0;
 }
 
+static float SecondsSince(DWORD tick, DWORD start)
+{
+    const DWORD milliseconds = tick - start;
+#ifdef _WIN64
+    return static_cast<float>(milliseconds) / 1000.0f;
+#else
+    return static_cast<float>(static_cast<double>(milliseconds) / 1000.0);
+#endif
+}
+
+void EffectTime::advance(DWORD tick, float frameTime, bool editing)
+{
+    if (!initialized || (editing && !wasEditing))
+        editStart = tick;
+
+    if (!initialized) {
+        elapsed = 1.0f / 30.0f;
+        timelineDelta = 0.0f;
+    } else {
+        timelineDelta = frameTime - timeline;
+        elapsed = editing || wasEditing ? SecondsSince(tick, previousTick) : timelineDelta;
+    }
+
+    time = editing ? SecondsSince(tick, editStart) : frameTime;
+    timeline = frameTime;
+    wasEditing = editing;
+    previousTick = tick;
+    initialized = true;
+}
+
 void MmeUpdateFrameTime()
 {
-    // [0x180056f80] FUN_180056f80 - full port.
-    DWORD now = timeGetTime();
-    float frameTime = GetCurrentFrameTime();   // MMHack
-    if (g_timeInitialized == 0) {
-        g_timeInitialized = 1;
-        g_timeBase = now;
-        g_wasEditMode = IsEditMode() ? 1 : 0;
-        g_frameTimeBase = frameTime;
-        if (g_wasEditMode != 0) {
-            g_frameTimeBase = 0.0f;            // [L70287-70289]
-        }
-        g_frameDelta = 0.0f;
-        g_deltaSeconds = 0.033333335f;         // [L70291]
-    } else {
-        bool editMode = IsEditMode() != 0;     // [L70294]
-        if (!editMode) {
-            if (g_wasEditMode == 0) {
-                g_deltaSeconds = frameTime - g_frameTimeBase;
-                g_frameTimeBase = frameTime;
-            } else {
-                g_deltaSeconds = static_cast<float>(now - g_lastTick) / 1000.0f;
-                g_frameTimeBase = frameTime;
-            }
-        } else {
-            if (g_wasEditMode == 0) {
-                g_timeBase = now;
-            }
-            g_deltaSeconds = static_cast<float>(now - g_lastTick) / 1000.0f;
-            g_frameTimeBase = static_cast<float>(now - g_timeBase) / 1000.0f;
-        }
-        g_frameDelta = frameTime - g_lastFrameTime;   // [L70312]
-    }
-    g_lastFrameTime = frameTime;               // [L70314]
-    g_wasEditMode = IsEditMode() ? 1 : 0;      // [L70315]
-    g_lastTick = now;                          // [L70316]
+    const DWORD tick = timeGetTime();
+    const float frameTime = GetCurrentFrameTime();
+    g_effectTime.advance(tick, frameTime, IsEditMode() != 0);
 }
 
 void MmeInitEffectEngine(IDirect3DDevice9* device, bool mipFilterAvailable)

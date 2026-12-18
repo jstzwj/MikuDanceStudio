@@ -1231,10 +1231,7 @@ void MmeBindMaterialParameter(ModelData* model, ID3DXEffect* effect, int semanti
         return;
     }
 
-    // [big-C 220-222] the SetVector tail (**(effect+0x100))(effect, handle,
-    // value, count) - the standard interface drops the count argument.
-    effect->SetVector(handle,
-                      reinterpret_cast<const D3DXVECTOR4*>(value));
+    effect->SetFloatArray(handle, value, (std::min)(count, 4));
 }
 
 // ---------------------------------------------------------------------------
@@ -1295,168 +1292,35 @@ void MmeBindBooleanParameter(ModelData* model, ID3DXEffect* effect, int semantic
     effect->SetBool(handle, value);
 }
 
-// ---------------------------------------------------------------------------
-// The Phase 2 standard apply
-// ---------------------------------------------------------------------------
-
 namespace {
 
-// [0x1800B2FA0..0x1800B36A0] the original's SEMANTIC table, in table order.
-// A parameter whose desc.Semantic appears here is claimed by the semantic
-// family during the parameter enumeration (the semantic-table walk at
-// 0x18000e492 runs FIRST and never falls through to the name table on a
-// hit), so the name resolver below must skip it.
-const char* const kSemanticNames[] = {
-    "World", "WorldInverse", "WorldTranspose", "WorldInverseTranspose",
-    "View", "ViewInverse", "ViewTranspose", "ViewInverseTranspose",
-    "Projection", "ProjectionInverse", "ProjectionTranspose",
-    "ProjectionInverseTranspose",
-    "WorldView", "WorldViewInverse", "WorldViewTranspose",
-    "WorldViewInverseTranspose",
-    "ViewProjection", "ViewProjectionInverse", "ViewProjectionTranspose",
-    "ViewProjectionInverseTranspose",
-    "WorldViewProjection", "WorldViewProjectionInverse",
-    "WorldViewProjectionTranspose", "WorldViewProjectionInverseTranspose",
-    "Diffuse", "Ambient", "Emissive", "Specular",
-    "Position", "Direction",
-    "ToonColor", "EdgeColor", "SpecularPower",
-    "ViewportPixelSize",
-    "ElapsedTime", "Time", "Time2", "ElapsedTime2",
-    "RenderColorTarget", "RenderDepthStencilTarget",
-    "ControlObject",
-    "MaterialTexture", "MaterialSphereMap", "MaterialToonTexture",
-    "MousePosition", "LeftMouseDown", "MiddleMouseDown", "RightMouseDown",
-    "AnimatedTexture", "OffScreenRenderTarget",
-    "TextureValue",
-    "AddingTexture", "MultiplyingTexture", "AddingSphereTexture",
-    "MultiplyingSphereTexture",
-    "GroundShadowColor",
-};
-
-// [0x1800B36A0..0x1800B39A0] the original's parameter-NAME table, in table
-// order (stride 0x20: {id, name, class, type, rows*columns}). Verified
-// against the per-id dispatchers: sub_18001B340 cases 52/53/54 (matWorld/
-// matLightViewProj/matRotate - 0x34/0x35/0x36, case 53 re-dispatches id 20's
-// light product), cases 60/62/69 (parthf/transp/opadd -> the boolean
-// provider 0x18005fb40), cases 67/68 (VertexCount/SubsetCount -> the int
-// provider); sub_18001B5B0 cases 57-59 (EgColor/SpcColor/DifColor ->
-// 0x39/0x3A/0x3B, the snapshot-vector provider) and cases 70-77
-// (TexCAdd..SphCMul 0x46-0x49, same provider). Place (0x38) and LightDir
-// (0x37) appear in NO setter dispatch. matWorldViewProj shares id 0x14 with
-// the WORLDVIEWPROJECTION semantic; ToonColor shares id 0x1C (the material
-// binder). "DifColor" at 0x1800b2aa0 has a SINGLE f (verified via
-// get_string; the table-B entry id 0x3B points exactly there).
-struct NameParamEntry {
-    const char*        name;
-    int                id;
-    D3DXPARAMETER_CLASS cls;
-    D3DXPARAMETER_TYPE type;
-    unsigned int       count;   // rows * columns
-};
-
-const NameParamEntry kNameParams[] = {
-    { "matWorld",         0x34, D3DXPC_MATRIX_ROWS, D3DXPT_FLOAT, 16 },
-    { "matWorldViewProj", 0x14, D3DXPC_MATRIX_ROWS, D3DXPT_FLOAT, 16 },
-    { "matLightViewProj", 0x35, D3DXPC_MATRIX_ROWS, D3DXPT_FLOAT, 16 },
-    { "matRotate",        0x36, D3DXPC_MATRIX_ROWS, D3DXPT_FLOAT, 16 },
-    { "EgColor",          0x39, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "ToonColor",        0x1C, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "LightDir",         0x37, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "SpcColor",         0x3A, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "Place",            0x38, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "DifColor",         0x3B, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "parthf",           0x3C, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "spadd",            0x3D, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "transp",           0x3E, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "use_texture",      0x3F, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "use_spheremap",    0x40, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "use_subtexture",   0x41, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "use_toon",         0x42, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "VertexCount",      0x43, D3DXPC_SCALAR,      D3DXPT_INT,   1 },
-    { "SubsetCount",      0x44, D3DXPC_SCALAR,      D3DXPT_INT,   1 },
-    { "opadd",            0x45, D3DXPC_SCALAR,      D3DXPT_BOOL,  1 },
-    { "TexCAdd",          0x46, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "TexCMul",          0x47, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "SphCAdd",          0x48, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-    { "SphCMul",          0x49, D3DXPC_VECTOR,      D3DXPT_FLOAT, 4 },
-};
-
-// [0x18000e45e-0x18000e878] the original resolves the name-table parameters
-// while ENUMERATING the effect's top-level parameters: GetParameter(NULL, i)
-// -> GetParameterDesc, skip the parameters a recognized semantic claims,
-// then match desc.Name against the name table with _stricmp (case variants
-// like `Matworld`/`MATWORLD` bind exactly like `matWorld`) and register the
-// ENUMERATED handle under the table id - never GetParameterByName (the D3DX
-// name lookup is case-sensitive and would miss the variants). The shape gate
-// (0x18000e8a2-0x18000e8e9): desc.Class with MATRIX_COLUMNS normalized to
-// MATRIX_ROWS must equal the table class, desc.Type the table type,
-// rows*columns the table count, and matrices must have rows == 4 / vectors
-// rows == 1. A mismatch skips the binding silently except the four use_*
-// flags, which report "Error: type of parameter '<name>' is invalid."
-// (0x18000e901-0x18000e955; prefix 0x1800b3e20). Note the name-table path
-// has NO desc.Elements gate (that gate only exists on the semantic path).
-void MmeResolveNameTableHandles(MaterialBinding* binding)
+void ResolveParameters(MaterialBinding& binding)
 {
-    binding->namesResolved = true;
-    ID3DXEffect* effect = binding->effect;
-    if (effect == nullptr) {
+    ID3DXEffect* effect = binding.effect;
+    D3DXEFFECT_DESC desc{};
+    if (FAILED(effect->GetDesc(&desc)))
         return;
-    }
-    D3DXEFFECT_DESC effectDesc;
-    memset(&effectDesc, 0, sizeof(effectDesc));
-    if (FAILED(effect->GetDesc(&effectDesc))) {
-        return;
-    }
-    for (UINT i = 0; i < effectDesc.Parameters; ++i) {
-        D3DXHANDLE h = effect->GetParameter(nullptr, i);
-        D3DXPARAMETER_DESC pd;
-        memset(&pd, 0, sizeof(pd));
-        if (h == nullptr || FAILED(effect->GetParameterDesc(h, &pd)) ||
-            pd.Name == nullptr) {
+
+    for (UINT i = 0; i < desc.Parameters; ++i) {
+        auto handle = effect->GetParameter(nullptr, i);
+        D3DXPARAMETER_DESC pd{};
+        if (!handle || FAILED(effect->GetParameterDesc(handle, &pd)))
+            continue;
+        const auto semantic = SasParameterSemantic(pd);
+        if (semantic == kSasUnknownSemantic) {
+            if (const char* name = SasNamedParameter(pd))
+                binding.namedHandles[name] = handle;
             continue;
         }
-        // A recognized semantic claims the parameter for the semantic family.
-        if (pd.Semantic != nullptr) {
-            bool claimed = false;
-            for (size_t s = 0; s < sizeof(kSemanticNames) / sizeof(kSemanticNames[0]); ++s) {
-                if (_stricmp(pd.Semantic, kSemanticNames[s]) == 0) {
-                    claimed = true;
-                    break;
-                }
-            }
-            if (claimed) {
-                continue;
-            }
-        }
-        const NameParamEntry* entry = nullptr;
-        for (size_t n = 0; n < sizeof(kNameParams) / sizeof(kNameParams[0]); ++n) {
-            if (_stricmp(pd.Name, kNameParams[n].name) == 0) {
-                entry = &kNameParams[n];
-                break;
-            }
-        }
-        if (entry == nullptr) {
-            continue;
-        }
-        int cls = pd.Class;
-        if (cls == D3DXPC_MATRIX_COLUMNS) {
-            cls = D3DXPC_MATRIX_ROWS;   // [0x18000e8a2] the 3 -> 2 normalize
-        }
-        const bool mismatch =
-            cls != static_cast<int>(entry->cls) ||
-            pd.Type != entry->type ||
-            pd.Rows * pd.Columns != static_cast<INT>(entry->count) ||
-            (cls == D3DXPC_MATRIX_ROWS && pd.Rows != 4) ||
-            (cls == D3DXPC_VECTOR && pd.Rows != 1);
-        if (mismatch) {
-            if (entry->id >= 0x3F && entry->id <= 0x42) {
-                MmeLogWrite((std::string("Error: type of parameter '") +
-                             pd.Name + "' is invalid.\n").c_str(), 0);
-            }
-            continue;
-        }
-        binding->namedHandles[entry->name] = h;
+
+        LPCSTR object = nullptr;
+        auto annotation = effect->GetAnnotationByName(handle, "Object");
+        if (annotation)
+            effect->GetString(annotation, &object);
+        const bool light = object && (!_stricmp(object, "Light") || !_stricmp(object, "Light0"));
+        binding.parameters.push_back({handle, semantic, pd.Columns, light});
     }
+    binding.parametersResolved = true;
 }
 
 }  // namespace
@@ -1468,54 +1332,28 @@ void MmeBindStandardParameters(ModelData* model, MaterialBinding* binding,
         return;
     }
     ID3DXEffect* effect = binding->effect;
+    if (!binding->parametersResolved)
+        ResolveParameters(*binding);
 
-    // Handles must belong to the target effect: the g_paramHandles cache was
-    // resolved from the host effect at Initialize and is meaningless for a
-    // model effect. The port resolves the whole 24-entry name table once per
-    // binding with the original's enumeration + _stricmp mechanism (see
-    // MmeResolveNameTableHandles).
-    if (!binding->namesResolved) {
-        MmeResolveNameTableHandles(binding);
-    }
-    auto H = [&](const char* name) -> D3DXHANDLE {
-        std::map<std::string, D3DXHANDLE>::const_iterator it =
-            binding->namedHandles.find(name);
+    auto named = [&](const char* name) {
+        const auto it = binding->namedHandles.find(name);
         return it != binding->namedHandles.end() ? it->second : nullptr;
     };
-
-    // --- the 17 cached standard parameters (DAT_1800d9b30..DAT_1800d9bb0) ---
-    // Matrices from the snapshot fields (+0x98/+0x118/+0x158/+0xd8); ids
-    // 0x34/0x14/0x35/0x36 (sub_18001B340 cases 52/53/54 - case 53
-    // re-dispatches matLightViewProj as id 20's light WORLDVIEWPROJECTION).
-    effect->SetMatrix(H("matWorld"),
+    effect->SetMatrix(named("matWorld"),
                       reinterpret_cast<const D3DXMATRIX*>(&snap.effect_world));
-    effect->SetMatrix(H("matWorldViewProj"),
+    effect->SetMatrix(named("matWorldViewProj"),
                       reinterpret_cast<const D3DXMATRIX*>(&snap.world_view_projection));
-    effect->SetMatrix(H("matLightViewProj"),
+    effect->SetMatrix(named("matLightViewProj"),
                       reinterpret_cast<const D3DXMATRIX*>(&snap.light_view_projection));
-    effect->SetMatrix(H("matRotate"),
+    effect->SetMatrix(named("matRotate"),
                       reinterpret_cast<const D3DXMATRIX*>(&snap.rotation));
 
-    // Colors from the snapshot (+0x198..+0x217) except LightDir, which comes
-    // from the GetLight(0) cache (DAT_1800d9890). Ids 0x39/0x3A/0x3B and
-    // 0x46-0x49 (the sub_18001B5B0 cases 57-59/70-77 snapshot-vector
-    // provider). ToonColor is id 0x1C - the MATERIAL binder
-    // (sub_18001B5B0 case 24 -> MmeBindMaterialParameter), not a plain
-    // snapshot vector. Place (id 0x38) is resolved by the table but consumed
-    // by no setter dispatch in the original - never set.
-    // [sub_18005F830] EgColor/SpcColor/DifColor: with effect_file_used
-    // (+0x55) the snapshot vectors win (+0x198/+0x1B8/+0x1C8); otherwise the
-    // original synthesizes from LIVE GetMaterial + GetLight(0) device state:
-    // DifColor = lightDiffuse*matDiffuse (a=1), SpcColor =
-    // lightSpecular*matSpecular (a = mat.Power==0 ? 0.1f : mat.Power),
-    // EgColor = lightAmbient*(kind==1 ? matDiffuse : matAmbient) +
-    // matEmissive (a = mat.Diffuse.a).
     if (snap.effect_file_used != 0) {
-        effect->SetVector(H("EgColor"),
+        effect->SetVector(named("EgColor"),
                           reinterpret_cast<const D3DXVECTOR4*>(&snap.edge_color));
-        effect->SetVector(H("SpcColor"),
+        effect->SetVector(named("SpcColor"),
                           reinterpret_cast<const D3DXVECTOR4*>(&snap.specular_color));
-        effect->SetVector(H("DifColor"),
+        effect->SetVector(named("DifColor"),
                           reinterpret_cast<const D3DXVECTOR4*>(&snap.diffuse_color));
     } else {
         IDirect3DDevice9* bindDevice = nullptr;
@@ -1542,231 +1380,148 @@ void MmeBindStandardParameters(ModelData* model, MaterialBinding* binding,
             spc[0] = light.Specular.r * mat.Specular.r;
             spc[1] = light.Specular.g * mat.Specular.g;
             spc[2] = light.Specular.b * mat.Specular.b;
-            spc[3] = (mat.Power == 0.0f) ? 0.1f : mat.Power;  // 0x3DCCCCCD
+            spc[3] = (mat.Power == 0.0f) ? 0.1f : mat.Power;
             dif[0] = light.Diffuse.r * mat.Diffuse.r;
             dif[1] = light.Diffuse.g * mat.Diffuse.g;
             dif[2] = light.Diffuse.b * mat.Diffuse.b;
-            dif[3] = 1.0f;                                    // 0x3F800000
-            effect->SetVector(H("EgColor"),
+            dif[3] = 1.0f;
+            effect->SetVector(named("EgColor"),
                               reinterpret_cast<const D3DXVECTOR4*>(eg));
-            effect->SetVector(H("SpcColor"),
+            effect->SetVector(named("SpcColor"),
                               reinterpret_cast<const D3DXVECTOR4*>(spc));
-            effect->SetVector(H("DifColor"),
+            effect->SetVector(named("DifColor"),
                               reinterpret_cast<const D3DXVECTOR4*>(dif));
             bindDevice->Release();
         }
     }
-    MmeBindMaterialParameter(model, effect, 0x1C, H("ToonColor"), 4);
+
+    MmeBindMaterialParameter(model, effect, 0x1C, named("ToonColor"), 4);
     {
         float lightDir[4];
         lightDir[0] = g_cachedLight.Direction.x;
         lightDir[1] = g_cachedLight.Direction.y;
         lightDir[2] = g_cachedLight.Direction.z;
         lightDir[3] = 0.0f;
-        effect->SetVector(H("LightDir"),
+        effect->SetVector(named("LightDir"),
                           reinterpret_cast<const D3DXVECTOR4*>(lightDir));
     }
-    effect->SetVector(H("TexCAdd"),
+    effect->SetVector(named("TexCAdd"),
                       reinterpret_cast<const D3DXVECTOR4*>(&snap.texture_add));
-    effect->SetVector(H("TexCMul"),
+    effect->SetVector(named("TexCMul"),
                       reinterpret_cast<const D3DXVECTOR4*>(&snap.texture_multiply));
-    effect->SetVector(H("SphCAdd"),
+    effect->SetVector(named("SphCAdd"),
                       reinterpret_cast<const D3DXVECTOR4*>(&snap.sphere_add));
-    effect->SetVector(H("SphCMul"),
+    effect->SetVector(named("SphCMul"),
                       reinterpret_cast<const D3DXVECTOR4*>(&snap.sphere_multiply));
-
-    // Booleans through the name-table handles (ids 0x3C-0x42 and 0x45; the
-    // sub_18001B340 cases 60/62/69 + sub_18001B5B0 cases 61/63-66 boolean
-    // provider 0x18005fb40). MmeBindBooleanParameter no-ops a null handle.
-    MmeBindBooleanParameter(model, effect, 0x3C, H("parthf"));
-    MmeBindBooleanParameter(model, effect, 0x3D, H("spadd"));
-    MmeBindBooleanParameter(model, effect, 0x3E, H("transp"));
-    MmeBindBooleanParameter(model, effect, 0x3F, H("use_texture"));
-    MmeBindBooleanParameter(model, effect, 0x40, H("use_spheremap"));
-    MmeBindBooleanParameter(model, effect, 0x41, H("use_subtexture"));
-    MmeBindBooleanParameter(model, effect, 0x42, H("use_toon"));
-    MmeBindBooleanParameter(model, effect, 0x45, H("opadd"));
-
-    // [sub_18001B340 cases 67/68 - ids 0x43/0x44] the int provider.
-    D3DXHANDLE handle = H("VertexCount");
+    MmeBindBooleanParameter(model, effect, 0x3C, named("parthf"));
+    MmeBindBooleanParameter(model, effect, 0x3D, named("spadd"));
+    MmeBindBooleanParameter(model, effect, 0x3E, named("transp"));
+    MmeBindBooleanParameter(model, effect, 0x3F, named("use_texture"));
+    MmeBindBooleanParameter(model, effect, 0x40, named("use_spheremap"));
+    MmeBindBooleanParameter(model, effect, 0x41, named("use_subtexture"));
+    MmeBindBooleanParameter(model, effect, 0x42, named("use_toon"));
+    MmeBindBooleanParameter(model, effect, 0x45, named("opadd"));
+    D3DXHANDLE handle = named("VertexCount");
     if (handle != nullptr) {
         effect->SetInt(handle, model->cachedPerVertexValue() >= 0
                                    ? model->cachedPerVertexValue() : 0);
     }
-    handle = H("SubsetCount");
+    handle = named("SubsetCount");
     if (handle != nullptr) {
         effect->SetInt(handle, model->materialCount());
     }
 
-    // --- MATERIALTEXTURE / MATERIALSPHEREMAP / MATERIALTOONTEXTURE are bound
-    // BY SEMANTIC in MmeBindSemanticParameters [sub_18005F7C0, dispatched per
-    // effect Begin through sub_18001B5B0 cases 41-43 at 0x18001b662]: the
-    // snapshot slots (+0x38/+0x48/+0x40) were staged from the MMHack getters
-    // GetTexture/GetSphereMapTexture/GetToonTexture [sub_180059C60
-    // 0x180059c99-0x180059cbe]. The original's parameter-name table
-    // (0x1800B36A0, matWorld..SphCMul) has NO "ObjectTexture"-style entry, so
-    // there is no name-based fallback to keep here. ---
-
     MmeBindSemanticParameters(model, binding, snap);
 }
 
-// ---------------------------------------------------------------------------
-// The SAS semantic binding layer. ray-mmd style effects declare the standard
-// parameters by SEMANTIC (float4x4 matWorldViewProject : WORLDVIEWPROJECTION,
-// float3 CameraPosition : POSITION<Object=Camera>, ...), never by the MME
-// legacy names - the original resolves both through its semantic/name tables
-// (0x1800B2FA0/0x1800B36A0). Handles resolve once per binding via
-// GetParameterBySemantic; the values come from the snapshot, the BeginScene
-// transform caches (g_worldViewMatrix/g_projMatrix/...) and the light cache.
-// ---------------------------------------------------------------------------
-
 namespace {
 
-// The "Object" annotation of a semantic parameter ("Camera" / "Light" /
-// "Geometry" / absent).
-std::string SemanticObjectAnnotation(ID3DXEffect* effect, D3DXHANDLE param)
+D3DXMATRIX ParameterMatrix(const MaterialBinding::Parameter& param, const RenderSnapshot& snap)
 {
-    D3DXHANDLE ann = effect->GetAnnotationByName(param, "Object");
-    if (ann == nullptr) {
-        return std::string();
+    // Each matrix occupies four consecutive semantics: plain, inverse,
+    // transpose and inverse transpose.
+    const int transform = param.semantic & 3;
+    const int base = param.semantic - transform;
+    const auto& view = param.light ? g_lightViewMatrix : g_worldViewMatrix;
+    const auto& projection = param.light ? g_lightProjMatrix : g_projMatrix;
+    const auto& viewProjection = param.light ? g_lightViewProjMatrix : g_viewProjMatrix;
+    D3DXMATRIX value(snap.model_world);
+    switch (base) {
+    case kSasView:
+        value = view;
+        break;
+    case kSasProjection:
+        value = projection;
+        break;
+    case kSasWorldView: {
+        const D3DXMATRIX matrix(view);
+        D3DXMatrixMultiply(&value, &value, &matrix);
+        break;
     }
-    LPCSTR s = nullptr;
-    if (effect->GetString(ann, &s) == S_OK && s != nullptr) {
-        return std::string(s);
-    }
-    return std::string();
-}
-
-D3DXMATRIX InverseOf(const D3DMATRIX& m)
-{
-    D3DXMATRIX out;
-    D3DXMatrixInverse(&out, nullptr, reinterpret_cast<const D3DXMATRIX*>(&m));
-    return out;
-}
-
-// [0x18000e481-0x18000e4a8 / 0x18000e811-0x18000e835] the original walks
-// BOTH lookup tables (semantic 0x1800B2FA0, parameter name 0x1800B36A0)
-// with _stricmp - the matching is case-insensitive end to end, so a
-// lowercase "worldviewprojection" binds like WORLDVIEWPROJECTION.
-bool SemanticEquals(const std::string& sem, const char* name)
-{
-    return _stricmp(sem.c_str(), name) == 0;
-}
-
-// ---------------------------------------------------------------------------
-// [Allocation-free hot path] The per-semantic dispatch classification, resolved ONCE per
-// binding (the resolve pass of MmeBindSemanticParameters) and consumed by the
-// per-pass switch. The kind/base/flags/light encoding mirrors the original's
-// string dispatch order exactly: suffix decode (INVERSETRANSPOSE → TRANSPOSE
-// → INVERSE) → matrix family → POSITION/DIRECTION → the Light-family color
-// composition → material ids → times → texture slots → mouse → modulation →
-// viewport/mouse-position.
-// ---------------------------------------------------------------------------
-enum {
-    kSemNone = 0,
-    kSemMatrix,             // base 0..5 = WORLD/VIEW/PROJECTION/WORLDVIEW/
-                            // VIEWPROJECTION/WORLDVIEWPROJECTION; flags
-                            // bit0=INVERSE bit1=TRANSPOSE
-    kSemPositionDirection,  // base 0=POSITION 1=DIRECTION; light selects family
-    kSemLightColor,         // base 0=DIFFUSE 1=AMBIENT 2=SPECULAR (light only)
-    kSemMaterialId,         // base = the 0x18..0x1E/0x4E material id
-    kSemTime,               // base 0=TIME 1=ELAPSEDTIME 2=TIME2 3=ELAPSEDTIME2
-    kSemTextureSlot,        // base 0=MaterialTexture 1=SphereMap 2=ToonTexture
-    kSemMouseDown,          // base 0=Left 1=Right 2=Middle (g_mouseClick* order)
-    kSemTextureModulation,  // flags bit0=mul bit1=sphere
-    kSemViewportPixelSize,
-    kSemMousePosition
-};
-
-void ClassifySemantic(ID3DXEffect* effect, D3DXHANDLE h,
-                      const D3DXPARAMETER_DESC& pd,
-                      MaterialBinding::SemanticBind* sb)
-{
-    sb->kind = kSemNone;
-    sb->base = 0;
-    sb->flags = 0;
-    sb->light = 0;
-    const char* sem = pd.Semantic != nullptr ? pd.Semantic : "";
-    // [0x18000f3a0] the annotation is matched case-insensitively against
-    // "camera"/"light"/"light0"/"geometry"; "light" and "light0" both select
-    // the light family.
-    const std::string objectAnn = SemanticObjectAnnotation(effect, h);
-    if (_stricmp(objectAnn.c_str(), "Light") == 0 ||
-        _stricmp(objectAnn.c_str(), "Light0") == 0) {
-        sb->light = 1;
-    }
-    bool inverse = false, transpose = false;
-    std::string base = sem;
-    if (base.size() >= 15 &&
-        _stricmp(base.c_str() + base.size() - 15, "INVERSETRANSPOSE") == 0) {
-        inverse = transpose = true;
-        base.erase(base.size() - 15);
-    } else if (base.size() >= 9 &&
-               _stricmp(base.c_str() + base.size() - 9, "TRANSPOSE") == 0) {
-        transpose = true;
-        base.erase(base.size() - 9);
-    } else if (base.size() >= 7 &&
-               _stricmp(base.c_str() + base.size() - 7, "INVERSE") == 0) {
-        inverse = true;
-        base.erase(base.size() - 7);
-    }
-    sb->flags = static_cast<unsigned char>((inverse ? 1 : 0) | (transpose ? 2 : 0));
-    struct MatrixBase { const char* name; unsigned char base; };
-    static const MatrixBase kMatrices[] = {
-        {"WORLD", 0}, {"VIEW", 1}, {"PROJECTION", 2},
-        {"WORLDVIEW", 3}, {"VIEWPROJECTION", 4}, {"WORLDVIEWPROJECTION", 5},
-    };
-    for (size_t i = 0; i < sizeof(kMatrices) / sizeof(kMatrices[0]); ++i) {
-        if (_stricmp(base.c_str(), kMatrices[i].name) == 0) {
-            sb->kind = kSemMatrix;
-            sb->base = kMatrices[i].base;
-            return;
+    case kSasViewProjection:
+        value = viewProjection;
+        break;
+    case kSasWorldViewProjection:
+        if (param.light)
+            value = snap.light_view_projection;
+        else {
+            const D3DXMATRIX matrix(viewProjection);
+            D3DXMatrixMultiply(&value, &value, &matrix);
         }
+        break;
     }
-    if (_stricmp(sem, "POSITION") == 0 || _stricmp(sem, "DIRECTION") == 0) {
-        sb->kind = kSemPositionDirection;
-        sb->base = _stricmp(sem, "POSITION") == 0 ? 0 : 1;
-        return;
+    if (transform & 1)
+        D3DXMatrixInverse(&value, nullptr, &value);
+    if (transform & 2)
+        D3DXMatrixTranspose(&value, &value);
+    return value;
+}
+
+D3DXVECTOR4 SceneVector(bool light, bool position)
+{
+    if (light) {
+        D3DXVECTOR3 direction(g_cachedLight.Direction.x, g_cachedLight.Direction.y,
+                              g_cachedLight.Direction.z);
+        const D3DXMATRIX inverseWorld(g_invWorldAtBegin);
+        D3DXVec3TransformNormal(&direction, &direction, &inverseWorld);
+        if (position)
+            return D3DXVECTOR4(-direction.x, -direction.y, -direction.z, 0.0f);
+        D3DXVec3Normalize(&direction, &direction);
+        return D3DXVECTOR4(direction.x, direction.y, direction.z, 0.0f);
     }
-    if (sb->light != 0 &&
-        (_stricmp(sem, "DIFFUSE") == 0 || _stricmp(sem, "AMBIENT") == 0 ||
-         _stricmp(sem, "SPECULAR") == 0)) {
-        sb->kind = kSemLightColor;
-        sb->base = _stricmp(sem, "DIFFUSE") == 0 ? 0
-                 : (_stricmp(sem, "AMBIENT") == 0 ? 1 : 2);
-        return;
-    }
-    struct MaterialSem { const char* name; unsigned char id; };
-    static const MaterialSem kMaterials[] = {
-        {"DIFFUSE", 0x18}, {"AMBIENT", 0x19}, {"SPECULAR", 0x1B},
-        {"EMISSIVE", 0x1A}, {"TOONCOLOR", 0x1C}, {"EDGECOLOR", 0x1D},
-        {"SPECULARPOWER", 0x1E}, {"GROUNDSHADOWCOLOR", 0x4E},
-    };
-    for (size_t i = 0; i < sizeof(kMaterials) / sizeof(kMaterials[0]); ++i) {
-        if (_stricmp(sem, kMaterials[i].name) == 0) {
-            sb->kind = kSemMaterialId;
-            sb->base = kMaterials[i].id;
-            return;
+    D3DXMATRIX camera(g_worldViewMatrix);
+    D3DXMatrixInverse(&camera, nullptr, &camera);
+    if (position)
+        return D3DXVECTOR4(camera._41, camera._42, camera._43, 1.0f);
+    D3DXVECTOR3 direction(camera._31, camera._32, camera._33);
+    D3DXVec3Normalize(&direction, &direction);
+    return D3DXVECTOR4(direction.x, direction.y, direction.z, 0.0f);
+}
+
+D3DCOLORVALUE LightColor(ModelData* model, int drawType, SasSemanticId semantic)
+{
+    D3DLIGHT9 light = g_cachedLight;
+    const bool accessory = model && model->kind() == 0;
+    if (drawType == 1 || drawType == 3) {
+        auto* device = model ? model->device() : nullptr;
+        if (device && FAILED(device->GetLight(0, &light)))
+            light = g_cachedLight;
+        if (accessory && drawType == 1) {
+            light.Diffuse.r /= 10.0f;
+            light.Diffuse.g /= 10.0f;
+            light.Diffuse.b /= 10.0f;
         }
+    } else if (accessory && drawType != 4) {
+        light.Diffuse.r = light.Diffuse.g = light.Diffuse.b = 1.0f;
+        light.Ambient.r -= 0.3f;
+        light.Ambient.g -= 0.3f;
+        light.Ambient.b -= 0.3f;
     }
-    if (_stricmp(sem, "TIME") == 0)         { sb->kind = kSemTime; sb->base = 0; return; }
-    if (_stricmp(sem, "ELAPSEDTIME") == 0)  { sb->kind = kSemTime; sb->base = 1; return; }
-    if (_stricmp(sem, "Time2") == 0)        { sb->kind = kSemTime; sb->base = 2; return; }
-    if (_stricmp(sem, "ElapsedTime2") == 0) { sb->kind = kSemTime; sb->base = 3; return; }
-    if (_stricmp(sem, "MaterialTexture") == 0)     { sb->kind = kSemTextureSlot; sb->base = 0; return; }
-    if (_stricmp(sem, "MaterialSphereMap") == 0)   { sb->kind = kSemTextureSlot; sb->base = 1; return; }
-    if (_stricmp(sem, "MaterialToonTexture") == 0) { sb->kind = kSemTextureSlot; sb->base = 2; return; }
-    if (_stricmp(sem, "LeftMouseDown") == 0)   { sb->kind = kSemMouseDown; sb->base = 0; return; }
-    if (_stricmp(sem, "RightMouseDown") == 0)  { sb->kind = kSemMouseDown; sb->base = 1; return; }
-    if (_stricmp(sem, "MiddleMouseDown") == 0) { sb->kind = kSemMouseDown; sb->base = 2; return; }
-    if (_stricmp(sem, "AddingTexture") == 0)            { sb->kind = kSemTextureModulation; sb->flags = 0; return; }
-    if (_stricmp(sem, "MultiplyingTexture") == 0)       { sb->kind = kSemTextureModulation; sb->flags = 1; return; }
-    if (_stricmp(sem, "AddingSphereTexture") == 0)      { sb->kind = kSemTextureModulation; sb->flags = 2; return; }
-    if (_stricmp(sem, "MultiplyingSphereTexture") == 0) { sb->kind = kSemTextureModulation; sb->flags = 3; return; }
-    if (_stricmp(sem, "VIEWPORTPIXELSIZE") == 0) { sb->kind = kSemViewportPixelSize; return; }
-    if (_stricmp(sem, "MOUSEPOSITION") == 0)     { sb->kind = kSemMousePosition; return; }
-    sb->kind = kSemNone;
-    sb->flags = 0;
+    if (semantic == kSasDiffuse)
+        return light.Diffuse;
+    if (semantic == kSasAmbient)
+        return light.Ambient;
+    return light.Specular;
 }
 
 }  // namespace
@@ -1774,245 +1529,84 @@ void ClassifySemantic(ID3DXEffect* effect, D3DXHANDLE h,
 void MmeBindSemanticParameters(ModelData* model, MaterialBinding* binding,
                                const RenderSnapshot& snap)
 {
-    if (binding == nullptr || binding->effect == nullptr) {
+    if (!binding || !binding->effect)
         return;
-    }
-    ID3DXEffect* effect = binding->effect;
-    // [Allocation-free hot path] On first binding, cache each semantic parameter's dispatch decision in semanticFast
-    // (kind/base/flags/light); later passes only switch. Under rayMMD this function runs
-    // 300+ times per frame (~31 passes x 10 turns); original sub_18001B5B0's precompiled
-    // ID table is allocation-free. Per-call std::string/annotation reads would turn the rendering thread into
-    // a source of hundreds of thousands of malloc/free operations per second and heap contention (previously deadlocked on free()'s heap lock;
-    // see the 2026-09-18 rayMMD freeze analysis).
-    if (!binding->semanticsResolved) {
-        binding->semanticsResolved = true;
-        D3DXEFFECT_DESC effectDesc{};
-        if (SUCCEEDED(effect->GetDesc(&effectDesc))) {
-            for (UINT i = 0; i < effectDesc.Parameters; ++i) {
-                D3DXHANDLE h = effect->GetParameter(nullptr, i);
-                D3DXPARAMETER_DESC pd{};
-                if (h == nullptr || FAILED(effect->GetParameterDesc(h, &pd)) ||
-                    pd.Semantic == nullptr) {
-                    continue;
-                }
-                binding->semanticHandles.push_back(h);
-                MaterialBinding::SemanticBind sb{};
-                sb.handle = h;
-                // kind/base/flags/light classification corresponds exactly to the dispatch below (reuse
-                // the original string semantics, only on first execution).
-                ClassifySemantic(effect, h, pd, &sb);
-                binding->semanticFast.push_back(sb);
-            }
-        }
-    }
-    if (binding->semanticFast.empty()) {
-        return;
-    }
-    // Camera and light matrix families. The Object annotation selects which
-    // family VIEW/PROJECTION and their products use.
-    // [0x18005ea40 / 0x18005ebe0] the WORLD base of both the geometry and
-    // light families is snapshot+0x58 (model_world, translation intact) -
-    // NOT the +0x98 effect_world whose fixed-function variant zeroes the
-    // translation row.
-    D3DMATRIX world = snap.model_world;
-    // [0x1800574e0 / 0x180057720] the camera VIEW cache DAT_1800d9db0 is
-    // world@BeginScene * view, computed once in OnBeginScene; the original
-    // never multiplies the inverse world back in.
-    D3DXMATRIX cameraView =
-        *reinterpret_cast<const D3DXMATRIX*>(&g_worldViewMatrix);
-    const D3DXMATRIX cameraProj = g_projMatrix;
-    const D3DXMATRIX lightView = g_lightViewMatrix;
-    const D3DXMATRIX lightProj = g_lightProjMatrix;
+    if (!binding->parametersResolved)
+        ResolveParameters(*binding);
 
-    for (size_t si = 0; si < binding->semanticFast.size(); ++si) {
-        const MaterialBinding::SemanticBind& sb = binding->semanticFast[si];
-        D3DXHANDLE h = sb.handle;
-        D3DXPARAMETER_DESC pd{};
-        if (FAILED(effect->GetParameterDesc(h, &pd))) continue;
-        const D3DXMATRIX view = sb.light ? lightView : cameraView;
-        const D3DXMATRIX proj = sb.light ? lightProj : cameraProj;
-        // [0x180057720 case 8/16] the camera VIEWPROJECTION is (W*V)*P; the
-        // light family reads the GetLightViewProjMatrix product
-        // (DAT_1800d9ef0) for the plain VIEWPROJECTION.
-        D3DXMATRIX viewProj{}, worldView{}, worldViewProj{};
-        D3DXMatrixMultiply(&viewProj, &view, &proj);
-        D3DXMatrixMultiply(&worldView, reinterpret_cast<const D3DXMATRIX*>(&world), &view);
-        if (sb.light) {
-            // [0x18005ebe0 case 20] the light WORLDVIEWPROJECTION is the
-            // precomputed snapshot+0x158 cache, not a live product.
-            worldViewProj = *reinterpret_cast<const D3DXMATRIX*>(
-                &snap.light_view_projection);
-        } else {
-            // [0x18005ea40 case 20] geometry: objWorld * (W*V*P).
-            D3DXMatrixMultiply(&worldViewProj,
-                               reinterpret_cast<const D3DXMATRIX*>(&world), &viewProj);
+    auto* effect = binding->effect;
+    for (const auto& param : binding->parameters) {
+        const auto h = param.handle;
+        const auto semantic = param.semantic;
+        if (semantic >= kSasWorld && semantic <= kSasWorldViewProjectionInverseTranspose) {
+            const auto matrix = ParameterMatrix(param, snap);
+            effect->SetMatrix(h, &matrix);
+            continue;
         }
 
         auto setVector = [&](float x, float y, float z, float w) {
-            float values[4] = {x, y, z, w};
-            effect->SetValue(h, values, (pd.Columns >= 4 ? 4u : pd.Columns) * sizeof(float));
+            const float values[] = {x, y, z, w};
+            effect->SetFloatArray(h, values, (std::min)(param.columns, 4u));
         };
-        switch (sb.kind) {
-        case kSemMatrix: {
-            const D3DXMATRIX* matrix = nullptr;
-            switch (sb.base) {
-            case 0: matrix = reinterpret_cast<const D3DXMATRIX*>(&world); break;
-            case 1: matrix = &view; break;
-            case 2: matrix = &proj; break;
-            case 3: matrix = &worldView; break;
-            case 4: matrix = &viewProj; break;
-            default: matrix = &worldViewProj; break;
-            }
-            D3DXMATRIX value = (sb.flags & 1) ? InverseOf(*matrix) : *matrix;
-            if (sb.flags & 2) {
-                // [Subitem 3; sub_18005EA40] the transpose runs IN PLACE
-                // (D3DXMatrixTranspose(&v11, &v11) at 0x18005eba4), after the
-                // optional Inverse (0x18005eb90) and before SetMatrix
-                // (vtbl+304). The flags are NOT annotations: sub_18001B340
-                // (0x18001b3d9/0x18001b3de) derives them from the
-                // semantic-id variant bits (inverse = id&1, transpose = id&2)
-                // - i.e. the semantic-NAME suffix (WorldInverseTranspose
-                // etc.) that the classify pass already decodes.
-                D3DXMatrixTranspose(&value, &value);
-            }
-            effect->SetMatrix(h, &value);
-            continue;
+        switch (semantic) {
+        case kSasPosition:
+        case kSasDirection: {
+            const auto v = SceneVector(param.light, semantic == kSasPosition);
+            setVector(v.x, v.y, v.z, v.w);
+            break;
         }
-        case kSemPositionDirection: {
-            if (sb.light) {
-                // [0x180057a20] t = TransformNormal(lightDir, the inverse of
-                // the BeginScene world matrix [DAT_1800d9d70]); POSITION =
-                // (-t, 0), DIRECTION = (normalize(t), 0). No 100000 scale -
-                // the old port's -dir*100000 followed ray-mmd's HLSL, not
-                // the MME binary.
-                D3DXVECTOR3 t(g_cachedLight.Direction.x,
-                              g_cachedLight.Direction.y,
-                              g_cachedLight.Direction.z);
-                D3DXVec3TransformNormal(
-                    &t, &t,
-                    reinterpret_cast<const D3DXMATRIX*>(&g_invWorldAtBegin));
-                if (sb.base == 0) {
-                    setVector(-t.x, -t.y, -t.z, 0.0f);
-                } else {
-                    D3DXVec3Normalize(&t, &t);
-                    setVector(t.x, t.y, t.z, 0.0f);
-                }
+        case kSasDiffuse:
+        case kSasAmbient:
+        case kSasSpecular:
+            if (param.light) {
+                const auto color = LightColor(model, snap.draw_type, semantic);
+                setVector(color.r, color.g, color.b, 1.0f);
+                break;
+            }
+            [[fallthrough]];
+        case kSasEmissive:
+        case kSasToonColor:
+        case kSasEdgeColor:
+        case kSasSpecularPower:
+        case kSasGroundShadowColor:
+            MmeBindMaterialParameter(model, effect, semantic, h, param.columns);
+            break;
+        case kSasTime:         effect->SetFloat(h, g_effectTime.time); break;
+        case kSasElapsedTime:  effect->SetFloat(h, g_effectTime.elapsed); break;
+        case kSasTime2:        effect->SetFloat(h, g_effectTime.timeline); break;
+        case kSasElapsedTime2: effect->SetFloat(h, g_effectTime.timelineDelta); break;
+        case kSasMaterialTexture:     effect->SetTexture(h, snap.base_texture); break;
+        case kSasMaterialSphereMap:   effect->SetTexture(h, snap.sphere_texture); break;
+        case kSasMaterialToonTexture: effect->SetTexture(h, snap.toon_texture); break;
+        case kSasLeftMouseDown:
+        case kSasRightMouseDown:
+        case kSasMiddleMouseDown: {
+            const int button = semantic == kSasLeftMouseDown ? 0 :
+                               semantic == kSasRightMouseDown ? 1 : 2;
+            setVector(g_mouseClickPos[button][0], g_mouseClickPos[button][1],
+                      g_mouseClickZ[button], g_mouseClickTime[button]);
+            break;
+        }
+        case kSasAddingTexture:
+        case kSasMultiplyingTexture:
+        case kSasAddingSphereTexture:
+        case kSasMultiplyingSphereTexture: {
+            const bool multiply = semantic == kSasMultiplyingTexture ||
+                                  semantic == kSasMultiplyingSphereTexture;
+            const bool sphere = semantic == kSasAddingSphereTexture ||
+                                semantic == kSasMultiplyingSphereTexture;
+            if (snap.effect_file_used && model && model->kind() == 1) {
+                const auto& color = sphere
+                    ? (multiply ? snap.sphere_multiply : snap.sphere_add)
+                    : (multiply ? snap.texture_multiply : snap.texture_add);
+                setVector(color.r, color.g, color.b, color.a);
             } else {
-                // [0x180057920] camera: POSITION = the translation of
-                // inverse(worldView) with w 1; DIRECTION = normalize(the
-                // inverse's row 2) with w 0.
-                D3DXMATRIX inv = InverseOf(cameraView);
-                if (sb.base == 0) {
-                    setVector(inv.m[3][0], inv.m[3][1], inv.m[3][2], 1.0f);
-                } else {
-                    D3DXVECTOR3 d(inv.m[2][0], inv.m[2][1], inv.m[2][2]);
-                    D3DXVec3Normalize(&d, &d);
-                    setVector(d.x, d.y, d.z, 0.0f);
-                }
+                const float value = multiply ? 1.0f : 0.0f;
+                setVector(value, value, value, value);
             }
-            continue;
+            break;
         }
-        case kSemLightColor: {
-            // [0x18005f550] the Light-object color composition. Draw types
-            // 1/3 read the LIVE GetLight(0); every other draw uses the
-            // OnBeginScene light0 cache (DAT_1800d9890). The kind==0
-            // (accessory) rewrites apply on the cached branch: draw 1 with
-            // the DIFFUSE semantic divides the Diffuse rgb by
-            // DAT_1800b5c20 (= 10.0f); the non-1/3/4 draws set Diffuse.rgb
-            // to 1.0f (DAT_1800b5b28) and subtract DAT_1800b5c24 (= 0.3f)
-            // from Ambient.rgb regardless of the semantic. The output w is
-            // unconditionally 1.0f.
-            D3DLIGHT9 lightState;
-            memset(&lightState, 0, sizeof(lightState));
-            int drawType = snap.draw_type;
-            if (drawType == 1 || drawType == 3) {
-                IDirect3DDevice9* device =
-                    model != nullptr ? model->device() : nullptr;
-                if (device == nullptr || FAILED(device->GetLight(0, &lightState))) {
-                    lightState = g_cachedLight;
-                }
-                if (sb.base == 0 && model != nullptr &&
-                    model->kind() == 0 && drawType == 1) {
-                    lightState.Diffuse.r /= 10.0f;
-                    lightState.Diffuse.g /= 10.0f;
-                    lightState.Diffuse.b /= 10.0f;
-                }
-            } else {
-                lightState = g_cachedLight;
-                if (model != nullptr && model->kind() == 0 && drawType != 4) {
-                    lightState.Diffuse.r = lightState.Diffuse.g =
-                        lightState.Diffuse.b = 1.0f;
-                    lightState.Ambient.r -= 0.30000001f;
-                    lightState.Ambient.g -= 0.30000001f;
-                    lightState.Ambient.b -= 0.30000001f;
-                }
-            }
-            if (sb.base == 0) {
-                setVector(lightState.Diffuse.r, lightState.Diffuse.g,
-                          lightState.Diffuse.b, 1.0f);
-            } else if (sb.base == 1) {
-                setVector(lightState.Ambient.r, lightState.Ambient.g,
-                          lightState.Ambient.b, 1.0f);
-            } else {
-                setVector(lightState.Specular.r, lightState.Specular.g,
-                          lightState.Specular.b, 1.0f);
-            }
-            continue;
-        }
-        case kSemMaterialId:
-            MmeBindMaterialParameter(model, effect, sb.base, h, pd.Columns);
-            continue;
-        case kSemTime:
-            // [sub_180057B30] TIME reads g_frameTimeBase; ELAPSEDTIME the
-            // frame delta; the "2" variants read the RAW frame clock,
-            // bypassing the edit/play switch of the sub_180056F80 machine
-            // (TIME2 = g_lastFrameTime, ELAPSEDTIME2 = g_frameDelta).
-            switch (sb.base) {
-            case 0: effect->SetFloat(h, g_frameTimeBase); break;
-            case 1: effect->SetFloat(h, g_deltaSeconds); break;
-            case 2: effect->SetFloat(h, g_lastFrameTime); break;
-            default: effect->SetFloat(h, g_frameDelta); break;
-            }
-            continue;
-        case kSemTextureSlot: {
-            // [Subitem 1; sub_18005F7C0] the material texture semantics bind BY
-            // SEMANTIC to the snapshot texture slots; the SetTexture is
-            // unconditional (a null texture clears the sampler).
-            switch (sb.base) {
-            case 0: effect->SetTexture(h, snap.base_texture); break;
-            case 1: effect->SetTexture(h, snap.sphere_texture); break;
-            default: effect->SetTexture(h, snap.toon_texture); break;
-            }
-            continue;
-        }
-        case kSemMouseDown: {
-            // [Subitem 2; sub_180058340] the mouse button semantics are float4s
-            // frozen at the press; the port's g_mouseClick* arrays keep the
-            // original's slot order (left, right, middle).
-            setVector(g_mouseClickPos[sb.base][0], g_mouseClickPos[sb.base][1],
-                      g_mouseClickZ[sb.base], g_mouseClickTime[sb.base]);
-            continue;
-        }
-        case kSemTextureModulation: {
-            // [Subitem 2; sub_18005F830] the texture modulation semantics are
-            // the SEMANTIC twins of the TexCAdd/TexCMul/SphCAdd/SphCMul
-            // names and read the SAME snapshot slots. When the effect path
-            // is unused or the object is not a PMD model the Add twins
-            // splat 0.0 and the Mul twins splat 1.0.
-            const bool mul = (sb.flags & 1) != 0;
-            const bool sphere = (sb.flags & 2) != 0;
-            if (snap.effect_file_used != 0 && model != nullptr && model->kind() == 1) {
-                const D3DCOLORVALUE& v =
-                    sphere ? (mul ? snap.sphere_multiply : snap.sphere_add)
-                           : (mul ? snap.texture_multiply : snap.texture_add);
-                setVector(v.r, v.g, v.b, v.a);
-            } else {
-                const float splat = mul ? 1.0f : 0.0f;
-                setVector(splat, splat, splat, splat);
-            }
-            continue;
-        }
-        case kSemViewportPixelSize: {
+        case kSasViewportPixelSize: {
             // [sub_18005EDD0 0x18005edf8-0x18005ee35] this semantic is
             // the BeginScene size, or the CURRENT OFFSCREEN TURN's size
             // (wrapper+0x40/+0x44), never the live device viewport. A script
@@ -2037,7 +1631,7 @@ void MmeBindSemanticParameters(ModelData* model, MaterialBinding* binding,
             setVector(static_cast<float>(width), static_cast<float>(height), 0, 0);
             continue;
         }
-        case kSemMousePosition: {
+        case kSasMousePosition: {
             // [0x180055b10 mouse tail] the live cursor in NDC.
             D3DVIEWPORT9 vp{}; POINT pt{};
             if (model && model->device()) model->device()->GetViewport(&vp);
@@ -2048,7 +1642,7 @@ void MmeBindSemanticParameters(ModelData* model, MaterialBinding* binding,
             continue;
         }
         default:
-            continue;
+            break;
         }
     }
 }
@@ -2067,18 +1661,9 @@ void MmeResolveAccessoryAttach(ModelData* model, unsigned long long accessoryId)
     model->setAttachInfo(attached != FALSE, attachedModelId, attachedBoneIndex);
 }
 
-// ---------------------------------------------------------------------------
-// MmeUpdateControlObjects - the per-frame CONTROLOBJECT resolution
-// (the original's EffectFrameParamSetter, sub_180057BC0). Every collected
-// control parameter resolves its object by name against the live ModelData
-// list and its item through the name table (bones 0..n-1, morphs -1,-2,...,
-// accessory pseudo-bones), then the value is pushed by parameter type.
-// ---------------------------------------------------------------------------
-
 namespace {
 
-// [0x180057BC0] Names are resolved in the per-frame drawing-order tree.
-// +0xec is abs(ExpGetPmd/AcsOrder), not a model loading serial.
+// Resolve duplicate names relative to the owner's current draw order.
 ModelData* FindModelByName(const std::string& objectName, ModelData* owner)
 {
     if (g_context == nullptr || owner == nullptr)
@@ -2086,9 +1671,6 @@ ModelData* FindModelByName(const std::string& objectName, ModelData* owner)
     return g_context->modelsByName.Find(objectName, owner->passPlanScratch().renderOrder);
 }
 
-// [0x180058133-0x18005817e] the object-not-found kind guess: the registry
-// entry's first model kind when the name is loaded, else the name suffix
-// (".x"/".X" -> accessory 0, otherwise model 1).
 int KindGuessForName(const std::string& objectName)
 {
     if (g_context != nullptr) {
@@ -2104,262 +1686,124 @@ int KindGuessForName(const std::string& objectName)
     return 1;
 }
 
-// [0x1800555c0] the attached-pmd id -> ModelData lookup (the original reads
-// the manager's id map at DAT_1800d9bb8+280; the port's registry is that
-// map, keyed by the host ExpGetPmdID/ExpGetAcsID pointer).
 ModelData* FindModelById(unsigned long long objectId)
 {
     MmeContext* ctx = g_context;
     if (ctx == nullptr || objectId == 0) {
         return nullptr;
     }
-    std::unordered_map<unsigned long long, ModelData*>::const_iterator it =
-        ctx->modelRegistry.find(objectId);
+    const auto it = ctx->modelRegistry.find(objectId);
     return (it != ctx->modelRegistry.end()) ? it->second : nullptr;
 }
 
-// [0x180058042 arg_30] the parameter-shape code the original registered per
-// control parameter: 0 = bool scalar, 1 = float scalar, 3 = float3 vector,
-// 4 = float4 vector, 16 = matrix.
-int ControlParameterTypeCode(const D3DXPARAMETER_DESC& pd)
+struct ControlTarget {
+    ModelData* model = nullptr;
+    int attachedBone = -1;
+};
+
+ControlTarget ResolveControlTarget(const SasControlObject& control,
+                                   ModelData* owner, ModelData* offscreenOwner)
 {
-    if (pd.Class == D3DXPC_MATRIX_ROWS || pd.Class == D3DXPC_MATRIX_COLUMNS) {
-        return 16;
-    }
-    if (pd.Class == D3DXPC_VECTOR) {
-        if (pd.Type == D3DXPT_BOOL) {
-            return 0;
-        }
-        return (pd.Columns >= 4) ? 4 : 3;
-    }
-    return (pd.Type == D3DXPT_BOOL) ? 0 : 1;
+    auto* model = FindModelByName(control.objectName, owner);
+    if (!model && control.objectName == "(self)")
+        model = owner;
+    if (!model && control.objectName == "(OffscreenOwner)")
+        model = offscreenOwner;
+
+    const bool needsParent = !model && control.objectName == "(AttachedModel)";
+    const bool needsBone = control.itemName == "(AttachedBone)";
+    if (!owner || owner->kind() != 0 || (!needsParent && !needsBone))
+        return {model};
+
+    unsigned long long id = 0;
+    int bone = -1;
+    if (!GetAcsAttachedPmd(owner->objectId(), &id, &bone))
+        return {model};
+    auto* attached = FindModelById(id);
+    if (needsParent)
+        model = attached;
+    return {model, model == attached ? bone : -1};
 }
 
-// [0x180058189-0x18005830d] the object-not-found writes, by parameter shape.
-// The float default depends on the item presence: whole-object references
-// read the "default object" scale (10.0f accessories [DAT_1800b5c20] / 1.0f
-// models [DAT_1800b5b28]); item-named references read 0.0f. The matrix
-// default is the identity for models and D3DXMatrixScaling(10,10,10) for
-// accessories.
-void SetControlDefaults(ID3DXEffect* effect, D3DXHANDLE param, int typeCode,
-                        bool hasItem, int kindGuess)
+void ReadAccessoryItem(D3DXMATRIX& value, int index, int item)
 {
-    switch (typeCode) {
-    case 0:
-        effect->SetBool(param, FALSE);                                 // [0x1800582fb]
+    switch (item) {
+    case 0: value._41 = ExpGetAcsX(index); break;
+    case 1: value._41 = ExpGetAcsY(index); break;
+    case 2: value._41 = ExpGetAcsZ(index); break;
+    case 3:
+        value._41 = ExpGetAcsX(index);
+        value._42 = ExpGetAcsY(index);
+        value._43 = ExpGetAcsZ(index);
         break;
-    case 1:
-        effect->SetFloat(param, hasItem
-                                ? 0.0f
-                                : ((kindGuess == 0) ? 10.0f : 1.0f));  // [0x1800582b2]
+    case 4: value._41 = ExpGetAcsRx(index); break;
+    case 5: value._41 = ExpGetAcsRy(index); break;
+    case 6: value._41 = ExpGetAcsRz(index); break;
+    case 7:
+        value._41 = ExpGetAcsRx(index);
+        value._42 = ExpGetAcsRy(index);
+        value._43 = ExpGetAcsRz(index);
         break;
-    case 3: {
-        float v[4] = { 0.0f, 0.0f, 0.0f, 0.0f };                       // [0x180058285]
-        effect->SetVector(param, reinterpret_cast<const D3DXVECTOR4*>(v));
-        break;
-    }
-    case 4: {
-        float v[4] = { 0.0f, 0.0f, 0.0f, 1.0f };                       // [0x180058243]
-        effect->SetVector(param, reinterpret_cast<const D3DXVECTOR4*>(v));
-        break;
-    }
-    default: {
-        D3DXMATRIX m;
-        if (kindGuess == 0) {
-            D3DXMatrixScaling(&m, 10.0f, 10.0f, 10.0f);                // [0x1800581b6]
-        } else {
-            D3DXMatrixIdentity(&m);                                   // [0x1800581d0]
-        }
-        effect->SetMatrix(param, &m);                                  // [0x18005822b]
-        break;
-    }
+    case 8: value._41 = ExpGetAcsSi(index); break;
+    case 9: value._41 = ExpGetAcsTr(index); break;
     }
 }
 
-void ResolveOneControl(SasEffect* sas, const SasControlObject& control,
+void ResolveOneControl(ID3DXEffect* effect, const SasControlObject& control,
                        ModelData* owner, ModelData* offscreenOwner)
 {
-    ID3DXEffect* effect = sas->effect;
-    if (effect == nullptr || control.param == nullptr) {
+    const auto target = ResolveControlTarget(control, owner, offscreenOwner);
+    auto* model = target.model;
+    if (control.output == ControlOutput::Visibility) {
+        effect->SetBool(control.param, model && model->passPlanScratch().flag);
         return;
     }
 
-    // --- object resolution [0x180057c0f-0x180057ea2] ---
-    ModelData* target = FindModelByName(control.objectName, owner);
-    if (target == nullptr) {
-        if (control.objectName == "(OffscreenOwner)" &&
-            offscreenOwner != nullptr) {
-            // [0x180057d58-0x180057da8] the offscreen owner: the setter's
-            // +24 field [0x18002d0ca], which sub_18002CA80 fills at
-            // 0x18002d0a2 ONLY while the assignment walk renders into an
-            // offscreen scene (scene id a4 != 0): the id -> offscreen-record
-            // registration (map@ctx+0xB8) yields the record whose +0x30 is
-            // the object carrying the effect that declares the
-            // OFFSCREENRENDERTARGET (e.g. ray.x). Outside the window the
-            // field is null, the name falls through "(self)" /
-            // "(AttachedModel)" and lands in the not-found defaults below -
-            // the original's failure behavior, kept verbatim.
-            target = offscreenOwner;
-        } else if (control.objectName == "(self)") {
-            // [0x180057e02] the object the effect is assigned to (the
-            // setter's +16 field [0x18002d0c6]): the DRAWN object - for an
-            // offscreen DefaultEffect row that is the row-matched model, not
-            // the offscreen owner.
-            target = owner;
-        } else if (control.objectName == "(AttachedModel)") {
-            // [0x180057e63-0x180057e9a] only when the owner itself is an
-            // accessory (kind +0x28 == 0): GetAcsAttachedPmd(owner id) ->
-            // the attached model via the id map (sub_1800555c0).
-            if (owner != nullptr && owner->kind() == 0) {
-                unsigned long long attachedId = 0;
-                int attachedBone = -1;
-                if (GetAcsAttachedPmd(owner->objectId(), &attachedId,
-                                      &attachedBone)) {
-                    target = FindModelById(attachedId);
-                }
+    D3DXMATRIX value;
+    D3DXMatrixIdentity(&value);
+    bool useScale = false;
+    if (!model) {
+        if (KindGuessForName(control.objectName) == 0)
+            D3DXMatrixScaling(&value, 10.0f, 10.0f, 10.0f);
+        useScale = control.itemName.empty();
+    } else if (control.itemName.empty()) {
+        value = model->planMatrix();
+        useScale = true;
+    } else if (const int host = model->passPlanScratch().passKey; host >= 0) {
+        if (owner && owner->kind() == 0 && control.itemName == "(AttachedBone)") {
+            if (target.attachedBone >= 0) {
+                value = ExpGetPmdBoneWorldMat(host, target.attachedBone);
+                useScale = true;
+            }
+        } else if (const int* item = model->findNameIndex(control.itemName)) {
+            if (model->kind() == 0) {
+                ReadAccessoryItem(value, host, *item);
+            } else if (*item < 0) {
+                value._41 = ExpGetPmdMorphValue(host, -1 - *item);
+            } else {
+                value = ExpGetPmdBoneWorldMat(host, *item);
+                useScale = true;
             }
         }
     }
 
-    D3DXPARAMETER_DESC pd;
-    memset(&pd, 0, sizeof(pd));
-    if (effect->GetParameterDesc(control.param, &pd) != S_OK) {
-        return;
-    }
-    const int typeCode = ControlParameterTypeCode(pd);
-
-    if (target == nullptr) {
-        // [0x180058133-0x18005830d] object not found: write the defaults.
-        SetControlDefaults(effect, control.param, typeCode,
-                           !control.itemName.empty(),
-                           KindGuessForName(control.objectName));
-        return;
-    }
-
-    const int hostIndex = target->passPlanScratch().passKey;   // +0xf0
-    const bool hasItem = !control.itemName.empty();
-
-    // --- value staging [sub_180059690's 16-float buffer]: either a full
-    // matrix (matrixResult) or a value (triple) in floats 12-14 of an
-    // identity matrix, float 15 keeping the 1.0. ---
-    float buffer[16];
-    for (int r = 0; r < 4; ++r) {
-        for (int c = 0; c < 4; ++c) {
-            buffer[r * 4 + c] = (r == c) ? 1.0f : 0.0f;
-        }
-    }
-    bool matrixResult = false;
-
-    if (!hasItem) {
-        // [0x180057eb2] whole-object reference: the object world matrix at
-        // ModelData+0xf8 (the port's planMatrix); eax = 0x10 marks the
-        // matrix result (matrix/vector/scalar all derive from it).
-        memcpy(buffer, &target->planMatrix(), sizeof(buffer));
-        matrixResult = true;
-    } else if (owner != nullptr && owner->kind() == 0 &&
-               control.itemName == "(AttachedBone)") {
-        // [0x180057eef-0x18005802c] the "(AttachedBone)" item on an
-        // accessory owner: the attached bone's world matrix when the named
-        // object IS the owner's attached model (and a bone exists); the
-        // zero/identity buffer otherwise (result 0).
-        unsigned long long attachedId = 0;
-        int attachedBone = -1;
-        ModelData* attached = nullptr;
-        if (GetAcsAttachedPmd(owner->objectId(), &attachedId, &attachedBone)) {
-            attached = FindModelById(attachedId);
-        }
-        if (attached == target && attachedBone >= 0 && hostIndex >= 0) {
-            D3DMATRIX world = ExpGetPmdBoneWorldMat(hostIndex, attachedBone);
-            memcpy(buffer, &world, sizeof(buffer));
-            matrixResult = true;
-        }
-    } else if (const int* index = target->findNameIndex(control.itemName)) {
-        if (target->kind() == 1) {
-            if (*index < 0) {
-                // [0x180059761] morph (encoded -1, -2, ...): the value lands
-                // in float 12.
-                buffer[12] = ExpGetPmdMorphValue(hostIndex, -(*index) - 1);
-            } else if (hostIndex >= 0) {
-                // [0x180059728] bone: the full world matrix.
-                D3DMATRIX world = ExpGetPmdBoneWorldMat(hostIndex, *index);
-                memcpy(buffer, &world, sizeof(buffer));
-                matrixResult = true;
-            }
-        } else if (hostIndex >= 0) {
-            // [0x180059790] accessory pseudo-bones, read live from the
-            // panel. 0/1/2 = X/Y/Z, 4/5/6 = Rx/Ry/Rz, 8 = Si, 9 = Tr write
-            // float 12; the combos 3 (XYZ) and 7 (Rxyz) write the triple
-            // into floats 12-14.
-            switch (*index) {
-            case 0: buffer[12] = ExpGetAcsX(hostIndex); break;
-            case 1: buffer[12] = ExpGetAcsY(hostIndex); break;
-            case 2: buffer[12] = ExpGetAcsZ(hostIndex); break;
-            case 3:
-                buffer[12] = ExpGetAcsX(hostIndex);
-                buffer[13] = ExpGetAcsY(hostIndex);
-                buffer[14] = ExpGetAcsZ(hostIndex);
-                break;
-            case 4: buffer[12] = ExpGetAcsRx(hostIndex); break;
-            case 5: buffer[12] = ExpGetAcsRy(hostIndex); break;
-            case 6: buffer[12] = ExpGetAcsRz(hostIndex); break;
-            case 7:
-                buffer[12] = ExpGetAcsRx(hostIndex);
-                buffer[13] = ExpGetAcsRy(hostIndex);
-                buffer[14] = ExpGetAcsRz(hostIndex);
-                break;
-            case 8: buffer[12] = ExpGetAcsSi(hostIndex); break;
-            case 9: buffer[12] = ExpGetAcsTr(hostIndex); break;
-            default: break;   // unknown pseudo index: the identity stays
-            }
-        }
-    }
-    // else: unknown item name - sub_180059690 returns 0 leaving its identity
-    // buffer, which yields the 0 / zero-vector / identity defaults below.
-
-    // --- push by parameter shape [0x180058042] ---
-    switch (typeCode) {
-    case 0:
-        // [0x180058125] bool = the OBJECT's display flag (+0xf4), read with
-        // or without an item name (the item is ignored for bools).
-        effect->SetBool(control.param,
-                        (hostIndex >= 0)
-                            ? ((target->kind() == 1)
-                                   ? (ExpGetPmdDisp(hostIndex) ? TRUE : FALSE)
-                                   : (ExpGetAcsDisp(hostIndex) ? TRUE : FALSE))
-                            : FALSE);
+    switch (control.output) {
+    case ControlOutput::Scalar: {
+        const float scalar = useScale
+            ? sqrtf(value._11 * value._11 + value._12 * value._12 + value._13 * value._13)
+            : value._41;
+        effect->SetFloat(control.param, scalar);
         break;
-    case 1:
-        // [0x1800580cd] scalar: sqrt of the buffer's FIRST ROW floats for a
-        // matrix result, else the value slot (float 12).
-        effect->SetFloat(control.param, matrixResult
-            ? sqrtf(buffer[0] * buffer[0] + buffer[1] * buffer[1] +
-                    buffer[2] * buffer[2])
-            : buffer[12]);
+    }
+    case ControlOutput::Vector3:
+    case ControlOutput::Vector4:
+        effect->SetFloatArray(control.param, value.m[3],
+                              control.output == ControlOutput::Vector3 ? 3 : 4);
         break;
-    case 3:
-        // [0x1800580b4] float3: the buffer floats 12-14.
-        {
-            float v[4] = { buffer[12], buffer[13], buffer[14], 0.0f };
-            effect->SetVector(control.param,
-                              reinterpret_cast<const D3DXVECTOR4*>(v));
-        }
+    case ControlOutput::Matrix:
+        effect->SetMatrix(control.param, &value);
         break;
-    case 4:
-        // [0x18005806e] float4: the buffer floats 12-15 (w = the buffer's
-        // float 15 - 1.0 unless a bone/object matrix overwrote it).
-        {
-            float v[4] = { buffer[12], buffer[13], buffer[14], buffer[15] };
-            effect->SetVector(control.param,
-                              reinterpret_cast<const D3DXVECTOR4*>(v));
-        }
-        break;
-    default:
-        // [0x18005822b] matrix: the buffer as-is.
-        {
-            D3DXMATRIX m;
-            memcpy(&m, buffer, sizeof(m));
-            effect->SetMatrix(control.param, &m);
-        }
+    case ControlOutput::Visibility:
         break;
     }
 }
@@ -2371,10 +1815,10 @@ void ResolveOneControl(SasEffect* sas, const SasControlObject& control,
 void MmeUpdateControlObjects(ModelData* model, MaterialBinding* binding,
                              ModelData* offscreenOwner)
 {
-    if (!binding || !binding->sas) return;
-    SasEffect* sas = binding->sas;
-    for (const auto& control : sas->controls)
-        ResolveOneControl(sas, control, model, offscreenOwner);
+    if (!binding || !binding->sas || !binding->sas->effect)
+        return;
+    for (const auto& control : binding->sas->controls)
+        ResolveOneControl(binding->sas->effect, control, model, offscreenOwner);
 }
 
 } // namespace mme

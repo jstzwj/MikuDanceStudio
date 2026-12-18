@@ -490,9 +490,7 @@ int __cdecl Initialize(IDirect3DDevice9* device)
         return 1;
     }
     g_cbtHook = nullptr;                           // [L164] installed by mme_ui in Phase 2
-    g_timeBase = timeGetTime();                    // [L165]
-    g_lastTick = 0;                                // [L166]
-    g_timeInitialized = 0;                         // [L167]
+    g_effectTime = {};
 
     // [L170-171] device sampler query + effect-pool/engine init.
     DWORD mipFilter = 0;

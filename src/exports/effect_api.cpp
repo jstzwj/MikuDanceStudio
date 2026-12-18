@@ -465,9 +465,12 @@ __declspec(dllexport) float ExpGetFrameTime() {
     MMDApp* app = mikudancestudio::g_Block;
     if (app->state.playbackActive != 0)
         return app->state.playbackCursorSeconds;
-    const std::int32_t frame = app->state.currentFrame;
-    // fild / fadds flt_52B9F0 (2^32) when negative / fdivl dbl_52BA68 (30.0)
-    return static_cast<float>(static_cast<double>(static_cast<std::uint32_t>(frame)) / 30.0);
+    const auto frame = static_cast<std::uint32_t>(app->state.currentFrame);
+#ifdef _WIN64
+    return static_cast<float>(frame) / 30.0f;
+#else
+    return static_cast<float>(static_cast<double>(frame) / 30.0);
+#endif
 }
 
 } // extern "C"
