@@ -345,6 +345,10 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
     auto binding = std::make_unique<MaterialBinding>();
     binding->owner = owner;
     binding->effectPath = effectPath;
+    if (!turnId && !effectPath.empty()) {
+        binding->fileStamp = owner ? owner->fileStamp : MmeEngineQueryFileStamp(effectPath);
+        binding->lastFileCheck = GetTickCount();
+    }
     if (owner) {
         binding->instance = MmeEngineCreateEffectInstance(
             g_context ? g_context->device : nullptr, owner);

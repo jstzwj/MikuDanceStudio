@@ -18,6 +18,7 @@
 #include "mme_globals.h"   // g_skipValidation (DAT_1800d99d9 - the selector's
                            // validity-byte switch at 0x18001dcb3)
 #include "mme_util.h"
+#include "effect_engine.h"
 #include "mme_log.h"
 
 #include <stdio.h>
@@ -1618,27 +1619,28 @@ static bool SasEnsureResourceTexture(SasEffect* sas, SasResource* res) {
         return true;
     }
     if (res->semanticId == 0x2C && !res->resourceName.empty()) {
-        // The record holds the RESOLVED absolute path since the parse-time
-        // sub_18000EA80 port (see SasBuildResourceObject) - sub_1800143D0
-        // loads exactly that string, no further resolution happens here.
-        // [sub_1800143D0 case 44, 0x180014F4E] right before the type
-        // dispatch the original writes the load notice to the log window
-        // sink (sub_180009080 - the same sink the adjustment warnings and
-        // the OffScreen "Info:" line use; the port funnels those through
-        // SasLogFormat): "Loading texture file: " + the resolved path
-        // [sub_180023070 concat, 0x1800B4008].
+        const int depth = res->textureType == D3DXPT_TEXTURE3D
+                              ? SasRawDepthAnnotation(sas->effect, res->param) : 1;
+        const TextureFileKey key{device, res->resourceName,
+                                 MmeEngineQueryFileStamp(res->resourceName), res->textureType,
+                                 res->texWidth, res->texHeight, depth, res->texMips};
+        res->fileTexture = MmeEngineFindCachedTexture(key);
+        if (res->fileTexture) {
+            res->texture = res->fileTexture.get();
+            sas->effect->SetTexture(res->param, res->texture);
+            return true;
+        }
         SasLogFormat(sas, "Loading texture file: %s\n",
                      res->resourceName.c_str());
         IDirect3DBaseTexture9* fileTex = nullptr;
         HRESULT hr;
-        if (res->textureType == 8) {
+        if (res->textureType == D3DXPT_TEXTURE3D) {
             IDirect3DVolumeTexture9* fileVol = nullptr;
             hr = D3DXCreateVolumeTextureFromFileExA(
                 device, res->resourceName.c_str(),
                 static_cast<unsigned int>(res->texWidth),
                 static_cast<unsigned int>(res->texHeight),
-                static_cast<unsigned int>(
-                    SasRawDepthAnnotation(sas->effect, res->param)),
+                static_cast<unsigned int>(depth),
                 static_cast<unsigned int>(res->texMips),
                 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED, 0xFFFFFFFFu, 0xFFFFFFFFu, 0,
                 nullptr, nullptr, &fileVol);
@@ -1664,7 +1666,8 @@ static bool SasEnsureResourceTexture(SasEffect* sas, SasResource* res) {
             fileTex = file2d;
         }
         if (SUCCEEDED(hr) && fileTex != nullptr) {
-            res->texture = fileTex;
+            res->fileTexture = MmeEngineCacheTexture(key, fileTex);
+            res->texture = res->fileTexture.get();
             res->defaultPool = false;  // MANAGED survives a device reset
             sas->effect->SetTexture(res->param, fileTex);
             return true;
@@ -2648,7 +2651,7 @@ void SasUnload(SasEffect* sas) {
             // stencil lives on the offscreen record and dies with it.
             sas->resources[i].offscreenDepth->Release();
         }
-        if (sas->resources[i].texture != nullptr) {
+        if (sas->resources[i].texture && !sas->resources[i].fileTexture) {
             sas->resources[i].texture->Release();
         }
     }

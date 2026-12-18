@@ -2,9 +2,11 @@
 // Native references: x86 MMEffect RVA 0xCD10 (A), x64 RVA 0xC16A (W).
 #include "effect_engine.h"
 #include "mme_context.h"
+#include "sas_exec.h"
 #include "mme_globals.h"
 #include "mme_util.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -149,10 +151,57 @@ float Read(ID3DXEffect* effect, const char* name) {
     return value;
 }
 
+void CheckFileTextures(IDirect3DDevice9* device, const std::filesystem::path& dir) {
+    std::filesystem::create_directories(dir);
+    const auto image = dir / "shared.png";
+    std::filesystem::copy_file(std::filesystem::path(__FILE__).parent_path().parent_path() /
+                                   "res" / "assets" / "toon01.png", image);
+    const auto path = dir / "shared.fx";
+    Write(path, R"(
+        texture2D A < string ResourceName = "shared.png"; int Width = 16; int Height = 16; >;
+        texture2D B < string ResourceName = "shared.png"; int Width = 16; int Height = 16; >;
+        texture2D C < string ResourceName = "shared.png"; int Width = 32; int Height = 16; >;
+        technique Main { pass P {} }
+    )");
+    const auto name = mme::MmeWideToAnsi(path.c_str());
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    Check(GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info),
+          "read effect file time");
+    const auto stamp = (std::uint64_t(info.ftLastWriteTime.dwHighDateTime) << 32) |
+                       info.ftLastWriteTime.dwLowDateTime;
+    Check(mme::MmeEngineQueryFileStamp(name) == stamp, "full Windows last-write time");
+
+    auto source = mme::MmeEngineLoadEffectFile(device, name);
+    Check(source && source->sas && source->sas->resources.size() == 3, "file texture parameters");
+    auto first = mme::MmeEngineCreateEffectInstance(device, source);
+    auto clone = mme::MmeEngineCreateEffectInstance(device, source);
+    Check(first && clone && first->effect != clone->effect, "independent effect instances");
+    const auto& resources = first->sas->resources;
+    auto* shared = resources[0].texture;
+    Check(shared && shared == resources[1].texture && shared != resources[2].texture &&
+              shared == clone->sas->resources[0].texture, "typed texture cache and clone sharing");
+    std::weak_ptr<IDirect3DBaseTexture9> previous = resources[0].fileTexture;
+    std::filesystem::last_write_time(image, std::filesystem::last_write_time(image) +
+                                              std::chrono::seconds(2));
+    auto changed = mme::MmeEngineCreateEffectInstance(device, source);
+    Check(changed && changed->sas->resources[0].texture != shared, "updated texture file");
+    mme::MmeEngineClearCaches();
+    auto fresh = mme::MmeEngineLoadEffectFile(device, name);
+    Check(fresh && fresh->sas && fresh->sas->resources[0].texture != changed->sas->resources[0].texture,
+          "reload all invalidates cached images");
+    changed.reset();
+    first.reset();
+    source.reset();
+    Check(!previous.expired(), "the clone still holds the old texture");
+    clone.reset();
+    Check(previous.expired(), "last user releases old texture");
+}
+
 void Exercise(IDirect3DDevice9* device) {
     Files files;
     const auto nonAscii = NonAsciiName();
     const auto originalDirectory = std::filesystem::current_path();
+    CheckFileTextures(device, files.directory / "textures");
     for (const auto& folder : {std::wstring(L"ascii"), nonAscii}) {
         const auto directory = files.directory / folder;
         std::filesystem::create_directories(directory);

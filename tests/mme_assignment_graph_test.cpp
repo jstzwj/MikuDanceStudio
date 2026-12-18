@@ -2,11 +2,13 @@
 #include "emm_manager.h"
 #include "mme_context.h"
 #include "mme_globals.h"
+#include "mme_ui.h"
 #include "pass_planner.h"
 #include "sas_exec.h"
 #include "material_bind.h"
 #include "model_data.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <set>
@@ -118,6 +120,33 @@ int main() {
         mme::MmeUnregisterModelData(5);
         check(source.expired(), "The last model releases its scene's cached targets");
     }
+
+    mme::MmeRegisterModelData(7, file.c_str(), 0, 2, nullptr);
+    auto* watched = ctx->modelRegistry.at(7);
+    mme::MmeSortPlanObjects(ctx, {{1, watched}});
+    auto current = [&] { return mme::MmeActiveModelBinding(watched); };
+    if (!current() || !current()->instance) return 1;
+    const auto oldReload = mme::g_autoReload;
+    mme::g_autoReload = 1;
+    auto tick = [&] {
+        current()->lastFileCheck = GetTickCount() - 101;
+        mme::MmeUiTickAutoReload();
+    };
+    std::weak_ptr<mme::LoadedEffect> beforeEdit = current()->instance;
+    const auto oldTime = std::filesystem::last_write_time(childPath);
+    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(2));
+    tick();
+    check(beforeEdit.expired() && current()->effect, "A change before the first poll reloads");
+    std::filesystem::remove(childPath);
+    tick();
+    check(current()->effect && current()->missingOnce, "One missing poll preserves the effect");
+    tick();
+    check(!current()->effect && watched->effectFile() == childPath, "Deletion retains the assignment");
+    writeEffect("child.fx", "*=none;");
+    tick();
+    check(current()->effect && !current()->missingOnce, "A restored effect automatically rebinds");
+    mme::g_autoReload = oldReload;
+    mme::MmeUnregisterModelData(7);
 
     auto addModel = [&](unsigned id, const char* name, float x) {
         auto* model = new mme::ModelData(device.p, id, name, 0, 2, nullptr);

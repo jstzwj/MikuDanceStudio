@@ -31,7 +31,9 @@
 //     boost::shared_ptr; this port uses std::shared_ptr (documented divergence).
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <tuple>
 #include <map>
 #include <string>
 #include <utility>
@@ -52,7 +54,7 @@ struct LoadedEffect {
     ID3DXEffect*  effect = nullptr;   // created by D3DXCreateEffectFromFileA/W
     std::string   path;               // narrow (CP 0) path as requested
     std::string   errorText;          // last load error (logged by the apply path)
-    unsigned long fileStamp = 0;      // FUN_18000B7F0 validity token (0 = invalid)
+    std::uint64_t fileStamp = 0;
     SasEffect*    sas = nullptr;      // [FUN_18000c470] parsed SAS model (null when absent/invalid)
     // Validation uses immutable parsed technique flags. Cache it per model
     // material range and SkipValidation policy, outside the per-draw path.
@@ -75,6 +77,7 @@ struct LoadedEffect {
     //      vtable+0x10) and clear the pointer.
     // The port places these semantics in the destructor invoked when the final shared_ptr reference dies; reference
     // timing exactly matches the original control block (cache and MaterialBinding each hold one reference).
+    void ReleaseEffect();
     ~LoadedEffect();
 };
 
@@ -103,10 +106,8 @@ void MmeEngineOnLostDevice();
 // Returns S_OK when every effect reacquired.
 HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device);
 
-// [0x18000b7f0] FUN_18000b7f0: file validity token (0 when the file cannot be
-// opened; a nonzero size-derived stamp otherwise; used by the hot-reload check
-// and as the "does the file exist" probe).
-unsigned long MmeEngineQueryFileStamp(const std::string& pathAnsi);
+// Last write time as a Windows FILETIME, or zero when the file is unavailable.
+std::uint64_t MmeEngineQueryFileStamp(const std::string& pathAnsi);
 
 // [0x18000bc90 / 0x18000b880] Load (or fetch from cache) the effect file
 // `pathAnsi`. On a fresh load logs "Loading effect file: <path>", compiles with
@@ -129,24 +130,27 @@ std::shared_ptr<LoadedEffect> MmeEngineCreateEffectInstance(
 void MmeEngineUnloadEffectFile(const std::string& pathAnsi,
     const std::shared_ptr<LoadedEffect>& expected = nullptr);
 
-// [0x18000a990] sub_18000A990 (cache side of 40004 Reload All = FUN_18002DEF0):
-// clear the effect-cache and texture-cache trees (original heads 0x1800D9C68 / 0x1800D9C88, per-node
-// destruction through sub_1800203F0 / sub_180020580). Drop only cache references; entries still held by
-// MaterialBinding::owner survive until binding resolution switches references. Once the last reference
-// dies, ~LoadedEffect runs FUN_18000B210 semantics (Unload log / SasUnload /
-// effect->Release); unreferenced entries die immediately. Cache-key difference: original DXEffectCache
-// keys by (path, stamp) (sub_18000AB40 lookup includes stamp; a changed stamp misses and
-// recompiles, retaining old cache entries until this cleanup, an original accumulating leak). The port keys by path,
-// compensated by explicit erase on unload, preserving observable behavior (reload on changes, clear all on Reload All).
+// Reload All drops cache entries. Live bindings retain their own resources.
 void MmeEngineClearCaches();
 void MmeEngineRetireUnusedEffects();
 
-// Texture-cache probe (the DXTextureCache half). Returns the cached texture or
-// nullptr when the file is not cached; loading lives with the SAS resource
-// machinery (Phase 3) - Phase 2 registers/unregisters cache entries only.
-IDirect3DBaseTexture9* MmeEngineFindCachedTexture(const std::string& pathAnsi);
-void MmeEngineCacheTexture(const std::string& pathAnsi, IDirect3DBaseTexture9* texture);
-void MmeEngineUncacheTexture(const std::string& pathAnsi);
+struct TextureFileKey {
+    IDirect3DDevice9* device;
+    std::string path;
+    std::uint64_t fileStamp;
+    int type, width, height, depth, mipLevels;
+
+    bool operator<(const TextureFileKey& other) const {
+        return std::tie(device, path, fileStamp, type, width, height, depth, mipLevels) <
+               std::tie(other.device, other.path, other.fileStamp, other.type, other.width,
+                        other.height, other.depth, other.mipLevels);
+    }
+};
+
+// Only file-backed textures share storage. Each assignment owns its render targets.
+using FileTexture = std::shared_ptr<IDirect3DBaseTexture9>;
+FileTexture MmeEngineFindCachedTexture(const TextureFileKey& key);
+FileTexture MmeEngineCacheTexture(const TextureFileKey& key, IDirect3DBaseTexture9* texture);
 
 // Visit the parsed SAS model of each live source/assignment that has
 // one (post-effect chains, pass_planner). Return false from `visit` to stop

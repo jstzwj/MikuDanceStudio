@@ -56,6 +56,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <string>
@@ -81,6 +82,9 @@ struct MaterialBinding {
     // Compiled-file cache and the assignment's independent runtime instance.
     std::shared_ptr<LoadedEffect> owner;
     std::shared_ptr<LoadedEffect> instance;
+    std::uint64_t fileStamp = 0;
+    DWORD lastFileCheck = 0;
+    bool missingOnce = false;
     // Resource names are scoped to an assignment, never to the engine cache.
     std::map<std::string, unsigned int> offscreenTurns;
     // The name-table handles (the original's 0x1800B36A0 table: matWorld ..

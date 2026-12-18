@@ -40,6 +40,7 @@
 #include <d3dx9.h>
 
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -204,6 +205,7 @@ struct SasResource {
     // material inherits the whole-object entry (-1) when it has no override.
     std::map<std::pair<unsigned long long, int>, std::string> effectOverrides;
     std::map<std::pair<unsigned long long, int>, bool> shownOverrides;
+    std::shared_ptr<IDirect3DBaseTexture9> fileTexture;
     std::string resourceName;   // ANIMATEDTEXTURE "ResourceName" (Phase 3b)
     float       offset = 0.0f;  // ANIMATEDTEXTURE "Offset"
     float       speed = 1.0f;   // ANIMATEDTEXTURE "Speed"

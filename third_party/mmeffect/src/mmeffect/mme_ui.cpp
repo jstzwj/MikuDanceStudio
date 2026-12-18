@@ -50,6 +50,7 @@
 #include "mme_util.h"
 #include "emm_manager.h"
 #include "effect_engine.h"
+#include "material_bind.h"
 #include "model_data.h"
 #include "mme_context.h"   // MmeContext full definition (ctx->effectEnabled etc.)
 
@@ -645,119 +646,46 @@ void MmeUiReloadAllEffects()
 
 void MmeUiTickAutoReload()
 {
-    // [sub_18000B880 @0x18000b93c-0x18000b9b2] Automatic reload polling. The original polls each binding node
-    // separately: each (owner=0, object, subset) node has its own 100ms throttle
-    // (binding+64) and stamp/grace state, driven by MME_RebuildRenderPassPlan
-    // (0x18005b9e0) → sub_18002BAA0 (@0x18002be1f) → sub_18002C910 →
-    // sub_18002CA80 (whole object @0x18002cede; [n] subsets @0x18002d0ef, only
-    // objects with scriptOrder(+0x364)==0, one call per material (+0x38)) -> sub_18000B880.
-    // This port groups polling by file (all bindings for one .fx share stamp/grace state).
-    // MmeReleaseEffectBindings / MmeRebindEffectAssignments select affected bindings
-    // by path: one recompilation per .fx, with multiple bindings sharing the cache entry, matching the original's
-    // observable (path,stamp) cache-hit behavior (one log entry for each action).
-    struct WatchState {
-        unsigned long stamp;   // binding+40: file timestamp from sub_18000B7F0
-        bool grace;            // binding+59: file-deletion grace flag
-    };
-    static DWORD s_lastCheck = 0;
-    static std::map<std::string, WatchState> s_stamps;
-
-    if (g_autoReload == 0) {                        // [0x18000b93c] byte_1800D72E1 gate
-        // The original gate skips only the stamp check (jumps to LABEL_22), preserving the binding's stamp (+40) and
-        // throttle time (+64). Files changed while disabled therefore reload on the
-        // first poll after re-enabling. Skip here without clearing state.
+    if (!g_autoReload || !g_ownerManager)
         return;
-    }
-    DWORD now = GetTickCount();
-    if (s_lastCheck != 0 && now - s_lastCheck < 100) {   // [0x18000b952] 100ms throttle
-        return;
-    }
-    s_lastCheck = now;
 
-    MmeContext* ctx = g_context;
-    if (ctx == nullptr) {
-        return;
-    }
+    const DWORD now = GetTickCount();
+    std::map<std::string, std::uint64_t> stamps;
+    std::vector<std::string> changed;
+    for (const auto& entry : g_ownerManager->bindings) {
+        auto* binding = entry.second;
+        if (entry.first.turnId || !binding || binding->effectPath.empty() ||
+            now - binding->lastFileCheck < 100)
+            continue;
 
-    // Watch set = .fx files held by live bindings (B880's nonempty a1+88 path gate): each model's whole-object
-    // effectFile + all [n] subset assignments. EMM "Pmd<N>[k]" rows and EMD "Obj[k]" rows
-    // share the subsetEffects table, and both are polled by the original (sub_18002C910 drives
-    // CA80 per subset for scriptOrder==0 objects). Cache entries referenced by no binding
-    // (e.g. unused (default) row values; models automatically assigned through MmeFindEffectFileForModel
-    // already have effectFile and need no separate entry here) are not polled, matching the original.
-    std::vector<std::string> watched;
-    for (size_t i = 0; i < ctx->models.size(); ++i) {
-        ModelData* model = ctx->models[i];
-        if (model == nullptr) {
+        binding->lastFileCheck = now;
+        const auto& path = binding->effectPath;
+        auto [it, inserted] = stamps.try_emplace(path);
+        if (inserted)
+            it->second = MmeEngineQueryFileStamp(path);
+
+        const auto stamp = it->second;
+        if (stamp == binding->fileStamp) {
+            binding->missingOnce = false;
             continue;
         }
-        const std::string& whole = model->effectFile();
-        if (!whole.empty() &&
-            std::find(watched.begin(), watched.end(), whole) == watched.end()) {
-            watched.push_back(whole);
+        // Editors can temporarily remove a file while replacing it.
+        if (!stamp && binding->effect && !binding->missingOnce) {
+            binding->missingOnce = true;
+            continue;
         }
-        for (std::map<int, std::string>::const_iterator it = model->subsetEffects().begin();
-             it != model->subsetEffects().end(); ++it) {
-            if (!it->second.empty() &&
-                std::find(watched.begin(), watched.end(), it->second) == watched.end()) {
-                watched.push_back(it->second);
-            }
-        }
+        binding->missingOnce = false;
+        binding->fileStamp = stamp;
+        if (std::find(changed.begin(), changed.end(), path) == changed.end())
+            changed.push_back(path);
     }
 
-    for (size_t i = 0; i < watched.size(); ++i) {
-        const std::string& file = watched[i];
-        unsigned long stamp = MmeEngineQueryFileStamp(file);   // [sub_18000B7F0]
-        std::map<std::string, WatchState>::iterator prev = s_stamps.find(file);
-        if (prev == s_stamps.end()) {
-            // On first observation, only record the state (the engine already stored the binding's stamp in the entry at load time).
-            WatchState state;
-            state.stamp = stamp;
-            state.grace = false;
-            s_stamps[file] = state;
-            continue;
-        }
-        if (stamp == prev->second.stamp) {
-            continue;   // [0x18000b99a] Unchanged
-        }
-        if (stamp != 0) {
-            // [0x18000b99c-0x18000b9b2] A stamp change (including restoration after deletion) reloads immediately:
-            // unload the cache entry, release old binding references, and re-resolve current assignments (B210 +
-            // BC90 chain; assignment map unchanged). Reload always passes through B210 (trailing WORD@+59=0x100),
-            // resetting the grace flag.
-            prev->second.stamp = stamp;
-            prev->second.grace = false;
-            MmeEngineUnloadEffectFile(file);
-            MmeReleaseEffectBindings(file);
-            MmeRebindEffectAssignments(file);
-        } else if (!MmeAnyEffectBindingForPath(file)) {
-            // [0x18000b972 `if (!*(a1))`] No binding referencing this file has an effect
-            // (previous load failure/already unloaded): the original returns silently without advancing stamp/grace
-            // state (+40 keeps its old value; restoring an identical file does not retry, matching the original).
-            continue;
-        } else if (prev->second.grace) {
-            // [0x18000b978-0x18000b990] Still missing on the second cycle: unload (bindings lose their
-            // effects, assignments remain) and zero the stamp (+40=0); the unload chain (end of B210)
-            // clears the grace flag. Do not re-resolve: the file is still missing, so reloading would take sub_18000BC90's
-            // silent stamp==0 early return, leaving bindings without effects until the file returns.
-            prev->second.stamp = 0;
-            prev->second.grace = false;
-            MmeEngineUnloadEffectFile(file);
-            MmeReleaseEffectBindings(file);
-        } else {
-            // [0x18000b97e] First missing cycle: set only the grace flag (preserve the old stamp;
-            // restoration before the next cycle takes the change branch above without unloading).
-            prev->second.grace = true;
-        }
-    }
-    // Cleanup after assignment removal/model deletion: watch entries disappear with the original working-map nodes.
-    for (std::map<std::string, WatchState>::iterator it = s_stamps.begin();
-         it != s_stamps.end(); ) {
-        if (std::find(watched.begin(), watched.end(), it->first) == watched.end()) {
-            it = s_stamps.erase(it);
-        } else {
-            ++it;
-        }
+    // Rebinding replaces entries in the owner map, so finish the scan first.
+    for (const auto& path : changed) {
+        MmeEngineUnloadEffectFile(path);
+        MmeReleaseEffectBindings(path);
+        if (stamps.at(path))
+            MmeRebindEffectAssignments(path);
     }
 }
 
