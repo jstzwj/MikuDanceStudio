@@ -66,7 +66,7 @@
 #include <d3dx9.h>
 
 #include "render_snapshot.h"
-#include "sas_interpreter.h"
+#include "sas_exec.h"
 
 namespace mme {
 
@@ -86,6 +86,8 @@ struct MaterialBinding {
     bool missingOnce = false;
     // Resource names are scoped to an assignment, never to the engine cache.
     std::map<std::string, unsigned int> offscreenTurns;
+    // Retain edits while a source file is missing or being recompiled.
+    std::map<std::string, OffscreenOverrides> pendingOverrides;
     std::map<std::string, D3DXHANDLE, std::less<>> namedHandles;
     SasEffect* sas = nullptr;
     int sceneTechIndex = -1;
@@ -128,6 +130,7 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
                                           const std::string& effectPath,
                                           const std::shared_ptr<LoadedEffect>& owner);
 void MmeDropMaterialBindings(ModelData* model);
+void MmeDropMainBinding(ModelData* model, int subset);
 
 // Resolve (and cache) the whole-object binding for the model's assigned
 // effect: load the file through the engine cache, create the (0, model, -1)

@@ -122,11 +122,27 @@ struct SasScriptCmd {
     std::string text;       // raw value text (error context / clear type)
 };
 
+struct OffscreenOverrides {
+    std::map<std::pair<unsigned long long, int>, std::string> effectOverrides;
+    std::map<std::pair<unsigned long long, int>, bool> shownOverrides;
+
+    bool empty() const { return effectOverrides.empty() && shownOverrides.empty(); }
+    void eraseObject(unsigned long long id) {
+        const auto erase = [id](auto& rows) {
+            auto it = rows.lower_bound({id, -1});
+            while (it != rows.end() && it->first.first == id)
+                it = rows.erase(it);
+        };
+        erase(effectOverrides);
+        erase(shownOverrides);
+    }
+};
+
 // Texture resource object (FUN_180011960 record + FUN_1800143d0 creation).
 // Covers RENDERCOLORTARGET / RENDERDEPTHSTENCILTARGET /
 // OFFSCREENRENDERTARGET / ANIMATEDTEXTURE / plain textures (semantic id 0x2c)
 // and TEXTUREVALUE holders (Phase 3b fills the texel arrays).
-struct SasResource {
+struct SasResource : OffscreenOverrides {
     D3DXHANDLE  param = 0;
     std::string name;
     int         semanticId = 0;      // 0x26/0x27/0x2c/0x2d/0x2e/0x33
@@ -182,10 +198,6 @@ struct SasResource {
     // path cannot be opened fails the whole effect load - the original
     // destroys the offscreen record and returns failure).
     std::vector<std::pair<std::string, std::string>> defaultEffectMap;
-    // Per-target assignments: path and visibility are independent, and a
-    // material inherits the whole-object entry (-1) when it has no override.
-    std::map<std::pair<unsigned long long, int>, std::string> effectOverrides;
-    std::map<std::pair<unsigned long long, int>, bool> shownOverrides;
     std::shared_ptr<IDirect3DBaseTexture9> fileTexture;
     std::string resourceName;   // ANIMATEDTEXTURE "ResourceName" (Phase 3b)
     float       offset = 0.0f;  // ANIMATEDTEXTURE "Offset"

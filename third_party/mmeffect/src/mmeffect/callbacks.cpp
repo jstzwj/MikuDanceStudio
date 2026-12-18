@@ -407,19 +407,20 @@ void __cdecl Cleanup(IDirect3DDevice9* /*device*/)
     MmeLogWrite(separator.c_str(), 0);
 }
 
+// Consume save notifications before the object list or render plan changes.
+static void FlushSavedProjects()
+{
+    while (const wchar_t* path = SavedPMMFile())
+        MmeAutoSaveEmmForPmm(path);
+    MmeLogFlush(1);
+}
+
 // [0x180057430] OnCreateModel.
 void __cdecl OnCreateModel(IDirect3DDevice9* /*device*/, unsigned long long objectId,
                            const char* filename, int kind, unsigned long materialCount,
                            void* /*reserved0*/, IUnknown* reserved1)
 {
-    // [L14-18] SavedPMMFile loop -> EMM autosave (Phase 2 seam).
-    const wchar_t* pmm = SavedPMMFile();
-    while (pmm != nullptr) {
-        MmeAutoSaveEmmForPmm(pmm);
-        pmm = SavedPMMFile();
-    }
-
-    MmeLogFlush(1);                                // [L19] FUN_1800094e0(1)
+    FlushSavedProjects();
 
     // [L20] MME_RegisterModelData.
     MmeRegisterModelData(objectId, filename, kind, materialCount, reserved1);
@@ -428,13 +429,7 @@ void __cdecl OnCreateModel(IDirect3DDevice9* /*device*/, unsigned long long obje
 // [0x1800574a0] OnDeleteModel.
 void __cdecl OnDeleteModel(IDirect3DDevice9* /*device*/, unsigned long long objectId)
 {
-    const wchar_t* pmm = SavedPMMFile();
-    while (pmm != nullptr) {
-        MmeAutoSaveEmmForPmm(pmm);
-        pmm = SavedPMMFile();
-    }
-
-    MmeLogFlush(1);                                // [L18]
+    FlushSavedProjects();
 
     // [L19] MME_UnregisterModelData.
     MmeUnregisterModelData(objectId);
@@ -443,13 +438,7 @@ void __cdecl OnDeleteModel(IDirect3DDevice9* /*device*/, unsigned long long obje
 // [0x1800574e0] OnBeginScene.
 void __cdecl OnBeginScene(IDirect3DDevice9* device)
 {
-    const wchar_t* pmm = SavedPMMFile();           // [L32-36]
-    while (pmm != nullptr) {
-        MmeAutoSaveEmmForPmm(pmm);
-        pmm = SavedPMMFile();
-    }
-
-    MmeLogFlush(1);                                // [L37]
+    FlushSavedProjects();
 
     MmeUpdateFrameTime();                          // [L38] FUN_180056f80
 

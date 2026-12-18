@@ -8,6 +8,8 @@
 #include <cstring>
 #include <io.h>
 #include <map>
+#include <memory>
+#include <optional>
 #include <regex>
 #include <set>
 #include <string>
@@ -226,38 +228,36 @@ std::string& DefaultEffectRef()
     return path;
 }
 
-// Resolve a host enumeration index through ExpGetPmdID(i)/ExpGetAcsID(i).
-// EMM Pmd<N>/Acs<N> keys instead use the object's absolute draw order.
-ModelData* FindModelBySlot(bool isModel, int slot)
+struct SceneObject {
+    bool isModel;
+    ModelData* model;
+    std::string path;
+
+    int order() const { return model ? model->passPlanScratch().renderOrder : 0; }
+    std::string key() const { return KeyName(isModel, order()); }
+};
+
+// Both duplicate-file matching and EMM numbering follow the host's draw order.
+std::vector<SceneObject> SceneObjects()
 {
-    MmeContext* ctx = g_context;
-    if (ctx == nullptr || slot < 0) {
-        return nullptr;
-    }
-    unsigned long long id = 0;
-    bool found = false;
-    if (isModel) {
-        int num = ExpGetPmdNum();
-        if (slot < num) {
-            id = reinterpret_cast<unsigned long long>(ExpGetPmdID(slot));
-            found = true;
-        }
-    } else {
-        int num = ExpGetAcsNum();
-        if (slot < num) {
-            id = reinterpret_cast<unsigned long long>(ExpGetAcsID(slot));
-            found = true;
-        }
-    }
-    if (!found) {
-        return nullptr;
-    }
-    std::unordered_map<unsigned long long, ModelData*>::const_iterator it =
-        ctx->modelRegistry.find(id);
-    if (it == ctx->modelRegistry.end() || it->second == nullptr) {
-        return nullptr;
-    }
-    return it->second;
+    std::vector<SceneObject> objects;
+    if (!g_context)
+        return objects;
+    const auto& registry = g_context->modelRegistry;
+    const auto append = [&](bool isModel, unsigned long long id, const char* file) {
+        const auto it = registry.find(id);
+        objects.push_back({isModel, it == registry.end() ? nullptr : it->second, file ? file : ""});
+    };
+    const int models = ExpGetPmdNum();
+    for (int i = 0; i < models; ++i)
+        append(true, reinterpret_cast<unsigned long long>(ExpGetPmdID(i)), ExpGetPmdFilename(i));
+    const int accessories = ExpGetAcsNum();
+    for (int i = 0; i < accessories; ++i)
+        append(false, reinterpret_cast<unsigned long long>(ExpGetAcsID(i)), ExpGetAcsFilename(i));
+    std::stable_sort(objects.begin(), objects.end(), [](const SceneObject& a, const SceneObject& b) {
+        return a.order() < b.order();
+    });
+    return objects;
 }
 
 void ReportEffectLoadFailure(const std::string& effectPath,
@@ -272,10 +272,7 @@ void ApplyEffectToModel(ModelData* model, const std::string& effectPath)
     }
     model->setEffectFile(effectPath);
     if (effectPath.empty()) {
-        // Un-assign: drop the binding and the SAS class flags (the original
-        // rebuilds the owner map at assignment time, FUN_18002ca80 - a stale
-        // renderClass would keep a carrier in the pass plan forever).
-        MmeDropMaterialBindings(model);
+        MmeDropMainBinding(model, -1);
         return;
     }
     // Native 0x18002CC4C..0x18002CC61 releases the previous binding before
@@ -329,7 +326,7 @@ void ApplySubsetEffectToModel(ModelData* model, int subsetIndex, const std::stri
 struct ParsedEmm {
     int version = 0;
     bool versionParsed = false;
-    bool abortLogging = false;              // a1+8 = 0 after the version gate
+    bool errorReported = false;
     std::vector<std::string> sectionNames;  // the OnSection registry
     std::vector<EmmObjectRecord> objects;
     std::vector<EmmEffectSection> sections;
@@ -411,32 +408,13 @@ bool HandleSection(ParsedEmm* p, const std::string& name)
     return false;
 }
 
-// OnKeyValue (FUN_180049EB0). Returns false for rows the original rejects
-// (the driver then logs the "Error: failed to load file: ..." line message).
-// `isEmd` is the isEmd flag at this+0x5C (0 = EmmFile, 1 = EmdFile): the
-// assignment-row branch accepts the key iff isEmd == (g1 == "Obj")
-// [0x18004B282] - the EmmFile takes Pmd/Acs keys only, the EmdFile takes
-// "Obj" only.
 bool HandleKeyValue(ParsedEmm* p, const std::string& sectionName,
                     const std::string& key, const std::string& value,
                     const std::string& filePath, bool isEmd)
 {
-    // [0x180049eed-0x180049f2e] the this+0x60 registry runs for EVERY row,
-    // before any section dispatch: the key is registered under the current
-    // section name (find-or-create), and a second row with the same key in
-    // the same section is rejected outright (@0x180049f04) - first wins, the
-    // later value never overwrites anything. The registration precedes the
-    // empty-value gate, so a rejected row still occupies its key.
-    std::set<std::string>& seen = p->seenKeys[sectionName];
-    if (seen.count(key) != 0) {
-        return false;   // same key twice in one section
-    }
-    seen.insert(key);
-    // [0x180049f33-0x180049f6f] an empty value rejects the row as well (the
-    // key registered above stays; later rows with this key are duplicates).
-    if (value.empty()) {
+    if (value.empty() || !p->seenKeys[sectionName].insert(key).second)
         return false;
-    }
+
     if (sectionName == "Info") {
         // Only "Version" is consumed [0x18004A01D gate].
         if (key != "Version") {
@@ -444,18 +422,16 @@ bool HandleKeyValue(ParsedEmm* p, const std::string& sectionName,
         }
         int v = 0;
         if (!LexicalCastInt(value, &v)) {
-            return false;   // bad_lexical_cast: row skipped
+            return false;
         }
         p->version = v;
         p->versionParsed = true;
         if (v > 0 && v <= 3) {
             return true;
         }
-        // [0x1800B5430] + the file path, MessageBox; then a1+8 = 0 (stop the
-        // unknown-line log). The load itself is NOT aborted here - the
-        // end-of-load validator still requires version != 0.
+        // Report the specific version error once, without an extra line error.
         MmeLogWrite((std::string(kErrEmmFmt) + filePath).c_str(), 1);
-        p->abortLogging = true;
+        p->errorReported = true;
         return false;
     }
     if (sectionName == "Object") {
@@ -563,42 +539,132 @@ bool ObjectKeyExists(const ParsedEmm& p, const std::string& key)
     return false;
 }
 
-// [FUN_18002A9E0] resolve one EMD row value: the literals "none", "hide" and
-// "main_default" map to the empty path (unassigned); anything else joins the
-// EMD's directory (absolute/rooted paths pass through).
-std::string ResolveEmdValue(const std::string& raw, const std::string& emdDir)
+std::string MappingDirectory(const char* path)
 {
-    if (raw == "none" || raw == "hide" || raw == "main_default") {
-        return std::string();
+    char drive[_MAX_DRIVE], directory[_MAX_DIR];
+    if (_splitpath_s(path, drive, sizeof(drive), directory, sizeof(directory),
+                     nullptr, 0, nullptr, 0) != 0)
+        return {};
+    return std::string(drive) + directory;
+}
+
+std::string ResolveEffectPath(const std::string& value, const std::string& directory)
+{
+    if (value.empty() || value == kNone || value == "hide" || value == "main_default")
+        return {};
+    return JoinPath(directory, value);
+}
+
+void ReportMissingEffects(const std::set<std::string>& paths)
+{
+    std::string missing;
+    for (const auto& path : paths)
+        if (!path.empty() && _access_s(path.c_str(), 0) != 0)
+            missing += "\n" + path;
+    if (!missing.empty())
+        MmeLogWrite((kErrMissingFx + missing).c_str(), 1);
+}
+
+void ClearAssignments(MmeAssignmentTarget target, ModelData* model)
+{
+    if (!target.resource) {
+        model->setEffectFile({});
+        model->clearSubsetEffects();
+        model->clearSubsetShows();
+        model->resetShown();
+        MmeDropMaterialBindings(model);
+        return;
     }
-    return JoinPath(emdDir, raw);
+    target.resource->eraseObject(model->objectId());
 }
 
-// --- per-subset show state ("[n].show" rows) ---------------------------------
-//
-// [sub_18002DA00 0x18002da00] the original keeps the show flag on the
-// working map's (owner=0, object, subset) node: +1 = hasShow, +0x30 = the
-// value; the WHOLE-object flag lives at key -1 (the port mirrors that one as
-// ModelData::shown()). ModelData has no per-subset show field, so the port
-// keeps the n >= 0 records in this manager-side registry, keyed by the host
-// object id (the same ExpGetPmdID/ExpGetAcsID value the model registry uses).
-// Presence in the inner map == hasShow; the value == the true/false row.
-std::map<unsigned long long, std::map<int, bool>>& SubsetShowRegistry()
+// File rows are explicit even when they agree with the inherited value.
+void ApplyEntry(MmeAssignmentTarget target, ModelData* model, const EmmEffectEntry& entry,
+                const std::string& directory, std::set<std::string>& paths)
 {
-    static std::map<unsigned long long, std::map<int, bool>> registry;
-    return registry;
+    const auto id = model->objectId();
+    const auto applyPath = [&](int subset, const std::string& value) {
+        const auto path = ResolveEffectPath(value, directory);
+        if (!path.empty())
+            paths.insert(path);
+        if (target.resource)
+            target.resource->effectOverrides[{id, subset}] = path.empty() ? kNone : path;
+        else if (subset < 0)
+            ApplyEffectToModel(model, path);
+        else
+            ApplySubsetEffectToModel(model, subset, path);
+    };
+    const auto applyShown = [&](int subset, bool shown) {
+        if (target.resource)
+            target.resource->shownOverrides[{id, subset}] = shown;
+        else if (subset < 0)
+            model->setShown(shown);
+        else
+            model->setSubsetShown(subset, shown);
+    };
+
+    if (!entry.effectPath.empty())
+        applyPath(-1, entry.effectPath);
+    if (entry.hasShow)
+        applyShown(-1, entry.shown);
+    for (const auto& row : entry.subsetPaths)
+        if (row.first >= 0 && row.first < model->materialCount())
+            applyPath(row.first, row.second);
+    for (const auto& row : entry.subsetShows)
+        if (row.first >= 0 && row.first < model->materialCount())
+            applyShown(row.first, row.second);
 }
 
-struct EmmSaveObject
+EmmEffectEntry CaptureEntry(MmeAssignmentTarget target, ModelData* model,
+                            const std::string& key, const std::string& directory = {})
 {
-    int slot;
-    EmmObjectRecord record;
     EmmEffectEntry entry;
-    ModelData *model;
-};
+    entry.key = key;
+    if (!model) {
+        entry.effectPath = kNone;
+        return entry;
+    }
+
+    const auto savedPath = [&](const std::string& value) -> std::string {
+        const auto path = ResolveEffectPath(value, directory);
+        return path.empty() ? kNone : AbsPathCopy(path);
+    };
+    const auto id = model->objectId();
+    entry.shown = target.shown(model);
+    entry.hasShow = model->shownRecorded();
+    if (target.resource) {
+        const auto& res = *target.resource;
+        const auto* rule = MmeFindDefaultEffectRow(res.defaultEffectMap, model, target.owner);
+        entry.hasShow = res.shownOverrides.count({id, -1}) || (rule && rule->second == "hide");
+    }
+    if (model->renderClass() == 0 || key == "Obj")
+        entry.effectPath = savedPath(target.effectPath(model));
+    if (model->renderClass() != 0)
+        return entry;
+
+    if (target.resource) {
+        const auto& res = *target.resource;
+        for (int n = 0; n < model->materialCount(); ++n) {
+            if (res.effectOverrides.count({id, n}))
+                entry.subsetPaths[n] = savedPath(target.effectPath(model, n));
+            const auto show = res.shownOverrides.find({id, n});
+            if (show != res.shownOverrides.end())
+                entry.subsetShows[n] = show->second;
+        }
+    } else {
+        for (const auto& row : model->subsetEffects())
+            if (row.first >= 0 && row.first < model->materialCount())
+                entry.subsetPaths[row.first] = savedPath(row.second);
+        for (const auto& row : model->subsetShows())
+            if (row.first >= 0 && row.first < model->materialCount())
+                entry.subsetShows.insert(row);
+    }
+    return entry;
+}
 
 void ApplyOwnerSections(const std::vector<EmmEffectSection> &sections,
-                        const std::map<std::string, ModelData *> &byKey)
+                        const std::map<std::string, ModelData*>& byKey,
+                        const std::string& directory, std::set<std::string>& paths)
 {
     struct OwnerTarget
     {
@@ -653,24 +719,14 @@ void ApplyOwnerSections(const std::vector<EmmEffectSection> &sections,
                     const auto object = byKey.find(entry.key);
                     if (object == byKey.end() || !object->second)
                         continue;
-                    const auto id = object->second->objectId();
-                    if (!entry.effectPath.empty())
-                        resource.effectOverrides[{id, -1}] = entry.effectPath;
-                    if (entry.hasShow)
-                        resource.shownOverrides[{id, -1}] = entry.shown;
-                    for (const auto &row : entry.subsetPaths)
-                        if (row.first >= 0 && row.first < object->second->materialCount())
-                            resource.effectOverrides[{id, row.first}] = row.second;
-                    for (const auto &row : entry.subsetShows)
-                        if (row.first >= 0 && row.first < object->second->materialCount())
-                            resource.shownOverrides[{id, row.first}] = row.second;
+                    ApplyEntry({owner->second, &resource}, object->second, entry, directory, paths);
                 }
             }
         }
     } while (progressed);
 }
 
-std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<EmmSaveObject> &rows)
+std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<SceneObject>& rows)
 {
     // RVA 30590 walks assignment-owned offscreen resources recursively;
     // their paths and visibility are scoped to the declaring assignment.
@@ -678,24 +734,17 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<EmmSaveObje
     std::map<std::string, unsigned> nameCounts;
     if (!g_ownerManager)
         return ownerSections;
-    std::vector<const EmmSaveObject *> displayRows;
-    for (const auto &row : rows)
-        if (row.model)
-            displayRows.push_back(&row);
-    std::stable_sort(displayRows.begin(), displayRows.end(), [](const EmmSaveObject *a, const EmmSaveObject *b) {
-        return a->model->passPlanScratch().renderOrder < b->model->passPlanScratch().renderOrder;
-    });
-    // Section suffixes follow the native depth-first owner walk, rather
-    // than pointer order in the binding lookup table (RVA 30590 tail).
     std::set<unsigned> visitedTurns;
     const auto collect = [&](const auto &self, unsigned turnId, const std::string &parent) -> void {
         if (!visitedTurns.insert(turnId).second)
             return;
-        for (const auto *owner : displayRows)
+        for (const auto& owner : rows)
         {
-            for (int subset = -1; subset < owner->model->materialCount(); ++subset)
+            if (!owner.model)
+                continue;
+            for (int subset = -1; subset < owner.model->materialCount(); ++subset)
             {
-                const auto assignment = g_ownerManager->bindings.find({turnId, owner->model, subset});
+                const auto assignment = g_ownerManager->bindings.find({turnId, owner.model, subset});
                 if (assignment == g_ownerManager->bindings.end())
                     continue;
                 auto *binding = assignment->second;
@@ -713,7 +762,7 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<EmmSaveObje
                     const auto count = nameCounts[resource.name]++;
                     const auto label = resource.name + (count ? "(" + std::to_string(count) + ")" : "");
                     section.name = "Effect@" + label;
-                    section.ownerKey = owner->entry.key;
+                    section.ownerKey = owner.key();
                     section.ownerSubsetIndex = subset;
                     section.ownerMaterialName = parent;
                     const auto turn = binding->offscreenTurns.find(resource.name);
@@ -721,32 +770,8 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<EmmSaveObje
                     {
                         if (!row.model)
                             continue;
-                        EmmEffectEntry entry;
-                        entry.key = row.entry.key;
-                        const auto id = row.model->objectId();
-                        const auto *value = MmeOffscreenEffectValue(resource, row.model, owner->model);
-                        const auto *declared =
-                            MmeFindDefaultEffectRow(resource.defaultEffectMap, row.model, owner->model);
-                        const auto shown = resource.shownOverrides.find({id, -1});
-                        entry.hasShow =
-                            shown != resource.shownOverrides.end() || (declared && declared->second == "hide");
-                        entry.shown = MmeOffscreenObjectShown(resource, row.model, owner->model);
-                        if (row.model->renderClass() == 0)
-                        {
-                            entry.effectPath = !value || *value == "none" || *value == "hide" ? kNone
-                                               : *value == "main_default"                     ? row.entry.effectPath
-                                                                                              : AbsPathCopy(*value);
-                            for (int n = 0; n < row.model->materialCount(); ++n)
-                            {
-                                const auto path = resource.effectOverrides.find({id, n});
-                                if (path != resource.effectOverrides.end())
-                                    entry.subsetPaths[n] = path->second;
-                                const auto show = resource.shownOverrides.find({id, n});
-                                if (show != resource.shownOverrides.end())
-                                    entry.subsetShows[n] = show->second;
-                            }
-                        }
-                        section.entries.push_back(std::move(entry));
+                        section.entries.push_back(CaptureEntry({owner.model, &resource},
+                                                               row.model, row.key()));
                     }
                     ownerSections.push_back(std::move(section));
                     if (turn != binding->offscreenTurns.end() && turn->second)
@@ -759,406 +784,222 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<EmmSaveObje
     return ownerSections;
 }
 
-} // namespace
+enum class MappingFile { Scene, Object };
 
-// ---------------------------------------------------------------------------
-// EmmFile
-// ---------------------------------------------------------------------------
+std::string ValidateMapping(const ParsedEmm& parsed, MappingFile kind)
+{
+    if (!HasSectionName(parsed, "Info"))
+        return "section 'Info' was not found";
+    if (!parsed.versionParsed || !parsed.version)
+        return "key 'Version' was not found";
+    if (kind == MappingFile::Scene && !HasSectionName(parsed, "Object"))
+        return "section 'Object' was not found";
+    if (!HasSectionName(parsed, "Effect"))
+        return "section 'Effect' was not found";
+    if (kind == MappingFile::Object)
+        return parsed.sections.front().entries.size() == 1 ? "" : "key 'Obj' was not found";
+
+    for (const auto& section : parsed.sections) {
+        if (section.isDefault()) {
+            if (section.defaultPath.empty())
+                return "key 'Default' was not found";
+        } else {
+            if (section.ownerKey.empty())
+                return "key 'Owner' was not found";
+            if (!ObjectKeyExists(parsed, section.ownerKey))
+                return "unknown object '" + section.ownerKey + "'";
+        }
+        for (const auto& entry : section.entries) {
+            if (!ObjectKeyExists(parsed, entry.key))
+                return "unknown object '" + entry.key + "'";
+        }
+    }
+    return {};
+}
+
+using MappingStream = std::unique_ptr<FILE, decltype(&fclose)>;
+
+MappingStream OpenMapping(const char* path, const char* mode)
+{
+    FILE* file = nullptr;
+    if (path && *path && fopen_s(&file, path, mode) != 0)
+        MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
+    return MappingStream(file, fclose);
+}
+
+bool ReadMapping(const char* path, MappingFile kind, ParsedEmm& parsed)
+{
+    auto file = OpenMapping(path, "rt");
+    if (!file)
+        return false;
+
+    const bool preset = kind == MappingFile::Object;
+    std::string section;
+    int lineNo = 0;
+    char line[1024]{};
+    while (fgets(line, sizeof(line), file.get())) {
+        ++lineNo;
+        if (lineNo == 1 && std::memcmp(line, kUtf8Bom, sizeof(kUtf8Bom)) == 0) {
+            MmeLogWrite((std::string(kErrLoad) + path).c_str(), 0);
+            MmeLogWrite((std::string(kErrFileFmt) + path).c_str(), 1);
+            return false;
+        }
+
+        const auto text = TrimCopy(StripComment(line));
+        if (text.empty())
+            continue;
+        std::string name, key, value;
+        if (MatchSectionHeader(text, &name)) {
+            if ((!preset || name == "Info" || name == "Effect") && HandleSection(&parsed, name)) {
+                section = name;
+                continue;
+            }
+        } else if (MatchKeyValuePair(text, &key, &value) &&
+                   !(preset && section == "Effect" && key == "Default") &&
+                   HandleKeyValue(&parsed, section, key, value, path, preset)) {
+            continue;
+        }
+        if (!parsed.errorReported) {
+            const std::string message = std::string(kErrLoad) + path + " (line " +
+                std::to_string(lineNo) + "):\n  '" + line + "'";
+            MmeLogWrite(message.c_str(), 1);
+        }
+        return false;
+    }
+    if (ferror(file.get()))
+        return false;
+    const auto error = ValidateMapping(parsed, kind);
+    if (error.empty())
+        return true;
+    MmeLogWrite((error + "\n").c_str(), 1);
+    MmeLogWrite((std::string(kErrLoad) + path + " (line " + std::to_string(lineNo) + ")").c_str(), 1);
+    return false;
+}
+
+void WriteEntry(FILE* file, const char* key, const EmmEffectEntry& entry)
+{
+    if (!entry.effectPath.empty())
+        fprintf(file, "%s = %s\n", key, entry.effectPath.c_str());
+    if (entry.hasShow)
+        fprintf(file, "%s.show = %s\n", key, entry.shown ? "true" : "false");
+
+    auto path = entry.subsetPaths.begin();
+    auto show = entry.subsetShows.begin();
+    while (path != entry.subsetPaths.end() || show != entry.subsetShows.end()) {
+        if (show == entry.subsetShows.end() ||
+            (path != entry.subsetPaths.end() && path->first <= show->first)) {
+            if (path->first >= 0)
+                fprintf(file, "%s[%d] = %s\n", key, path->first, path->second.c_str());
+            ++path;
+        } else {
+            if (show->first >= 0)
+                fprintf(file, "%s[%d].show = %s\n", key, show->first, show->second ? "true" : "false");
+            ++show;
+        }
+    }
+}
+
+bool FinishMapping(MappingStream& file)
+{
+    const bool written = !ferror(file.get());
+    return fclose(file.release()) == 0 && written;
+}
+
+} // namespace
 
 bool EmmFile::Load(const char* path)
 {
-    version_ = 0;
-    path_.clear();
-    objectRecords_.clear();
-    effectSections_.clear();
-
-    if (path == nullptr) {
-        return false;
-    }
-    path_ = path;
-
-    FILE* file = nullptr;
-    if (fopen_s(&file, path, "rt") != 0 || file == nullptr) {
-        MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
-        return false;
-    }
-
     ParsedEmm parsed;
-    char line[0x400];
-    bool firstLine = true;
-    std::string currentSection;
-    int lineNo = 0;
-
-    while (fgets(line, sizeof(line), file) != nullptr) {
-        ++lineNo;   // the driver counts every physical line (FUN_180047BD0)
-        if (firstLine) {
-            firstLine = false;
-            const unsigned char* b = reinterpret_cast<const unsigned char*>(line);
-            if (b[0] == kUtf8Bom[0] && b[1] == kUtf8Bom[1] && b[2] == kUtf8Bom[2]) {
-                MmeLogWrite((std::string(kErrLoad) + path).c_str(), 0);
-                MmeLogWrite((std::string(kErrFileFmt) + path).c_str(), 1);
-                fclose(file);
-                return false;
-            }
-        }
-        std::string text = TrimCopy(StripComment(line));
-        if (text.empty()) {
-            continue;
-        }
-        // Rejected sections/rows log "Error: failed to load file: <path>
-        // (line N):\n  '<raw line>'" (FUN_180047BD0's reject site: the
-        // 0x1800B5280 prefix, then the RAW fgets buffer as-is - newline
-        // included - wrapped in quotes).
-        const std::string rejectLog =
-            std::string(kErrLoad) + path + " (line " + std::to_string(lineNo) +
-            "):\n  '" + std::string(line) + "'";
-        std::string name;
-        std::string key;
-        std::string value;
-        if (MatchSectionHeader(text, &name)) {
-            // On success the driver's current record becomes this section;
-            // on rejection (duplicate/unknown name) it stays the previous
-            // one and the header itself is logged like a bad row.
-            if (HandleSection(&parsed, name)) {
-                currentSection = name;
-            } else if (!parsed.abortLogging) {
-                MmeLogWrite(rejectLog.c_str(), 1);
-            }
-            continue;
-        }
-        if (MatchKeyValuePair(text, &key, &value)) {
-            if (!HandleKeyValue(&parsed, currentSection, key, value, path_,
-                                false) &&
-                !parsed.abortLogging) {
-                MmeLogWrite(rejectLog.c_str(), 1);
-            }
-            continue;
-        }
-        if (!parsed.abortLogging) {
-            MmeLogWrite(rejectLog.c_str(), 1);
-        }
-    }
-    fclose(file);
-
-    // FUN_18004B6E0: the end-of-load validator.
-    {
-        std::string error;
-        if (!HasSectionName(parsed, "Info")) {
-            error = "section 'Info' was not found";
-        } else if (!parsed.versionParsed || parsed.version == 0) {
-            error = "key 'Version' was not found";
-        } else if (!HasSectionName(parsed, "Object")) {
-            error = "section 'Object' was not found";
-        } else if (!HasSectionName(parsed, "Effect")) {
-            error = "section 'Effect' was not found";
-        } else {
-            for (size_t i = 0; i < parsed.sections.size() && error.empty(); ++i) {
-                const EmmEffectSection& section = parsed.sections[i];
-                if (section.isDefault()) {
-                    if (section.defaultPath.empty()) {
-                        error = "key 'Default' was not found";
-                        break;
-                    }
-                } else {
-                    if (section.ownerKey.empty()) {
-                        error = "key 'Owner' was not found";
-                        break;
-                    }
-                    if (!ObjectKeyExists(parsed, section.ownerKey)) {
-                        error = "unknown object '" + section.ownerKey + "'";
-                        break;
-                    }
-                }
-                for (size_t e = 0; e < section.entries.size(); ++e) {
-                    if (!ObjectKeyExists(parsed, section.entries[e].key)) {
-                        error = "unknown object '" + section.entries[e].key + "'";
-                        break;
-                    }
-                }
-            }
-        }
-        if (!error.empty()) {
-            MmeLogWrite((error + "\n").c_str(), 1);
-            // [FUN_180047BD0 @EOF] after a failed validator (vtable+0x20)
-            // the driver appends its own summary, "Error: failed to load
-            // file: <path> (line <total physical lines>)", flag 1 - skipped
-            // once the version gate cleared the log flag (a1+8).
-            if (!parsed.abortLogging) {
-                MmeLogWrite((std::string(kErrLoad) + path + " (line " +
-                             std::to_string(lineNo) + ")").c_str(), 1);
-            }
-            return false;
-        }
-    }
-
+    if (!ReadMapping(path, MappingFile::Scene, parsed))
+        return false;
     version_ = parsed.version;
-    objectRecords_ = parsed.objects;
-    effectSections_ = parsed.sections;
+    objectRecords_ = std::move(parsed.objects);
+    effectSections_ = std::move(parsed.sections);
     return true;
+}
+
+const std::string& EmmFile::defaultEffect() const
+{
+    for (const auto& section : effectSections_)
+        if (section.isDefault())
+            return section.defaultPath;
+    static const std::string empty;
+    return empty;
+}
+
+EmmEffectSection& EmmFile::MainSection()
+{
+    for (auto& section : effectSections_)
+        if (section.isDefault())
+            return section;
+    auto& section = *effectSections_.emplace(effectSections_.begin());
+    section.name = "Effect";
+    return section;
+}
+
+void EmmFile::SetOwnerSections(const std::vector<EmmEffectSection>& sections)
+{
+    std::vector<EmmEffectSection> updated{MainSection()};
+    for (const auto& section : sections)
+        if (!section.isDefault())
+            updated.push_back(section);
+    effectSections_ = std::move(updated);
 }
 
 bool EmmFile::Save(const char* path) const
 {
-    if (path == nullptr || path[0] == '\0') {
+    auto stream = OpenMapping(path, "wt");
+    if (!stream)
         return false;
-    }
-    FILE* file = nullptr;
-    if (fopen_s(&file, path, "wt") != 0 || file == nullptr) {
-        MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
-        return false;
-    }
-    // FUN_1800490A0: "[%s]\n" / "%s = %s\n" / one blank line per section.
-    fprintf(file, "[Info]\n");
-    fprintf(file, "Version = 3\n");   // hardcoded [FUN_18004C160 @0x18004C17B]
-    fprintf(file, "\n");
+    auto* file = stream.get();
+    fprintf(file, "[Info]\nVersion = 3\n\n[Object]\n");
+    for (const auto& object : objectRecords_)
+        fprintf(file, "%s%d = %s\n", object.isModel ? "Pmd" : "Acs", object.slot, object.objectPath.c_str());
 
-    fprintf(file, "[Object]\n");
-    for (size_t i = 0; i < objectRecords_.size(); ++i) {
-        const EmmObjectRecord& rec = objectRecords_[i];
-        fprintf(file, "%s%d = %s\n", rec.isModel ? "Pmd" : "Acs", rec.slot,
-                rec.objectPath.c_str());
-    }
-    fprintf(file, "\n");
-
-    auto writeEntries = [&](const std::vector<EmmEffectEntry> &entries) {
-        for (size_t i = 0; i < entries.size(); ++i)
-        {
-            const EmmEffectEntry &entry = entries[i];
-            if (!entry.effectPath.empty())
-            {
-                fprintf(file, "%s = %s\n", entry.key.c_str(), entry.effectPath.c_str());
-            }
-            if (entry.hasShow)
-            {
-                fprintf(file, "%s.show = %s\n", entry.key.c_str(), entry.shown ? "true" : "false");
-            }
-            if (!entry.subsetPaths.empty() || !entry.subsetShows.empty())
-            {
-                int maxIndex = -1;
-                for (std::map<int, std::string>::const_iterator it = entry.subsetPaths.begin();
-                     it != entry.subsetPaths.end(); ++it)
-                {
-                    if (it->first > maxIndex)
-                    {
-                        maxIndex = it->first;
-                    }
-                }
-                for (std::map<int, bool>::const_iterator it = entry.subsetShows.begin();
-                     it != entry.subsetShows.end(); ++it)
-                {
-                    if (it->first > maxIndex)
-                    {
-                        maxIndex = it->first;
-                    }
-                }
-                for (int n = 0; n <= maxIndex; ++n)
-                {
-                    std::map<int, std::string>::const_iterator pit = entry.subsetPaths.find(n);
-                    if (pit != entry.subsetPaths.end())
-                    {
-                        fprintf(file, "%s[%d] = %s\n", entry.key.c_str(), n, pit->second.c_str());
-                    }
-                    std::map<int, bool>::const_iterator sit = entry.subsetShows.find(n);
-                    if (sit != entry.subsetShows.end())
-                    {
-                        fprintf(file, "%s[%d].show = %s\n", entry.key.c_str(), n,
-                                sit->second ? "true" : "false");
-                    }
-                }
-            }
-        }
-        fprintf(file, "\n");
+    const auto& fallback = defaultEffect();
+    fprintf(file, "\n[Effect]\nDefault = %s\n", fallback.empty() ? kNone : fallback.c_str());
+    auto write = [&](const EmmEffectSection& section) {
+        for (const auto& entry : section.entries)
+            WriteEntry(file, entry.key.c_str(), entry);
     };
-    fprintf(file, "[Effect]\n");
-    fprintf(file, "Default = %s\n", defaultPath_.c_str());
-    writeEntries(defaultEntries_);
-    for (const auto &section : effectSections_)
-    {
+    for (const auto& section : effectSections_)
+        if (section.isDefault())
+            write(section);
+    for (const auto& section : effectSections_) {
         if (section.isDefault())
             continue;
-        fprintf(file, "[%s]\nOwner = %s", section.name.c_str(), section.ownerKey.c_str());
+        fprintf(file, "\n[%s]\nOwner = %s", section.name.c_str(), section.ownerKey.c_str());
         if (section.ownerSubsetIndex >= 0)
             fprintf(file, "[%d]", section.ownerSubsetIndex);
         if (!section.ownerMaterialName.empty())
             fprintf(file, "@%s", section.ownerMaterialName.c_str());
         fprintf(file, "\n");
-        writeEntries(section.entries);
+        write(section);
     }
-    fclose(file);
-    return true;
+    fprintf(file, "\n");
+    return FinishMapping(stream);
 }
-
-// ---------------------------------------------------------------------------
-// EmdFile
-// ---------------------------------------------------------------------------
 
 bool EmdFile::Load(const char* path)
 {
-    version_ = 0;
-    versionParsed_ = false;
-    hasEntry_ = false;
-    path_.clear();
-    entry_ = EmmEffectEntry();
-
-    if (path == nullptr) {
-        return false;
-    }
-    path_ = path;
-
-    FILE* file = nullptr;
-    if (fopen_s(&file, path, "rt") != 0 || file == nullptr) {
-        MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
-        return false;
-    }
-
     ParsedEmm parsed;
-    char line[0x400];
-    bool firstLine = true;
-    std::string currentSection;
-    int lineNo = 0;
-
-    while (fgets(line, sizeof(line), file) != nullptr) {
-        ++lineNo;
-        if (firstLine) {
-            firstLine = false;
-            const unsigned char* b = reinterpret_cast<const unsigned char*>(line);
-            if (b[0] == kUtf8Bom[0] && b[1] == kUtf8Bom[1] && b[2] == kUtf8Bom[2]) {
-                MmeLogWrite((std::string(kErrLoad) + path).c_str(), 0);
-                MmeLogWrite((std::string(kErrFileFmt) + path).c_str(), 1);
-                fclose(file);
-                return false;
-            }
-        }
-        std::string text = TrimCopy(StripComment(line));
-        if (text.empty()) {
-            continue;
-        }
-        const std::string rejectLog =
-            std::string(kErrLoad) + path + " (line " + std::to_string(lineNo) +
-            "):\n  '" + std::string(line) + "'";
-        std::string name;
-        std::string key;
-        std::string value;
-        if (MatchSectionHeader(text, &name)) {
-            // [FUN_18004D4C0] only the exact names "Info"/"Effect" reach the
-            // shared OnSection; everything else (incl. [Object],
-            // [Effect@...]) is rejected like an unknown line.
-            if ((name == "Info" || name == "Effect") &&
-                HandleSection(&parsed, name)) {
-                currentSection = name;
-            } else if (!parsed.abortLogging) {
-                MmeLogWrite(rejectLog.c_str(), 1);
-            }
-            continue;
-        }
-        if (MatchKeyValuePair(text, &key, &value)) {
-            // [FUN_18004D5A0] the "[Effect] Default" row is rejected before
-            // the shared OnKeyValue sees it; everything else is delegated
-            // with the isEmd flag set (Obj-only assignment keys).
-            bool ok = false;
-            if (!(currentSection == "Effect" && key == "Default")) {
-                ok = HandleKeyValue(&parsed, currentSection, key, value, path_,
-                                    true);
-            }
-            if (!ok && !parsed.abortLogging) {
-                MmeLogWrite(rejectLog.c_str(), 1);
-            }
-            continue;
-        }
-        if (!parsed.abortLogging) {
-            MmeLogWrite(rejectLog.c_str(), 1);
-        }
-    }
-    fclose(file);
-
-    // [FUN_18004D690] the end-of-load validator: "Info" registered, Version
-    // parsed, exactly one [Effect] record with exactly one (Obj) entry.
-    {
-        std::string error;
-        if (!HasSectionName(parsed, "Info")) {
-            error = "section 'Info' was not found";
-        } else if (!parsed.versionParsed || parsed.version == 0) {
-            error = "key 'Version' was not found";
-        } else if (parsed.sections.size() != 1) {
-            error = "section 'Effect' was not found";
-        } else if (parsed.sections[0].entries.size() != 1) {
-            error = "key 'Obj' was not found";
-        }
-        if (!error.empty()) {
-            MmeLogWrite((error + "\n").c_str(), 1);
-            // [FUN_180047BD0 @EOF] the driver's post-validator summary (same
-            // as the EmmFile side): "Error: failed to load file: <path>
-            // (line <total physical lines>)", flag 1, gated on a1+8.
-            if (!parsed.abortLogging) {
-                MmeLogWrite((std::string(kErrLoad) + path + " (line " +
-                             std::to_string(lineNo) + ")").c_str(), 1);
-            }
-            return false;
-        }
-    }
-
+    if (!ReadMapping(path, MappingFile::Object, parsed))
+        return false;
     version_ = parsed.version;
-    entry_ = parsed.sections[0].entries[0];
-    hasEntry_ = true;
+    SetEntry(parsed.sections.front().entries.front());
     return true;
 }
 
 bool EmdFile::Save(const char* path) const
 {
-    if (path == nullptr || path[0] == '\0') {
+    auto stream = OpenMapping(path, "wt");
+    if (!stream)
         return false;
-    }
-    FILE* file = nullptr;
-    if (fopen_s(&file, path, "wt") != 0 || file == nullptr) {
-        MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
-        return false;
-    }
-    // [FUN_18004DC30] Version hardcoded 3; the [Effect] section carries the
-    // single "Obj" entry: whole row (always), whole ".show" (when recorded),
-    // then "[n]"/"[n].show" pairs for n = 0..max recorded subset.
-    fprintf(file, "[Info]\n");
-    fprintf(file, "Version = 3\n");
-    fprintf(file, "\n");
-
-    fprintf(file, "[Effect]\n");
-    if (!entry_.effectPath.empty()) {
-        fprintf(file, "Obj = %s\n", entry_.effectPath.c_str());
-    }
-    if (entry_.hasShow) {
-        fprintf(file, "Obj.show = %s\n", entry_.shown ? "true" : "false");
-    }
-    int maxIndex = -1;
-    for (std::map<int, std::string>::const_iterator it = entry_.subsetPaths.begin();
-         it != entry_.subsetPaths.end(); ++it) {
-        if (it->first > maxIndex) {
-            maxIndex = it->first;
-        }
-    }
-    for (std::map<int, bool>::const_iterator it = entry_.subsetShows.begin();
-         it != entry_.subsetShows.end(); ++it) {
-        if (it->first > maxIndex) {
-            maxIndex = it->first;
-        }
-    }
-    for (int n = 0; n <= maxIndex; ++n) {
-        std::map<int, std::string>::const_iterator pit = entry_.subsetPaths.find(n);
-        if (pit != entry_.subsetPaths.end()) {
-            fprintf(file, "Obj[%d] = %s\n", n, pit->second.c_str());
-        }
-        std::map<int, bool>::const_iterator sit = entry_.subsetShows.find(n);
-        if (sit != entry_.subsetShows.end()) {
-            fprintf(file, "Obj[%d].show = %s\n", n,
-                    sit->second ? "true" : "false");
-        }
-    }
-    fprintf(file, "\n");
-    fclose(file);
-    return true;
+    fprintf(stream.get(), "[Info]\nVersion = 3\n\n[Effect]\n");
+    WriteEntry(stream.get(), "Obj", entry_);
+    fprintf(stream.get(), "\n");
+    return FinishMapping(stream);
 }
-
-// ---------------------------------------------------------------------------
-// Manager entry points
-// ---------------------------------------------------------------------------
 
 const std::string& MmeEmmDefaultEffect()
 {
@@ -1170,62 +1011,264 @@ void MmeEmmSetDefaultEffect(const std::string& path)
     DefaultEffectRef() = path;
 }
 
-// --- per-subset show state ("[n].show" rows) ---------------------------------
-
 void MmeEmmSetSubsetShown(ModelData* model, int subsetIndex, bool shown)
 {
-    // Three write entry points: applying EMM (MmeEmmLoad), applying EMD (MmeEmdLoad, replacing the whole table
-    // first), and assignment-dialog Hide/Show integration (the original writes working-map (0, object,
-    // subset) node +0x30). subsetIndex < 0 denotes the whole object and uses ModelData::setShown.
-    if (model == nullptr || subsetIndex < 0) {
-        return;
-    }
-    SubsetShowRegistry()[model->objectId()][subsetIndex] = shown;
+    if (model && subsetIndex >= 0)
+        model->setSubsetShown(subsetIndex, shown);
 }
 
 bool MmeEmmSubsetShowRecorded(const ModelData* model, int subsetIndex, bool* shown)
 {
-    // hasShow query: an inner-map hit means the "[n].show" line exists.
-    if (model == nullptr || subsetIndex < 0 || shown == nullptr) {
+    if (!model || !shown || subsetIndex < 0)
         return false;
-    }
-    std::map<unsigned long long, std::map<int, bool>>::const_iterator outer =
-        SubsetShowRegistry().find(model->objectId());
-    if (outer == SubsetShowRegistry().end()) {
+    const auto it = model->subsetShows().find(subsetIndex);
+    if (it == model->subsetShows().end())
         return false;
-    }
-    std::map<int, bool>::const_iterator inner = outer->second.find(subsetIndex);
-    if (inner == outer->second.end()) {
-        return false;
-    }
-    *shown = inner->second;
+    *shown = it->second;
     return true;
 }
 
 bool MmeEmmEffectiveSubsetShown(const ModelData* model, int subsetIndex)
 {
-    // [FUN_18002DB10 0x18002db10] Effective visibility query for drawing/binding paths:
-    // [0x18002db34] If the subset node hasShow, use its value; [0x18002db42-0x18002db5b]
-    // otherwise fall back to the whole-object record (key -1; ModelData::shown() in the port);
-    // [0x18002db61] if neither is recorded, default to visible (true).
-    bool shown = false;
-    if (MmeEmmSubsetShowRecorded(model, subsetIndex, &shown)) {
-        return shown;
-    }
-    if (model != nullptr) {
-        return model->shown();
-    }
-    return true;
+    bool shown;
+    return MmeEmmSubsetShowRecorded(model, subsetIndex, &shown) ? shown : !model || model->shown();
 }
 
 void MmeEmmClearSubsetShows(ModelData* model)
 {
-    // [FUN_180031980] Applying EMD replaces the whole table: first clear all show records for the object (matching
-    // erasure of its existing working-map nodes in the original), then write the file's lines.
-    if (model == nullptr) {
+    if (model)
+        model->clearSubsetShows();
+}
+
+const std::string& MmeAssignmentTarget::effectPath(ModelData* model, int subset) const
+{
+    static const std::string empty;
+    if (!model)
+        return empty;
+    if (resource) {
+        const auto* value = MmeOffscreenEffectValue(*resource, model, owner, subset);
+        if (!value || *value == kNone || *value == "hide")
+            return empty;
+        if (*value != "main_default")
+            return *value;
+    }
+    const auto it = model->subsetEffects().find(subset);
+    return it != model->subsetEffects().end() ? it->second : model->effectFile();
+}
+
+bool MmeAssignmentTarget::shown(ModelData* model, int subset) const
+{
+    return resource ? MmeOffscreenObjectShown(*resource, model, owner, subset)
+                    : MmeEmmEffectiveSubsetShown(model, subset);
+}
+
+void MmeAssignmentTarget::setShown(ModelData* model, int subset, bool value) const
+{
+    if (!model)
+        return;
+    const bool inherit = subset >= 0 && value == shown(model);
+    if (resource) {
+        auto& rows = resource->shownOverrides;
+        if (inherit)
+            rows.erase({model->objectId(), subset});
+        else
+            rows[{model->objectId(), subset}] = value;
+    } else if (subset < 0) {
+        model->setShown(value);
+    } else if (inherit) {
+        model->resetSubsetShown(subset);
+    } else {
+        model->setSubsetShown(subset, value);
+    }
+}
+
+void MmeAssignmentTarget::assign(ModelData* model, int subset, const std::string& path) const
+{
+    if (!model) {
+        if (!resource)
+            MmeEmmSetDefaultEffect(path);
         return;
     }
-    SubsetShowRegistry().erase(model->objectId());
+    if (subset >= 0 && path == effectPath(model, subset)) {
+        reset(model, subset);
+        return;
+    }
+
+    if (resource)
+        resource->effectOverrides[{model->objectId(), subset}] = path.empty() ? kNone : path;
+    else if (subset >= 0)
+        ApplySubsetEffectToModel(model, subset, path);
+    else
+        ApplyEffectToModel(model, path);
+    setShown(model, subset, true);
+}
+
+void MmeAssignmentTarget::reset(ModelData* model, int subset) const
+{
+    if (!model)
+        return;
+    if (resource) {
+        resource->effectOverrides.erase({model->objectId(), subset});
+        resource->shownOverrides.erase({model->objectId(), subset});
+    } else if (subset >= 0) {
+        model->resetSubsetEffect(subset);
+        model->resetSubsetShown(subset);
+        MmeDropMainBinding(model, subset);
+    } else {
+        model->resetShown();
+        ApplyEffectToModel(model, MmeFindEffectFileForModel(model));
+    }
+}
+
+// Keep editable rows, never effect instances or D3D resources. The dialog
+// can stay open through a source reload, model removal or a new render plan.
+struct MmeAssignmentSnapshot {
+    struct Object {
+        std::string effect;
+        std::map<int, std::string> materials;
+        std::map<std::string, std::string> named;
+        std::optional<bool> shown;
+        std::map<int, bool> visibility;
+    };
+    struct Target {
+        unsigned parent;
+        unsigned long long owner;
+        int subset;
+        std::string effect;
+        std::map<std::string, unsigned> turns;
+        std::map<std::string, OffscreenOverrides> overrides;
+    };
+    std::string defaultEffect;
+    std::map<unsigned long long, Object> objects;
+    std::vector<Target> targets;
+};
+
+std::shared_ptr<MmeAssignmentSnapshot> MmeCaptureAssignments()
+{
+    auto snapshot = std::make_shared<MmeAssignmentSnapshot>();
+    snapshot->defaultEffect = MmeEmmDefaultEffect();
+    if (!g_context)
+        return snapshot;
+    for (const auto* model : g_context->models) {
+        if (!model)
+            continue;
+        auto& row = snapshot->objects[model->objectId()];
+        row.effect = model->effectFile();
+        row.materials = model->subsetEffects();
+        row.named = model->subsetEffectsByName();
+        if (model->shownRecorded())
+            row.shown = model->shown();
+        row.visibility = model->subsetShows();
+    }
+
+    if (!g_ownerManager)
+        return snapshot;
+    for (const auto& entry : g_ownerManager->bindings) {
+        const auto& key = entry.first;
+        const auto* binding = entry.second;
+        if (!binding || !key.model)
+            continue;
+        auto rows = binding->pendingOverrides;
+        if (binding->sas) {
+            for (const auto& resource : binding->sas->resources)
+                if (resource.semanticId == 0x2E)
+                    rows[resource.name] = resource;
+        }
+        if (!rows.empty())
+            snapshot->targets.push_back({key.turnId, key.model->objectId(), key.subset,
+                                         binding->effectPath, binding->offscreenTurns, std::move(rows)});
+    }
+    return snapshot;
+}
+
+void MmeForgetAssignments(MmeAssignmentSnapshot& snapshot, unsigned long long id)
+{
+    snapshot.objects.erase(id);
+    for (auto& target : snapshot.targets)
+        for (auto& resource : target.overrides)
+            resource.second.eraseObject(id);
+}
+
+void MmeRestoreAssignments(const MmeAssignmentSnapshot& snapshot)
+{
+    MmeEmmSetDefaultEffect(snapshot.defaultEffect);
+    if (!g_context)
+        return;
+
+    std::map<unsigned long long, ModelData*> models;
+    for (auto* model : g_context->models) {
+        if (!model)
+            continue;
+        const auto it = snapshot.objects.find(model->objectId());
+        if (it == snapshot.objects.end())
+            continue;
+        models.emplace(it->first, model);
+        const auto& row = it->second;
+        if (model->effectFile() != row.effect)
+            ApplyEffectToModel(model, row.effect);
+        if (model->subsetEffects() != row.materials || model->subsetEffectsByName() != row.named) {
+            const auto previous = model->subsetEffects();
+            for (const auto& material : previous)
+                if (!row.materials.count(material.first))
+                    MmeDropMainBinding(model, material.first);
+            model->clearSubsetEffects();
+            for (const auto& material : row.materials) {
+                const auto old = previous.find(material.first);
+                if (old != previous.end() && old->second == material.second)
+                    model->setSubsetEffect(material.first, material.second);
+                else
+                    ApplySubsetEffectToModel(model, material.first, material.second);
+            }
+            for (const auto& material : row.named)
+                model->setSubsetEffectByName(material.first, material.second);
+        }
+        if (row.shown)
+            model->setShown(*row.shown);
+        else
+            model->resetShown();
+        model->clearSubsetShows();
+        for (const auto& show : row.visibility)
+            model->setSubsetShown(show.first, show.second);
+    }
+
+    // Binding keys are ordered by parent turn. A child is resolved only
+    // after restoring the resource that originally assigned its effect.
+    if (!g_ownerManager)
+        return;
+    std::map<unsigned, MmeAssignmentTarget> parents;
+    for (const auto& row : snapshot.targets) {
+        const auto owner = models.find(row.owner);
+        if (owner == models.end())
+            continue;
+        auto* model = owner->second;
+        auto* binding = MmeFindMaterialBinding(row.parent, model, row.subset, false);
+        if (row.parent && (!binding || binding->effectPath != row.effect)) {
+            const auto parent = parents.find(row.parent);
+            if (parent == parents.end())
+                continue;
+            const auto& target = parent->second;
+            binding = MmeResolveTurnEffectBinding(row.parent, *target.resource, target.owner,
+                                                  model, row.subset);
+        }
+        if (!binding || binding->effectPath != row.effect)
+            continue;
+        for (const auto& turn : row.turns)
+            binding->offscreenTurns[turn.first] = turn.second;
+        if (!binding->sas) {
+            binding->pendingOverrides = row.overrides;
+            continue;
+        }
+        for (auto& resource : binding->sas->resources) {
+            if (resource.semanticId != 0x2E)
+                continue;
+            const auto saved = row.overrides.find(resource.name);
+            if (saved != row.overrides.end())
+                static_cast<OffscreenOverrides&>(resource) = saved->second;
+            const auto turn = row.turns.find(resource.name);
+            if (turn != row.turns.end())
+                parents[turn->second] = {model, &resource};
+        }
+    }
 }
 
 bool MmeEmmLoad(const char* path)
@@ -1235,95 +1278,28 @@ bool MmeEmmLoad(const char* path)
         return false;
     }
 
-    // The default row: "none" means no default (FUN_180030590 mode 0).
-    const std::string defaultRow = emm.defaultEffect();
-    MmeEmmSetDefaultEffect(defaultRow == kNone ? std::string() : defaultRow);
+    const auto emmDir = MappingDirectory(path);
+    MmeEmmSetDefaultEffect(ResolveEffectPath(emm.defaultEffect(), emmDir));
 
     MmeContext* ctx = g_context;
     if (ctx == nullptr) {
         return true;
     }
 
-    // RVA 2E8D0 commits a replacement working map through 2DF80, which
-    // clears manager+0x30 before copying the parsed assignments. Rows absent
-    // from the new file must not retain old subset effects or visibility.
-    for (ModelData* model : ctx->models) {
-        if (model == nullptr) {
-            continue;
-        }
-        model->clearSubsetEffects();
-        MmeEmmClearSubsetShows(model);
-        model->resetShown();
-        ApplyEffectToModel(model, std::string());
-    }
+    for (auto* model : ctx->models)
+        if (model)
+            ClearAssignments({}, model);
 
     // --- live objects (the host enumeration FUN_18002E8D0 walks) -----------
-    struct LiveObject {
-        bool isModel;
-        int slot;
-        ModelData* model;
-        std::string path;
-    };
-    std::vector<LiveObject> live;
-    for (int i = 0; i < ExpGetPmdNum(); ++i) {
-        LiveObject obj;
-        obj.isModel = true;
-        obj.slot = i;
-        unsigned long long id = reinterpret_cast<unsigned long long>(ExpGetPmdID(i));
-        std::unordered_map<unsigned long long, ModelData*>::const_iterator it =
-            ctx->modelRegistry.find(id);
-        obj.model = (it != ctx->modelRegistry.end()) ? it->second : nullptr;
-        const char* file = ExpGetPmdFilename(i);
-        obj.path = file != nullptr ? file : "";
-        live.push_back(obj);
-    }
-    for (int i = 0; i < ExpGetAcsNum(); ++i) {
-        LiveObject obj;
-        obj.isModel = false;
-        obj.slot = i;
-        unsigned long long id = reinterpret_cast<unsigned long long>(ExpGetAcsID(i));
-        std::unordered_map<unsigned long long, ModelData*>::const_iterator it =
-            ctx->modelRegistry.find(id);
-        obj.model = (it != ctx->modelRegistry.end()) ? it->second : nullptr;
-        const char* file = ExpGetAcsFilename(i);
-        obj.path = file != nullptr ? file : "";
-        live.push_back(obj);
-    }
-
-    // Original 2E8D0 builds its live walk through a map keyed by +0xEC,
-    // the cached absolute render order. Slot enumeration gives the wrong
-    // duplicate-file match after objects are reordered in the host.
-    std::stable_sort(live.begin(), live.end(),
-                     [](const LiveObject& a, const LiveObject& b) {
-                         const int first = a.model ? a.model->passPlanScratch().renderOrder : 0;
-                         const int second = b.model ? b.model->passPlanScratch().renderOrder : 0;
-                         return first < second;
-                     });
-
-    // [Object] records in the writer's slot-sorted order (FUN_18004C150).
+    const auto live = SceneObjects();
     std::vector<EmmObjectRecord> records = emm.objectRecords();
     std::stable_sort(records.begin(), records.end(),
                      [](const EmmObjectRecord& a, const EmmObjectRecord& b) {
                          return a.slot < b.slot;
                      });
 
-    // The EMM's own directory (the "Path" global FUN_18002E8D0 joins with).
-    std::string emmDir;
-    {
-        char drive[3] = { 0 };
-        char dir[0x100] = { 0 };
-        if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
-                         nullptr, 0, nullptr, 0) == 0) {
-            char out[_MAX_PATH];
-            if (_makepath_s(out, sizeof(out), drive, dir, nullptr, nullptr) == 0) {
-                emmDir = out;
-            }
-        }
-    }
-
-    // --- two-pass type+path identity matching (NOT slot based) -------------
     std::map<std::string, ModelData*> byKey;
-    std::vector<const LiveObject*> unmatched;
+    std::vector<const SceneObject*> unmatched;
     // Original 2E8D0 / x86 2B970 consumes each record once. Finish the
     // exact-path walk for all objects before trying file-name-only matches;
     // otherwise duplicate files overwrite one key or steal a later exact match.
@@ -1368,182 +1344,45 @@ bool MmeEmmLoad(const char* path)
     }
 
     // Apply base assignments first, then resolve owner-scoped rows against
-    // their declaring offscreen resources. An Owner line alone assigns no path.
-    std::vector<std::string> assignedPaths;
-    const std::vector<EmmEffectSection>& sections = emm.effectSections();
-    std::map<ModelData*, std::string> basePaths;
-    for (const EmmEffectSection& section : sections) {
-        if (!section.isDefault()) continue;
-        for (const EmmEffectEntry& entry : section.entries) {
+    std::set<std::string> assignedPaths;
+    const auto& sections = emm.effectSections();
+    std::map<ModelData*, const EmmEffectEntry*> mainEntries;
+    for (const auto& section : sections) {
+        if (!section.isDefault())
+            continue;
+        for (const auto& entry : section.entries) {
             const auto it = byKey.find(entry.key);
-            if (it != byKey.end() && it->second != nullptr && !entry.effectPath.empty())
-                basePaths[it->second] = entry.effectPath;
+            if (it != byKey.end())
+                mainEntries[it->second] = &entry;
         }
     }
     for (const auto& object : live) {
-        ModelData* model = object.model;
-        if (model == nullptr) continue;
-        const auto it = basePaths.find(model);
-        // Native 2DF80 invalidates assignment records; 2CA80 then fills an
-        // absent path via 2ACE0 (same-name .fx, embedded name, EMM default).
-        // This is essential for scene carriers: 30590 deliberately omits
-        // their paths when saving. Explicit "none" suppresses discovery.
-        // Resolve roots before subsets/Owner rows so their resources exist.
-        const std::string effectPath = it == basePaths.end()
-            ? MmeFindEffectFileForModel(model)
-            : it->second == kNone ? std::string() : it->second;
-        ApplyEffectToModel(model, effectPath);
+        auto* model = object.model;
+        if (!model)
+            continue;
+        const auto it = mainEntries.find(model);
+        if (it == mainEntries.end() || it->second->effectPath.empty())
+            ApplyEffectToModel(model, MmeFindEffectFileForModel(model));
+        if (it != mainEntries.end())
+            ApplyEntry({}, model, *it->second, emmDir, assignedPaths);
     }
-    for (size_t s = 0; s < sections.size(); ++s) {
-        const EmmEffectSection& section = sections[s];
-        // Named rows belong to an offscreen resource, never to the base
-        // scene's (turn 0, object, subset) assignments (RVA 2E8D0).
-        if (!section.isDefault()) continue;
-        for (size_t e = 0; e < section.entries.size(); ++e) {
-            const EmmEffectEntry& entry = section.entries[e];
-            std::map<std::string, ModelData*>::const_iterator it = byKey.find(entry.key);
-            if (it == byKey.end() || it->second == nullptr) {
-                continue;
-            }
-            ModelData* model = it->second;
-            if (!entry.effectPath.empty()) {
-                // "none" = the row exists but unassigns; "" = no row at all.
-                const std::string effectPath = entry.effectPath == kNone
-                                                   ? std::string()
-                                                   : entry.effectPath;
-                if (!effectPath.empty()) {
-                    assignedPaths.push_back(effectPath);
-                }
-            }
-            if (entry.hasShow) {
-                model->setShown(entry.shown);
-            }
-            for (std::map<int, std::string>::const_iterator sit = entry.subsetPaths.begin();
-                 sit != entry.subsetPaths.end(); ++sit) {
-                ApplySubsetEffectToModel(model, sit->first, sit->second);
-                if (sit->second != kNone && !sit->second.empty()) {
-                    assignedPaths.push_back(sit->second);
-                }
-            }
-            // [FUN_18002E8D0 at 0x18002fe7c-0x18002ffa9] Apply "[n].show" lines in the same loop as path lines:
-            // subsets containing only a show line (without a path line) also find or create
-            // a working node (hasShow=+1, value=+0x30). The iteration bound is the object's material count
-            // (*(object+0x38)); ignore an entire line if n is out of range. Runtime behavior is in
-            // MmeEmmEffectiveSubsetShown (draw-gate integration).
-            const int emmShowCount = model->materialCount();
-            for (std::map<int, bool>::const_iterator sit = entry.subsetShows.begin();
-                 sit != entry.subsetShows.end(); ++sit) {
-                if (sit->first >= 0 && sit->first < emmShowCount) {
-                    MmeEmmSetSubsetShown(model, sit->first, sit->second);
-                }
-            }
-        }
-    }
-
-    ApplyOwnerSections(sections, byKey);
-
-    // [0x1800B4DA0] MessageBoxA(0x30): distinct assigned paths that do not
-    // exist, sorted and deduplicated like FUN_18003D0C0/FUN_18003D250.
-    {
-        std::sort(assignedPaths.begin(), assignedPaths.end());
-        assignedPaths.erase(std::unique(assignedPaths.begin(), assignedPaths.end()),
-                            assignedPaths.end());
-        std::vector<std::string> missing;
-        for (size_t i = 0; i < assignedPaths.size(); ++i) {
-            if (_access_s(assignedPaths[i].c_str(), 0) != 0) {
-                missing.push_back(assignedPaths[i]);
-            }
-        }
-        if (!missing.empty()) {
-            std::string message = kErrMissingFx;
-            for (size_t i = 0; i < missing.size(); ++i) {
-                message += "\n";
-                message += missing[i];
-            }
-            MmeLogWrite(message.c_str(), 1);
-        }
-    }
+    ApplyOwnerSections(sections, byKey, emmDir, assignedPaths);
+    ReportMissingEffects(assignedPaths);
     return true;
 }
 
 bool MmeEmmSave(const char* path)
 {
-    // [FUN_1800315F0] serialize the live state: every host object in the
-    // enumeration, absolute paths, "none" sentinels. FUN_1800315F0 copies
-    // ModelData+0xec (absolute draw order), not the host enumeration index,
-    // into both the key and the sort field (FUN_18004C150). The x86 twin
-    // FUN_1002E5B0 reads ModelData+0x84 at 0x1002E680.
-    std::vector<EmmSaveObject> rows;
-    MmeContext* ctx = g_context;
-    if (ctx != nullptr) {
-        for (int pass = 0; pass < 2; ++pass) {
-            const bool isModel = (pass == 0);
-            const int num = isModel ? ExpGetPmdNum() : ExpGetAcsNum();
-            for (int i = 0; i < num; ++i) {
-                EmmSaveObject row;
-                row.record.isModel = isModel;
-                const char* file = isModel ? ExpGetPmdFilename(i) : ExpGetAcsFilename(i);
-                row.record.objectPath = file != nullptr ? AbsPathCopy(file) : "";
-                row.model = FindModelBySlot(isModel, i);
-                row.slot = row.model != nullptr ? row.model->passPlanScratch().renderOrder : 0;
-                row.record.slot = row.slot;
-                row.entry.key = KeyName(isModel, row.slot);
-                if (row.model != nullptr) {
-                    const std::string& effect = row.model->effectFile();
-                    if (row.model->renderClass() != 0) {
-                        // [sub_180030590 @0x1800309c3-0x180030a53] the
-                        // +0x364 (scriptOrder/renderClass) carrier gate: a
-                        // pass-class carrier serializes NO path row and NO
-                        // subset rows - only the whole ".show" record can
-                        // survive (the entry is still created; an empty
-                        // effectPath keeps EmmFile::Save from emitting the
-                        // row, exactly like the original's empty entry path).
-                        row.entry.effectPath.clear();
-                        row.entry.hasShow = row.model->shownRecorded();
-                        row.entry.shown = row.model->shown();
-                    } else {
-                        row.entry.effectPath =
-                            effect.empty() ? kNone : AbsPathCopy(effect);
-                        row.entry.hasShow = row.model->shownRecorded();
-                        row.entry.shown = row.model->shown();
-                        for (std::map<int, std::string>::const_iterator it =
-                                 row.model->subsetEffects().begin();
-                             it != row.model->subsetEffects().end(); ++it) {
-                            row.entry.subsetPaths[it->first] =
-                                it->second.empty() ? kNone : AbsPathCopy(it->second);
-                        }
-                        // [FUN_180030590 @0x180030db2-0x180030e30] "[n].show"
-                        // Line synthesis: write one line for each subset node with hasShow (value from +0x30),
-                        // bounded by material count (*(object+0x38)); output only subsets recorded in the manager's
-                        // registry (as in the original: no record means no line).
-                        // EmmFile::Save interleaves these with "[n]" lines for n = 0..max(path,show)
-                        // ([FUN_18004C160]).
-                        bool emmRowShown = false;
-                        for (int n = 0; n < row.model->materialCount(); ++n) {
-                            if (MmeEmmSubsetShowRecorded(row.model, n, &emmRowShown)) {
-                                row.entry.subsetShows[n] = emmRowShown;
-                            }
-                        }
-                    }
-                } else {
-                    row.entry.effectPath = kNone;
-                }
-                rows.push_back(row);
-            }
-        }
-    }
-    std::stable_sort(rows.begin(), rows.end(),
-                     [](const EmmSaveObject& a, const EmmSaveObject& b) { return a.slot < b.slot; });
-
-    EmmFile emm;
+    const auto rows = SceneObjects();
     std::vector<EmmObjectRecord> objects;
     std::vector<EmmEffectEntry> entries;
     objects.reserve(rows.size());
     entries.reserve(rows.size());
-    for (size_t i = 0; i < rows.size(); ++i) {
-        objects.push_back(rows[i].record);
-        entries.push_back(rows[i].entry);
+    for (const auto& row : rows) {
+        objects.push_back({row.isModel, row.order(), row.path.empty() ? "" : AbsPathCopy(row.path)});
+        entries.push_back(CaptureEntry({}, row.model, row.key()));
     }
+    EmmFile emm;
     emm.SetObjectRecords(objects);
 
     const std::string& def = DefaultEffectRef();
@@ -1553,158 +1392,31 @@ bool MmeEmmSave(const char* path)
     return emm.Save(path);
 }
 
-bool MmeEmdLoad(const char* path, const std::vector<ModelData*>& targets)
+bool MmeEmdLoad(const char* path, const std::vector<ModelData*>& targets,
+                MmeAssignmentTarget target)
 {
-    // [FUN_180031980] the per-model mapping: parse + validate, then apply the
-    // single Obj entry to every target, replacing each target's whole+subset
-    // assignment state first (the working-map walk erases the object's
-    // existing nodes before the EMD rows are written back).
     EmdFile emd;
-    if (!emd.Load(path)) {
+    if (!emd.Load(path))
         return false;
-    }
-    if (targets.empty()) {
-        return true;
-    }
 
-    std::string emdDir;
-    {
-        char drive[3] = { 0 };
-        char dir[0x100] = { 0 };
-        if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
-                         nullptr, 0, nullptr, 0) == 0) {
-            char out[_MAX_PATH];
-            if (_makepath_s(out, sizeof(out), drive, dir, nullptr, nullptr) == 0) {
-                emdDir = out;
-            }
-        }
-    }
-
-    std::vector<std::string> assignedPaths;
-    const EmmEffectEntry& entry = emd.entry();
-    for (size_t i = 0; i < targets.size(); ++i) {
-        ModelData* model = targets[i];
-        if (model == nullptr) {
+    const auto directory = MappingDirectory(path);
+    std::set<std::string> assignedPaths;
+    for (auto* model : targets) {
+        if (!model)
             continue;
-        }
-        // Replace: clear the whole-object assignment and every subset first.
-        model->setEffectFile(std::string());
-        model->clearSubsetEffects();
-        MmeDropMaterialBindings(model);
-        // [FUN_180031980] the replace-first walk also erases the object's
-        // show records (hasShow nodes) before the EMD rows are written back.
-        MmeEmmClearSubsetShows(model);
-        model->resetShown();
-
-        if (!entry.effectPath.empty()) {
-            // "none"/"hide"/"main_default" resolve to the empty path.
-            const std::string resolved = ResolveEmdValue(entry.effectPath, emdDir);
-            ApplyEffectToModel(model, resolved);
-            if (!resolved.empty()) {
-                assignedPaths.push_back(resolved);
-            }
-        }
-        if (entry.hasShow) {
-            model->setShown(entry.shown);
-        }
-        // "[n]" rows beyond the object's material count are ignored (the
-        // apply walk is bounded by *(object + 0x38)).
-        const int materialCount = model->materialCount();
-        for (std::map<int, std::string>::const_iterator it = entry.subsetPaths.begin();
-             it != entry.subsetPaths.end(); ++it) {
-            if (it->first < 0 || it->first >= materialCount) {
-                continue;
-            }
-            const std::string resolved = ResolveEmdValue(it->second, emdDir);
-            ApplySubsetEffectToModel(model, it->first,
-                                     resolved.empty() ? kNone : resolved);
-            if (!resolved.empty()) {
-                assignedPaths.push_back(resolved);
-            }
-        }
-        // Apply "[n].show" within the same bounds as "[n]" (material-count limit; ignore out-of-range lines); runtime
-        // behavior is in MmeEmmEffectiveSubsetShown.
-        for (std::map<int, bool>::const_iterator it = entry.subsetShows.begin();
-             it != entry.subsetShows.end(); ++it) {
-            if (it->first >= 0 && it->first < materialCount) {
-                MmeEmmSetSubsetShown(model, it->first, it->second);
-            }
-        }
+        ClearAssignments(target, model);
+        ApplyEntry(target, model, emd.entry(), directory, assignedPaths);
     }
-
-    // [0x1800B4DA0] the missing-file report: distinct assigned paths that do
-    // not exist (FUN_18003D0C0/FUN_18003D250 sort+dedup, then the existence
-    // walk drops the present ones).
-    {
-        std::sort(assignedPaths.begin(), assignedPaths.end());
-        assignedPaths.erase(std::unique(assignedPaths.begin(), assignedPaths.end()),
-                            assignedPaths.end());
-        std::vector<std::string> missing;
-        for (size_t i = 0; i < assignedPaths.size(); ++i) {
-            if (_access_s(assignedPaths[i].c_str(), 0) != 0) {
-                missing.push_back(assignedPaths[i]);
-            }
-        }
-        if (!missing.empty()) {
-            std::string message = kErrMissingFx;
-            for (size_t i = 0; i < missing.size(); ++i) {
-                message += "\n";
-                message += missing[i];
-            }
-            MmeLogWrite(message.c_str(), 1);
-        }
-    }
+    ReportMissingEffects(assignedPaths);
     return true;
 }
 
-bool MmeEmdSave(const char* path, ModelData* model)
+bool MmeEmdSave(const char* path, ModelData* model, MmeAssignmentTarget target)
 {
-    // [FUN_180032680] serialize ONE object: the whole row is always written
-    // (absolute path resolved against the EMD's directory, else "none");
-    // ".show"/"[n]" rows only for live records. Carrier objects
-    // (*(object+0x364) != 0) skip the subset walk entirely
-    // [@0x18003294f]; "[n].show" rows come from the manager-side registry
-    // (one row per recorded subset, value = node +0x30
-    // [@0x180032a60-0x180032ad7]).
-    if (model == nullptr) {
+    if (!model || !path)
         return false;
-    }
-    std::string emdDir;
-    {
-        char drive[3] = { 0 };
-        char dir[0x100] = { 0 };
-        if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
-                         nullptr, 0, nullptr, 0) == 0) {
-            char out[_MAX_PATH];
-            if (_makepath_s(out, sizeof(out), drive, dir, nullptr, nullptr) == 0) {
-                emdDir = out;
-            }
-        }
-    }
-
-    EmmEffectEntry entry;
-    entry.key = "Obj";
-    const std::string& whole = model->effectFile();
-    entry.effectPath = whole.empty() ? kNone : AbsPathCopy(JoinPath(emdDir, whole));
-    entry.hasShow = !whole.empty();   // the whole record is live iff assigned
-    entry.shown = model->shown();
-    if (model->renderClass() == 0) {  // [0x18003294f] the carrier gate
-        for (std::map<int, std::string>::const_iterator it = model->subsetEffects().begin();
-             it != model->subsetEffects().end(); ++it) {
-            entry.subsetPaths[it->first] = it->second.empty()
-                                               ? kNone
-                                               : AbsPathCopy(JoinPath(emdDir, it->second));
-        }
-        bool emdShown = false;
-        for (int n = 0; n < model->materialCount(); ++n) {
-            if (MmeEmmSubsetShowRecorded(model, n, &emdShown)) {
-                entry.subsetShows[n] = emdShown;
-            }
-        }
-    }
-
     EmdFile emd;
-    emd.SetEntry(entry);
+    emd.SetEntry(CaptureEntry(target, model, "Obj", MappingDirectory(path)));
     return emd.Save(path);
 }
 
@@ -1746,10 +1458,22 @@ bool MmeAssignEffect(unsigned long long objectId, int subsetIndex, const std::st
 
 namespace {
 
-// Empty path means all affected bindings for Reload All; otherwise match binding paths exactly.
-bool EffectPathInReloadScope(const std::string& bindingPath, const std::string& path)
+template<class Visit>
+void VisitEffectAssignments(const std::string& path, Visit visit)
 {
-    return path.empty() || bindingPath == path;
+    if (!g_context)
+        return;
+    for (auto* model : g_context->models) {
+        if (!model)
+            continue;
+        const auto match = [&](int subset, const std::string& file) {
+            if (!file.empty() && (path.empty() || path == file))
+                visit(model, subset, file);
+        };
+        match(-1, model->effectFile());
+        for (const auto& row : model->subsetEffects())
+            match(row.first, row.second);
+    }
 }
 
 // [0x18000ba10-0x18000bbcf] Shared assignment/reload failure reporting.
@@ -1811,76 +1535,25 @@ void LogDoneOnce(const std::shared_ptr<LoadedEffect>& loaded)
 
 void MmeReleaseEffectBindings(const std::string& path)
 {
-    // Consumption phase A: clear effect/sas/owner in affected bindings in place (MmeEnsureMaterialBinding's
-    // in-place update branch); the old cache entry executes FUN_18000B210 semantics through ~LoadedEffect
-    // when its last reference dies. Assignments remain unchanged; absent bindings get no-effect placeholders (the original
-    // creates working-map nodes at assignment time, and failed-load nodes likewise exist as no-effect bindings).
-    MmeContext* ctx = g_context;
-    if (ctx == nullptr) {
-        return;
-    }
-    for (size_t i = 0; i < ctx->models.size(); ++i) {
-        ModelData* model = ctx->models[i];
-        if (model == nullptr) {
-            continue;
-        }
-        // Whole-object node (0, model, -1)
-        const std::string& whole = model->effectFile();
-        if (!whole.empty() && EffectPathInReloadScope(whole, path)) {
-            MmeEnsureMaterialBinding(0, model, -1, nullptr, whole, nullptr);
-        }
-        // [n] subset node (0, model, n): traverse assignments unchanged, releasing only references
-        for (std::map<int, std::string>::const_iterator it = model->subsetEffects().begin();
-             it != model->subsetEffects().end(); ++it) {
-            if (it->second.empty() || !EffectPathInReloadScope(it->second, path)) {
-                continue;
-            }
-            MmeEnsureMaterialBinding(0, model, it->first, nullptr, it->second, nullptr);
-        }
-    }
+    VisitEffectAssignments(path, [](ModelData* model, int subset, const std::string& file) {
+        MmeEnsureMaterialBinding(0, model, subset, nullptr, file, nullptr);
+    });
 }
 
 bool MmeRebindEffectAssignments(const std::string& path)
 {
-    // Consumption phase B: resolve again from current assignments, whole-object then subsets per model (original
-    // sub_18002C910 traversal: (object, -1) followed by (object, 0..count-1) for each object,
-    // in model registration order). Failed-load assignments retain their values, waiting for the next
-    // stamp change after file repair, as in the original working map.
-    MmeContext* ctx = g_context;
-    if (ctx == nullptr) {
-        return false;
-    }
-    IDirect3DDevice9* device = ctx->device;
     bool any = false;
-    for (size_t i = 0; i < ctx->models.size(); ++i) {
-        ModelData* model = ctx->models[i];
-        if (model == nullptr) {
-            continue;
-        }
-        const std::string& whole = model->effectFile();
-        if (!whole.empty() && EffectPathInReloadScope(whole, path)) {
-            std::shared_ptr<LoadedEffect> fresh = ReloadEffectForRebind(device, whole, model->materialCount());
-            if (fresh != nullptr) {
-                // Rebuild scene-class wiring (renderClass/drawsGeometry/sceneTechIndex) during resolution;
-                // resolution internally calls ClearSasBinding when the class falls back to object.
-                MmeResolveModelEffectBinding(model);
-                LogDoneOnce(fresh);
-                any = true;
-            }
-        }
-        for (std::map<int, std::string>::const_iterator it = model->subsetEffects().begin();
-             it != model->subsetEffects().end(); ++it) {
-            if (it->second.empty() || !EffectPathInReloadScope(it->second, path)) {
-                continue;
-            }
-            std::shared_ptr<LoadedEffect> fresh = ReloadEffectForRebind(device, it->second, model->materialCount());
-            if (fresh != nullptr) {
-                MmeResolveSubsetEffectBinding(model, it->first, it->second);
-                LogDoneOnce(fresh);
-                any = true;
-            }
-        }
-    }
+    VisitEffectAssignments(path, [&](ModelData* model, int subset, const std::string& file) {
+        auto fresh = ReloadEffectForRebind(g_context->device, file, model->materialCount());
+        if (!fresh)
+            return;
+        if (subset < 0)
+            MmeResolveModelEffectBinding(model);
+        else
+            MmeResolveSubsetEffectBinding(model, subset, file);
+        LogDoneOnce(fresh);
+        any = true;
+    });
     return any;
 }
 
@@ -1956,9 +1629,6 @@ std::string MmeFindEffectFileForModel(ModelData* model)
 
 void MmeAutoSaveEmmForPmm(const wchar_t* pmmPath)
 {
-    // [0x180057290] FUN_180057290: gate on g_emmAutoSave (DAT_1800d72e0),
-    // narrow-convert the PMM path (FUN_180063340 = CP 0), skip "(invalid)",
-    // build "<dir>\<name>.emm", then hand the path to FUN_1800431E0.
     if (g_emmAutoSave == 0 || pmmPath == nullptr) {
         return;
     }
@@ -1970,13 +1640,6 @@ void MmeAutoSaveEmmForPmm(const wchar_t* pmmPath)
     if (!MmeBuildEmmPathForPmm(pmmAnsi.c_str(), &emmPath)) {
         return;
     }
-    // [FUN_1800431E0 at 0x180043307-0x1800433ea] Save directly and silently without a dialog (behaviorally
-    // identical, no divergence): FUN_180057290 passes the prebuilt .emm path as the second argument
-    // (0x1800573ed: mov r8, rbx / Buffer); when a2 != NULL, FUN_1800431E0
-    // directly calls strcpy_s then FUN_1800315F0 to serialize. The GetSaveFileNameA branch
-    // (a2 == NULL) belongs only to menu command 40010 (sub_180044080 at 0x1800451b9:
-    // xor edx, edx). Canceling the dialog (return 0) skips saving on the menu path and has no bearing on automatic
-    // saving.
     MmeEmmSave(emmPath.c_str());
 }
 

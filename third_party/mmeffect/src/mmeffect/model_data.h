@@ -102,6 +102,12 @@ public:
     void setEffectFile(const std::string& path) { effectFile_ = path; }
 
     // EMM shown/hide state (the ".show" rows of the [Effect] section).
+    const std::map<int, bool>& subsetShows() const { return subsetShows_; }
+    void setSubsetShown(int subset, bool shown) { subsetShows_[subset] = shown; }
+    void resetSubsetShown(int subset) { subsetShows_.erase(subset); }
+    void clearSubsetShows() { subsetShows_.clear(); }
+    void resetSubsetEffect(int subset) { subsetEffects_.erase(subset); }
+
     bool shown() const { return shown_; }
     void setShown(bool value) { shown_ = value; shownRecorded_ = true; }
     bool shownRecorded() const { return shownRecorded_; }
@@ -232,6 +238,7 @@ private:
     std::string           effectFile_;          // Phase 2: assigned .fx path
     bool                  shown_;               // Phase 2: EMM shown state
     bool                  shownRecorded_ = false; // original working node hasShow byte
+    std::map<int, bool> subsetShows_;
     std::map<int, std::string> subsetEffects_;      // Phase 3 seam: [n] rows
     std::map<std::string, std::string> subsetEffectsByName_;  // @name rows
     bool                  attached_;            // Phase 2: GetAcsAttachedPmd

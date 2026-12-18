@@ -160,7 +160,7 @@ void MmeTickAnimatedTextures(MmeContext* ctx)
     // mme_ui auto-reload poll (FUN_18000b880's 100 ms stamp check).
     MmeAnimeTick(ctx);
     MmeUiTickAutoReload();
-    MmeDlgRefreshIfModelCountChanged();
+    MmeDlgRefreshAssignments();
 }
 
 bool MmeInstallUiHooks(unsigned char arg)

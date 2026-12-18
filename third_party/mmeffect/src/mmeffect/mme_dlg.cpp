@@ -1,91 +1,4 @@
 #include "mme_resources.h"
-// mme_dlg.cpp - the effect-assignment dialog, the WndProc port of
-// FUN_180044080 and its helper cluster (FUN_180041620 selected-row
-// collection, FUN_180041aa0 selection probes, FUN_180041b00 the effect-text
-// writer, FUN_1800418b0 the per-object assignment writer, FUN_180042610 the
-// checkbox/hide-show applier, FUN_180042a80 subset-extract toggle,
-// FUN_1800424a0 reset-with-default, FUN_180042f60/FUN_1800431e0 EMM open/
-// save, FUN_180043420/FUN_180043b00 EMD open/save, FUN_180043fd0 the selected
-// effect-path probe, FUN_1800429a0 the subset-checkmark probe,
-// FUN_18003fff0 the row rebuild + menu sync, FUN_18003fb70 the WH_GETMESSAGE
-// keyboard router).
-//
-// Faithful behaviors (decompile-derived; re-audited 2026-09):
-//   - The list keeps a parallel row table (the original DAT_1800d9ce8):
-//     {object pointer (null = the "(default)" row), subset index (-1 = whole
-//     object)}. The "(default)" row is always row 0 and carries NO checkbox
-//     (the original sets its state image to 0 in FUN_18003fff0).
-//   - The tab control 1002 is the render-target selector, and FUN_180041620's
-//     gate (*param_2) is the CURRENT SELECTED tab item's lParam, read via
-//     TCM_GETCURSEL + TCM_GETITEM(TCIF_PARAM) (0x130B + 0x1305 - the binary
-//     never sends TCM_GETITEMRECT there). WM_INITDIALOG inserts the sole
-//     fixed "Main" item with lParam 0, FUN_18003fff0 inserts one item per
-//     offscreen object (lParam = the object pointer, mask 9) and rebuilds
-//     them when the object set changes. With Main selected (gate 0) the
-//     "(default)" row JOINS every collection as {null, -1} whenever
-//     onlyWholeObjectRows (param_5) is false - the param_4 render-class
-//     filter never applies to row 0 - so it is selectable, enables the
-//     object-row commands, and FUN_180041b00 writes the picked path to the
-//     EMM default effect for it (gate != 0 skips row 0 entirely).
-//   - [2026-09 offscreen tabs] The port now carries the offscreen tab set
-//     (one tab per queued 0x2E resource, carried by the renderPassList item
-//     itself in renderPassList order - the original's manager
-//     +0x138 vector rebuilt by sub_18002BAA0): tab text = the resource NAME
-//     (the original wrapper +0x8), the 1004 caption = "Main Render Target"
-//     (0x1800b4e68) / the Description annotation (inner record +0x50), the
-//     per-tab effect column / checkbox read the resource's DefaultEffect
-//     rows using the render resolver (ordered wildcards and carrier "self"),
-//     the "(default)" row shows the "key=value; "-joined
-//     rows or "*=none;". Manual edits write independent per-object/subset
-//     path and visibility overrides shared with the render-time resolver.
-//     Annotation defaults remain unchanged. Tab identity is a stable id
-//     in lParam (the original's wrapper pointer); the set is re-synced when
-//     the plan's offscreen associations change (the original: every plan
-//     rebuild with planDirty set, sub_18002BAA0's tail; the port: a
-//     per-frame signature poll).
-//   - LVN_ITEMCHANGED (-101), guarded by DAT_1800d99db while the list is
-//     being rebuilt: a state-image change runs the FUN_180042610 port (write
-//     shown, latch DAT_1800d9f4b); a selection/focus change (mask 3) runs the
-//     full menu/button sync.
-//   - The sync (FUN_180041aa0 probes): 40006/40007/40012/40008 + buttons
-//     1007/1008 <- FUN_180041aa0(1) "any selected normal-object row" (the
-//     "(default)" row counts toward this probe - see the gate note above);
-//     40013 + button 1011 <- FUN_180041aa0(0) "any selected row"; 40016 <-
-//     count(whole-object normal rows) != 0; 40017 <- count == 1; the 40006
-//     checkmark <- FUN_1800429a0 (every selected row expanded; null entries
-//     are skipped - only the lone "(default)" row keeps it off); 40014 <-
-//     FUN_180043fd0 (the FIRST selected row carries an effect path; the
-//     "(default)" row disables it). The dialog
-//     resource pre-marks the Edit items INACTIVE; the runtime MF_ENABLED
-//     overrides the preset.
-//   - NM_DBLCLK on a row runs the Set Effect flow (the original -3 handler;
-//     double-clicking the "(default)" row picks + writes the default
-//     effect).
-//   - Every edit enables the Apply button; Apply (1005) commits: refresh the
-//     default-effect snapshot + EMM auto-save + the button disables itself
-//     (the original 0x3ed case). Cancel (2) restores the default-effect
-//     snapshot (FUN_180041550) and closes; OK (1) and 40011 close as-is.
-//   - Subset-Extract (40006) is a TOGGLE over all selected whole-object
-//     normal rows (FUN_180042a80): unchecked -> expand into per-material
-//     rows ("  |-- name:" / "  `-- name:"), checked -> collapse. Expansion
-//     survives the per-frame row rebuilds (the DAT_1800d9cc8 set).
-//   - WM_SIZE moves the 10 controls through the DAT_1800d7788 anchor table
-//     (caption/list/tab grow with the client; OK/Cancel/Apply stick to the
-//     bottom-right; the 1006 group + buttons stick to the bottom), scales
-//     the two list columns proportionally, invalidates the dialog, and saves
-//     the window rect (DAT_1800d9f50) unless minimized/maximized; dialog
-//     open restores it.
-//   - NM_CUSTOMDRAW: row 0 paints with COLOR_GRAYTEXT on COLOR_BTNFACE; rows
-//     with an empty effect text gray the Effect File column text
-//     (COLOR_GRAYTEXT) - the 0x4e branch of FUN_180044080.
-//   - WM_DROPFILES: exactly one file ("Two or more files cannot be
-//     specified." otherwise); .emm loads the mapping, .fx/.fxm/.fxsub
-//     validate + assign to the selection, anything else shows "Please
-//     specify .fx file or .emm file." (the original accepts no .emd here).
-//   - Tool menu: 40014 disassembles the selected effect into a text window;
-//     40028 toggles [System] SkipValidation (GetMenuState flip + ini write,
-//     the original 0x9c5c case).
-
 #include "mme_dlg.h"
 
 #include <commdlg.h>
@@ -93,14 +6,16 @@
 #include <shellapi.h>
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "effect_engine.h"
 #include "emm_manager.h"
-#include "material_bind.h"   // MmeActiveModelBinding (offscreen tab rebuild)
+#include "material_bind.h"
 #include "mme_context.h"
 #include "mme_globals.h"
 #include "mme_log.h"
@@ -114,8 +29,6 @@
 #include "MMDExport.h"
 
 namespace mme {
-
-void MmeDlgCommitAssignment();   // [OK/Apply] the EMM auto-save commit (file tail)
 
 namespace {
 
@@ -132,63 +45,35 @@ const int kBtnRefresh    = 1005;   // 0x3ed - Apply
 const int kColObject = 0;
 const int kColEffect = 1;
 
-// One row of the parallel row table (the original DAT_1800d9ce8 entries:
-// {object pointer, subset}). model == null marks the "(default)" row.
+// A null model is the default row. A subset of -1 denotes the whole object.
 struct RowRef {
     ModelData* model;
     int subset;
+    bool noEffect = false;
 };
 std::vector<RowRef> g_rows;
 
-// The expanded-object set (the original DAT_1800d9cc8); consulted by the
-// row rebuild so per-material rows survive FUN_18003fff0 refreshes.
 std::set<ModelData*> g_expanded;
 
-// --- [sub_18003FFF0 0x1800400ce-0x18004043f] Offscreen render-target tabs ---
-// The original maintains a 0x48-byte wrapper per offscreen target (+0 = inner SAS record,
-// +8 = name (tab title), +0x38 = ID; inner record +0x50 = Description annotation
-// (label 1004 text at 0x18004044e: `mov r8,[rbx]; add r8,50h`)). sub_18002CA80
-// registers wrappers in the manager ID tree during plan construction; sub_18002BAA0 refills
-// manager+0x138's vector from the tree on each rebuild, then, if planDirty (manager+0x90) is set and the dialog is open,
-// calls sub_18003FFF0(dlg,0) at its tail.
-// Port counterpart: the 0x2E resource record carried directly by each renderPassList queue entry (the wrapper+0
-// refactor of 2026-09-15); one {SasEffect*, resource index} per queued offscreen resource.
-// Tab order follows ctx->renderPassList (the original collects IDs in queue order).
 struct OffscreenTab {
-    SasEffect* sas;        // Effect owning this offscreen resource
-    ModelData* owner;      // scene carrier: the DefaultEffect "self" identity
-    int        resIndex;   // sas->resources[] slot (OFFSCREENRENDERTARGET record)
-    size_t     id;         // Stable identity (lParam), corresponding to the original wrapper pointer across rebuilds
+    unsigned id;
+    std::string name;
+
+    bool operator==(const OffscreenTab& other) const {
+        return id == other.id && name == other.name;
+    }
 };
 std::vector<OffscreenTab> g_offscreenTabs;
-// (effect, resource) -> stable ID allocation table (original: wrappers reused in the ID tree).
-std::map<std::pair<SasEffect*, int>, size_t> g_offscreenIds;
-size_t g_offscreenSignature = static_cast<size_t>(-1);   // Per-frame polling signature
-size_t g_nextOffscreenId = 1;
 
 HWND g_dlgWindow = nullptr;      // the modeless dialog handle (DAT_1800d9a48)
 std::vector<ModelData*> g_lastModelOrder;
-bool g_dirty = false;            // pending edits -> Apply enables
-bool g_skipValidation = false;   // DAT_1800d99d9 ([System] SkipValidation)
 bool g_clickLatch = false;       // DAT_1800d9f4b (swallow the post-checkbox click)
 bool g_rebuilding = false;       // DAT_1800d99db (suppress LVN_ITEMCHANGED while rebuilding)
-bool g_selectedObject = false;   // DAT_1800d9f48
-bool g_selectedAny = false;      // DAT_1800d9f49
-bool g_subsetCheck = false;      // DAT_1800d9f4a (the Subset-Extract checkmark)
-std::string g_lastFxDir;         // DAT_1800da130 (the open-dialog initial dir)
-std::string g_lastUserFileDir;   // DAT_1800d7528 (the EMD dialogs' shared
-                                 // dir; the original one-shot seeds it from
-                                 // the exe-dir global D7550 + the literal
-                                 // "UserFile" [a plain string concat via
-                                 // sub_180005760, NOT an ini read], then
-                                 // truncates to the dir after each pick;
-                                 // the port keeps the documented no-seed
-                                 // divergence here)
-std::string g_lastEmmDir;        // DAT_1800d7500 (the EMM open/save dialogs'
-                                 // InitialDir; same one-shot seed and
-                                 // post-pick truncation, shared by 40009
-                                 // and 40010 [FUN_180042F60/FUN_1800431E0])
-std::string g_defaultSnapshot;   // DAT_1800d74d8 (the default effect at open/Apply)
+bool g_subsetCheck = false;
+std::string g_lastFxDir;
+std::string g_lastUserFileDir;
+std::string g_lastEmmDir;
+std::shared_ptr<MmeAssignmentSnapshot> g_appliedAssignments;
 
 // The WH_GETMESSAGE keyboard router state (DAT_1800d9a50 / DAT_1800d9a48 /
 // DAT_1800d99dc).
@@ -233,292 +118,106 @@ const AnchorEntry kAnchors[] = {
 };
 RECT g_anchorRects[sizeof(kAnchors) / sizeof(kAnchors[0])];
 
-const char* EffectTextForModel(ModelData* model, int subset = -1)
-{
-    static std::string text;
-    if (model == nullptr) {
-        text = "(default)";
-        return text.c_str();
-    }
-    if (!MmeEmmEffectiveSubsetShown(model, subset)) {
-        text = "(hide)";
-        return text.c_str();
-    }
-    const auto found = model->subsetEffects().find(subset);
-    const std::string& assigned = found != model->subsetEffects().end()
-        ? found->second : model->effectFile();
-    if (!assigned.empty()) {
-        text = assigned;
-        return text.c_str();
-    }
-    text = "(none)";
-    return text.c_str();
-}
-
-// --- [sub_18003FFF0 tab half + sub_18002CA80/sub_18002BAA0 collection] Offscreen helpers ---
-
-// Forward declaration (defined in the selected-row collection section below).
 LONG_PTR DlgTabSelParamGate();
 
-// Extract path basename + extension (the second row-key matching rule).
-// [sub_18002CA80 collection + sub_18002BAA0 refill at 0x18002badc-0x18002c60] Rebuild offscreen tabs from the current
-// pass plan: follow renderPassList order, associate one entry with the 0x2E resource carried by each queue item,
-// deduplicate by (effect, resource) with first occurrence winning, allocate stable IDs for newly seen (effect,
-// resource) pairs, and snapshot DefaultEffect rows.
-void DlgCollectOffscreenTabs(std::vector<OffscreenTab>& out)
+// A pass list may still describe the last frame during a reload. Keep its
+// order, but obtain resources only from the current assignment instances.
+std::vector<OffscreenTab> DlgCollectOffscreenTabs()
 {
-    out.clear();
-    MmeContext* ctx = MmeGetContext();
-    if (ctx == nullptr) {
-        return;
-    }
-    for (size_t i = 0; i < ctx->renderPassList.size(); ++i) {
-        const MmeRenderPassItem& item = ctx->renderPassList[i];
-        // [2026-09-15 per-resource queue rework] Each queue item directly carries a 0x2E resource record
-        // (wrapper+0 equivalent); derive (effect, resource index) from the carrier binding.
-        SasResource* res = item.offscreen;
-        MaterialBinding* binding = item.assignment;
-        if (res == nullptr || binding == nullptr || binding->sas == nullptr) {
+    std::vector<OffscreenTab> tabs;
+    const auto* ctx = MmeGetContext();
+    if (!ctx || !g_ownerManager || ctx->renderPassList.empty())
+        return tabs;
+
+    std::map<unsigned, std::string> names;
+    for (const auto& entry : g_ownerManager->bindings) {
+        auto* binding = entry.second;
+        if (!binding || !binding->sas || binding->offscreenTurns.empty())
             continue;
+        for (const auto& resource : binding->sas->resources) {
+            if (resource.semanticId != 0x2E)
+                continue;
+            const auto turn = binding->offscreenTurns.find(resource.name);
+            if (turn != binding->offscreenTurns.end() && turn->second)
+                names.emplace(turn->second, resource.name);
         }
-        SasEffect* sas = binding->sas;
-        if (sas->resources.empty() ||
-            res < &sas->resources[0] ||
-            res >= &sas->resources[0] + sas->resources.size()) {
+    }
+    for (const auto& pass : ctx->renderPassList) {
+        const auto it = names.find(pass.turnId);
+        if (it != names.end()) {
+            tabs.push_back({it->first, std::move(it->second)});
+            names.erase(it);
+        }
+    }
+    return tabs;
+}
+
+std::optional<MmeAssignmentTarget> DlgCurrentTarget()
+{
+    const auto turn = static_cast<unsigned>(DlgTabSelParamGate());
+    if (!turn)
+        return MmeAssignmentTarget{};
+    if (!g_ownerManager)
+        return std::nullopt;
+
+    const auto tab = std::find_if(g_offscreenTabs.begin(), g_offscreenTabs.end(),
+                                  [turn](const OffscreenTab& t) { return t.id == turn; });
+    if (tab == g_offscreenTabs.end())
+        return std::nullopt;
+    for (const auto& entry : g_ownerManager->bindings) {
+        auto* binding = entry.second;
+        if (!binding || !binding->sas)
             continue;
-        }
-        int resIndex = (int)(res - &sas->resources[0]);
-        if (sas->resources[resIndex].semanticId != 0x2E) {
-            continue;   // Only OFFSCREENRENDERTARGET records
-        }
-        bool dup = false;
-        for (size_t j = 0; j < out.size(); ++j) {
-            if (out[j].sas == sas && out[j].resIndex == resIndex) {
-                dup = true;
-                break;
-            }
-        }
-        if (dup) {
+        const auto it = binding->offscreenTurns.find(tab->name);
+        if (it == binding->offscreenTurns.end() || it->second != turn)
             continue;
-        }
-        std::pair<SasEffect*, int> key(sas, resIndex);
-        size_t id;
-        std::map<std::pair<SasEffect*, int>, size_t>::iterator idIt =
-            g_offscreenIds.find(key);
-        if (idIt != g_offscreenIds.end()) {
-            id = idIt->second;
-        } else {
-            id = g_nextOffscreenId++;
-            g_offscreenIds[key] = id;
-            // First sighting: snapshot annotation rows (restore original annotations when restoring "show").
-        }
-        OffscreenTab tab;
-        tab.sas = sas;
-        tab.owner = item.carrier;
-        tab.resIndex = resIndex;
-        tab.id = id;
-        out.push_back(tab);
+        for (auto& resource : binding->sas->resources)
+            if (resource.semanticId == 0x2E && resource.name == tab->name)
+                return MmeAssignmentTarget{entry.first.model, &resource};
     }
+    return std::nullopt;
 }
 
-// Offscreen target for the selected tab (Main / invalid selection -> null). lParam is the stable ID
-// (originally the wrapper pointer; 0x1800400ce-0x180040104 maps invalid selections back to 0 = Main).
-OffscreenTab* DlgCurrentOffscreen()
+bool DlgSyncTabs()
 {
-    LONG_PTR gate = DlgTabSelParamGate();
-    if (gate <= 0) {
-        return nullptr;
-    }
-    for (size_t i = 0; i < g_offscreenTabs.size(); ++i) {
-        if ((LONG_PTR)g_offscreenTabs[i].id == gate) {
-            return &g_offscreenTabs[i];
-        }
-    }
-    return nullptr;
-}
-
-// Current tab's DefaultEffect rows (writable, directly backed by SasEffect annotation rows,
-// read each pass by runtime offscreen resolution; reassignment takes effect immediately).
-std::vector<std::pair<std::string, std::string>>* DlgOffscreenRows(OffscreenTab* tab)
-{
-    if (tab == nullptr || tab->sas == nullptr ||
-        tab->resIndex < 0 || tab->resIndex >= (int)tab->sas->resources.size()) {
-        return nullptr;
-    }
-    return &tab->sas->resources[tab->resIndex].defaultEffectMap;
-}
-
-// [sub_18002DB80 read path] First row matching the object's file.
-SasResource& DlgResource(OffscreenTab* tab)
-{
-    return tab->sas->resources[tab->resIndex];
-}
-
-void DlgUpsertOffscreenRow(OffscreenTab* tab, ModelData* model,
-                         const char* value, int subset = -1)
-{
-    DlgResource(tab).effectOverrides[{model->objectId(), subset}] = value;
-}
-
-void DlgRemoveOffscreenRows(OffscreenTab* tab, ModelData* model)
-{
-    auto& resource = DlgResource(tab);
-    for (auto it = resource.effectOverrides.begin(); it != resource.effectOverrides.end();)
-        if (it->first.first == model->objectId()) it = resource.effectOverrides.erase(it);
-        else ++it;
-    for (auto it = resource.shownOverrides.begin(); it != resource.shownOverrides.end();)
-        if (it->first.first == model->objectId()) it = resource.shownOverrides.erase(it);
-        else ++it;
-}
-
-const char* DlgOffscreenRowText(OffscreenTab* tab, ModelData* model, int subset = -1)
-{
-    auto& resource = DlgResource(tab);
-    if (!MmeOffscreenObjectShown(resource, model, tab->owner, subset)) return "(hide)";
-    const auto* value = MmeOffscreenEffectValue(resource, model, tab->owner, subset);
-    if (!value || *value == "none" || *value == "hide") return "(none)";
-    if (*value == "main_default") return EffectTextForModel(model, subset);
-    return value->c_str();
-}
-
-std::string DlgOffscreenDefaultRowText(OffscreenTab* tab)
-{
-    std::vector<std::pair<std::string, std::string>>* rows = DlgOffscreenRows(tab);
-    std::string text;
-    if (rows != nullptr) {
-        for (size_t i = 0; i < rows->size(); ++i) {
-            text += (*rows)[i].first;
-            text += "=";
-            text += (*rows)[i].second;
-            text += "; ";
-        }
-    }
-    if (text.empty()) {
-        text = "*=none;";
-    }
-    return text;
-}
-
-int DlgRowCheckState(ModelData* model, int subset = -1)
-{
-    OffscreenTab* tab = DlgCurrentOffscreen();
-    const bool shown = tab
-        ? MmeOffscreenObjectShown(DlgResource(tab), model, tab->owner, subset)
-        : MmeEmmEffectiveSubsetShown(model, subset);
-    return shown ? 2 : 1;
-}
-
-bool DlgRowEffectIsNone(ModelData* model)
-{
-    OffscreenTab* off = DlgCurrentOffscreen();
-    if (off != nullptr) {
-        return _stricmp(DlgOffscreenRowText(off, model), "(none)") == 0;
-    }
-    return model->effectFile().empty();
-}
-
-// [sub_18003FFF0 0x180040445-0x18004046b] Tab description text (static control 1004):
-// Main always uses "Main Render Target" (0x1800b4e68, no language branch); offscreen tabs use
-// the inner record's Description annotation at +0x50.
-void DlgRefreshCaption()
-{
-    if (g_dlgWindow == nullptr) {
-        return;
-    }
-    OffscreenTab* tab = DlgCurrentOffscreen();
-    const char* text = "Main Render Target";
-    if (tab != nullptr && tab->sas != nullptr &&
-        tab->resIndex >= 0 && tab->resIndex < (int)tab->sas->resources.size()) {
-        text = tab->sas->resources[tab->resIndex].description.c_str();
-    }
-    SetDlgItemTextA(g_dlgWindow, kDlgTabCaption, text);
-}
-
-// [sub_18003FFF0 0x1800400ce-0x18004043f] Rebuild tabs: if existing tab lParams differ from
-// the new offscreen set, delete and reinsert 1..N-1 (text = resource name +0x8, mask 9), and
-// restore selection by identity (0x1800403e9 TCM_SETCURSEL; lost selection falls back to 0 = Main,
-// 0x18004043f). Then refresh the description.
-void DlgSyncTabs()
-{
-    if (g_dlgWindow == nullptr) {
-        return;
-    }
     HWND tab = GetDlgItem(g_dlgWindow, kDlgTab);
-    if (tab == nullptr) {
-        return;
-    }
-    DlgCollectOffscreenTabs(g_offscreenTabs);
+    if (!tab)
+        return false;
+    auto tabs = DlgCollectOffscreenTabs();
+    if (tabs == g_offscreenTabs)
+        return false;
 
-    LRESULT count = SendMessageA(tab, TCM_GETITEMCOUNT, 0, 0);
-    bool same = count == (LRESULT)(g_offscreenTabs.size() + 1);
-    if (same) {
-        for (size_t i = 0; i < g_offscreenTabs.size(); ++i) {
-            TCITEMA item;
-            memset(&item, 0, sizeof(item));
-            item.mask = TCIF_PARAM;
-            if (SendMessageA(tab, TCM_GETITEMA, (WPARAM)(i + 1),
-                             (LPARAM)&item) == 0 ||
-                item.lParam != (LPARAM)g_offscreenTabs[i].id) {
-                same = false;
-                break;
-            }
-        }
-    }
-    if (!same) {
-        // Remember selected identity and restore it after reinsertion (0x180040387-0x180040424).
-        LRESULT cursel = SendMessageA(tab, TCM_GETCURSEL, 0, 0);
-        LONG_PTR wantedId = 0;
-        if (cursel > 0) {
-            TCITEMA item;
-            memset(&item, 0, sizeof(item));
-            item.mask = TCIF_PARAM;
-            if (cursel < count &&
-                SendMessageA(tab, TCM_GETITEMA, (WPARAM)cursel,
-                             (LPARAM)&item) != 0) {
-                wantedId = item.lParam;
-            }
-        }
-        while (SendMessageA(tab, TCM_GETITEMCOUNT, 0, 0) > 1) {
-            SendMessageA(tab, TCM_DELETEITEM, 1, 0);
-        }
-        LRESULT restore = 0;
-        for (size_t i = 0; i < g_offscreenTabs.size(); ++i) {
-            const SasResource& res = g_offscreenTabs[i].sas->resources[
-                g_offscreenTabs[i].resIndex];
-            TCITEMA item;
-            memset(&item, 0, sizeof(item));
-            item.mask = TCIF_TEXT | TCIF_PARAM;
-            item.pszText = const_cast<LPSTR>(res.name.c_str());
-            item.lParam = (LPARAM)g_offscreenTabs[i].id;
-            SendMessageA(tab, TCM_INSERTITEMA, (WPARAM)(i + 1), (LPARAM)&item);
-            if ((LONG_PTR)g_offscreenTabs[i].id == wantedId) {
-                restore = (LRESULT)(i + 1);
-            }
-        }
-        SendMessageA(tab, TCM_SETCURSEL, restore, 0);
-    }
-    // Stable tab IDs remain across dialog rebuilds. Assignment overrides live
-    // on the resource, not on this dialog's lifetime.
+    const auto wanted = DlgTabSelParamGate();
+    for (int i = TabCtrl_GetItemCount(tab) - 1; i > 0; --i)
+        TabCtrl_DeleteItem(tab, i);
 
+    g_offscreenTabs = std::move(tabs);
+    int restore = 0;
+    int index = 1;
+    for (const auto& target : g_offscreenTabs) {
+        TCITEMA item = {};
+        item.mask = TCIF_TEXT | TCIF_PARAM;
+        item.pszText = const_cast<LPSTR>(target.name.c_str());
+        item.lParam = target.id;
+        SendMessageA(tab, TCM_INSERTITEMA, index, reinterpret_cast<LPARAM>(&item));
+        if (item.lParam == wanted)
+            restore = index;
+        ++index;
+    }
+    TabCtrl_SetCurSel(tab, restore);
+    return true;
 }
 
-// Per-frame polling signature: changes in offscreen associations (plan rebuild / effect reload) trigger tab
-// and row-text rebuilds (originally triggered by sub_18002BAA0's trailing planDirty branch).
-size_t DlgOffscreenSignature()
+std::string DlgDefaultRowText(const MmeAssignmentTarget& target)
 {
-    MmeContext* ctx = MmeGetContext();
-    if (ctx == nullptr) {
-        return 0;
+    if (!target.resource) {
+        const auto& path = MmeEmmDefaultEffect();
+        return path.empty() ? "(none)" : path;
     }
-    size_t hash = ctx->renderPassList.size() * 0x9E3779B97F4A7C15ULL;
-    for (size_t i = 0; i < ctx->renderPassList.size(); ++i) {
-        // [2026-09-15 per-resource queue rework] Queue items are offscreen associations:
-        // hash (carrier, resource) pairs.
-        const MmeRenderPassItem& item = ctx->renderPassList[i];
-        hash = hash * 0x9E3779B97F4A7C15ULL ^
-               (size_t)item.carrier ^ ((size_t)item.offscreen << 8);
-    }
-    return hash;
+    std::string text;
+    for (const auto& rule : target.resource->defaultEffectMap)
+        text += rule.first + "=" + rule.second + "; ";
+    return text.empty() ? "*=none;" : text;
 }
 
 void DlgInsertColumn(HWND list, int index, const char* title, int width)
@@ -567,25 +266,6 @@ void DlgSetRowCheck(HWND list, int index, int stateImage)
     SendMessageA(list, LVM_SETITEMSTATE, (WPARAM)index, (LPARAM)&state);
 }
 
-// [FUN_180041620] collect the selected rows as (object, subset) pairs.
-// filters: onlyNormalObject (param_4) / onlyWholeObjectRows (param_5).
-// The "(default)" row (row 0) collects as {null, -1} when the tab gate (the
-// selected tab item's lParam; 0 = Main) is zero AND onlyWholeObjectRows is
-// false - param_4's render-class filter NEVER applies to row 0 in the
-// original (it only guards the object-row path at LABEL_8).
-struct SelectedRef {
-    ModelData* model;   // null = the (default) row
-    int subset;
-};
-
-// [FUN_180041620 @0x180041670-0x1800416bc] the collection gate: the CURRENT
-// SELECTED tab item's lParam, read via TCM_GETCURSEL + TCM_GETITEM with
-// TCIF_PARAM. The original never queries TCM_GETITEMRECT here (no 0x130A
-// anywhere in the message flow). WM_INITDIALOG inserts the sole fixed "Main"
-// item with lParam 0, so Main leaves the gate 0; an object tab (lParam = the
-// offscreen object pointer, inserted by FUN_18003fff0) gates the "(default)"
-// row out of every collection. Returns 0 on any failure, matching the
-// original's zeroed-then-conditionally-filled TCITEM out value.
 LONG_PTR DlgTabSelParamGate()
 {
     HWND tab = GetDlgItem(g_dlgWindow, kDlgTab);
@@ -603,7 +283,7 @@ LONG_PTR DlgTabSelParamGate()
 }
 
 bool DlgCollectSelected(bool onlyNormalObject, bool onlyWholeObjectRows,
-                        std::vector<SelectedRef>& out)
+                        std::vector<RowRef>& out)
 {
     out.clear();
     HWND list = DlgList();
@@ -616,19 +296,12 @@ bool DlgCollectSelected(bool onlyNormalObject, bool onlyWholeObjectRows,
     while (index != -1) {
         if (index >= 0 && index < (int)g_rows.size()) {
             const RowRef& row = g_rows[index];
-            if (row.model == nullptr) {
-                if (defaultRowLive && !onlyWholeObjectRows) {
-                    SelectedRef ref;
-                    ref.model = nullptr;
-                    ref.subset = -1;
-                    out.push_back(ref);
-                }
+            if (!row.model) {
+                if (defaultRowLive && !onlyWholeObjectRows)
+                    out.push_back(row);
             } else if ((!onlyNormalObject || row.model->renderClass() == 0) &&
                        (!onlyWholeObjectRows || row.subset < 0)) {
-                SelectedRef ref;
-                ref.model = row.model;
-                ref.subset = row.subset;
-                out.push_back(ref);
+                out.push_back(row);
             }
         }
         index = (int)SendMessageA(list, LVM_GETNEXTITEM, (WPARAM)index,
@@ -641,42 +314,18 @@ bool DlgCollectSelected(bool onlyNormalObject, bool onlyWholeObjectRows,
 // at least one row survived the filter (vector begin != end).
 bool DlgHasSelection(bool onlyNormalObject)
 {
-    std::vector<SelectedRef> unused;
+    std::vector<RowRef> unused;
     return DlgCollectSelected(onlyNormalObject, false, unused);
 }
 
-// [FUN_180043fd0] the FIRST selected row's effect path ("" when none / the
-// "(default)" row / an empty mapping).
-// [sub_18003FFF0 0x18004149f] Offscreen-tab row values: none/hide/main_default and
-// "(none)" are not paths; pass other values (absolute paths) to Disassemble.
 std::string DlgSelectedEffectPath()
 {
-    HWND list = DlgList();
-    if (list == nullptr) {
-        return std::string();
-    }
-    int index = (int)SendMessageA(list, LVM_GETNEXTITEM, (WPARAM)-1,
-                                  MAKELPARAM(LVNI_SELECTED, 0));
-    if (index <= 0 || index >= (int)g_rows.size()) {
-        return std::string();   // no selection or the "(default)" row
-    }
-    ModelData* model = g_rows[index].model;
-    if (model == nullptr) {
-        return std::string();
-    }
-    OffscreenTab* off = DlgCurrentOffscreen();
-    if (off != nullptr) {
-        const char* value = DlgOffscreenRowText(off, model, g_rows[index].subset);
-        if (value == nullptr || value[0] == '\0' ||
-            _stricmp(value, "(none)") == 0 ||
-            _stricmp(value, "none") == 0 ||
-            _stricmp(value, "hide") == 0 ||
-            _stricmp(value, "main_default") == 0) {
-            return std::string();
-        }
-        return std::string(value);
-    }
-    return model->effectFile();
+    const auto target = DlgCurrentTarget();
+    std::vector<RowRef> rows;
+    if (!target || !DlgCollectSelected(false, false, rows))
+        return {};
+    const auto& row = rows.front();
+    return target->effectPath(row.model, row.subset);
 }
 
 // [FUN_1800429a0] the Subset-Extract checkmark: every selected row's object
@@ -685,7 +334,7 @@ std::string DlgSelectedEffectPath()
 // (single entry, null object) or an unexpanded object leaves it off.
 bool DlgExpandedProbe()
 {
-    std::vector<SelectedRef> refs;
+    std::vector<RowRef> refs;
     DlgCollectSelected(true, false, refs);
     if (refs.empty()) {
         return false;
@@ -724,102 +373,20 @@ void DlgAfterEdit()
         DlgSyncSelectionState();
     }
     if (g_mainWindow != nullptr) {
-        RECT rect;
-        rect.left = 0;
-        rect.top = 0;
-        rect.right = 1;
-        rect.bottom = 1;
+        const RECT rect = {0, 0, 1, 1};
         InvalidateRect(g_mainWindow, &rect, FALSE);
     }
 }
 
-// [FUN_180042610] the checkbox / hide-show applier: write the shown state of
-// every selected object (or the single `singleItem` row when >= 0). The
-// repaint is the 1x1 main-window rect of the original tail.
-// Visibility is independent of the assigned path and belongs to the selected
-// target/object/subset. A checkbox notification changes only the clicked row.
-void DlgApplyShown(bool shown, int singleItem)
+void DlgWriteEffectForSelection(const std::string& path)
 {
-    OffscreenTab* off = DlgCurrentOffscreen();
-    std::vector<SelectedRef> refs;
-    if (singleItem >= 0 && singleItem < (int)g_rows.size()) {
-        refs.push_back({g_rows[singleItem].model, g_rows[singleItem].subset});
-    } else {
-        DlgCollectSelected(false, false, refs);
-    }
-    for (size_t i = 0; i < refs.size(); ++i) {
-        if (refs[i].model == nullptr) {
-            continue;
-        }
-        if (off != nullptr) {
-            DlgResource(off).shownOverrides[{refs[i].model->objectId(), refs[i].subset}] = shown;
-            continue;
-        }
-        if (refs[i].subset >= 0)
-            MmeEmmSetSubsetShown(refs[i].model, refs[i].subset, shown);
-        else
-            refs[i].model->setShown(shown);
-    }
-    if (!refs.empty() && g_mainWindow != nullptr) {
-        RECT rect;
-        rect.left = 0;
-        rect.top = 0;
-        rect.right = 1;
-        rect.bottom = 1;
-        InvalidateRect(g_mainWindow, &rect, FALSE);
-    }
-}
-
-// [FUN_180041b00] the effect-text writer: object rows write their assignment;
-// the "(default)" row writes the EMM default effect - the original only
-// reaches that branch while the tab gate is ZERO (0x180041b8c: gate != 0
-// skips the entry outright; collection above already enforces this), and
-// selecting Main + the (default) row then sets the default through the same
-// Set Effect File flow.
-// Offscreen edits target an object/subset assignment, never annotation rows.
-void DlgWriteEffectForSelection(const char* path)
-{
-    OffscreenTab* off = DlgCurrentOffscreen();
-    std::vector<SelectedRef> refs;
-    DlgCollectSelected(false, false, refs);
-    bool touchedDefault = false;
-    bool touchedOffscreen = false;
-    for (size_t i = 0; i < refs.size(); ++i) {
-        ModelData* model = refs[i].model;
-        if (off != nullptr) {
-            if (model == nullptr) {
-                continue;   // Offscreen "(default)" rows were excluded during collection; guard again defensively
-            }
-            if (path != nullptr && path[0] != '\0') {
-                DlgUpsertOffscreenRow(off, model, path, refs[i].subset);
-            } else {
-                DlgUpsertOffscreenRow(off, model, "none", refs[i].subset);
-            }
-            touchedOffscreen = true;
-            continue;
-        }
-        if (model == nullptr) {
-            MmeEmmSetDefaultEffect(path != nullptr ? path : "");
-            touchedDefault = true;
-            continue;
-        }
-        MmeAssignEffect(model->objectId(), refs[i].subset, path);
-        if (path && path[0] != 0) {
-            if (refs[i].subset >= 0) MmeEmmSetSubsetShown(model, refs[i].subset, true);
-            else model->setShown(true);
-        }
-    }
-    if (touchedDefault || touchedOffscreen) {
-        DlgRefreshTexts();
-    }
-    if (!refs.empty() && g_mainWindow != nullptr) {
-        RECT rect;
-        rect.left = 0;
-        rect.top = 0;
-        rect.right = 1;
-        rect.bottom = 1;
-        InvalidateRect(g_mainWindow, &rect, FALSE);
-    }
+    auto target = DlgCurrentTarget();
+    std::vector<RowRef> rows;
+    if (!target || !DlgCollectSelected(false, false, rows))
+        return;
+    for (const auto& row : rows)
+        target->assign(row.model, row.subset, path);
+    DlgAfterEdit();
 }
 
 // --- the list construction [FUN_18003fff0] -----------------------------------
@@ -841,18 +408,6 @@ void DlgAddDefaultRow(HWND list)
         return;
     }
     g_rows.push_back(row);
-    // Main displays the global default; target tabs display annotation rows.
-    OffscreenTab* off = DlgCurrentOffscreen();
-    if (off != nullptr) {
-        std::string text = DlgOffscreenDefaultRowText(off);
-        DlgSetRowText(list, index, kColEffect, text.c_str());
-    } else {
-        const std::string& defaultEffect = MmeEmmDefaultEffect();
-        DlgSetRowText(list, index, kColEffect,
-                      defaultEffect.empty() ? "(none)" : defaultEffect.c_str());
-    }
-    // FUN_18003fff0 sets the state image of row 0 to 0 - no checkbox.
-    DlgSetRowCheck(list, index, 0);
 }
 
 void DlgAddObjectRow(HWND list, ModelData* model)
@@ -875,15 +430,6 @@ void DlgAddObjectRow(HWND list, ModelData* model)
         return;
     }
     g_rows.push_back(row);
-    // [sub_18003FFF0] Every tab has the same object rows (sub_18002E5F0 does not filter by target);
-    // only effect columns/checkboxes vary by target (sub_18002DB80 queries targetId).
-    OffscreenTab* off = DlgCurrentOffscreen();
-    DlgSetRowText(list, index, kColEffect,
-                  off != nullptr ? DlgOffscreenRowText(off, model)
-                                 : EffectTextForModel(model));
-    // LVS_EX_CHECKBOXES re-initializes the state image at insert time; apply
-    // the checked state after the insert (checked = shown).
-    DlgSetRowCheck(list, index, DlgRowCheckState(model));
 
     // The expanded-object rows (DAT_1800d9cc8): per-material entries follow.
     if (g_expanded.find(model) != g_expanded.end()) {
@@ -905,11 +451,6 @@ void DlgAddObjectRow(HWND list, ModelData* model)
                 break;
             }
             g_rows.push_back(sub);
-            // [sub_18002DB80 fallback at 0x18002dbc1] Subset rows display the object-level value.
-            DlgSetRowText(list, subIndex, kColEffect,
-                          off != nullptr ? DlgOffscreenRowText(off, model, m)
-                                         : EffectTextForModel(model, m));
-            DlgSetRowCheck(list, subIndex, DlgRowCheckState(model, m));
         }
     }
 }
@@ -971,7 +512,15 @@ void DlgRebuildList(bool preserveSelection)
     // The "(default)" row is always row 0 (the original lists it first).
     DlgAddDefaultRow(list);
     g_lastModelOrder = DlgOrderedModels();
-    for (ModelData* model : g_lastModelOrder) DlgAddObjectRow(list, model);
+    for (auto it = g_expanded.begin(); it != g_expanded.end();) {
+        if (std::find(g_lastModelOrder.begin(), g_lastModelOrder.end(), *it) == g_lastModelOrder.end())
+            it = g_expanded.erase(it);
+        else
+            ++it;
+    }
+    for (auto* model : g_lastModelOrder)
+        DlgAddObjectRow(list, model);
+    DlgRefreshTexts();
     for (size_t index = 0; index < g_rows.size(); ++index) {
         const RowRef& row = g_rows[index];
         if (std::find_if(selected.begin(), selected.end(), [&row](const RowRef& old) {
@@ -989,39 +538,30 @@ void DlgRebuildList(bool preserveSelection)
     if (preserveSelection) DlgSyncSelectionState();
 }
 
-// [FUN_18003fff0-lite] refresh the visible Effect File texts and the
-// checkbox images from the working state. Guarded by DAT_1800d99db so the
-// state writes cannot re-enter the checkbox handler (the hide/show flicker).
-// [sub_18003FFF0 0x180040bbc] When rows stay unchanged (after tab switching/reassignment), rewrite only each row's
-// text and state image for the current target; the original reissues LVM_SETITEMTEXT(0x102E) for every existing entry.
 void DlgRefreshTexts()
 {
     HWND list = DlgList();
-    if (list == nullptr) {
+    const auto target = DlgCurrentTarget();
+    if (!list || !target)
         return;
-    }
+    const bool rebuilding = g_rebuilding;
     g_rebuilding = true;
-    OffscreenTab* off = DlgCurrentOffscreen();
-    for (size_t i = 0; i < g_rows.size(); ++i) {
-        ModelData* model = g_rows[i].model;
-        if (model == nullptr) {
-            if (off != nullptr) {
-                std::string text = DlgOffscreenDefaultRowText(off);
-                DlgSetRowText(list, (int)i, kColEffect, text.c_str());
-            } else {
-                const std::string& defaultEffect = MmeEmmDefaultEffect();
-                DlgSetRowText(list, (int)i, kColEffect,
-                              defaultEffect.empty() ? "(none)" : defaultEffect.c_str());
-            }
-            DlgSetRowCheck(list, (int)i, 0);
+    SetDlgItemTextA(g_dlgWindow, kDlgTabCaption,
+                    target->resource ? target->resource->description.c_str() : "Main Render Target");
+    for (int i = 0; i < static_cast<int>(g_rows.size()); ++i) {
+        auto& row = g_rows[i];
+        if (!row.model) {
+            DlgSetRowText(list, i, kColEffect, DlgDefaultRowText(*target).c_str());
+            DlgSetRowCheck(list, i, 0);
             continue;
         }
-        DlgSetRowText(list, (int)i, kColEffect,
-                      off != nullptr ? DlgOffscreenRowText(off, model, g_rows[i].subset)
-                                     : EffectTextForModel(model, g_rows[i].subset));
-        DlgSetRowCheck(list, (int)i, DlgRowCheckState(model, g_rows[i].subset));
+        const bool shown = target->shown(row.model, row.subset);
+        const auto& path = target->effectPath(row.model, row.subset);
+        row.noEffect = shown && path.empty();
+        DlgSetRowText(list, i, kColEffect, !shown ? "(hide)" : path.empty() ? "(none)" : path.c_str());
+        DlgSetRowCheck(list, i, shown ? 2 : 1);
     }
-    g_rebuilding = false;
+    g_rebuilding = rebuilding;
 }
 
 // [FUN_180044080 -101] the selection-driven menu/button sync. The dialog
@@ -1040,8 +580,6 @@ void DlgSyncSelectionState()
     // enables 40006/40007/40012/40008 + buttons 1007/1008 together.
     bool hasObject = DlgHasSelection(true);
     bool hasAny = DlgHasSelection(false);
-    g_selectedObject = hasObject;
-    g_selectedAny = hasAny;
 
     HMENU menu = GetMenu(g_dlgWindow);
     if (menu != nullptr) {
@@ -1054,7 +592,7 @@ void DlgSyncSelectionState()
         EnableMenuItem(menu, 40013, anyState);       // Hide/Show
         // [-101 tail] 40016/40017 count the selected whole-object normal
         // rows (0x364 == 0 && subset < 0): 40016 when any, 40017 when one.
-        std::vector<SelectedRef> wholeRows;
+        std::vector<RowRef> wholeRows;
         DlgCollectSelected(true, true, wholeRows);
         EnableMenuItem(menu, 40016, !wholeRows.empty() ? MF_ENABLED : MF_DISABLED);
         EnableMenuItem(menu, 40017, wholeRows.size() == 1 ? MF_ENABLED : MF_DISABLED);
@@ -1078,24 +616,13 @@ void DlgSyncSelectionState()
 
 // --- file dialogs -----------------------------------------------------------
 
-// [FUN_180042F60 / FUN_1800431E0 seed block] both EMM handlers one-shot seed
-// D7500 while its size field (D7510) is still zero: D7500 = the exe-dir
-// global (DAT_1800d7550) + the literal "UserFile" - a plain std::string
-// concat (sub_180005760 = append + append; there is no ini read anywhere in
-// the block, and MMEffect.dll imports no profile API). The first dialog's
-// InitialDir is therefore "<exedir>\UserFile", usually nonexistent, so the
-// common dialog falls back to the current directory.
-static const char* DlgEmmInitialDir()
+const char* DlgMappingDirectory(std::string& directory)
 {
-    if (g_lastEmmDir.empty())
-        g_lastEmmDir = g_exeDir + "UserFile";
-    return g_lastEmmDir.c_str();
+    if (directory.empty())
+        directory = g_exeDir + "UserFile";
+    return directory.c_str();
 }
 
-// [FUN_180042F60 / FUN_1800431E0 success tail] sub_180029CD0(assign the full
-// picked path) + sub_180005C30(erase at ofn.nFileOffset): the picked path
-// truncated to its directory, keeping the trailing backslash (the same
-// drive+dir result the EMD handlers reach via _splitpath_s/_makepath_s).
 static void DlgRememberPickDir(const char* path, std::string& dir)
 {
     char drive[3] = { 0 };
@@ -1115,7 +642,6 @@ bool DlgOpenFileDialog(const char* filter, const char* title, char* out, DWORD o
 {
     OPENFILENAMEA ofn;
     memset(&ofn, 0, sizeof(ofn));
-    out[0] = '\0';
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner = g_dlgWindow;
     ofn.lpstrFilter = filter;
@@ -1205,117 +731,92 @@ bool DlgValidateEffectPath(const char* path)
     return false;
 }
 
-// --- the Set Effect flow [FUN_180041d10] ------------------------------------
+void DlgAssignEffectFileDirect(const char* path)
+{
+    if (!DlgHasSelection(false))
+        return;
+    if (!DlgValidateEffectPath(path)) {
+        EnableWindow(GetDlgItem(g_dlgWindow, kBtnRefresh), TRUE);
+        return;
+    }
+    DlgWriteEffectForSelection(path);
+}
 
 void DlgSetEffectFlow()
 {
-    std::vector<SelectedRef> refs;
-    DlgCollectSelected(false, false, refs);
-    if (refs.empty()) {
-        return;   // the original's empty-collection no-op
-    }
-
-    // The initial path: the first selected object's current assignment (the
-    // original seeds the dialog with the row's text), else the last dir.
-    // [sub_18003FFF0 0x18004149f] Get the first selected offscreen-tab row's value.
-    char path[MAX_PATH];
-    path[0] = '\0';
-    if (!refs.empty() && refs[0].model != nullptr) {
-        const std::string current = DlgSelectedEffectPath();
-        if (!current.empty()) {
-            strncpy_s(path, current.c_str(), _TRUNCATE);
-        }
-    }
-
-    OPENFILENAMEA ofn;
-    memset(&ofn, 0, sizeof(ofn));
-    ofn.lStructSize = sizeof(ofn);
-    ofn.hwndOwner = g_dlgWindow;
-    ofn.lpstrFilter = "fx files(*.fx)\0*.fx\0All Files (*.*)\0*.*\0";
-    ofn.lpstrFile = path;
-    ofn.nMaxFile = MAX_PATH;
-    ofn.Flags = OFN_FILEMUSTEXIST | OFN_HIDEREADONLY;
-    if (!g_lastFxDir.empty()) {
-        ofn.lpstrInitialDir = g_lastFxDir.c_str();
-    }
-    if (GetOpenFileNameA(&ofn) == FALSE) {
+    if (!DlgHasSelection(false))
         return;
-    }
-    // remember the directory part (the original keeps DAT_1800da130)
-    {
-        char drive[3] = { 0 };
-        char dir[0x100] = { 0 };
-        if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
-                         nullptr, 0, nullptr, 0) == 0) {
-            char full[0x104];
-            if (_makepath_s(full, sizeof(full), drive, dir, nullptr, nullptr) == 0) {
-                g_lastFxDir = full;
-            }
-        }
-    }
-
-    if (!DlgValidateEffectPath(path)) {
-        EnableWindow(GetDlgItem(g_dlgWindow, kBtnRefresh), TRUE);  // [54542]
+    const auto turn = DlgTabSelParamGate();
+    char path[MAX_PATH] = {};
+    strncpy_s(path, DlgSelectedEffectPath().c_str(), _TRUNCATE);
+    if (!DlgOpenFileDialog("fx files(*.fx)\0*.fx\0All Files (*.*)\0*.*\0",
+                           nullptr, path, MAX_PATH, g_lastFxDir.empty() ? nullptr : g_lastFxDir.c_str()))
         return;
-    }
-
-    // Write the assignment (objects + the default row through the gate).
-    DlgWriteEffectForSelection(path);
-    DlgAfterEdit();
+    DlgRememberPickDir(path, g_lastFxDir);
+    if (turn == DlgTabSelParamGate())
+        DlgAssignEffectFileDirect(path);
 }
 
-// [WM_DROPFILES .fx/.fxm/.fxsub] validate + assign without the file dialog.
-void DlgAssignEffectFileDirect(const char* path)
-{
-    if (!DlgValidateEffectPath(path)) {
-        // [FUN_180041d10 tail] the failure/rejection outcome still enables
-        // the Apply button (EnableWindow(1005, 1) runs for every result).
-        HWND apply = GetDlgItem(g_dlgWindow, kBtnRefresh);
-        if (apply != nullptr) {
-            EnableWindow(apply, TRUE);
-        }
-        return;
-    }
-    DlgWriteEffectForSelection(path);
-    DlgAfterEdit();
-}
-
-// [40012 Remove / FUN_180041b00 with an empty path]
 void DlgRemoveEffectFlow()
 {
     DlgWriteEffectForSelection("");
+}
+
+void DlgToggleHideShowFlow()
+{
+    auto target = DlgCurrentTarget();
+    std::vector<RowRef> rows;
+    if (!target || !DlgCollectSelected(false, false, rows))
+        return;
+
+    const bool anyShown = std::any_of(rows.begin(), rows.end(), [&](const RowRef& row) {
+        return row.model && target->shown(row.model, row.subset);
+    });
+    for (const auto& row : rows)
+        target->setShown(row.model, row.subset, !anyShown);
     DlgAfterEdit();
 }
 
-// [40013 Hide/Show / FUN_180042610 via 0x9c4d] uniform target across the
-// selection: any shown object -> hide all; otherwise show all.
-// [sub_180042610] An offscreen-tab item is "shown" when its row value is not "hide" (including objects with no row,
-// matching default-visible assignment semantics).
-void DlgToggleHideShowFlow()
+void DlgLoadSceneMapping(const char* path)
 {
-    std::vector<SelectedRef> refs;
-    DlgCollectSelected(false, false, refs);
-    if (refs.empty()) {
+    if (!MmeEmmLoad(path))
+        return;
+    DlgSyncTabs();
+    DlgAfterEdit();
+}
+
+void DlgObjectMapping(bool save)
+{
+    std::vector<RowRef> rows;
+    if (!DlgCollectSelected(true, true, rows) || (save && rows.size() != 1))
+        return;
+
+    const auto turn = DlgTabSelParamGate();
+    const char filter[] = "emd files(*.emd)\0*.emd\0All files(*.*)\0*.*\0";
+    char path[MAX_PATH] = {};
+    const auto* dir = DlgMappingDirectory(g_lastUserFileDir);
+    // MMEffect uses the EMD filter with "emm" as the save dialog extension.
+    const bool picked = save ? DlgSaveFileDialog(filter, nullptr, "emm", path, MAX_PATH, dir)
+                             : DlgOpenFileDialog(filter, nullptr, path, MAX_PATH, dir);
+    if (!picked)
+        return;
+    DlgRememberPickDir(path, g_lastUserFileDir);
+    if (turn != DlgTabSelParamGate() || !DlgCollectSelected(true, true, rows))
+        return;
+    const auto target = DlgCurrentTarget();
+    if (!target)
+        return;
+    if (save) {
+        if (rows.size() == 1)
+            MmeEmdSave(path, rows.front().model, *target);
         return;
     }
-    OffscreenTab* off = DlgCurrentOffscreen();
-    bool anyShown = false;
-    for (size_t i = 0; i < refs.size(); ++i) {
-        if (refs[i].model == nullptr) {
-            continue;
-        }
-        if (off != nullptr) {
-            if (DlgRowCheckState(refs[i].model, refs[i].subset) == 2) {
-                anyShown = true;
-                break;
-            }
-        } else if (MmeEmmEffectiveSubsetShown(refs[i].model, refs[i].subset)) {
-            anyShown = true;
-            break;
-        }
-    }
-    DlgApplyShown(!anyShown, -1);
-    DlgAfterEdit();
+
+    std::vector<ModelData*> models;
+    for (const auto& row : rows)
+        models.push_back(row.model);
+    if (MmeEmdLoad(path, models, *target))
+        DlgAfterEdit();
 }
 
 // [40006 Subset-Extract / FUN_180042a80] the toggle over the selected rows'
@@ -1325,7 +826,7 @@ void DlgToggleHideShowFlow()
 void DlgSubsetExtractFlow()
 {
     bool collapse = g_subsetCheck;
-    std::vector<SelectedRef> refs;
+    std::vector<RowRef> refs;
     DlgCollectSelected(true, false, refs);
     std::set<ModelData*> targets;
     for (size_t i = 0; i < refs.size(); ++i) {
@@ -1354,27 +855,14 @@ void DlgSubsetExtractFlow()
     DlgAfterEdit();
 }
 
-// [40008 Reset with default / FUN_1800424a0]
-// [sub_1800424a0 0x18004254f] Offscreen tabs use sub_180033570 to erase all entries for
-// (targetId, obj), including every subset; the port removes all matching rows.
 void DlgResetWithDefaultFlow()
 {
-    std::vector<SelectedRef> refs;
-    DlgCollectSelected(true, false, refs);
-    OffscreenTab* off = DlgCurrentOffscreen();
-    for (size_t i = 0; i < refs.size(); ++i) {
-        ModelData* model = refs[i].model;
-        if (model == nullptr) {
-            continue;
-        }
-        if (off != nullptr) {
-            DlgRemoveOffscreenRows(off, model);
-            continue;
-        }
-        MmeAssignEffect(model->objectId(), -1, "");
-        model->setEffectFile("");
-        MmeEmmClearSubsetShows(model);
-    }
+    const auto target = DlgCurrentTarget();
+    std::vector<RowRef> rows;
+    if (!target || !DlgCollectSelected(true, false, rows))
+        return;
+    for (const auto& row : rows)
+        target->reset(row.model, row.subset);
     DlgAfterEdit();
 }
 
@@ -1471,10 +959,11 @@ void DlgDisassembleFlow()
 void DlgToggleSkipValidation(HWND dlg)
 {
     HMENU menu = GetMenu(dlg);
-    UINT state = GetMenuState(menu, 40028, MF_BYCOMMAND);
+    const auto previous = g_skipValidation;
+    const UINT state = GetMenuState(menu, 40028, MF_BYCOMMAND);
     g_skipValidation = (state & MF_CHECKED) == 0;
     CheckMenuItem(menu, 40028, g_skipValidation ? MF_CHECKED : MF_UNCHECKED);
-    if (!g_iniPath.empty()) {
+    if (previous != g_skipValidation && !g_iniPath.empty()) {
         WritePrivateProfileStringA("System", "SkipValidation",
                                    g_skipValidation ? "true" : "false",
                                    g_iniPath.c_str());
@@ -1681,7 +1170,6 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
         g_colFraction[1] = 0.0;
         // [sub_18003FFF0 opening path after 0x180044625] On opening, populate missing tabs from the current offscreen set
         // and refresh description control 1004.
-        g_offscreenSignature = DlgOffscreenSignature();
         DlgSyncTabs();
         // The DAT_1800d7788 anchor table is built from the template layout.
         DlgBuildAnchors(dlg);
@@ -1692,13 +1180,8 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
                        g_savedWindowRect.right - g_savedWindowRect.left,
                        g_savedWindowRect.bottom - g_savedWindowRect.top, FALSE);
         }
-        // The working copy starts as a snapshot of the live state; the
-        // default-effect snapshot (DAT_1800d74d0/74d4/74d8) feeds Cancel.
-        g_defaultSnapshot = MmeEmmDefaultEffect();
-        g_selectedObject = false;
-        g_selectedAny = false;
+        g_appliedAssignments = MmeCaptureAssignments();
         g_subsetCheck = false;
-        g_dirty = false;
         g_clickLatch = false;
         g_rebuilding = false;
         DlgRebuildList();
@@ -1729,7 +1212,6 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
             // DAT_1800d9f44 = TCM_GETCURSEL result + sub_18003FFF0(dlg,0): switching tabs
             // leaves the row set unchanged (sub_18002E5F0 does not filter by target), but reissues
             // LVM_SETITEMTEXT for each existing item to refresh effect columns/checkboxes and resets description 1004.
-            DlgRefreshCaption();
             DlgRefreshTexts();
             DlgSyncSelectionState();
             return TRUE;
@@ -1747,16 +1229,17 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
                 if ((changed & LVIS_STATEIMAGEMASK) != 0) {
                     // The checkbox toggle runs the shown write
                     // (FUN_180042610) and latches the click latch.
-                    // [sub_180042610] Offscreen tabs write row values (hide/snapshot restoration), not
-                    // main object visibility; DlgApplyShown dispatches internally.
                     unsigned int newState = info->uNewState & LVIS_STATEIMAGEMASK;
                     if (newState != 0 && info->iItem >= 0 &&
                         info->iItem < (int)g_rows.size() &&
                         g_rows[info->iItem].model != nullptr) {
                         bool shown = (newState >> 12) == 2;
                         g_clickLatch = true;   // DAT_1800d9f4b
-                        DlgApplyShown(shown, info->iItem);
-                        DlgAfterEdit();
+                        if (const auto target = DlgCurrentTarget()) {
+                            const auto& row = g_rows[info->iItem];
+                            target->setShown(row.model, row.subset, shown);
+                            DlgAfterEdit();
+                        }
                     }
                 }
                 if ((changed & 3) != 0) {
@@ -1804,7 +1287,7 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
                     }
                     if (item >= 0 && item < (int)g_rows.size() &&
                         g_rows[item].model != nullptr &&
-                        DlgRowEffectIsNone(g_rows[item].model)) {
+                        g_rows[item].noEffect) {
                         SetWindowLongPtrA(dlg, DWLP_MSGRESULT,
                                           CDRF_NOTIFYITEMDRAW);
                         return TRUE;
@@ -1818,7 +1301,7 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
                     if (draw->iSubItem == kColEffect && item > 0 &&
                         item < (int)g_rows.size() &&
                         g_rows[item].model != nullptr &&
-                        DlgRowEffectIsNone(g_rows[item].model)) {
+                        g_rows[item].noEffect) {
                         // "(none)" rows gray the Effect File text.
                         draw->clrText = GetSysColor(COLOR_GRAYTEXT);
                         SetWindowLongPtrA(dlg, DWLP_MSGRESULT, CDRF_NEWFONT);
@@ -1856,16 +1339,14 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
             DlgResetWithDefaultFlow();
             return TRUE;
         case 40009: {   // [FUN_180042f60]
-            char path[MAX_PATH];
+            char path[MAX_PATH] = {};
             // English filter blob 0x1800b4ff8 ("emm files(*.emm)"); no
             // lpstrTitle in the original OFN; InitialDir = the D7500 global
             // (one-shot "<exedir>\UserFile" seed, then the last pick's dir).
             if (DlgOpenFileDialog("emm files(*.emm)\0*.emm\0All files(*.*)\0*.*\0",
-                                  nullptr, path, MAX_PATH, DlgEmmInitialDir())) {
+                                  nullptr, path, MAX_PATH, DlgMappingDirectory(g_lastEmmDir))) {
                 DlgRememberPickDir(path, g_lastEmmDir);
-                MmeEmmLoad(path);
-                DlgRebuildList();
-                DlgAfterEdit();
+                DlgLoadSceneMapping(path);
             }
             return TRUE;
         }
@@ -1875,96 +1356,27 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
             // open side; lpstrDefExt "emm" (0x1800b5024), Flags 0x80A.
             if (DlgSaveFileDialog("emm files(*.emm)\0*.emm\0All files(*.*)\0*.*\0",
                                   nullptr, "emm", path, MAX_PATH,
-                                  DlgEmmInitialDir())) {
+                                  DlgMappingDirectory(g_lastEmmDir))) {
                 DlgRememberPickDir(path, g_lastEmmDir);
                 MmeEmmSave(path);
             }
             return TRUE;
         }
-        case 40016: {   // [FUN_180043420] Open by Model (.emd)
-            // Gate: at least one selected whole-object normal row (the
-            // original collects them up front and silently no-ops on none).
-            std::vector<SelectedRef> wholeRows;
-            DlgCollectSelected(true, true, wholeRows);
-            if (wholeRows.empty()) {
-                return TRUE;
-            }
-            // No lpstrTitle in the original; filter "emd files(*.emd)";
-            // initial dir = the shared "UserFile" dir (DAT_1800d7528).
-            char path[MAX_PATH];
-            if (DlgOpenFileDialog(
-                    "emd files(*.emd)\0*.emd\0All files(*.*)\0*.*\0",
-                    nullptr, path, MAX_PATH, g_lastUserFileDir.c_str())) {
-                {
-                    char drive[3] = { 0 };
-                    char dir[0x100] = { 0 };
-                    if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
-                                     nullptr, 0, nullptr, 0) == 0) {
-                        char full[0x104];
-                        if (_makepath_s(full, sizeof(full), drive, dir,
-                                        nullptr, nullptr) == 0) {
-                            g_lastUserFileDir = full;
-                        }
-                    }
-                }
-                // Apply the per-model mapping to every selected whole-object
-                // row ([FUN_180031980] receives the collected objects).
-                std::vector<ModelData*> models;
-                for (size_t i = 0; i < wholeRows.size(); ++i) {
-                    if (wholeRows[i].model != nullptr) {
-                        models.push_back(wholeRows[i].model);
-                    }
-                }
-                MmeEmdLoad(path, models);
-                // EnableWindow(1005) + the FUN_18003FFF0 rebuild + the 1x1
-                // repaint of the original tail.
-                DlgRebuildList();
-                DlgAfterEdit();
-            }
+        case 40016:
+        case 40017:
+            DlgObjectMapping(id == 40017);
             return TRUE;
-        }
-        case 40017: {   // [FUN_180043B00] Save by Model (.emd)
-            // Gate: EXACTLY one selected whole-object normal row.
-            std::vector<SelectedRef> wholeRows;
-            DlgCollectSelected(true, true, wholeRows);
-            if (wholeRows.size() != 1 || wholeRows[0].model == nullptr) {
-                return TRUE;
-            }
-            // lpstrDefExt is "emm" in the original (0x1800b5024 - kept
-            // bug-compatible); no lpstrTitle.
-            char path[MAX_PATH];
-            if (DlgSaveFileDialog(
-                    "emd files(*.emd)\0*.emd\0All files(*.*)\0*.*\0",
-                    nullptr, "emm", path, MAX_PATH, g_lastUserFileDir.c_str())) {
-                {
-                    char drive[3] = { 0 };
-                    char dir[0x100] = { 0 };
-                    if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
-                                     nullptr, 0, nullptr, 0) == 0) {
-                        char full[0x104];
-                        if (_makepath_s(full, sizeof(full), drive, dir,
-                                        nullptr, nullptr) == 0) {
-                            g_lastUserFileDir = full;
-                        }
-                    }
+        case IDCANCEL:
+            if (g_appliedAssignments) {
+                MmeRestoreAssignments(*g_appliedAssignments);
+                if (g_mainWindow) {
+                    const RECT rect = {0, 0, 1, 1};
+                    InvalidateRect(g_mainWindow, &rect, FALSE);
                 }
-                MmeEmdSave(path, wholeRows[0].model);
             }
-            return TRUE;
-        }
+            [[fallthrough]];
         case 40011:
-        case 2:
-            if (id == 2) {
-                // [FUN_180041550] Cancel restores the default-effect
-                // snapshot taken at dialog open / last Apply.
-                MmeEmmSetDefaultEffect(g_defaultSnapshot);
-            }
-            MmeDlgCloseAssignmentDialog();
-            return TRUE;
-        case 1:
-            // [OK] the assignments are already live; close without the
-            // default-effect revert (the original 1 case falls straight to
-            // the working-copy clear + DestroyWindow).
+        case IDOK:
             MmeDlgCloseAssignmentDialog();
             return TRUE;
         case 40014:
@@ -1974,16 +1386,8 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
             DlgToggleSkipValidation(dlg);
             return TRUE;
         case kBtnRefresh:
-            // [0x3ed] commit: refresh the default-effect snapshot (the
-            // DAT_1800d74d0 copy Cancel would restore) and disable the
-            // button until the next edit. The EMM auto-save itself is the
-            // per-frame PMM hook (OnBeginScene), not a dialog action.
-            g_defaultSnapshot = MmeEmmDefaultEffect();
-            g_dirty = false;
-            {
-                HWND apply = GetDlgItem(dlg, kBtnRefresh);
-                if (apply != nullptr) EnableWindow(apply, FALSE);
-            }
+            g_appliedAssignments = MmeCaptureAssignments();
+            EnableWindow(GetDlgItem(dlg, kBtnRefresh), FALSE);
             return TRUE;
         default:
             break;
@@ -2003,30 +1407,14 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
         path[0] = '\0';
         DragQueryFileA(drop, 0, path, MAX_PATH);
         DragFinish(drop);
-        size_t len = strlen(path);
-        const char* ext = (len >= 4) ? path + len - 4 : "";
+        const char* ext = std::strrchr(path, '.');
+        if (!ext)
+            ext = "";
         if (_stricmp(ext, ".emm") == 0) {
-            MmeEmmLoad(path);
-            DlgRebuildList();
-            DlgAfterEdit();
+            DlgLoadSceneMapping(path);
         } else if (_stricmp(ext, ".fx") == 0 || _stricmp(ext, ".fxm") == 0 ||
                    _stricmp(ext, ".fxsub") == 0) {
-            // [FUN_180041d10 with a resolved path] validate, then assign. The
-            // dropped file's extension must survive the rebuild - stripping it
-            // produced "dir\name" paths the loader could never open.
-            char drive[3] = { 0 };
-            char dir[0x100] = { 0 };
-            char fname[0x100] = { 0 };
-            char fext[0x40] = { 0 };
-            char resolved[0x204];
-            if (_splitpath_s(path, drive, sizeof(drive), dir, sizeof(dir),
-                             fname, sizeof(fname), fext, sizeof(fext)) == 0 &&
-                _makepath_s(resolved, sizeof(resolved), drive, dir, fname,
-                            fext) == 0) {
-                DlgAssignEffectFileDirect(resolved);
-            } else {
-                DlgAssignEffectFileDirect(path);
-            }
+            DlgAssignEffectFileDirect(path);
         } else {
             MessageBoxA(dlg, "Please specify .fx file or .emm file.",
                         "MikuMikuEffect", MB_ICONERROR);
@@ -2043,8 +1431,10 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
         if (g_dlgWindow == dlg) {
             g_dlgWindow = nullptr;
         }
+        g_appliedAssignments.reset();
         g_rows.clear();
-        // Target-local assignments survive closing the dialog.
+        g_expanded.clear();
+        g_lastModelOrder.clear();
         g_offscreenTabs.clear();
         return 0;
     }
@@ -2071,21 +1461,20 @@ std::wstring MmeDlgSubsetRowLabel(const ModelData& model, int subset, bool engli
     return label;
 }
 
+HWND MmeDlgCreateAssignmentDialog(HINSTANCE instance, HWND owner)
+{
+    if (!g_dlgWindow)
+        g_dlgWindow = CreateDialogParamA(instance, MAKEINTRESOURCEA(IDD_MME_MAPPING), owner,
+                                         MmeAssignmentDlgProc, 0);
+    return g_dlgWindow;
+}
+
 void MmeDlgOpenAssignmentDialog()
 {
-    // [FUN_180055b10 0x9c45] existing -> SetFocus; new -> CreateDialogParamA
-    // + ShowWindow(SW_SHOW) + UpdateWindow + SetFocus.
-    if (g_dlgWindow != nullptr) {
-        SetFocus(g_dlgWindow);
-        return;
-    }
-    HWND owner = GetMMDMainWindow();
-    g_dlgWindow = CreateDialogParamA(g_hInst, MAKEINTRESOURCEA(IDD_MME_MAPPING), owner,
-                                     MmeAssignmentDlgProc, 0);
-    if (g_dlgWindow != nullptr) {
-        ShowWindow(g_dlgWindow, SW_SHOW);
-        UpdateWindow(g_dlgWindow);
-        SetFocus(g_dlgWindow);
+    if (HWND dialog = MmeDlgCreateAssignmentDialog(g_hInst, GetMMDMainWindow())) {
+        ShowWindow(dialog, SW_SHOW);
+        UpdateWindow(dialog);
+        SetFocus(dialog);
     }
 }
 
@@ -2099,40 +1488,28 @@ void MmeDlgCloseAssignmentDialog()
     }
 }
 
-// [OK / Apply] commit the live mapping: when EMMAutoSave is enabled and a
-// PMM project is loaded, write the mapping file next to it.
-void MmeDlgCommitAssignment()
+void MmeDlgForgetModel(ModelData* model)
 {
-    if (g_emmAutoSave == 0) {
+    if (!g_dlgWindow || !model)
         return;
-    }
-    const wchar_t* pmm = SavedPMMFile();
-    while (pmm != nullptr) {
-        MmeAutoSaveEmmForPmm(pmm);
-        pmm = SavedPMMFile();
-    }
+    if (g_appliedAssignments)
+        MmeForgetAssignments(*g_appliedAssignments, model->objectId());
+    g_expanded.erase(model);
+    DlgSyncTabs();
+    DlgRebuildList(true);
 }
 
-// [per-frame FUN_18003fff0(dlg,0) trigger] pick up models registered while
-// the dialog is open (the Hatsune-model-missing-from-the-list case); called
-// from the frame tick. The rebuild keeps the expanded set.
-// [sub_18002BAA0 tail, plan-rebuild trigger at 0x180045dxx] The original refreshes the dialog whenever the pass plan is rebuilt and
-// planDirty (manager+0x90) is set (the rebuild refills the tab set). The port instead polls
-// an offscreen-association signature: changes after plan rebuild/effect reload synchronize tabs
-// and row text.
-void MmeDlgRefreshIfModelCountChanged()
+void MmeDlgRefreshAssignments(bool refreshEffects)
 {
     if (g_dlgWindow == nullptr) {
         return;
     }
+    const bool tabsChanged = DlgSyncTabs();
     if (DlgOrderedModels() != g_lastModelOrder) {
         DlgRebuildList(true);
-    }
-    size_t signature = DlgOffscreenSignature();
-    if (signature != g_offscreenSignature) {
-        g_offscreenSignature = signature;
-        DlgSyncTabs();
+    } else if (tabsChanged || refreshEffects) {
         DlgRefreshTexts();
+        DlgSyncSelectionState();
     }
 }
 

@@ -9,6 +9,7 @@
 
 #include "material_bind.h"
 #include "emm_manager.h"
+#include "mme_dlg.h"
 #include "effect_engine.h"
 #include "model_data.h"
 #include "mme_globals.h"
@@ -388,15 +389,13 @@ void MmeUnregisterModelData(unsigned long long objectId)
     if (g_ownerManager) {
         for (const auto& entry : g_ownerManager->bindings) {
             MaterialBinding* binding = entry.second;
-            if (!binding || !binding->sas) continue;
-            for (auto& resource : binding->sas->resources) {
-                for (auto row = resource.effectOverrides.begin(); row != resource.effectOverrides.end();)
-                    if (row->first.first == objectId) row = resource.effectOverrides.erase(row);
-                    else ++row;
-                for (auto row = resource.shownOverrides.begin(); row != resource.shownOverrides.end();)
-                    if (row->first.first == objectId) row = resource.shownOverrides.erase(row);
-                    else ++row;
-            }
+            if (!binding)
+                continue;
+            for (auto& saved : binding->pendingOverrides)
+                saved.second.eraseObject(objectId);
+            if (binding->sas)
+                for (auto& resource : binding->sas->resources)
+                    resource.eraseObject(objectId);
         }
     }
 
@@ -454,6 +453,7 @@ void MmeUnregisterModelData(unsigned long long objectId)
     // per-model erase keeps the map consistent between deletes).
     if (model != nullptr) {
         MmeDropMaterialBindings(model);
+        MmeDlgForgetModel(model);
         MmeEngineRetireUnusedEffects();
         delete model;
     }

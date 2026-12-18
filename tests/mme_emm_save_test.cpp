@@ -4,6 +4,8 @@
 #include "mme_globals.h"
 #include "model_data.h"
 #include "mme_dlg.h"
+#include "mme_log.h"
+#include <fstream>
 #include "../third_party/mmeffect/src/mmhack/mmhack_state.h"
 
 #include "mikudancestudio/globals.hpp"
@@ -129,6 +131,12 @@ void Run() {
     Check(saved.Load(output.c_str()), "parse saved live mapping");
     Check(saved.objectRecords().size() == 3 && saved.effectSections().size() == 10,
           "save all duplicate instances and nine offscreen owners");
+    Check(saved.Save(output.c_str()), "write a parsed mapping without reconstructing it");
+    mme::EmmFile roundtrip;
+    Check(roundtrip.Load(output.c_str()) && roundtrip.defaultEffect() == saved.defaultEffect() &&
+          roundtrip.effectSections().size() == saved.effectSections().size() &&
+          Entry(roundtrip.effectSections().front(), "Pmd1").effectPath == main,
+          "load-save retains the main section alongside its offscreen sections");
     const auto& root = saved.effectSections().front();
     Check(root.isDefault() && root.entries.size() == 2, "scene carrier has no base path row");
     Check(saved.objectRecords()[0].slot == 0 && !saved.objectRecords()[0].isModel &&
@@ -214,6 +222,8 @@ void Run() {
         }
         entries.push_back(std::move(entry));
     }
+    entries[0].subsetPaths[2147483647] = "none";
+    entries[0].subsetShows[2147483647] = false;
     incoming.SetDefaultEntries(entries);
     mme::EmmEffectSection unresolved;
     unresolved.name = "Effect@MaterialMap";
@@ -236,6 +246,82 @@ void Run() {
           "duplicate rows match current display order");
     Check(pmd->shown() && !pmd->shownRecorded(),
           "unresolved offscreen visibility must not overwrite base visibility");
+
+    Check(!pmd->subsetEffects().count(2147483647) && !pmd->subsetShows().count(2147483647),
+          "ignore sparse file entries beyond the model's material count");
+
+    // Prime the log's repeated-message filter so these expected errors stay non-modal.
+    mme::MmeLogFlush(1);
+    const auto error = "Error: failed to load file: " + output + " (line 8):\r\n  'Pmd10 = none'\r\n";
+    mme::MmeLogShouldShowMessageBox(error.c_str());
+    std::ofstream(output) << "[Info]\nVersion = 3\n[Object]\nPmd10 = first.pmd\n"
+                            "[Effect]\nDefault = none\nPmd10 = none\nPmd10 = none";
+    Check(!saved.Load(output.c_str()) && saved.effectSections().size() == 12,
+          "a duplicate row rejects the entire file and retains the last good parse");
+    Check(!mme::MmeEmmLoad(output.c_str()) && !other->shown() && other->shownRecorded(),
+          "a failed scene import does not change existing assignments");
+    mme::MmeLogFlush(0);
+
+    const auto preset = std::filesystem::absolute("mme-assignment.emd").string();
+    pmd->setShown(false);
+    pmd->setSubsetEffect(1, "");
+    mme::MmeEmmSetSubsetShown(pmd, 1, true);
+    Check(mme::MmeEmdSave(preset.c_str(), pmd), "save explicitly hidden model with no effect");
+    mme::EmdFile emd;
+    Check(emd.Load(preset.c_str()) && emd.entry().hasShow && !emd.entry().shown &&
+          emd.entry().effectPath == "none" && emd.entry().subsetPaths.at(1) == "none" &&
+          emd.entry().subsetShows.at(1), "visibility is independent of the assigned path");
+    Check(mme::MmeEmdLoad(preset.c_str(), {other, carrier}) &&
+          !other->shown() && !carrier->shown() && mme::MmeEmmEffectiveSubsetShown(other, 1),
+          "apply a single preset to all selected objects");
+    mme::MmeAssignmentTarget mainTab;
+    mainTab.setShown(pmd, 1, false);
+    mainTab.setShown(pmd, -1, true);
+    Check(mainTab.shown(pmd, 1) && pmd->subsetShows().empty(),
+          "matching the parent restores inherited visibility");
+    pmd->setEffectFile(main);
+    pmd->setSubsetEffect(0, "test.fx");
+    Check(mainTab.effectPath(pmd, 0) == "test.fx" && mainTab.effectPath(pmd, 1).empty(),
+          "the path picker distinguishes a subset effect and an explicit none");
+    mainTab.assign(pmd, 0, "test.fx");
+    Check(mainTab.effectPath(pmd, 0) == main && !pmd->subsetEffects().count(0),
+          "reselecting a subset's current path removes its assignment");
+
+    mme::SasResource resource;
+    mme::MmeAssignmentTarget tab{carrier, &resource};
+    tab.assign(other, 1, "unchanged.fx");
+    tab.assign(pmd, 0, "obsolete.fx");
+    Check(mme::MmeEmdLoad(preset.c_str(), {pmd}, tab) &&
+          !tab.shown(pmd) && tab.shown(pmd, 1) && tab.effectPath(pmd, 0).empty() &&
+          mainTab.shown(pmd) && mainTab.effectPath(pmd) == main,
+          "import replaces just the chosen offscreen mapping");
+    Check(mme::MmeEmdSave(preset.c_str(), pmd, tab) && emd.Load(preset.c_str()) &&
+          emd.entry().effectPath == "none" && emd.entry().hasShow && !emd.entry().shown &&
+          emd.entry().subsetShows.at(1), "export reads from the selected tab");
+    tab.setShown(pmd, 1, false);
+    tab.setShown(pmd, -1, true);
+    Check(tab.shown(pmd, 1), "offscreen visibility inherits from the same tab");
+    tab.reset(pmd, 1);
+    Check(resource.effectOverrides.count({pmd->objectId(), -1}) &&
+          !resource.effectOverrides.count({pmd->objectId(), 1}),
+          "resetting one material keeps the offscreen object's assignment");
+    tab.reset(pmd);
+    Check(resource.shownOverrides.empty() && resource.effectOverrides.size() == 1 &&
+          tab.effectPath(other, 1) == "unchanged.fx", "reset leaves other objects alone");
+    mainTab.assign(pmd, -1, "");
+    Check(pmd->subsetEffects().count(1), "editing an object leaves explicit materials alone");
+    mainTab.reset(pmd, 1);
+    Check(pmd->subsetEffects().empty(), "a main material can return to inheritance");
+    mme::MmeLogFlush(1);
+    const auto versionError = "MikuMikuEffect ver.0.37 cannot support this EMM file format:\r\n" +
+                              preset + "\r\n";
+    mme::MmeLogShouldShowMessageBox(versionError.c_str());
+    std::ofstream(preset) << "[Info]\nVersion = 4\n[Effect]\nObj = none\nObj.show = false\n";
+    Check(!mme::MmeEmdLoad(preset.c_str(), {pmd}) && pmd->shown(),
+          "unsupported preset versions cannot replace live assignments");
+    mme::MmeLogFlush(0);
+    std::filesystem::remove(preset);
+    std::filesystem::remove(output);
 }
 } // namespace
 

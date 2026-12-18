@@ -180,6 +180,30 @@ MaterialBinding* MmeFindMaterialBinding(unsigned int turnId, ModelData* model,
     return it == bindings.end() ? nullptr : it->second;
 }
 
+static void TransferOffscreenAssignments(MaterialBinding& old, MaterialBinding& next)
+{
+    if (old.effectPath != next.effectPath)
+        return;
+    next.offscreenTurns = std::move(old.offscreenTurns);
+    next.pendingOverrides = std::move(old.pendingOverrides);
+    if (old.sas) {
+        for (auto& resource : old.sas->resources) {
+            if (resource.semanticId == 0x2E && !resource.empty())
+                next.pendingOverrides[resource.name] = std::move(resource);
+        }
+    }
+    if (!next.sas)
+        return;
+    for (auto& resource : next.sas->resources) {
+        if (resource.semanticId != 0x2E)
+            continue;
+        const auto saved = next.pendingOverrides.find(resource.name);
+        if (saved != next.pendingOverrides.end())
+            static_cast<OffscreenOverrides&>(resource) = std::move(saved->second);
+    }
+    next.pendingOverrides.clear();
+}
+
 MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
                                           int subsetIndex, ID3DXEffect* effect,
                                           const std::string& effectPath,
@@ -200,7 +224,7 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
     auto binding = std::make_unique<MaterialBinding>();
     binding->owner = owner;
     binding->effectPath = effectPath;
-    if (!turnId && !effectPath.empty()) {
+    if (!effectPath.empty()) {
         binding->fileStamp = owner ? owner->fileStamp : MmeEngineQueryFileStamp(effectPath);
         binding->lastFileCheck = GetTickCount();
     }
@@ -216,10 +240,25 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
         binding->effect = effect;
     }
     MaterialBinding*& slot = manager->bindings[key];
-    if (slot) binding->offscreenTurns = std::move(slot->offscreenTurns);
+    if (slot)
+        TransferOffscreenAssignments(*slot, *binding);
     delete slot;
     slot = binding.release();
     return slot;
+}
+
+void MmeDropMainBinding(ModelData* model, int subset)
+{
+    if (subset < 0)
+        model->ClearSasBinding();
+    if (!g_ownerManager)
+        return;
+    auto& bindings = g_ownerManager->bindings;
+    auto it = bindings.find({0, model, subset});
+    if (it != bindings.end()) {
+        delete it->second;
+        bindings.erase(it);
+    }
 }
 
 void MmeDropMaterialBindings(ModelData* model)

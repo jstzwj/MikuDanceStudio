@@ -3,6 +3,11 @@
 #include "mme_context.h"
 #include "mme_globals.h"
 #include "mme_ui.h"
+#include "mme_dlg.h"
+#include "mikudancestudio/globals.hpp"
+#include "mikudancestudio/mmd_app.hpp"
+#include <commctrl.h>
+#include <shlobj.h>
 #include "pass_planner.h"
 #include "sas_exec.h"
 #include "material_bind.h"
@@ -123,9 +128,69 @@ int main() {
 
     mme::MmeRegisterModelData(7, file.c_str(), 0, 2, nullptr);
     auto* watched = ctx->modelRegistry.at(7);
+    watched->passPlanScratch().flag = 1;
     mme::MmeSortPlanObjects(ctx, {{1, watched}});
     auto current = [&] { return mme::MmeActiveModelBinding(watched); };
     if (!current() || !current()->instance) return 1;
+    // Exercise the actual modeless dialog without displaying it or stealing focus.
+    auto app = std::make_unique<mikudancestudio::MMDApp>();
+    std::memset(&app->state, 0, sizeof app->state);
+    auto* oldApp = mikudancestudio::g_Block;
+    mikudancestudio::g_Block = app.get();
+    INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES};
+    InitCommonControlsEx(&controls);
+    const auto oldValidation = mme::g_skipValidation;
+    const auto oldIniPath = mme::g_iniPath;
+    mme::g_iniPath.clear();
+    mme::g_skipValidation = 1;
+    HWND dialog = mme::MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), window.handle);
+    HWND list = GetDlgItem(dialog, 1003);
+    HWND tabs = GetDlgItem(dialog, 1002);
+    check(dialog && TabCtrl_GetItemCount(tabs) == 2 && ListView_GetItemCount(list) == 2,
+          "The dialog lists the main tab, the offscreen target and the model");
+    check((GetMenuState(GetMenu(dialog), 40028, MF_BYCOMMAND) & MF_CHECKED) != 0,
+          "The menu starts with the engine's validation policy");
+    SendMessageW(dialog, WM_COMMAND, 40028, 0);
+    check(!mme::g_skipValidation, "Skip Validation changes the policy used by the compiler");
+    mme::g_iniPath = oldIniPath;
+    mme::g_skipValidation = oldValidation;
+    ListView_SetItemState(list, 1, LVIS_SELECTED, LVIS_SELECTED);
+    SendMessageW(dialog, WM_COMMAND, 40006, 0);
+    check(ListView_GetItemCount(list) == 4, "Expand the selected model's two materials");
+    TabCtrl_SetCurSel(tabs, 1);
+    NMHDR changed = {tabs, 1002, TCN_SELCHANGE};
+    SendMessageW(dialog, WM_NOTIFY, changed.idFrom, reinterpret_cast<LPARAM>(&changed));
+    ListView_SetCheckState(list, 2, FALSE);
+    auto& initialTarget = current()->sas->resources.front();
+    check(initialTarget.shownOverrides.count({7, 0}) && watched->subsetShows().empty(),
+          "The checkbox updates the selected offscreen material only");
+    ListView_SetCheckState(list, 2, TRUE);
+    check(initialTarget.shownOverrides.empty(), "A matching checkbox inherits the object again");
+    ListView_SetItemState(list, 2, LVIS_SELECTED, LVIS_SELECTED);
+    HGLOBAL drop = GlobalAlloc(GHND, sizeof(DROPFILES) + childPath.size() + 2);
+    auto* header = static_cast<DROPFILES*>(GlobalLock(drop));
+    if (!header) return 1;
+    header->pFiles = sizeof(DROPFILES);
+    std::memcpy(header + 1, childPath.data(), childPath.size());
+    GlobalUnlock(drop);
+    SendMessageW(dialog, WM_DROPFILES, reinterpret_cast<WPARAM>(drop), 0);
+    check(initialTarget.effectOverrides[{7, 0}] == childPath && watched->subsetEffects().empty(),
+          "Dropping a .fx file edits the active target and selected material");
+    SendMessageW(dialog, WM_COMMAND, 40008, 0);
+    check(initialTarget.effectOverrides.empty(), "Reset returns the selected row to its default");
+    initialTarget.effectOverrides[{7, 0}] = "special.fx";
+    initialTarget.shownOverrides[{7, -1}] = false;
+    auto retained = [&] {
+        if (!current() || !current()->sas || current()->sas->resources.empty())
+            return false;
+        const auto& target = current()->sas->resources.front();
+        const auto effect = target.effectOverrides.find({7, 0});
+        const auto shown = target.shownOverrides.find({7, -1});
+        return effect != target.effectOverrides.end() && effect->second == "special.fx" &&
+               shown != target.shownOverrides.end() && !shown->second;
+    };
+    SendMessageW(dialog, WM_COMMAND, 1005, 0);
+    check(!IsWindowEnabled(GetDlgItem(dialog, 1005)), "Apply marks the current state as saved");
     const auto oldReload = mme::g_autoReload;
     mme::g_autoReload = 1;
     auto tick = [&] {
@@ -137,6 +202,9 @@ int main() {
     std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(2));
     tick();
     check(beforeEdit.expired() && current()->effect, "A change before the first poll reloads");
+    check(retained(), "A changed file keeps both offscreen assignments and visibility");
+    check(TabCtrl_GetCurSel(tabs) == 1 && ListView_GetItemCount(list) == 4 &&
+          !ListView_GetCheckState(list, 2), "Reload preserves the tab, expanded rows and visibility");
     std::filesystem::remove(childPath);
     tick();
     check(current()->effect && current()->missingOnce, "One missing poll preserves the effect");
@@ -145,6 +213,41 @@ int main() {
     writeEffect("child.fx", "*=none;");
     tick();
     check(current()->effect && !current()->missingOnce, "A restored effect automatically rebinds");
+    check(retained(), "Restoring a deleted file restores offscreen edits");
+    mme::MmeUiReloadAllEffects();
+    check(retained(), "Reload All preserves the selected target's overrides");
+    const auto originalDefault = mme::MmeEmmDefaultEffect();
+    mme::MmeEmmSetDefaultEffect("temporary.fx");
+    watched->setShown(false);
+    watched->setSubsetShown(1, false);
+    mme::MmeAssignEffect(7, 0, "");
+    current()->sas->resources.front().effectOverrides.clear();
+    SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    check(!IsWindow(dialog) && retained() && mme::MmeEmmDefaultEffect() == originalDefault &&
+          !watched->shownRecorded() && watched->subsetShows().empty() &&
+          watched->subsetEffects().empty() && !mme::MmeFindMaterialBinding(0, watched, 0, false),
+          "Cancel restores all rows to the last Apply even across a source reload");
+
+    dialog = mme::MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), window.handle);
+    mme::MmeAssignEffect(7, -1, "");
+    SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    check(watched->effectFile() == childPath && retained(),
+          "Cancel recreates a removed owner and restores its offscreen assignments");
+    dialog = mme::MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), window.handle);
+    watched->setShown(false);
+    SendMessageW(dialog, WM_COMMAND, IDOK, 0);
+    check(watched->shownRecorded() && !watched->shown(), "OK keeps live edits");
+    dialog = mme::MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), window.handle);
+    mme::MmeUnregisterModelData(7);
+    check(ListView_GetItemCount(GetDlgItem(dialog, 1003)) == 1 &&
+          TabCtrl_GetItemCount(GetDlgItem(dialog, 1002)) == 1,
+          "Removing an owner retires its rows and tabs before the next frame");
+    mme::MmeRegisterModelData(7, file.c_str(), 0, 2, nullptr);
+    mme::MmeDlgRefreshAssignments();
+    SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    check(!ctx->modelRegistry.at(7)->shownRecorded() && ctx->modelRegistry.at(7)->shown(),
+          "Cancel cannot transfer a deleted model's state to a reused host ID");
+    mikudancestudio::g_Block = oldApp;
     mme::g_autoReload = oldReload;
     mme::MmeUnregisterModelData(7);
 

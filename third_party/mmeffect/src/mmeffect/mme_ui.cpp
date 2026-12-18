@@ -1,33 +1,6 @@
 #include "mme_resources.h"
-// mme_ui.cpp - see mme_ui.h
-//
-// Evidence (big-C):
-//   - FUN_180055890 (69669-69780): language resolve (ExpGetEnglishMode or the
-//     host "Language" menu 0x104 "English" probe), LoadMenuA(0x65/0x6b),
-//     InsertMenuItemA(position 100, MFT_RIGHTJUSTIFY 0x4000, wID 0x65/0x6b,
-//     text "MMEffect", hSubMenu = the loaded menu), CheckMenuItem(0x9c41=40001,
-//     DAT_1800d72e1) + CheckMenuItem(0x9c56=40022, g_bAutoSave), DrawMenuBar.
-//   - Initialize (70057/70061): SetWindowLongPtrA(main, GWLP_WNDPROC=-4,
-//     0x180055b10); SetWindowsHookExA(2 /*WH_KEYBOARD*/, FUN_180055800, NULL,
-//     dwThreadId) -> DAT_1800d9b28.
-//   - FUN_180055800 (69647-69665): nCode >= 0 && wParam == 0x45 && Ctrl down
-//     && Shift down && (lParam & 0xc0000000) == 0 && main window ->
-//     PostMessageA(main, WM_COMMAND 0x111, 0x9c46=40006, 0); CallNextHookEx.
-//   - FUN_180055b10 (0x180055b10, body not decompiled in the big C; size 0x710
-//     per functions_index.csv): the main-window subclass proc. Its string
-//     references (evidence_string_refs.txt: "System" x6 / "false" x13 /
-//     "EMMAutoSave" x3 / "About MikuMikuEffect" x2) and the callmap
-//     ("handles the 40005-40022 menu commands") fix the dispatch reproduced
-//     here; the About caption is "About MikuMikuEffect" and the 40022 toggle
-//     writes [System] EMMAutoSave=true/false back to MMEffect.ini.
-//   - FUN_180008fc0 (8673-8695): the log window create + scroll + focus.
-//   - FUN_180009080 tail (8841-8850): the dialog mirror - GetDlgItem(0x3e9),
-//     GetWindowTextLengthA, EM_SETSEL(len, len), EM_REPLACESEL(0, text).
-//   - DllMain (69501-69520): GdiplusStartup on DLL_PROCESS_ATTACH /
-//     GdiplusShutdown on DLL_PROCESS_DETACH, g_hInst = hinstDLL.
 #include "mme_ui.h"
 
-#include <algorithm>
 #include <cstring>
 #include <map>
 #include <string>
@@ -51,11 +24,8 @@
 #include "emm_manager.h"
 #include "effect_engine.h"
 #include "material_bind.h"
-#include "model_data.h"
 #include "mme_context.h"   // MmeContext full definition (ctx->effectEnabled etc.)
 
-// [Phase 4] GDI+ lifecycle (GdiplusStartup at DllMain attach per big-C 69501).
-#include <gdiplus.h>
 using namespace Gdiplus;
 
 #include "mmhack_api.h"   // GetMMDMainWindow / IsEditMode (host queries)
@@ -85,36 +55,34 @@ void WriteIniBool(const char* key, bool value)
                                g_iniPath.c_str());
 }
 
-// [0x1800b4ea4 checkmark helpers] keep the two "Enable Effect" ids (40006 JP
-// menu / 40020 EN menu) in sync on the installed MME menu.
+bool MenuChecked(UINT command)
+{
+    return g_menuState && (GetMenuState(g_menuState, command, MF_BYCOMMAND) & MF_CHECKED) != 0;
+}
+
+void SetMenuChecked(UINT command, bool checked)
+{
+    if (g_menuState)
+        CheckMenuItem(g_menuState, command, MF_BYCOMMAND | (checked ? MF_CHECKED : MF_UNCHECKED));
+}
+
 void SyncEffectToggleMenu()
 {
-    if (g_menuState == nullptr) {
-        return;
-    }
-    MmeContext* ctx = g_context;
-    UINT check = (ctx != nullptr && ctx->effectEnabled != 0) ? MF_CHECKED : MF_UNCHECKED;
-    CheckMenuItem(g_menuState, 40006, MF_BYCOMMAND | check);
-    CheckMenuItem(g_menuState, 40020, MF_BYCOMMAND | check);
+    const bool enabled = g_context && g_context->effectEnabled;
+    SetMenuChecked(40006, enabled);
+    SetMenuChecked(40020, enabled);
 }
 
 void SyncAutoReloadMenu()
 {
-    if (g_menuState != nullptr) {
-        CheckMenuItem(g_menuState, 40001, MF_BYCOMMAND |
-                      (g_autoReload != 0 ? MF_CHECKED : MF_UNCHECKED));
-    }
+    SetMenuChecked(40001, g_autoReload != 0);
 }
 
 void SyncAutoSaveMenu()
 {
-    if (g_menuState != nullptr) {
-        CheckMenuItem(g_menuState, 40022, MF_BYCOMMAND |
-                      (g_emmAutoSave != 0 ? MF_CHECKED : MF_UNCHECKED));
-    }
+    SetMenuChecked(40022, g_emmAutoSave != 0);
 }
 
-// [FUN_180009080 tail] mirror the "\r\n"-joined log text into the log dialog.
 void MmeLogMirrorCallback(const char* joinedText)
 {
     if (g_logWindow == nullptr || joinedText == nullptr) {
@@ -330,10 +298,7 @@ LRESULT CALLBACK MmeMainWindowProc(HWND window, UINT msg, WPARAM wParam, LPARAM 
             MmeUiInstallHooks(true);
             break;
         case 40001: { // 0x9c41 - Auto Reload (GetMenuState-driven flip)
-            UINT state = g_menuState != nullptr
-                             ? GetMenuState(g_menuState, 40001, MF_BYCOMMAND)
-                             : 0;
-            g_autoReload = (state & MF_CHECKED) != 0 ? 0u : 1u;
+            g_autoReload = !MenuChecked(40001);
             SyncAutoReloadMenu();
             break;
         }
@@ -366,11 +331,8 @@ LRESULT CALLBACK MmeMainWindowProc(HWND window, UINT msg, WPARAM wParam, LPARAM 
             MmeUiOpenAssignmentDialog();
             return 0;
         case 40006: { // 0x9c46 - Enable Effect (JP menu + the hotkey post)
-            UINT state = g_menuState != nullptr
-                             ? GetMenuState(g_menuState, 40006, MF_BYCOMMAND)
-                             : 0;
             if (ctx != nullptr) {
-                ctx->effectEnabled = (state & MF_CHECKED) != 0 ? 0 : 1;
+                ctx->effectEnabled = !MenuChecked(40006);
             }
             SyncEffectToggleMenu();
             return 0;
@@ -382,11 +344,8 @@ LRESULT CALLBACK MmeMainWindowProc(HWND window, UINT msg, WPARAM wParam, LPARAM 
                       // (the menu item exists but the dispatch is a no-op).
             break;
         case 40022: { // 0x9c56 - Auto Save Mapping File + the ini write-back
-            UINT state = g_menuState != nullptr
-                             ? GetMenuState(g_menuState, 40022, MF_BYCOMMAND)
-                             : 0;
             unsigned char previous = g_emmAutoSave;
-            g_emmAutoSave = (state & MF_CHECKED) != 0 ? 0u : 1u;
+            g_emmAutoSave = !MenuChecked(40022);
             SyncAutoSaveMenu();
             if (previous != g_emmAutoSave) {
                 WriteIniBool("EMMAutoSave", g_emmAutoSave != 0);
@@ -612,36 +571,34 @@ void MmeUiOpenAssignmentDialog()
     MmeDlgOpenAssignmentDialog();
 }
 
+namespace {
+
+void ReloadEffects(const std::string& path, bool available)
+{
+    if (path.empty())
+        MmeEngineClearCaches();
+    else
+        MmeEngineUnloadEffectFile(path);
+    MmeReleaseEffectBindings(path);
+    if (available)
+        MmeRebindEffectAssignments(path);
+}
+
+void RefreshEffectViews()
+{
+    MmeDlgRefreshAssignments(true);
+    if (g_mainWindow) {
+        const RECT rect = {0, 0, 1, 1};
+        InvalidateRect(g_mainWindow, &rect, FALSE);
+    }
+}
+
+} // namespace
+
 void MmeUiReloadAllEffects()
 {
-    // [40004 = FUN_18002DEF0] Flag-based "reload all" semantics (behavioral port).
-    //
-    // The original does only two things (@0x18002def0-0x18002df6d):
-    //   1. Traverse the manager's binding tree (qword_1800D9A40+0xA0) in reverse, marking each live
-    //      0x1D8 binding object with *(WORD*)(binding+56)=0x100 (@0x18002df0f):
-    //      the bits mean loaded(+56)=0 / unloadRequest(+57)=1; the working map (assignment table)
-    //      remains byte-for-byte unchanged;
-    //   2. sub_18000A990 clears the effect/texture cache trees (headers 0x1800D9C68 /
-    //      0x1800D9C88), dropping only the cache-side shared_ptr references.
-    // Each (owner=0, object, subset) binding node (including all [n] subset nodes) consumes the flag on the next
-    // apply via sub_18000B880 (@0x18000b8e6-0x18000b930): first
-    // sub_18000B210 releases the old entry reference; then loaded=0 takes the initial-load path sub_18000BC90
-    // to recompile (the cleared cache guarantees a miss), cache the new entry, and bind it.
-    //
-    // This port resolves bindings at assignment time rather than polling each frame, so run the same consumption chain synchronously here:
-    //   MmeEngineClearCaches()            —— sub_18000A990；
-    //   MmeReleaseEffectBindings("")      -- flag consumption/reference release half (B210);
-    //                                         the old entry dies with its last owner reference,
-    //                                         producing the "Unload effect file" log;
-    //   MmeRebindEffectAssignments("")    -- flag consumption/reload half (BC90);
-    //                                         rebuild bindings from the current assignment table (effectFile +
-    //                                         subsetEffects).
-    // Never call MmeAssignEffect: whole-object reassignment calls clearSubsetEffects(), erasing all
-    // [n] material subset assignments without rebuilding them (the porting defect fixed here). Preserve subset assignments unchanged;
-    // re-resolution rebuilds each (0, model, [n]) binding from its existing value.
-    MmeEngineClearCaches();                     // [sub_18000A990]
-    MmeReleaseEffectBindings(std::string());    // Consume the unloadRequest bit
-    MmeRebindEffectAssignments(std::string());  // Consume the loaded=0 bit
+    ReloadEffects({}, true);
+    RefreshEffectViews();
 }
 
 void MmeUiTickAutoReload()
@@ -649,44 +606,45 @@ void MmeUiTickAutoReload()
     if (!g_autoReload || !g_ownerManager)
         return;
 
+    struct FileCheck {
+        std::uint64_t stamp = 0;
+        bool changed = false;
+    };
     const DWORD now = GetTickCount();
-    std::map<std::string, std::uint64_t> stamps;
+    std::map<std::string, FileCheck> files;
     std::vector<std::string> changed;
     for (const auto& entry : g_ownerManager->bindings) {
         auto* binding = entry.second;
-        if (entry.first.turnId || !binding || binding->effectPath.empty() ||
-            now - binding->lastFileCheck < 100)
+        if (!binding || binding->effectPath.empty() || now - binding->lastFileCheck < 100)
             continue;
-
         binding->lastFileCheck = now;
         const auto& path = binding->effectPath;
-        auto [it, inserted] = stamps.try_emplace(path);
+        auto [it, inserted] = files.try_emplace(path);
+        auto& file = it->second;
         if (inserted)
-            it->second = MmeEngineQueryFileStamp(path);
-
-        const auto stamp = it->second;
-        if (stamp == binding->fileStamp) {
+            file.stamp = MmeEngineQueryFileStamp(path);
+        if (file.stamp == binding->fileStamp) {
             binding->missingOnce = false;
             continue;
         }
-        // Editors can temporarily remove a file while replacing it.
-        if (!stamp && binding->effect && !binding->missingOnce) {
+        // Editors may briefly remove a file while replacing it.
+        if (!file.stamp && binding->effect && !binding->missingOnce) {
             binding->missingOnce = true;
             continue;
         }
         binding->missingOnce = false;
-        binding->fileStamp = stamp;
-        if (std::find(changed.begin(), changed.end(), path) == changed.end())
+        binding->fileStamp = file.stamp;
+        if (!file.changed) {
+            file.changed = true;
             changed.push_back(path);
+        }
     }
 
-    // Rebinding replaces entries in the owner map, so finish the scan first.
-    for (const auto& path : changed) {
-        MmeEngineUnloadEffectFile(path);
-        MmeReleaseEffectBindings(path);
-        if (stamps.at(path))
-            MmeRebindEffectAssignments(path);
-    }
+    // Rebinding replaces entries in the owner map. Preserve first-use order.
+    for (const auto& path : changed)
+        ReloadEffects(path, files.at(path).stamp != 0);
+    if (!changed.empty())
+        RefreshEffectViews();
 }
 
 } // namespace mme
