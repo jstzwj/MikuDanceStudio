@@ -1,4 +1,5 @@
 #include "effect_engine.h"
+#include "emm_manager.h"
 #include "mme_context.h"
 #include "mme_globals.h"
 #include "pass_planner.h"
@@ -86,6 +87,38 @@ int main() {
     };
     const auto childPath = writeEffect("child.fx", "*=none;");
     const auto parentPath = writeEffect("parent.fx", "leaf.pmx=child.fx;*=none;");
+    int failures = 0;
+    auto check = [&](bool ok, const char* message) {
+        if (!ok) { ++failures; std::fprintf(stderr, "%s\n", message); }
+    };
+    const auto file = (directory / "child.pmx").string();
+    for (int cycle = 0; cycle < 2; ++cycle) {
+        mme::MmeRegisterModelData(5, file.c_str(), 0, 2, nullptr);
+        mme::MmeRegisterModelData(6, file.c_str(), 0, 2, nullptr);
+        auto* first = ctx->modelRegistry.at(6);
+        auto* second = ctx->modelRegistry.at(5);
+        first->passPlanScratch().renderOrder = 1;
+        second->passPlanScratch().renderOrder = 2;
+        check(!mme::MmeActiveModelBinding(first) && !mme::MmeActiveModelBinding(second),
+              "Registration must wait for PMM mapping before allocating targets");
+        mme::MmeAssignEffect(6, 1, "none");
+        mme::MmeSortPlanObjects(ctx, {{1, first}, {2, second}});
+        auto* base = mme::MmeActiveModelBinding(first);
+        auto* clone = mme::MmeActiveModelBinding(second);
+        if (!base || !clone) return 1;
+        check(base->instance == base->owner && clone->owner == base->owner &&
+              clone->instance != base->instance,
+              "Render order determines the first instance of a shared effect");
+        check(first->subsetEffects().count(1) == 1,
+              "Default effect discovery preserves explicit subset assignments");
+        std::weak_ptr<mme::LoadedEffect> source = base->owner;
+        mme::MmeUnregisterModelData(6);
+        check(!source.expired() && clone->sas->resources.front().surface,
+              "Removing the first model preserves the second model's target");
+        mme::MmeUnregisterModelData(5);
+        check(source.expired(), "The last model releases its scene's cached targets");
+    }
+
     auto addModel = [&](unsigned id, const char* name, float x) {
         auto* model = new mme::ModelData(device.p, id, name, 0, 2, nullptr);
         model->passPlanScratch().flag = 1;
@@ -101,10 +134,6 @@ int main() {
     a->setEffectFile(parentPath);
     b->setEffectFile(parentPath);
     c->setSubsetEffect(1, parentPath);
-    int failures = 0;
-    auto check = [&](bool ok, const char* message) {
-        if (!ok) { ++failures; std::fprintf(stderr, "%s\n", message); }
-    };
     mme::MmeSortPlanObjects(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
     check(ctx->renderPassList.size() == 6,
         "Three assignments and their three recursively discovered child targets must render");

@@ -1380,7 +1380,8 @@ bool MmeEmmLoad(const char* path)
                 basePaths[it->second] = entry.effectPath;
         }
     }
-    for (ModelData* model : ctx->models) {
+    for (const auto& object : live) {
+        ModelData* model = object.model;
         if (model == nullptr) continue;
         const auto it = basePaths.find(model);
         // Native 2DF80 invalidates assignment records; 2CA80 then fills an
@@ -1705,6 +1706,14 @@ bool MmeEmdSave(const char* path, ModelData* model)
     EmdFile emd;
     emd.SetEntry(entry);
     return emd.Save(path);
+}
+
+void MmeBindDiscoveredEffect(ModelData* model)
+{
+    // An EMM assignment (including an explicit "none") takes precedence.
+    // Binding just the base effect also preserves any per-material overrides.
+    if (!model->effectFile().empty() && !MmeActiveModelBinding(model))
+        ApplyEffectToModel(model, model->effectFile());
 }
 
 bool MmeAssignEffect(unsigned long long objectId, int subsetIndex, const std::string& path)

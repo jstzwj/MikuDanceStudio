@@ -9,6 +9,7 @@
 
 #include "material_bind.h"
 #include "emm_manager.h"
+#include "effect_engine.h"
 #include "model_data.h"
 #include "mme_globals.h"
 #include "pass_planner.h"   // MmeReleaseTargetSet (ReleaseMainSnapshotCache)
@@ -359,16 +360,8 @@ void MmeRegisterModelData(unsigned long long objectId, const char* filename, int
         g_ownerManager->RegisterObject(model);
     }
 
-    // Phase 2: auto-assign the effect file (same-name .fx beside the model,
-    // the "[<fx>]" embedded-name convention, then the EMM default row;
-    // MMEffect.txt lines 20-66). The discovery is silent - the "AutoLoading: "
-    // log belongs to the EMM autoload (FUN_1800570D0, pass planner), so the
-    // Phase 1 "AutoLoading: " log here was a divergence and is removed. The
-    // assignment loads the effect through the engine ("Loading effect file: ").
-    std::string effectFile = MmeFindEffectFileForModel(model);
-    if (!effectFile.empty()) {
-        MmeAssignEffect(objectId, -1, effectFile);
-    }
+    // The PMM mapping can override this path before the first scene is planned.
+    model->setEffectFile(MmeFindEffectFileForModel(model));
 }
 
 void MmeUnregisterModelData(unsigned long long objectId)
@@ -460,6 +453,7 @@ void MmeUnregisterModelData(unsigned long long objectId)
     // per-model erase keeps the map consistent between deletes).
     if (model != nullptr) {
         MmeDropMaterialBindings(model);
+        MmeEngineRetireUnusedEffects();
         delete model;
     }
 }

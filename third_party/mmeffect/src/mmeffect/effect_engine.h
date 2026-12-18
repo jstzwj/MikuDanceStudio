@@ -139,6 +139,7 @@ void MmeEngineUnloadEffectFile(const std::string& pathAnsi,
 // recompiles, retaining old cache entries until this cleanup, an original accumulating leak). The port keys by path,
 // compensated by explicit erase on unload, preserving observable behavior (reload on changes, clear all on Reload All).
 void MmeEngineClearCaches();
+void MmeEngineRetireUnusedEffects();
 
 // Texture-cache probe (the DXTextureCache half). Returns the cached texture or
 // nullptr when the file is not cached; loading lives with the SAS resource

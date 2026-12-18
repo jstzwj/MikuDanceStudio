@@ -779,16 +779,6 @@ void MmeSortPlanObjects(MmeContext* ctx,
         manager->turnOwners.clear();
     }
 
-    for (std::map<int, ModelData*>::const_iterator it = orderMap.begin();
-         it != orderMap.end(); ++it) {
-        ModelData* model = it->second;
-        if (model->renderClass() == 1) {
-            ctx->passPlanA.push_back(model);            // [kit L303-361]
-        } else if (model->renderClass() == 2) {
-            ctx->passPlanB.push_back(model);            // [kit L363-422]
-        }
-    }
-
     // Hidden objects still participate in assignment discovery. Their display
     // flag gates the rendering queue, not resource registration.
     std::vector<ModelData*> carriers;
@@ -809,6 +799,18 @@ void MmeSortPlanObjects(MmeContext* ctx,
                   return reinterpret_cast<uintptr_t>(a) <
                          reinterpret_cast<uintptr_t>(b);
               });
+    for (ModelData* model : carriers)
+        MmeBindDiscoveredEffect(model);
+
+    for (const auto& entry : orderMap) {
+        ModelData* model = entry.second;
+        if (model->renderClass() == 1) {
+            ctx->passPlanA.push_back(model);            // [kit L303-361]
+        } else if (model->renderClass() == 2) {
+            ctx->passPlanB.push_back(model);            // [kit L363-422]
+        }
+    }
+
     if (manager != nullptr) {
         struct PendingTurn {
             MmeRenderPassItem item;

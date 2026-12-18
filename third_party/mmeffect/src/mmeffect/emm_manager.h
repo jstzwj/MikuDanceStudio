@@ -455,6 +455,7 @@ bool MmeAnyEffectBindingForPath(const std::string& path);
 // same-name .fx, the "[<fx>]" embedded-name convention, then the EMM default
 // row. Returns the narrow effect path ("" when none applies). Loads nothing.
 std::string MmeFindEffectFileForModel(ModelData* model);
+void MmeBindDiscoveredEffect(ModelData* model);
 
 // [FUN_180057290] PMM-save hook (the SavedPMMFile seam): when EMMAutoSave is
 // enabled and the PMM path is valid (not "(invalid)"), build

@@ -540,6 +540,20 @@ void MmeEngineUnloadEffectFile(const std::string& pathAnsi,
     }
 }
 
+void MmeEngineRetireUnusedEffects()
+{
+    // The first binding uses the compiled effect itself. Keeping that cache entry
+    // alive after its last user would keep the old scene's render targets too.
+    auto& cache = EffectCacheRef();
+    for (auto it = cache.begin(); it != cache.end();) {
+        const auto& effect = it->second;
+        if (effect && effect->assigned && effect.use_count() == 1)
+            it = cache.erase(it);
+        else
+            ++it;
+    }
+}
+
 void MmeEngineClearCaches()
 {
     // [0x18000a990] sub_18000A990: sub_1800203F0 destroys effect-cache tree nodes
