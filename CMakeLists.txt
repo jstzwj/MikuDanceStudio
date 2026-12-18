@@ -698,6 +698,18 @@ if(BUILD_TESTING)
         add_test(NAME project_roundtrip_native COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/compare_project_saves.py
                  ${original_mmd_launcher} $<TARGET_FILE:scene_roundtrip_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(project_roundtrip_native PROPERTIES TIMEOUT 120)
+
+        add_executable(project_playback_test tests/project_playback_test.cpp)
+        target_link_libraries(project_playback_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+        target_compile_definitions(project_playback_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+            target_link_options(project_playback_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
+        endif()
+        add_test(NAME project_playback_numeric COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE} --numeric)
+        add_test(NAME project_playback_native COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        set_tests_properties(project_playback_numeric project_playback_native PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     endif()
     add_executable(scene_reset_test tests/scene_reset_test.cpp)
     target_link_libraries(scene_reset_test PRIVATE mikudancestudio_core MMEffect dsound)

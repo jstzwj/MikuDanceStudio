@@ -129,6 +129,29 @@ void Run(const OriginalPhysicsModule& binary, int mode, bool attached) {
     }
 }
 
+void CheckBoneCurves(const OriginalPhysicsModule& binary) {
+    using Ease = float(__thiscall*)(mdl::ModelRecord*, int, int, float);
+    const auto ease = binary.Function<Ease>(sizeof(void*) == 8 ? 0xCDB00 : 0xA05A0);
+    Animation animation(false);
+    auto& curve = animation.keys[1].interpolation;
+    for (int step = 0; step < 128; ++step) {
+        curve[0] = step;
+        curve[4] = (step * 7 + 20) % 128;
+        curve[8] = 127 - step;
+        curve[12] = (step * 11 + 107) % 128;
+        for (int tick = 0; tick <= 192; ++tick) {
+            const float t = tick / 192.0f;
+            const float expected = ease(animation.model.get(), 0, 1, t);
+            const float actual = BoneEase(animation.model.get(), 0, 1, t);
+            if (actual != expected) {
+                std::fprintf(stderr, "bone curve %d at %d: port %.9g, original %.9g\n", step, tick,
+                             actual, expected);
+                throw std::runtime_error("bone curve rounding");
+            }
+        }
+    }
+}
+
 void CheckScenePlayback(const OriginalPhysicsModule& binary) {
     Fixture fixture(true);
     Check(fixture.ready, "create timeline fixture");
@@ -247,6 +270,7 @@ int main(int argc, char** argv) {
             Run(binary, mode, false);
             Run(binary, mode, true);
         }
+        CheckBoneCurves(binary);
         CheckScenePlayback(binary);
         std::puts("Original model and scene playback matched");
         return 0;

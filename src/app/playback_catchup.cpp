@@ -76,6 +76,22 @@ void AdvanceToTime(MMDApp& app, float target, int mode, bool skipSelected) {
     PlaybackPoseAdvance(&app, 0);
 }
 
+void AdvanceRecordingCounter(MMDApp& app) {
+    auto& count = app.state.recordedFrameCount;
+    if (!app.AviStereoOutput()) {
+        const auto shown = static_cast<int>(static_cast<float>(count * 30) / app.AviRecordFps() +
+                                            UnsignedFrame(app.AviRecordStartFrame()));
+        wchar_t caption[256];
+        if (app.EnglishUI())
+            swprintf_s(caption, L" %dframe recording(until %dframe)", shown,
+                       app.AviRecordEndFrame());
+        else
+            swprintf_s(caption, L" %d", shown);
+        SetWindowTextW(app.RecordingWindow(), caption);
+    }
+    ++count;
+}
+
 void FrameStepBeyondEnd(MMDApp* app) {
     auto& s = *app;
     DShowRecorder* recorder = s.Recorder();
@@ -161,22 +177,8 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
     auto& s = *app;
     const bool selSkip = selActive != 0;
 
-    if (s.state.aviStereoOutput == 0) {
-        const std::int32_t n = s.state.recordedFrameCount;
-        const std::int32_t frameA = s.AviRecordStartFrame();
-        const float fps = s.AviRecordFps();
-        const int shown =
-            static_cast<int>(static_cast<float>(n * 30) / fps + UnsignedFrame(frameA));
-        wchar_t buf[0x100];
-        if (s.state.englishUI != 0) {
-            swprintf_s(buf, 0x100, L" %dframe recording(until %dframe)", shown,
-                       s.AviRecordEndFrame());
-        } else {
-            swprintf_s(buf, 0x100, L" %d", shown);
-        }
-        SetWindowTextW(s.RecordingWindow(), buf);
-    }
-    s.state.recordedFrameCount += 1;
+    if (s.FrameStepPlayback())
+        AdvanceRecordingCounter(s);
 
     if (s.state.messageSeen == 0)
         return;

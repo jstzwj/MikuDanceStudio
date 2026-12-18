@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <memory>
 #include <vector>
 
@@ -279,6 +280,38 @@ bool CheckBoneMorphComposition() {
                  "a group applies both weights before composing with the direct morph");
 }
 
+bool CheckRecordingCounter() {
+    auto app = std::make_unique<MMDApp>();
+    app->state = {};
+    app->AviRecordFps() = 30;
+    app->AviRecordStartFrame() = 6;
+    app->AviRecordEndFrame() = 60;
+    app->EnglishUI() = 1;
+    const HWND window = CreateWindowW(L"STATIC", L"Preview", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr,
+                                      GetModuleHandleW(nullptr), nullptr);
+    if (!Check(window != nullptr, "create recording caption window"))
+        return false;
+    app->RecordingWindow() = window;
+    PlaybackCatchup(app.get(), 0);
+    app->PlaybackActive() = 1;
+    app->state.messageSeen = 1;
+    PlaybackCatchup(app.get(), 0);
+    wchar_t title[128]{};
+    GetWindowTextW(window, title, 128);
+    const bool preview = app->state.recordedFrameCount == 0 && !std::wcscmp(title, L"Preview");
+
+    app->FrameStepPlayback() = 1;
+    app->state.messageSeen = 0;
+    PlaybackCatchup(app.get(), 0);
+    GetWindowTextW(window, title, 128);
+    DestroyWindow(window);
+    return Check(preview,
+                 "idle and interactive playback preserve the recording counter and title") &&
+           Check(app->state.recordedFrameCount == 1 &&
+                     !std::wcscmp(title, L" 6frame recording(until 60frame)"),
+                 "recording shows the current frame and increments before message processing");
+}
+
 bool CheckPhysicsTiming() {
     struct RecordingWorld : PhysicsWorld {
         using PhysicsWorld::PhysicsWorld;
@@ -301,16 +334,16 @@ bool CheckPhysicsTiming() {
     std::memset(&app->state, 0, sizeof(app->state));
     app->Physics() = &scene;
     app->state.messageSeen = 1;
+    app->AviRecordFps() = 30;
     app->state.aviStereoOutput = 1;
     app->FrameStepPlayback() = 1;
     app->PlaybackActive() = 1;
     app->PlaybackPhysicsMode() = 1;
-    app->AviRecordFps() = 30;
     app->AviRecordEndFrame() = 60;
     constexpr float step = 1.0f / 60.0f;
     PlaybackCatchup(app.get(), 0);
-    if (!Check(world.steps == std::vector<float>{step} && g_CatchupDtBudget == step &&
-                   app->PlaybackCursorSeconds() == 2 * step,
+    if (!Check(app->state.recordedFrameCount == 1 && world.steps == std::vector<float>{step} &&
+                   g_CatchupDtBudget == step && app->PlaybackCursorSeconds() == 2 * step,
                "30 fps recording leaves one fixed interval for the frame pass"))
         return false;
     app->PhysicsResetPending() = 1;
@@ -552,7 +585,7 @@ bool CheckPhysicsMenuModes() {
 int main() {
     return CheckPlayback() && CheckGravityPlayback() && CheckCursorRounding() &&
                    CheckMorphAndPoseSources() && CheckBoneMorphComposition() &&
-                   CheckPhysicsTiming() && CheckPoseOrder() &&
+                   CheckRecordingCounter() && CheckPhysicsTiming() && CheckPoseOrder() &&
                    CheckRigidSynchronization() && CheckStretchCorrection() && CheckRigidCreation() &&
                    CheckPhysicsMenuModes()
                ? 0

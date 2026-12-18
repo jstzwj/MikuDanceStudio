@@ -86,6 +86,7 @@ public:
 class SceneMemoryDevice final : public SnapshotDeviceFixture {
     ULONG references_ = 1;
     IDirect3D9* d3d_;
+    D3DMATRIX world_{};
 
 public:
     explicit SceneMemoryDevice(IDirect3D9* d3d = nullptr) : SnapshotDeviceFixture(nullptr), d3d_(d3d) {
@@ -133,7 +134,19 @@ public:
                                             IDirect3DTexture9**, HANDLE*) override {
         return E_FAIL;
     }
-    HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE, const D3DMATRIX*) override {
+    HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE state,
+                                           const D3DMATRIX* matrix) override {
+        if (!matrix)
+            return D3DERR_INVALIDCALL;
+        if (state == D3DTS_WORLD)
+            world_ = *matrix;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE state,
+                                           D3DMATRIX* matrix) override {
+        if (!matrix || state != D3DTS_WORLD)
+            return D3DERR_INVALIDCALL;
+        *matrix = world_;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetLight(DWORD, const D3DLIGHT9*) override { return S_OK; }

@@ -26,25 +26,23 @@ float BoneEase(const mdl::ModelRecord* model, int channel, int keyIdx, float t) 
     if (x1 == y1 && x2 == y2)
         return t;
 
-    using Real = timeline::FrameTime;
-    constexpr Real scale = static_cast<Real>(0.02362200058996677);
-    const Real a = x1 * scale, b = x2 * scale;
+    // The original x87 path rounds the two control weights to float before the search.
+    constexpr float scale = 0.023622f;
+    const float a = x1 * scale;
+    const float b = x2 * scale;
     float u = 0.5f, step = 0.25f;
     for (int i = 0; i < 12; ++i) {
-        const Real v = 1.0f - u;
-        const Real x = v * v * u * a + v * u * u * b + Real(u) * u * u;
+        const float v = 1.0f - u;
+        const float x = v * v * u * a + v * u * u * b + u * u * u;
         if (x == t)
             break;
         u += x >= t ? -step : step;
         step *= 0.5f;
     }
-    const Real v = 1.0f - u;
-#if defined(_M_IX86)
-    return static_cast<float>(Real(u) * u * u + v * v * u * (y1 * scale) +
-                              v * u * u * (y2 * scale));
-#else
-    return v * v * u * y1 * scale + v * u * u * y2 * scale + u * u * u;
-#endif
+    const float v = 1.0f - u;
+    const float first = v * v * u * y1 * scale;
+    const float second = v * u * u * y2 * scale;
+    return first + second + u * u * u;
 }
 
 void NotifyBonePhysicsMode(mdl::ModelRecord* model, int boneIndex, unsigned char disabled) {
