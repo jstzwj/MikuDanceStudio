@@ -439,44 +439,6 @@ HRESULT SasResumeTechnique(SasEffect* sas, SasTechnique* tech,
 HRESULT SasRunPassCommands(SasEffect* sas, SasTechnique* tech, SasPass* pass,
                            IDirect3DDevice9* device, SasRunState* state);
 
-// Execute one technique's script + passes for object-class effects (the
-// object-draw-side entry: a fresh run state, full run, restore).
-void SasExecuteTechnique(SasEffect* sas, IDirect3DDevice9* device, int techIndex,
-                         int subset);
-
-// --- host geometry-draw record [FUN_18005a740, the ModelData+0x08 slot-0
-// callback] ---
-// The original's walk invokes a vtable'd host object (slot 0 = draw the
-// standard geometry, slot 1 = draw the screen buffer, slot 2 = clear). The
-// slot-0 implementation lives inside ModelData: it replays the DrawIndexed-
-// Primitive currently recorded at ModelData+0x138 (the snapshot the draw
-// handler staged), wrapped in the effect sandwich SetTechnique (done by the
-// caller, FUN_18001bf80) / Begin / BeginPass(passIndex) / DIP / EndPass /
-// End. A recorded draw whose ModelData+0x160 valid handle is negative returns
-// 0 WITHOUT drawing - the scene-effect carriers never record a draw, so
-// Draw=Geometry inside a scene technique is a silent no-op there.
-// The port replaces the embedded callback with this module-scope record: the
-// object draw path (callbacks.cpp) stages the current DIP parameters around
-// SasExecuteTechnique, and the RunPass kind-0 callback (pass_planner.cpp)
-// consumes them. A null record is the original's "invalid DrawState" -> the
-// callback returns 0 and nothing draws.
-struct SasHostDrawRecord {
-    IDirect3DDevice9* device = nullptr;   // device the DIP replays on
-    unsigned int primitiveType = 0;       // D3DPRIMITIVETYPE
-    int baseVertexIndex = 0;
-    unsigned int minVertexIndex = 0;
-    unsigned int vertexCount = 0;
-    unsigned int startIndex = 0;
-    unsigned int primitiveCount = 0;
-};
-// Stage the record for the technique walk that follows (nullptr clears it -
-// always pair set/clear around one SasExecuteTechnique call).
-void SasSetHostDrawRecord(SasHostDrawRecord* record);
-// The staged record, or nullptr outside an object-draw walk.
-SasHostDrawRecord* SasHostDrawRecordCurrent();
-
-// [FUN_18001b940 table lookup -> technique object] resolve the technique
-// index of a D3DXHANDLE in the SAS model's technique vector (-1 = unknown).
 int SasFindTechniqueIndex(const SasEffect* sas, D3DXHANDLE handle);
 
 }  // namespace mme

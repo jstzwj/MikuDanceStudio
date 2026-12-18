@@ -75,10 +75,8 @@ struct SasResource;
 struct LoadedEffect;
 class ModelData;
 
-// One binding object (the manager map value; original node+0x30). It caches
-// the per-effect handles that the standard apply resolves by name.
 struct MaterialBinding {
-    ID3DXEffect* effect;                              // the target effect
+    ID3DXEffect* effect = nullptr;
     std::string  effectPath;                          // assigned file ("" = pool effect)
     // Compiled-file cache and the assignment's independent runtime instance.
     std::shared_ptr<LoadedEffect> owner;
@@ -89,43 +87,9 @@ struct MaterialBinding {
     // Resource names are scoped to an assignment, never to the engine cache.
     std::map<std::string, unsigned int> offscreenTurns;
     std::map<std::string, D3DXHANDLE, std::less<>> namedHandles;
-    D3DXHANDLE   technique;                           // legacy slot (kept null: the
-                                                     // original has no MainTec0
-                                                     // convention - a null per-draw
-                                                     // selection draws raw)
-    unsigned int passCount;                           // passes in the selected technique
-
-    // The parsed SAS model of the assigned effect (null for plain effects)
-    // and the technique the scene-effect drivers step/resume - EVERY render
-    // turn of the carrier walks this one (first script) technique; the
-    // original's (turn id, carrier) binding records store no per-turn
-    // technique choice (sub_18005A410 reads the record's techniques[0]).
-    // For object effects the technique table below drives the draw instead.
-    SasEffect* sas;
-    int        sceneTechIndex;
-
-    // Per-draw-type technique slot indexed by the host's
-    // ExpGetCurrentTechnic value (1 = object, 2 = object_ss, 3 = shadow,
-    // 4 = edge, 5 = z-plot). MmeApplyModelRenderSnapshot refreshes it per
-    // draw from the selection table below [FUN_18001b940's table lookup];
-    // a null entry falls back to `technique` (also null) -> the raw host
-    // draw, exactly the original's no-selection forward.
-    D3DXHANDLE  techniques[6];
-    unsigned int passCounts[6];
-
-    // [sub_18001DD20 precompute / FUN_18001b940 lookup] the per-MmdPass
-    // technique-selection table, built once per effect assignment with the
-    // model's material count. Modes 0/1 (object, object_ss) hold
-    // materialCount*8 (handle, passCount) entries indexed subset*8 +
-    // (useTexture | useSpheremap<<1 | useToon<<2); modes 2/3/4 (shadow,
-    // edge, zplot) hold materialCount entries indexed by subset alone
-    // (selected with every Use* state false). A null handle entry is "no
-    // technique -> raw host draw". The table stays empty when the effect
-    // has no SAS model or the material count is 0 - every lookup then
-    // misses, which is the original's empty-table behavior (sub_18001DD20's
-    // a2 <= 0 early-out).
-    std::vector<std::pair<D3DXHANDLE, unsigned int> > drawTechniques[5];
-    bool drawTableBuilt;
+    SasEffect* sas = nullptr;
+    int sceneTechIndex = -1;
+    SasTechniqueTable drawTechniques;
 
     struct Parameter {
         D3DXHANDLE handle;
@@ -133,51 +97,20 @@ struct MaterialBinding {
         UINT columns;
         bool light;
     };
-    std::vector<Parameter> parameters;
+    std::vector<Parameter> modelParameters;
+    std::vector<Parameter> passParameters;
     bool parametersResolved = false;
 
-    MaterialBinding()
-        : effect(nullptr), technique(nullptr), passCount(0),
-          sas(nullptr), sceneTechIndex(-1), drawTableBuilt(false) {
-        for (int i = 0; i < 6; ++i) {
-            techniques[i] = nullptr;
-            passCounts[i] = 0;
-        }
+    D3DXHANDLE named(const char* name) const {
+        const auto it = namedHandles.find(name);
+        return it == namedHandles.end() ? nullptr : it->second;
     }
 };
 
-// [0x18005a020] MME_SelectMaterialEffectBinding: ensure the (count, model,
-// subset) bindings exist for the model's assigned effect, then re-apply the
-// binding for the snapshot subset and, for renderClass 0 models, every
-// material subset.
-void MmeSelectMaterialEffectBinding(ModelData* model, void* bindingContext,
-                                    const RenderSnapshot& snap);
+MaterialBinding* MmePrepareModelDraw(ModelData* model, const RenderSnapshot& snap);
 
-// [0x18005eff0] MME_BindMaterialParameter: SetVector/SetMatrix for the
-// material-color semantics (0x18-0x1E, 0x4E). `count` follows the original's
-// SetVector count parameter (4 = float4, 1 = float scalar splat for 0x1E).
-void MmeBindMaterialParameter(ModelData* model, ID3DXEffect* effect, int semantic,
-                              D3DXHANDLE handle, int count);
-
-// [0x18005fb40] MME_BindBooleanParameter: SetBool for the boolean semantics
-// (0x3C-0x45).
-void MmeBindBooleanParameter(ModelData* model, ID3DXEffect* effect, int semantic,
-                             D3DXHANDLE handle);
-
-// The Phase 2 standard apply (what FUN_18001b940's op dispatch reduces to
-// without the SAS op arrays): set the 17 cached standard parameters plus the
-// name-resolved extras for the model/effect pair. Handles are resolved
-// against the TARGET effect (the g_paramHandles cache belongs to the host
-// effect captured at Initialize and is invalid for model effects).
-void MmeBindStandardParameters(ModelData* model, MaterialBinding* binding,
-                               const RenderSnapshot& snap);
-
-// The SAS semantic binding layer (WORLD/WORLDVIEW/WORLDVIEWPROJECTION/
-// VIEW.../POSITION/DIRECTION/OBJECT-annotated Light-Camera dispatch,
-// VIEWPORTPIXELSIZE/TIME/ELAPSEDTIME/MOUSEPOSITION). Resolved through
-// GetParameterBySemantic once per binding; called from the standard apply.
-void MmeBindSemanticParameters(ModelData* model, MaterialBinding* binding,
-                               const RenderSnapshot& snap);
+void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap);
+void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap);
 
 // Accessory attach resolution (MMHack GetAcsAttachedPmd). Called by the pass
 // planner for kind != 1 objects with the accessory ID; records the attached

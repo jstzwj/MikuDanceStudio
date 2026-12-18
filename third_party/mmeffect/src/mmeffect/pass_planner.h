@@ -30,7 +30,7 @@
 //     pending-snapshot clear, the ctx flag resets, the state re-init block
 //     (gated on lastRepeatCount == pass size) and the repeat==0 clear-color
 //     staging (GetClearColor into the per-target map, depth = 1.0f).
-//   - FUN_18005e210 [0x18005e210]: post-effect runner - backgroundDrawnFlag
+//   - FUN_18005e210 [0x18005e210]: post-effect runner - sceneEffectsFinished
 //     gate, binding-context acquire + Capture, the error-report gate, the
 //     GetClearColor + Clear(0,0,7) block (state-block wrapped), the per-model
 //     pass apply (Phase 3) and the Capture/Apply viewport restore.
@@ -51,6 +51,10 @@ namespace mme {
 
 class MmeContext;
 class ModelData;
+struct RenderSnapshot;
+
+void SasEnsureHostCallbacksInstalled();
+void MmeDrawModel(ModelData* model, const RenderSnapshot& snap);
 
 // Production Draw=Buffer callback, also exercised by the GPU regression.
 HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device,
@@ -105,15 +109,8 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
 void MmeRunPostEffectRecord(MmeContext* ctx, ModelData* record, int techIndex,
                             IDirect3DDevice9* device);
 
-// [0x18005da50] FUN_18005da50: the per-repeat first-draw choreography
-// (despite the historical name, not just an error reporter) - state-block
-// capture, the GetRenderState(0xa1) probe, the passPlanB step walk, the
-// null-binding snapshot branch (FUN_180001880) or the bound-record
-// executor (FUN_18005cac0), the passPlanA walk, the queued background
-// replay (FUN_18005d5c0) and the viewport/state restore; on snapshot
-// failure it reports "DirectX Error: <desc> [%08X]" + the localized
-// "Failed to process post effect:" box.
-void MmeReportDrawError(MmeContext* ctx);
+// Start the scene effects once, just before the first model draw.
+void MmeBeginSceneEffects(MmeContext* ctx);
 
 // [0x180055690] FUN_180055690: binding-context pool acquire (the pool holds
 // IDirect3DStateBlock9 objects created with D3DSBT_ALL; borrowed reference,

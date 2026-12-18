@@ -27,6 +27,7 @@
 
 #include <d3d9.h>
 
+#include <wrl/client.h>
 #include "render_snapshot.h"
 #include "render_targets.h"
 
@@ -36,6 +37,20 @@ class ModelData;
 struct MaterialBinding;
 struct SasEffect;
 struct SasResource;
+struct SasTechnique;
+
+struct MmeDrawContext {
+    ModelData* model = nullptr;
+    MaterialBinding* binding = nullptr;
+    SasTechnique* technique = nullptr;
+};
+
+struct MmeVertexIndices {
+    std::map<DWORD, Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9>> declarations;
+    Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> buffer;
+    UINT capacity = 0;
+};
+
 
 // Each slot has two owning caches. The active set only records identities;
 // it does not extend a surface's COM lifetime (original manager +0x1D8).
@@ -152,9 +167,9 @@ public:
     // --- fields (original offsets in comments; ctor FUN_18005b030) ---
     IDirect3DDevice9* device;                 // ctx+0x00 (AddRef'd [ctor L10-14])
     ModelData*        lastDrawnModel;         // ctx+0x08 (pass-change detector [18005d340 L88-98])
-    unsigned char     bindingReadyFlag;       // ctx+0x10 [18005d340 L54,99-105]
-    unsigned char     errorReportedFlag;      // ctx+0x11 [18005d340 L107]
-    unsigned char     backgroundDrawnFlag;    // ctx+0x12 [18005d340 L55; set by the post-effect runner]
+    unsigned char     modelDrawStarted;       // ctx+0x10 [18005d340 L54,99-105]
+    unsigned char     sceneEffectsStarted;      // ctx+0x11 [18005d340 L107]
+    unsigned char     sceneEffectsFinished;    // ctx+0x12 [18005d340 L55; set by the post-effect runner]
     unsigned char     effectEnabled;          // ctx+0x13 ("effect rendering enabled", ctor sets 1
                                               // [ctor L77]; gates OnEndScene/OnClear and the draw path)
     int               lastRepeatCount;        // ctx+0x14 (last ExpGetRenderRepeatCount [18005d340 L37-41])
@@ -292,22 +307,8 @@ public:
     // [0x180060ca0]; Phase 1 uses std::unordered_map).
     std::unordered_map<unsigned long long, ModelData*> modelRegistry;
 
-    // [R3/R8 2026-09; the walk host-self plumbing of sub_18005A410 /
-    // sub_18005A5C0 / sub_18005A2C0] the scene carrier whose technique walk is
-    // CURRENTLY executing. The original threads the carrier's ModelData self
-    // through the walk's host slots - FUN_18005a740 / 0x18005A9C0 take the
-    // carrier as a1 (self = ModelData+0x08) and hand a1-8 (the ModelData) to
-    // sub_18001B5B0 as the parameter-bind host, and the SAS Clear dispatcher
-    // sub_18005AEE0 gates its staged registration on the same carrier's
-    // ModelData+0x364 (the port's renderClass) == 2. The port publishes the
-    // carrier here instead, set around SasExecuteTechniqueStep /
-    // SasResumeTechnique by the three scene drivers (MmeStepSceneRecord /
-    // MmeFinishSceneRecord / MmeFullRunSceneRecord) and null again right after
-    // the walk returns; the host slots (SasHostRunPass / the quad pass) and
-    // MmeStageSceneClearRuntime read it. Null outside those walks: object
-    // -class effects keep their per-draw binding path (MmeApplyModelRenderSnapshot)
-    // untouched, exactly the original's split.
-    ModelData* sceneWalkCarrier;
+    MmeDrawContext activeDraw;
+    MmeVertexIndices vertexIndices;
 
     // ctx+0x1b8/+0x1e0/+0x218 pass-plan containers (Phase 2 pass_planner);
     // ctx+0x148/0x150 pass list read by HandleDrawIndexedPrimitive/

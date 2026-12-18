@@ -26,7 +26,9 @@
 #include <d3d9.h>
 #include <d3dx9.h>
 
+#include <array>
 #include <string>
+#include <vector>
 
 namespace mme {
 
@@ -217,27 +219,8 @@ bool SasGetPassInfo(const SasEffect* sas, int techIndex, int passIndex,
 // Returns true when `subset` may be drawn with `techIndex`.
 bool SasIsSubsetAllowed(const SasEffect* sas, int techIndex, int subset);
 
-// [sub_18001DB50 0x18001DB50-0x18001DD1F] the technique selector. One query
-// = (draw mode, subset, material Use* state):
-//   drawMode     - SasMmdPass value 0..4 (object/object_ss/shadow/edge/zplot)
-//   subset       - material subset index; negative selects nothing
-//   useTexture/useSpheremap/useToon - the CURRENT material's state flags
-// (FUN_18001b940's snapshot+0x56 / 0<sphere_mode / snapshot+0x54).
-// Iterates the technique order vector (sas+0xF8: every technique in
-// declaration order, or ONLY the STANDARDSGLOBAL Script=Technique names
-// when a valid Script annotation replaced the list at 0x18000d072) and
-// returns the
-// FIRST technique whose MmdPass == drawMode, whose Subset ranges contain
-// `subset`, and whose Use* bytes match (0xFF = wildcard, matches either
-// state; an explicit annotation byte requires equality with the material
-// state). A technique that passes those filters but fails the validity check
-// - [System] SkipValidation=false: the ValidateTechnique result (record+8);
-// true: the shader capability check (record+9) [byte_1800D99D9 select at
-// 0x18001dcb3] - is skipped and remembered; when NO valid technique matched,
-// the LAST remembered invalid one is returned as a fallback. The load-time
-// selection-table validation rejects that fallback. *validMatch receives the
-// "found" byte (false only for the invalid fallback; true for a valid match
-// and for the no-match null). Returns D3DXHANDLE; nullptr when nothing matched.
+// Select in script order. If every match fails validation, return the last
+// rejected handle for diagnostics. No matching technique is a valid fallback.
 D3DXHANDLE SasSelectTechnique(const SasEffect* sas, int drawMode, int subset,
                               bool useTexture, bool useSpheremap, bool useToon,
                               bool* validMatch);
@@ -249,20 +232,14 @@ D3DXHANDLE SasSelectTechnique(const SasEffect* sas, int drawMode, int subset,
 // model: the same compiled effect can serve objects with different subsets.
 std::string SasValidateTechniqueSelections(const SasEffect* sas, int materialCount);
 
-// --- execution (implemented in sas_exec.cpp) ---
-//
-// Scene/postprocess techniques execute through the RUNTIME state machine
-// (FUN_18001bbc0 port) with a persisted run state: the pass planner STEPS a
-// technique to the ScriptExternal suspension (the scene turn then renders
-// into the targets the script bound) and RESUMES it after the turn to run
-// the lighting/composite passes. The run-state API (SasRunState /
-// SasCreateRunState / SasExecuteTechniqueStep / SasResumeTechnique) is
-// declared in sas_exec.h, which the engine sources include.
+class SasTechniqueTable {
+public:
+    void build(const SasEffect& effect, int materialCount);
+    int select(int mode, int subset, bool texture, bool sphere, bool toon) const;
 
-// Execute one technique's script + passes for object-class effects (a fresh
-// run state, full run, restore) - the object-draw-side entry.
-void SasExecuteTechnique(SasEffect* sas, IDirect3DDevice9* device, int techIndex,
-                         int subset);
+private:
+    std::array<std::vector<int>, kSasPassZplot + 1> modes_;
+};
 
 // Host callbacks for the steps that live outside the SAS module. All are
 // optional; the defaults implement the D3D-visible behavior directly.

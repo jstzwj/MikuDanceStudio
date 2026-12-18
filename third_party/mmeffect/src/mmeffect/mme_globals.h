@@ -127,26 +127,6 @@ void MmeUpdateFrameTime();
 // GetSamplerState(1,7) query result.
 void MmeInitEffectEngine(IDirect3DDevice9* device, bool mipFilterAvailable);
 
-// ---------------------------------------------------------------------------
-// PHASE 2 SEAM REGISTRY (status after the Phase 2 fill)
-// ---------------------------------------------------------------------------
-// The Phase 1 stubs below moved to their owning Phase 2 modules; the
-// declarations now live with the implementations:
-//   MmeTeardownEffectEngine      -> effect_engine (MmeEngineTerm core)
-//   MmePassBookkeeping           -> pass_planner   [0x18005d130]
-//   MmeUpdatePassBookkeeping     -> pass_planner   [0x18005c510]
-//   MmeRunPostEffect             -> pass_planner   [0x18005e210]
-//   MmeAcquireBindingContext     -> pass_planner   [0x180055690]
-//   MmeReportDrawError           -> pass_planner   [0x18005da50]
-//   MmeAutoSaveEmmForPmm         -> emm_manager    [0x180057290]
-//   MmeFindEffectFileForModel    -> emm_manager    (discovery, no logging)
-//   MmeApplyModelRenderSnapshot  -> material_bind  [0x18005a1e0]
-//   MmeRebuildRenderPassPlan     -> pass_planner   [0x18005b9e0]
-// Remaining stubs (later phases), still declared here:
-//   MmeTickAnimatedTextures      [0x180001320] (anime_texture, Phase 2/4)
-//   MmeInstallUiHooks            [0x180055890] (mme_ui, Phase 4)
-
-// [0x180001320] animated-texture tick on ctx+0x240 (Phase 2 anime_texture).
 void MmeTickAnimatedTextures(MmeContext* ctx);
 
 // [0x180055b10/0x180055800/0x180055890 cluster] host UI install: menu install,

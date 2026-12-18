@@ -224,6 +224,5 @@ void MmeUpdateModelRenderSnapshot(ModelData* model, RenderSnapshot* snap)
     }
 }
 
-// MmeApplyModelRenderSnapshot [0x18005a1e0] is implemented in material_bind.cpp.
 
 } // namespace mme

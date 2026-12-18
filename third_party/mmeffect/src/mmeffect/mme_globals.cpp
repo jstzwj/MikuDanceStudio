@@ -153,16 +153,6 @@ void MmeInitEffectEngine(IDirect3DDevice9* device, bool mipFilterAvailable)
     MmeEngineInit(device, mipFilterAvailable);
 }
 
-// --- PHASE 2 SEAM REGISTRY --------------------------------------------------
-// The former Phase 1 stub bodies were filled by the Phase 2 modules:
-//   effect_engine.cpp  : MmeTeardownEffectEngine (as MmeEngineTerm)
-//   pass_planner.cpp   : MmePassBookkeeping / MmeUpdatePassBookkeeping /
-//                        MmeRunPostEffect / MmeAcquireBindingContext /
-//                        MmeReportDrawError / MmeRebuildRenderPassPlan
-//   emm_manager.cpp    : MmeAutoSaveEmmForPmm / MmeFindEffectFileForModel
-//   material_bind.cpp  : MmeApplyModelRenderSnapshot (via render_snapshot.h)
-// The remaining seams stay here.
-
 void MmeTickAnimatedTextures(MmeContext* ctx)
 {
     // [0x180001320] Phase 4: the ctx+0x240 animated-texture tick

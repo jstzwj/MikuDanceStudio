@@ -45,276 +45,75 @@ namespace {
 
 using namespace mme;
 
-// [0x18005d340] MME_HandleDrawIndexedPrimitive port.
-void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device,
-                                   unsigned int type, int baseVertexIndex,
+void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device, unsigned int type, int baseVertexIndex,
                                    unsigned int minVertexIndex, unsigned int vertexCount,
                                    unsigned int startIndex, unsigned int primitiveCount)
 {
-    MmeContext* ctx = g_context;
-    if (ctx == nullptr) {
-        return; // divergence guard: the original derefs the context unconditionally
-    }
+    auto* ctx = g_context;
+    if (!ctx)
+        return;
 
-    // [L37-41] pass-change detection on the host repeat count.
     if (ctx->lastRepeatCount != 0) {
-        int repeat = ExpGetRenderRepeatCount();
+        const int repeat = ExpGetRenderRepeatCount();
         if (repeat != ctx->lastRepeatCount) {
             ctx->lastRepeatCount = repeat;
-            MmePassBookkeeping(ctx);               // FUN_18005d130
+            MmePassBookkeeping(ctx);
         }
     }
 
-    // [L43-51] effects disabled: forward the draw unless the engine is inside
-    // its own binding pass (ctx+0x168 != 0).
-    if (ctx->effectEnabled == 0) {
-        if (ctx->currentBindingObject != nullptr) {
-            return;
-        }
-        if (device != nullptr) {
-            // device slot 0x290 = DrawIndexedPrimitive pass-through [L49].
-            device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
-                                         baseVertexIndex, minVertexIndex,
-                                         vertexCount, startIndex, primitiveCount);
-        }
+    RenderSnapshot snap{};
+    snap.enabled = 1;
+    snap.primitive_type = type;
+    snap.base_vertex_index = baseVertexIndex;
+    snap.min_vertex_index = minVertexIndex;
+    snap.vertex_count = vertexCount;
+    snap.start_index = startIndex;
+    snap.primitive_count = primitiveCount;
+    if (!ctx->effectEnabled) {
+        if (!ctx->currentBindingObject)
+            snap.drawIndexed(device);
         return;
     }
 
-    int drawType = GetCurrentDrawType();           // [L52]
+    const int drawType = GetCurrentDrawType();
+    snap.draw_type = drawType;
     if (drawType == 0) {
-        if (ctx->bindingReadyFlag != 0) {          // ctx+0x10 [L54]
-            if (ctx->backgroundDrawnFlag == 0) {   // ctx+0x12 [L55]
-                MmeRunPostEffect(ctx);             // FUN_18005e210
-            }
-            if (ctx->currentBindingObject != nullptr) {   // [L58]
-                return;
-            }
-            if (device != nullptr) {
-                device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
-                                             baseVertexIndex, minVertexIndex,
-                                             vertexCount, startIndex, primitiveCount);
-            }
-            return;
+        if (ctx->modelDrawStarted) {
+            MmeRunPostEffect(ctx);
+            if (!ctx->currentBindingObject)
+                snap.drawIndexed(device);
+        } else if (!ctx->currentBindingObject) {
+            auto* block = static_cast<IDirect3DStateBlock9*>(MmeAcquireBindingContext(ctx));
+            if (block)
+                block->Capture();
+            snap.binding_context = block;
+            ctx->pendingSnapshots.push_back(snap);
         }
-        // ctx+0x10 clear: fall through to the snapshot path [L63-66 /
-        // big-C LAB_18005d444].
-        if (ctx->currentBindingObject != nullptr) {
-            return;
-        }
-    } else if (drawType == 5) {
-        // [L67-70] z-plot path: swallow while the engine holds a binding pass.
-        if (ctx->currentBindingObject != nullptr) {
-            return;
-        }
+        return;
     }
+    if (drawType == 5 && ctx->currentBindingObject)
+        return;
 
-    // [L71-84] build the 0x220 record on the stack. The original leaves the
-    // reserved fields uninitialized; we zero the record first (defensive,
-    // documented).
-    RenderSnapshot snap;
-    memset(&snap, 0, sizeof(snap));
-    snap.enabled = 1;                              // [L72]
-    snap.primitive_type = type;                    // [L76]
-    snap.base_vertex_index = baseVertexIndex;      // [L77]
-    snap.min_vertex_index = minVertexIndex;        // [L78]
-    snap.vertex_count = vertexCount;               // [L79]
-    snap.start_index = startIndex;                 // [L73]
-    snap.primitive_count = primitiveCount;         // [L74]
-    snap.binding_context = nullptr;                // [L75]
-    snap.draw_type = drawType;                     // [L80 local_22c]
+    const auto id = GetCurrentModelID();
+    auto* model = ctx->lastDrawnModel;
+    if (!model || model->objectId() != id)
+        model = MmeFindOrCreateModelEntry(id);
+    if (!model)
+        return;
 
-    if (drawType == 0) {
-        // [L81-85] background/gizmo: acquire the binding context and queue the
-        // record for the post-effect runner (FUN_180060140 push, ctx+0x98).
-        void* bindingContext = MmeAcquireBindingContext(ctx);
-        snap.binding_context = bindingContext;
-        // [L83] slot 0x20 on the context = IDirect3DStateBlock9::Capture -
-        // the queued record replays through Apply(), so the device state at
-        // queue time must be captured into the pooled block now.
-        if (bindingContext != nullptr) {
-            static_cast<IDirect3DStateBlock9*>(bindingContext)->Capture();
-        }
-        ctx->pendingSnapshots.push_back(snap);
-    } else {
-        // [L86-113] resolve the model for the current draw.
-        unsigned long long id = GetCurrentModelID();               // [L87]
-        ModelData* model = ctx->lastDrawnModel;
-        if (model == nullptr || model->objectId() != id) {          // [L88-92]
-            model = MmeFindOrCreateModelEntry(id);                  // [L90]
-        }
-        if (model != nullptr) {
-            // [sub_18002CA80 @0x18002ce6e / FUN_18002DB10] the [n].show=false
-            // subset gate: the original inserts a NULL LoadedEffect node for
-            // the (owner, object, subset) key at binding rebuild, so the
-            // subset's draw lookup hits the null binding and is swallowed
-            // while effects drive the frame (effects disabled forwards it
-            // again). Effective visibility resolves subset-first with the
-            // whole-object row as fallback, defaulting to visible.  The gate
-            // must read the CURRENT subset index, which only
-            // MmeUpdateModelRenderSnapshot -> MmeCaptureCurrentRenderState
-            // (GetCurrentSubsetIndex) fills in - snap was just zeroed above,
-            // so checking before the update would always test subset 0.
-            // [L94] snapshot update runs whenever the model resolved.
-            MmeUpdateModelRenderSnapshot(model, &snap);
-            if (!MmeInOffscreenRenderTurn() &&
-                !MmeEmmEffectiveSubsetShown(model, snap.subset_index)) {
-                return;
-            }
-            // [offscreen DefaultEffect "hide" gate; sub_18002CA80/
-            // sub_18002DB10/sub_18005A1E0] A "hide" row of the offscreen the
-            // suspended scene technique renders into resolves the model to
-            // NO binding: the owner-keyed entry is inserted with a null
-            // binding pointer (sub_18002DB10 returns the record+48 hide
-            // flag), sub_18002D910 returns null and sub_18005A1E0 never
-            // invokes the model+8 draw callback - the draw is dropped
-            // before the draw-type gate, so every pass (object/ss/shadow/
-            // edge/zplot) of the model is swallowed for the whole window.
-            // Resolve the active turn's own rows; scene script target
-            // changes do not redefine which assignment table is in force.
-            if (MmeInOffscreenRenderTurn() &&
-                MmeOffscreenDefaultEffectHides(model, snap.subset_index)) {
-                return;
-            }
-            // [L93-97] apply gate: draw types 1/2 always; others only when
-            // the model is a normal object (scriptClass != 1 && class 0).
-            if (drawType == 1 || drawType == 2 ||
-                (model->scriptClass() != 1 && model->renderClass() == 0)) {
-                if (ctx->lastDrawnModel == nullptr || ctx->lastDrawnModel != model ||
-                    (model->scriptClass() != 1 && model->renderClass() == 0)) {
-                    ctx->lastDrawnModel = model;                    // [L98]
-                    if (ctx->bindingReadyFlag == 0) {               // [L99-105]
-                        ctx->bindingReadyFlag = (drawType != 5) ? 1 : 0;
-                    }
-                    if (model->renderClass() != 1 && model->renderClass() != 2) {  // [L106]
-                        if (ctx->bindingReadyFlag != 0 && ctx->errorReportedFlag == 0) {  // [L107]
-                            MmeReportDrawError(ctx);                // FUN_18005da50
-                        }
-                        // [L110] MME_ApplyModelRenderSnapshot (Phase 2 seam).
-                        MmeApplyModelRenderSnapshot(model, ctx->currentBindingObject, snap);
-                    }
-                }
-            }
-            // [fcn_18005d340 L118-127] scene-effect carriers (renderClass 1/2)
-            // never draw as objects - their record drives the frame through
-            // the pass planner instead (no technique draw, no raw forward).
-            if (model->renderClass() == 1 || model->renderClass() == 2) {
-                return;
-            }
-            // The technique-pass draw wrapper [FUN_18001b940 -> the SAS walk
-            // FUN_18001bbc0]: every object draw goes through the assigned
-            // effect's technique walk, exactly like the original - the walk
-            // executes the technique/pass Script annotations (Pass= ordering,
-            // RenderColorTarget=/RenderDepthStencilTarget=, ClearSetColor/
-            // ClearSetDepth/Clear=, Draw=Buffer, LoopByCount/LoopGetIndex/
-            // LoopEnd) and draws the recorded geometry per pass through the
-            // host kind-0 callback (the ModelData+0x08 slot-0 op
-            // FUN_18005a740: Begin / BeginPass / the recorded DIP / EndPass /
-            // End, SetTechnique already ran in the walk).
-            bool drewThroughEffect = false;
-            if (drawType == 1 || drawType == 2 || drawType == 3 ||
-                drawType == 4 || drawType == 5) {
-                // Resolve the active turn's explicit DefaultEffect row.
-                // Resource declaration alone never supplies a root binding:
-                // missing/hide suppress the draw; none uses the host draw.
-                MaterialBinding* binding = nullptr;
-                bool swallowOffscreenDraw = false;
-                const bool offscreenWindow = MmeInOffscreenRenderTurn();
-                if (offscreenWindow) {
-                    if (MmeHasOffscreenDefaultEffectRow(model, snap.subset_index)) {
-                        binding = MmeResolveOffscreenDefaultBinding(model, snap.subset_index);
-                    } else {
-                        // No entry for this turn: do not draw through the root binding.
-                        swallowOffscreenDraw = true;
-                    }
-                } else {
-                    binding = MmeFindMaterialBinding(
-                        0, model, snap.subset_index, true);
-                    if (binding == nullptr && snap.subset_index >= 0) {
-                        const auto& subsets = model->subsetEffects();
-                        auto assigned = subsets.find(snap.subset_index);
-                        if (assigned != subsets.end() && !assigned->second.empty()) {
-                            binding = MmeResolveSubsetEffectBinding(
-                                model, snap.subset_index, assigned->second);
-                        }
-                    }
-                    if (binding == nullptr) {
-                        binding = MmeActiveModelBinding(model);
-                    }
-                }
-                if (swallowOffscreenDraw) {
-                    // [0x18005a270/0x18005a2a4] Lookup returns 0: do not call the draw callback;
-                    // swallow the entire draw (neither the effect nor a raw DIP runs).
-                    return;
-                }
-                D3DXHANDLE technique = nullptr;
-                if (binding != nullptr && binding->effect != nullptr &&
-                    drawType >= 1 && drawType <= 5) {
-                    // The per-draw selection table slot (MmeRefreshDrawTechnique
-                    // installed it from MmeApplyModelRenderSnapshot above). The
-                    // legacy binding->technique slot is always null by design
-                    // (material_bind.h) - a null selection is the original's
-                    // "no technique" and forwards the raw host draw below.
-                    technique = binding->techniques[drawType];
-                }
-                // [FUN_18001B940 0x18001b9ec `*a1 && v8 && !a1+57`] exactly
-                // three conditions fall back to the host slot-0 plain draw
-                // `(**a7)(a7, 0, 0)`: no effect, no technique handle, or the
-                // latched run-failed flag. A NON-NULL technique with ZERO
-                // passes is NOT one of them - the walk runs zero passes, the
-                // draw callback never fires and the subset stays HIDDEN (the
-                // MME "empty technique hides the subset" mechanism; the old
-                // expectedPasses > 0 gate here broke it by un-hiding such
-                // subsets through the raw host draw).
-                const bool sasRunFailed =
-                    (binding != nullptr && binding->sas != nullptr &&
-                     binding->sas->runFailed);
-                if (!sasRunFailed &&
-                    binding != nullptr && binding->effect != nullptr &&
-                    binding->sas != nullptr && technique != nullptr) {
-                    int techIndex = SasFindTechniqueIndex(binding->sas,
-                                                          technique);
-                    if (techIndex >= 0) {
-                        // Stage the recorded DIP for the walk's kind-0 host
-                        // callback [FUN_18005a740 replays the ModelData+0x138
-                        // record]. The standard parameters were applied by
-                        // MmeApplyModelRenderSnapshot above (the original
-                        // re-applies them per pass inside slot 0 via
-                        // sub_18001B5B0 - equivalent here, the D3DX parameters
-                        // stay bound on the effect between Begin/End).
-                        SasHostDrawRecord drawRecord;
-                        drawRecord.device = device;
-                        drawRecord.primitiveType = type;
-                        drawRecord.baseVertexIndex = baseVertexIndex;
-                        drawRecord.minVertexIndex = minVertexIndex;
-                        drawRecord.vertexCount = vertexCount;
-                        drawRecord.startIndex = startIndex;
-                        drawRecord.primitiveCount = primitiveCount;
-                        SasSetHostDrawRecord(&drawRecord);
-                        SasExecuteTechnique(binding->sas, device, techIndex,
-                                            snap.subset_index);
-                        SasSetHostDrawRecord(nullptr);
-                        drewThroughEffect = true;
-                    }
-                }
-            }
-            if (!drewThroughEffect) {
-                // [FUN_18001b940 fallback] the original's op walk falls back
-                // to the raw recorded draw whenever the binding has no effect
-                // or no usable technique op list (the binding's error latch
-                // takes the same path after a Begin failure). Never swallow
-                // the model: an object without an effect (or with an effect
-                // that cannot begin) renders through the host pipeline, which
-                // is what the original does and what keeps the viewport from
-                // going blank while effects are enabled.
-                if (device != nullptr) {
-                    device->DrawIndexedPrimitive(
-                        static_cast<D3DPRIMITIVETYPE>(type),
-                        baseVertexIndex, minVertexIndex, vertexCount,
-                        startIndex, primitiveCount);
-                }
-            }
-        }
-    }
+    MmeUpdateModelRenderSnapshot(model, &snap);
+    const bool geometry = model->scriptClass() != kSasClassScene && model->renderClass() == 0;
+    if (!geometry && (ctx->lastDrawnModel == model || (drawType != 1 && drawType != 2)))
+        return;
+
+    ctx->lastDrawnModel = model;
+    if (drawType != 5)
+        ctx->modelDrawStarted = 1;
+    if (model->renderClass() == 1 || model->renderClass() == 2)
+        return;
+    if (ctx->modelDrawStarted && !ctx->sceneEffectsStarted)
+        MmeBeginSceneEffects(ctx);
+    MmeDrawModel(model, snap);
 }
 
 // [0x18005d250] FUN_18005d250 - OnDrawPrimitive handler.
@@ -337,7 +136,7 @@ void MmeHandleDrawPrimitive(IDirect3DDevice9* device,
     }
 
     if (ctx->effectEnabled != 0) {
-        if (ctx->bindingReadyFlag == 0) {          // [L74781]
+        if (ctx->modelDrawStarted == 0) {          // [L74781]
             // [L74782-74791] queue a background record (enabled = 0) and
             // return WITHOUT forwarding the draw.
             RenderSnapshot snap;
@@ -356,7 +155,7 @@ void MmeHandleDrawPrimitive(IDirect3DDevice9* device,
             ctx->pendingSnapshots.push_back(snap);                  // [L74790]
             return;
         }
-        if (ctx->backgroundDrawnFlag == 0) {       // [L74793]
+        if (ctx->sceneEffectsFinished == 0) {       // [L74793]
             MmeRunPostEffect(ctx);                 // FUN_18005e210
         }
     }

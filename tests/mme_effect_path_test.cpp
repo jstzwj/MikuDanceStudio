@@ -342,7 +342,8 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     };
     auto advance = [&](DWORD tick, float cursor, bool edit, float time, float delta, float dt2) {
         mme::g_effectTime.advance(tick, cursor, edit);
-        mme::MmeBindStandardParameters(&model, &binding, snap);
+        mme::MmeBindModelParameters(&model, &binding, snap);
+        mme::MmeBindPassParameters(&model, &binding, snap);
         Check(Read(effect, "T") == time && Read(effect, "DT") == delta &&
                   Read(effect, "T2") == cursor && Read(effect, "DT2") == dt2,
               "time semantics during editing, playback, seek and stop");
@@ -373,6 +374,20 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
           "per-material texture modulation");
     Check(effect->GetFloatArray("MaterialColor", v, 3) == S_OK && v[1] == 0.625f,
           "material color follows the current subset");
+    const auto originalWorld = matrix("WVP");
+    snap.texture_multiply.b = 0.125f;
+    snap.model_world.m[3][0] += 5.0f;
+    mme::MmeBindPassParameters(&model, &binding, snap);
+    Check(effect->GetFloatArray("Tint", v, 4) == S_OK && v[2] == 0.125f &&
+              matrix("WVP")._41 == originalWorld._41,
+          "Pass parameters refresh material values without rebinding the model transform");
+    snap.texture_multiply.b = 0.375f;
+    mme::MmeBindModelParameters(&model, &binding, snap);
+    Check(effect->GetFloatArray("Tint", v, 4) == S_OK && v[2] == 0.125f &&
+              matrix("WVP")._41 == originalWorld._41 + 5.0f,
+          "Model parameters refresh the transform independently from material values");
+    snap.model_world = world;
+
     model.passPlanScratch().flag = 1;
     model.planMatrix() = world;
     owner.planMatrix() = shadow;

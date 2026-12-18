@@ -122,7 +122,7 @@ void CheckOffscreenTurns(IDirect3DDevice9* real) {
         Check(ctx.clearColorMap.size() == (offscreen.hasClearColor ? 2u : 0u) &&
               ctx.clearDepthMap.size() == (offscreen.hasClearDepth ? 1u : 0u),
               "only explicit clears enter the snapshot history");
-        ctx.backgroundDrawnFlag = 1;
+        ctx.sceneEffectsFinished = 1;
         ctx.lastRepeatCount = 0;
         mme::MmePassBookkeeping(&ctx);
         D3DVIEWPORT9 restored{};
@@ -140,7 +140,7 @@ void CheckOffscreenTurns(IDirect3DDevice9* real) {
     Hr(real->SetRenderTarget(0, target.get()), "redirect suspended target");
     Hr(real->SetDepthStencilSurface(targetDepth.get()), "redirect suspended depth");
     ctx.passPlanB.push_back(&carrier);
-    ctx.errorReportedFlag = 1;
+    ctx.sceneEffectsStarted = 1;
     mme::MmeRunPostEffect(&ctx);
     auto afterAbort = Bound(real);
     D3DVIEWPORT9 restored{};

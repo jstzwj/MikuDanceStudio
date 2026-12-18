@@ -4,6 +4,7 @@
 #include "mme_globals.h"
 #include "model_data.h"
 #include "sas_exec.h"
+#include "d3d9_device_fixture.hpp"
 #include <d3dx9.h>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,20 @@ template<class T> struct Com {
     ~Com() { if (p) p->Release(); }
     T* operator->() const { return p; }
 };
+struct GeometryDevice : SnapshotDeviceFixture {
+    using SnapshotDeviceFixture::SnapshotDeviceFixture;
+    int draws = 0;
+    bool fail = false;
+
+    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT base, UINT first,
+                                                    UINT count, UINT start, UINT primitives) override {
+        ++draws;
+        if (fail)
+            return E_FAIL;
+        return real->DrawIndexedPrimitive(type, base, first, count, start, primitives);
+    }
+};
+
 struct Window {
     HWND handle = CreateWindowW(L"STATIC", L"MME buffer regression", WS_OVERLAPPED,
                                 0, 0, 64, 64, nullptr, nullptr,
@@ -173,6 +188,150 @@ int main() {
     // its size selection. Intermediate pass viewports must not replace the
     // BeginScene size or the active offscreen turn's size.
     {
+        const char geometrySource[] = R"(
+            struct Output { float4 p : POSITION; float ok : TEXCOORD0; };
+            Output VS(float4 p : POSITION, float index : PSIZE15) {
+                Output o;
+                o.p = p;
+                o.ok = abs(index - (p.x > 0 ? 2 : p.y > 0 ? 1 : 0)) < 0.01 ? 1 : 0;
+                return o;
+            }
+            float4 PS(float ok : TEXCOORD0) : COLOR0 { return float4(1-ok,ok,0,1); }
+            technique Main < string MMDPass = "object"; > {
+                pass P { VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS(); }
+            }
+            technique Empty < string MMDPass = "shadow"; > {}
+            technique Outline < string MMDPass = "edge"; > {
+                pass P { VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS(); }
+            }
+        )";
+        Com<ID3DXEffect> geometry;
+        REQUIRE_HR(createEffect(device.p, geometrySource, sizeof(geometrySource)-1,
+            nullptr, nullptr, 0, nullptr, &geometry.p, nullptr));
+        using Parsed = std::unique_ptr<mme::SasEffect, decltype(&mme::SasUnload)>;
+        Parsed parsed(mme::SasParse(geometry.p, "geometry.fx", device.p), &mme::SasUnload);
+        if (!parsed || parsed->techniques.empty() || parsed->techniques[0].passes.empty() ||
+            !parsed->techniques[0].passes[0].needsPsize15) {
+            std::fprintf(stderr, "PSIZE15 input was not recognized\n");
+            return 1;
+        }
+
+        GeometryDevice recording(device.p);
+        mme::MmeContext context(&recording);
+        mme::ModelData model(&recording, 101, "geometry.x", 0, 1, nullptr);
+        mme::EffectOwnerManager manager;
+        struct RestoreGlobals {
+            mme::MmeContext* context = mme::g_context;
+            mme::EffectOwnerManager* manager = mme::g_ownerManager;
+            ~RestoreGlobals() {
+                mme::g_context = context;
+                mme::g_ownerManager = manager;
+            }
+        } restore;
+        mme::g_context = &context;
+        mme::g_ownerManager = &manager;
+        mme::SasEnsureHostCallbacksInstalled();
+        auto* binding = mme::MmeEnsureMaterialBinding(0, &model, -1, geometry.p, "", nullptr);
+        binding->sas = parsed.get();
+        binding->drawTechniques.build(*parsed, 1);
+
+        const float positions[] = {-1,-1,0, -1,3,0, 3,-1,0};
+        const WORD order[] = {0,1,2};
+        Com<IDirect3DVertexBuffer9> vb;
+        Com<IDirect3DIndexBuffer9> ib;
+        REQUIRE_HR(device->CreateVertexBuffer(sizeof positions, D3DUSAGE_WRITEONLY, D3DFVF_XYZ,
+                                              D3DPOOL_MANAGED, &vb.p, nullptr));
+        REQUIRE_HR(device->CreateIndexBuffer(sizeof order, D3DUSAGE_WRITEONLY, D3DFMT_INDEX16,
+                                             D3DPOOL_MANAGED, &ib.p, nullptr));
+        void* data = nullptr;
+        REQUIRE_HR(vb->Lock(0, 0, &data, 0));
+        std::memcpy(data, positions, sizeof positions);
+        REQUIRE_HR(vb->Unlock());
+        REQUIRE_HR(ib->Lock(0, 0, &data, 0));
+        std::memcpy(data, order, sizeof order);
+        REQUIRE_HR(ib->Unlock());
+        REQUIRE_HR(device->SetStreamSource(0, vb.p, 0, 3 * sizeof(float)));
+        REQUIRE_HR(device->SetFVF(D3DFVF_XYZ));
+        REQUIRE_HR(device->SetIndices(ib.p));
+        REQUIRE_HR(device->SetRenderState(D3DRS_ZENABLE, FALSE));
+        REQUIRE_HR(device->SetRenderState(D3DRS_LIGHTING, FALSE));
+        REQUIRE_HR(device->SetRenderState(D3DRS_STENCILENABLE, FALSE));
+        REQUIRE_HR(device->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE));
+        REQUIRE_HR(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xffff0000, 1, 0));
+
+        mme::RenderSnapshot snap{};
+        snap.enabled = 1;
+        snap.primitive_type = D3DPT_TRIANGLELIST;
+        snap.vertex_count = 3;
+        snap.primitive_count = 1;
+        snap.effect_file_used = 1;
+        auto draw = [&](int mode) {
+            snap.draw_type = mode + 1;
+            snap.draw_type_index = mode;
+            mme::MmeDrawModel(&model, snap);
+        };
+        auto restored = [&] {
+            Com<IDirect3DVertexBuffer9> stream;
+            UINT offset = 0, stride = 0;
+            DWORD fvf = 0;
+            return device->GetStreamSource(1, &stream.p, &offset, &stride) == S_OK && !stream.p &&
+                   device->GetFVF(&fvf) == S_OK && fvf == D3DFVF_XYZ && !context.activeDraw.model;
+        };
+        REQUIRE_HR(device->BeginScene());
+        draw(mme::kSasPassObject);
+        REQUIRE_HR(device->EndScene());
+        check(recording.draws == 1 && !parsed->runFailed && restored(),
+              "Geometry restores the declaration and removes the temporary index stream");
+        REQUIRE_HR(device->GetRenderTargetData(backBuffer.p, readback.p));
+        REQUIRE_HR(readback->LockRect(&locked, nullptr, D3DLOCK_READONLY));
+        std::memcpy(&pixel, static_cast<const char*>(locked.pBits) + 32 * locked.Pitch + 32 * 4, 4);
+        REQUIRE_HR(readback->UnlockRect());
+        check((pixel & 0xffffff) == 0x00ff00, "PSIZE15 provides the three vertex indices in order");
+
+        const char hostSource[] =
+            "technique Host { pass Base { FillMode = SOLID; } pass Edge { FillMode = WIREFRAME; } }";
+        Com<ID3DXEffect> host;
+        REQUIRE_HR(createEffect(device.p, hostSource, sizeof(hostSource)-1, nullptr, nullptr,
+                                0, nullptr, &host.p, nullptr));
+        REQUIRE_HR(host->SetTechnique(host->GetTechnique(0)));
+        REQUIRE_HR(device->BeginScene());
+        UINT passCount = 0;
+        REQUIRE_HR(host->Begin(&passCount, 0));
+        REQUIRE_HR(host->BeginPass(1));
+        auto* previousEffect = mme::g_currentEffect;
+        mme::g_currentEffect = host.p;
+        draw(mme::kSasPassEdge);
+        mme::g_currentEffect = previousEffect;
+        DWORD fill = 0;
+        REQUIRE_HR(device->GetRenderState(D3DRS_FILLMODE, &fill));
+        check(fill == D3DFILL_SOLID && recording.draws == 2 && restored(),
+              "An edge pass reopens host pass zero and restores the vertex declaration");
+        REQUIRE_HR(host->EndPass());
+        REQUIRE_HR(host->End());
+
+        recording.draws = 0;
+        snap.subset_index = -1;
+        draw(mme::kSasPassObject);
+        check(recording.draws == 0, "A negative subset has no geometry");
+        snap.subset_index = 0;
+        draw(mme::kSasPassShadow);
+        check(recording.draws == 0, "An intentionally empty technique suppresses geometry");
+        draw(mme::kSasPassZplot);
+        check(recording.draws == 1, "An unmatched technique forwards the original draw once");
+        recording.fail = true;
+        draw(mme::kSasPassObject);
+        check(parsed->runFailed && recording.draws == 2 && restored(),
+              "Pass failure cleans the index stream without replaying the failed draw");
+        recording.fail = false;
+        REQUIRE_HR(geometry->EndPass());
+        REQUIRE_HR(geometry->End());
+        draw(mme::kSasPassObject);
+        check(recording.draws == 3 && parsed->runFailed && restored(),
+              "Further draws bypass a failed effect");
+        REQUIRE_HR(device->EndScene());
+    }
+
+    {
         const char viewportSource[] =
             "float2 ViewSize : VIEWPORTPIXELSIZE;\n"
             "float4 PS() : COLOR0 { return float4(ViewSize,0,1); }\n"
@@ -207,7 +366,8 @@ int main() {
         mme::g_beginViewport = {0, 0, 1024, 512, 0.0f, 1.0f};
         D3DVIEWPORT9 intermediate = {0, 0, 256, 128, 0.0f, 1.0f};
         REQUIRE_HR(device->SetViewport(&intermediate));
-        mme::MmeBindStandardParameters(&model, &binding, snapshot);
+        mme::MmeBindModelParameters(&model, &binding, snapshot);
+        mme::MmeBindPassParameters(&model, &binding, snapshot);
         const D3DXHANDLE viewSize = viewportEffect->GetParameterByName(nullptr, "ViewSize");
         check(viewSize != nullptr, "VIEWPORTPIXELSIZE test parameter missing");
         float size[2] = {};
@@ -221,7 +381,8 @@ int main() {
         intermediate.Width = 160;
         intermediate.Height = 90;
         REQUIRE_HR(device->SetViewport(&intermediate));
-        mme::MmeBindStandardParameters(&model, &binding, snapshot);
+        mme::MmeBindModelParameters(&model, &binding, snapshot);
+        mme::MmeBindPassParameters(&model, &binding, snapshot);
         REQUIRE_HR(viewportEffect->GetFloatArray(viewSize, size, 2));
         check(size[0] == 640 && size[1] == 360,
               "VIEWPORTPIXELSIZE must use offscreen turn dimensions, not the 160x90 viewport");

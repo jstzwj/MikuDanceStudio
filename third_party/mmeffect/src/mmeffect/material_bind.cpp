@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <wrl/client.h>
 
 #include "MMDExport.h"   // ExpGetPmdMaterial / ExpGetAcsMaterial
 #include "mmhack_api.h"  // GetBlendMode / GetCurrentEffect
@@ -22,91 +23,41 @@ namespace mme {
 
 namespace {
 
-// [0x18005ee60] FUN_18005ee60 - fixed-function edge-color read: requires the
-// current FVF to be exactly 66 (D3DFVF_XYZ | D3DFVF_DIFFUSE), then walks
-// index[start_index] of the bound index buffer and reads the DWORD at vertex
-// offset +12 (the diffuse slot of that 16-byte XYZ+DIFFUSE layout). Ported
-// with the standard device calls (GetIndices/GetStreamSource + Lock with
-// D3DLOCK_READONLY|NOSYSLOCK = 0x1010, matching big-C 76042-76067). Returns
-// 0 when the read is impossible.
-unsigned int MmeReadVertexDiffuseColor(IDirect3DDevice9* device, int baseVertexIndex,
-                                       int startIndex)
+using Microsoft::WRL::ComPtr;
+
+DWORD MmeReadVertexDiffuseColor(IDirect3DDevice9* device, int baseVertexIndex, int startIndex)
 {
-    if (device == nullptr) {
-        return 0;
-    }
     DWORD fvf = 0;
-    if (FAILED(device->GetFVF(&fvf)) ||
-        fvf != (D3DFVF_XYZ | D3DFVF_DIFFUSE)) {   // [big-C 76036-76038] FVF != 66
+    if (!device || FAILED(device->GetFVF(&fvf)) || fvf != (D3DFVF_XYZ | D3DFVF_DIFFUSE))
         return 0;
-    }
-    IDirect3DIndexBuffer9* indexBuffer = nullptr;
-    if (FAILED(device->GetIndices(&indexBuffer)) || indexBuffer == nullptr) {
-        return 0;
-    }
-    D3DINDEXBUFFER_DESC indexDesc;
-    memset(&indexDesc, 0, sizeof(indexDesc));
-    indexBuffer->GetDesc(&indexDesc);            // buffer slot 0x68 [big-C 76046]
-    if (indexDesc.Format != D3DFMT_INDEX16 && indexDesc.Format != D3DFMT_INDEX32) {
-        indexBuffer->Release();
-        return 0;
-    }
-    unsigned int indexStride =
-        (indexDesc.Format == D3DFMT_INDEX32) ? 4u : 2u;   // [big-C 76047-76050]
 
-    unsigned int vertexIndex = 0;
-    {
-        void* locked = nullptr;
-        // Lock(start_index * stride, stride, &ptr, 0x1010) [big-C 76051-76052]
-        if (FAILED(indexBuffer->Lock(static_cast<UINT>(startIndex) * indexStride,
-                                     indexStride, &locked, 0x1010)) || locked == nullptr) {
-            indexBuffer->Release();
-            return 0;
-        }
-        if (indexStride == 4u) {
-            vertexIndex = *static_cast<unsigned int*>(locked);       // [big-C 76055]
-        } else {
-            vertexIndex = *static_cast<unsigned short*>(locked);     // [big-C 76058]
-        }
-        indexBuffer->Unlock();                                       // [big-C 76060]
-        indexBuffer->Release();
-        indexBuffer = nullptr;
-    }
-
-    IDirect3DVertexBuffer9* vertexBuffer = nullptr;
-    UINT streamOffset = 0;
-    UINT streamStride = 0;
-    if (FAILED(device->GetStreamSource(0, &vertexBuffer, &streamOffset, &streamStride)) ||
-        vertexBuffer == nullptr || streamStride == 0) {
-        if (vertexBuffer != nullptr) {
-            vertexBuffer->Release();
-        }
+    ComPtr<IDirect3DIndexBuffer9> indices;
+    D3DINDEXBUFFER_DESC desc{};
+    if (FAILED(device->GetIndices(&indices)) || !indices || FAILED(indices->GetDesc(&desc)))
         return 0;
-    }
-    unsigned int value = 0;
-    {
-        void* locked = nullptr;
-        // Lock(stride*vertex + base_vertex_index + offset, stride, 0x1010)
-        // [big-C 76063-76066; the original adds base_vertex_index raw].
-        UINT offset = streamOffset + streamStride * vertexIndex +
-                      static_cast<UINT>(baseVertexIndex);
-        if (FAILED(vertexBuffer->Lock(offset, streamStride, &locked, 0x1010)) ||
-            locked == nullptr) {
-            vertexBuffer->Release();
-            return 0;
-        }
-        // [big-C 76067] v12[3]: the DWORD at vertex offset +12, the diffuse
-        // slot of the FVF-66 (XYZ + DIFFUSE) vertex layout.
-        value = static_cast<unsigned int*>(locked)[3];
-        vertexBuffer->Unlock();
-        vertexBuffer->Release();
-    }
-    return value;
+    const UINT size = desc.Format == D3DFMT_INDEX32 ? sizeof(DWORD) : sizeof(WORD);
+    constexpr DWORD flags = D3DLOCK_READONLY | D3DLOCK_NOOVERWRITE;
+    void* data = nullptr;
+    if (FAILED(indices->Lock(startIndex * size, size, &data, flags)))
+        return 0;
+    const UINT index = size == sizeof(DWORD) ? *static_cast<DWORD*>(data) : *static_cast<WORD*>(data);
+    indices->Unlock();
+
+    ComPtr<IDirect3DVertexBuffer9> vertices;
+    UINT offset = 0, stride = 0;
+    if (FAILED(device->GetStreamSource(0, &vertices, &offset, &stride)) || !vertices ||
+        stride < 3 * sizeof(float) + sizeof(DWORD))
+        return 0;
+    // MME adds the base vertex directly to the byte offset for this FVF.
+    if (FAILED(vertices->Lock(offset + baseVertexIndex + index * stride, stride, &data, flags)))
+        return 0;
+    const DWORD color = static_cast<DWORD*>(data)[3];
+    vertices->Unlock();
+    return color;
 }
 
 void MmeD3DColorToFloat4(float out[4], unsigned int color)
 {
-    // D3DCOLOR (ARGB) -> (r, g, b, a) * 1/255 [DAT_1800b5af0].
     const float scale = 0.003921569f;
     out[0] = static_cast<float>(color & 0xff) * scale;
     out[1] = static_cast<float>((color >> 8) & 0xff) * scale;
@@ -114,50 +65,34 @@ void MmeD3DColorToFloat4(float out[4], unsigned int color)
     out[3] = static_cast<float>((color >> 24) & 0xff) * scale;
 }
 
-// The fixed-function material composition of MME_BindMaterialParameter's
-// default branch. Writes the requested 16-byte slice of the composed
-// D3DMATERIAL9 into `out` (float4) and the Power into `power`.
 void MmeComposeMaterialColor(ModelData* model, const RenderSnapshot& snap, int semantic,
                              float out[4], float* power)
 {
     D3DMATERIAL9 material;
     memset(&material, 0, sizeof(material));
 
-    int drawType = snap.draw_type;                       // snapshot+0x2c (raw)
+    int drawType = snap.draw_type;
     if (drawType == 1 || drawType == 3) {
-        // device slot 400 = GetMaterial [big-C 74844]
         IDirect3DDevice9* device = model != nullptr ? model->device() : nullptr;
         if (device != nullptr) {
             device->GetMaterial(&material);
         }
-        // [big-C 147-153] semantic 0x18 (Diffuse) on a kind==0 (accessory)
-        // object during the draw-type-1 pass scales floats 0..2 (r,g,b) by
-        // DAT_1800b5c20 (= 10.0f); the alpha is NOT scaled. UNCERTAIN
-        // rationale; ported verbatim.
-        if (semantic == 0x18 && model != nullptr && model->kind() == 0 &&
+        if (semantic == kSasDiffuse && model != nullptr && model->kind() == 0 &&
             drawType == 1) {
             material.Diffuse.r *= 10.0f;
             material.Diffuse.g *= 10.0f;
             material.Diffuse.b *= 10.0f;
         }
     } else if (drawType == 4) {
-        // [big-C 156-160] the edge pass zeroes the material (0x44 memset)
-        // then sets the Diffuse.a and Ambient.a slots to 1.0f.
         memset(&material, 0, sizeof(material));
         material.Diffuse.a = 1.0f;
         material.Ambient.a = 1.0f;
     } else {
-        // [big-C 161-188] ExpGetAcsMaterial / ExpGetPmdMaterial(hostIndex,
-        // subsetIndex). hostIndex lives at ModelData+0xf0 (the passKey
-        // scratch, filled by MmeRefreshObjectPlan), subset at snapshot+0x28.
         int hostIndex = model != nullptr ? model->passPlanScratch().passKey : -1;
         int subset = snap.subset_index;
         if (model != nullptr && model->kind() == 0) {
             material = ExpGetAcsMaterial(hostIndex, subset);
-            // [big-C 190-198] the accessory (kind==0) ExpGet path also scales
-            // the Diffuse r,g,b by 10.0f for semantic 0x18, with no draw-type
-            // restriction (the PMD path never scales).
-            if (semantic == 0x18) {
+            if (semantic == kSasDiffuse) {
                 material.Diffuse.r *= 10.0f;
                 material.Diffuse.g *= 10.0f;
                 material.Diffuse.b *= 10.0f;
@@ -167,24 +102,20 @@ void MmeComposeMaterialColor(ModelData* model, const RenderSnapshot& snap, int s
         }
     }
 
-    // [big-C 189-218] slice selection:
-    //   0x18 -> +0x00 Diffuse, 0x19 -> +0x10 Ambient, 0x1A -> +0x30 Emissive,
-    //   0x1B -> +0x20 Specular (the switch's third block is +0x30, fourth
-    //   is +0x20 - swapped relative to the D3DMATERIAL9 field order).
     switch (semantic) {
-    case 0x18:
+    case kSasDiffuse:
         out[0] = material.Diffuse.r; out[1] = material.Diffuse.g;
         out[2] = material.Diffuse.b; out[3] = material.Diffuse.a;
         break;
-    case 0x19:
+    case kSasAmbient:
         out[0] = material.Ambient.r; out[1] = material.Ambient.g;
         out[2] = material.Ambient.b; out[3] = material.Ambient.a;
         break;
-    case 0x1A:
+    case kSasEmissive:
         out[0] = material.Emissive.r; out[1] = material.Emissive.g;
         out[2] = material.Emissive.b; out[3] = material.Emissive.a;
         break;
-    case 0x1B:
+    case kSasSpecular:
         out[0] = material.Specular.r; out[1] = material.Specular.g;
         out[2] = material.Specular.b; out[3] = material.Specular.a;
         break;
@@ -195,134 +126,58 @@ void MmeComposeMaterialColor(ModelData* model, const RenderSnapshot& snap, int s
     *power = material.Power;
 }
 
-// [0x1800B2550] QI target in sub_180056C30: IID_IDirect3DTexture9 (same bytes as
-// sas_exec.cpp's kIidD3DTexture9). Defined locally to avoid a dxguid.lib link dependency.
-static const GUID kToonIidD3DTexture9 = {
-    0x85c31227, 0x3de5, 0x4f00, {0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5}};
-
-// [sub_180056C30 0x180056c30] FUN_180056c30 - TOONCOLOR sampling in the fixed-function path.
-// First look up the texture pointer in a static memoization hash table (the original starts with 16 buckets and uses singly
-// linked intrusive nodes caching a mixed 64-bit hash; insertion sub_180061780, growth sub_1800622D0,
-// bulk release at atexit(sub_1800A3A10 -> sub_180062000)). All cross-references to the table globals
-// belong to this function family: no clearing/invalidation occurs during process lifetime, even on device Reset.
-// Correctness relies entirely on pointer identity; new textures get new pointers after Reset, while old entries merely
-// remain in memory. The port expresses this with unordered_map (the hash function does not affect semantics and is not replicated).
-// On a miss, sample the texture contents:
-//   QueryInterface(IID_IDirect3DTexture9) -> GetSurfaceLevel(0) (highest-resolution
-//   level, vtable+0x90) -> GetDesc (vtable+0x60); Format accepts only D3DFMT_R8G8B8
-//   (20) / D3DFMT_A8R8G8B8 (21) / D3DFMT_X8R8G8B8 (22) [0x180056e53]；
-//   LockRect(RECT{0, Height-1, 1, Height}, D3DLOCK_READONLY=0x10) [vtable+0x68]
-//   locks only the bottom-row pixel in column 0 (the brightest end of the toon ramp), then
-//   UnlockRect [vtable+0x70]. Memory byte order is B,G,R(,A): r=pBits[2], g=pBits[1],
-//   b=pBits[0], each /255 [0x180056ea6-0x180056ecd]; alpha uses pBits[3]/255 only for A8R8G8B8
-//   [0x180056ed6-0x180056ee7], and is fixed at 1.0 for R8G8B8/X8R8G8B8.
-// Any failure (QI, GetSurfaceLevel, unsupported format, LockRect) retains fallback
-// (1,1,1,1) (initial value at 0x180056dac). Failures are memoized too, except for a null texture
-// (null returns before insertion at 0x180056dc3).
-void MmeComputeFixedFunctionToonColor(float out[4], IDirect3DBaseTexture9* texture)
+D3DXVECTOR4 ReadToonColor(IDirect3DBaseTexture9* texture)
 {
-    struct ToonColorEntry { float c[4]; };
-    static std::unordered_map<IDirect3DBaseTexture9*, ToonColorEntry> cache;
+    const D3DXVECTOR4 white(1, 1, 1, 1);
+    ComPtr<IDirect3DTexture9> image;
+    ComPtr<IDirect3DSurface9> surface;
+    D3DSURFACE_DESC desc{};
+    if (!texture || FAILED(texture->QueryInterface(IID_PPV_ARGS(image.GetAddressOf()))) ||
+        FAILED(image->GetSurfaceLevel(0, &surface)) || FAILED(surface->GetDesc(&desc)))
+        return white;
+    if (desc.Format != D3DFMT_R8G8B8 && desc.Format != D3DFMT_X8R8G8B8 && desc.Format != D3DFMT_A8R8G8B8)
+        return white;
 
-    std::unordered_map<IDirect3DBaseTexture9*, ToonColorEntry>::const_iterator it =
-        cache.find(texture);
-    if (it != cache.end()) {                          // Hit: return the cached value directly
-        out[0] = it->second.c[0];
-        out[1] = it->second.c[1];
-        out[2] = it->second.c[2];
-        out[3] = it->second.c[3];
-        return;
-    }
+    const auto height = static_cast<LONG>(desc.Height);
+    const RECT bottomLeft{0, height - 1, 1, height};
+    D3DLOCKED_RECT locked{};
+    if (FAILED(surface->LockRect(&locked, &bottomLeft, D3DLOCK_READONLY)))
+        return white;
+    const auto* rgb = static_cast<const BYTE*>(locked.pBits);
+    const D3DXVECTOR4 color(rgb[2] / 255.0f, rgb[1] / 255.0f, rgb[0] / 255.0f,
+                            desc.Format == D3DFMT_A8R8G8B8 ? rgb[3] / 255.0f : 1.0f);
+    surface->UnlockRect();
+    return color;
+}
 
-    float r = 1.0f, g = 1.0f, b = 1.0f, a = 1.0f;     // Initial fallback value [0x180056dac]
-    if (texture != nullptr) {
-        IDirect3DTexture9* tex9 = nullptr;
-        if (SUCCEEDED(texture->QueryInterface(kToonIidD3DTexture9,
-                                              reinterpret_cast<void**>(&tex9))) &&
-            tex9 != nullptr) {
-            IDirect3DSurface9* surface = nullptr;
-            if (SUCCEEDED(tex9->GetSurfaceLevel(0, &surface)) &&
-                surface != nullptr) {
-                D3DSURFACE_DESC desc;
-                memset(&desc, 0, sizeof(desc));
-                surface->GetDesc(&desc);
-                if (desc.Format == D3DFMT_R8G8B8 ||     // 20 [0x180056e53]
-                    desc.Format == D3DFMT_A8R8G8B8 ||   // 21
-                    desc.Format == D3DFMT_X8R8G8B8) {   // 22
-                    // Lock only pixel (0, Height-1): left=0, top=H-1, right=1,
-                    // bottom=H [0x180056e59-0x180056e6c]。
-                    RECT rc;
-                    rc.left = 0;
-                    rc.top = static_cast<LONG>(desc.Height) - 1;
-                    rc.right = 1;
-                    rc.bottom = static_cast<LONG>(desc.Height);
-                    D3DLOCKED_RECT locked;
-                    memset(&locked, 0, sizeof(locked));
-                    if (SUCCEEDED(surface->LockRect(&locked, &rc,
-                                                    D3DLOCK_READONLY)) &&
-                        locked.pBits != nullptr) {
-                        const unsigned char* bits =
-                            static_cast<const unsigned char*>(locked.pBits);
-                        r = static_cast<float>(bits[2]) / 255.0f;  // [0x180056ea6]
-                        g = static_cast<float>(bits[1]) / 255.0f;  // [0x180056eba]
-                        b = static_cast<float>(bits[0]) / 255.0f;  // [0x180056ecd]
-                        a = (desc.Format == D3DFMT_A8R8G8B8)
-                                ? static_cast<float>(bits[3]) / 255.0f  // [0x180056ee7]
-                                : 1.0f;                                  // [0x180056eee]
-                        surface->UnlockRect();                          // [0x180056efa]
-                    }
-                }
-                surface->Release();                   // [0x180056f09]
-            }
-            tex9->Release();                          // [0x180056f4a]
-        }
-        // Cache failure fallbacks too (original insertion is unconditional after the null check).
-        ToonColorEntry entry = { { r, g, b, a } };
-        cache[texture] = entry;
-    }
-    out[0] = r;
-    out[1] = g;
-    out[2] = b;
-    out[3] = a;
+D3DXVECTOR4 FixedFunctionToonColor(IDirect3DDevice9* device)
+{
+    ComPtr<IDirect3DBaseTexture9> texture;
+    if (device)
+        device->GetTexture(0, &texture);
+    static std::unordered_map<IDirect3DBaseTexture9*, D3DXVECTOR4> colors;
+    auto [it, inserted] = colors.try_emplace(texture.Get());
+    if (inserted)
+        it->second = ReadToonColor(texture.Get());
+    return it->second;
 }
 
 } // namespace
 
-// ---------------------------------------------------------------------------
-// Effect-owner manager map (DAT_1800d9a40 + 0xa0)
-// ---------------------------------------------------------------------------
-
 MaterialBinding* MmeFindMaterialBinding(unsigned int turnId, ModelData* model,
                                         int subsetIndex, bool allowWholeObject)
 {
-    // [0x18002d910] FUN_18002d910: exact (count, model, subset) lookup; when
-    // missing, subset >= 0 and the flag is set, retry once with subset = -1.
-    EffectOwnerManager* manager = g_ownerManager;
-    if (manager == nullptr || model == nullptr) {
+    if (!g_ownerManager || !model)
         return nullptr;
-    }
-    // Nonzero turn IDs resolve the turn's own DefaultEffect assignments.
-    // Declaring its OFFSCREENRENDERTARGET only registers a render target;
-    // it does not copy the declaring object's root effect into that turn.
-    if (turnId == 0 && MmeInOffscreenRenderTurn()) {
+    if (!turnId && MmeInOffscreenRenderTurn())
         return MmeResolveOffscreenDefaultBinding(model, subsetIndex);
-    }
-    int subset = subsetIndex < 0 ? -1 : subsetIndex;
-    bool retry = true;
-    while (true) {
-        std::map<EffectOwnerManager::BindingKey, MaterialBinding*>::const_iterator it =
-            manager->bindings.find(
-                EffectOwnerManager::BindingKey(turnId, model, subset));
-        if (it != manager->bindings.end()) {
-            return it->second;
-        }
-        // [big-C 36951-36956] `if ((param_4 < 0) || (param_5 == 0)) return 0;`
-        if (subset < 0 || !retry || !allowWholeObject) {
-            return nullptr;
-        }
-        retry = false;   // [big-C 36955] param_5 = 1; param_4 = -1
-        subset = -1;
-    }
+
+    const auto& bindings = g_ownerManager->bindings;
+    const int subset = subsetIndex < 0 ? -1 : subsetIndex;
+    auto it = bindings.find({turnId, model, subset});
+    if (it == bindings.end() && subset >= 0 && allowWholeObject)
+        it = bindings.find({turnId, model, -1});
+    return it == bindings.end() ? nullptr : it->second;
 }
 
 MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
@@ -355,6 +210,8 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
         if (!binding->instance) return nullptr;
         binding->effect = binding->instance->effect;
         binding->sas = binding->instance->sas;
+        if (binding->sas)
+            binding->drawTechniques.build(*binding->sas, model->materialCount());
     } else {
         binding->effect = effect;
     }
@@ -389,266 +246,36 @@ void MmeDropMaterialBindings(ModelData* model)
     model->ClearSasBinding();
 }
 
-// ---------------------------------------------------------------------------
-// Technique selection [sub_18001DB50 / sub_18001DD20 / FUN_18001b940].
-//
-// The original precomputes five per-MmdPass handle vectors on the SAS object
-// at effect load (sub_18001DD20, driven from sub_18000BC90 with the model's
-// material count) and the per-draw apply (FUN_18001b940, called from
-// MME_ApplyModelRenderSnapshot) only INDEXES them: modes 0/1 (object,
-// object_ss) with subset*8 + (useTexture | useSpheremap<<1 | useToon<<2),
-// modes 2/3/4 (shadow, edge, zplot) with the bare subset (their table was
-// selected with every Use* state false). The port keeps the same two steps
-// on the binding: the table below (built once per effect assignment) and the
-// per-draw refresh (MmeRefreshDrawTechnique).
-// ---------------------------------------------------------------------------
-
-// Pass count of a technique handle (the table's per-entry pass count; the
-// original reads it from the effect's technique map record).
-static unsigned int MmeTechniquePassCount(const SasEffect* sas, D3DXHANDLE handle)
+MaterialBinding* MmePrepareModelDraw(ModelData* model, const RenderSnapshot& snap)
 {
-    if (sas == nullptr || handle == nullptr) {
-        return 0;
-    }
-    for (size_t i = 0; i < sas->techniques.size(); ++i) {
-        if (sas->techniques[i].handle == handle) {
-            return static_cast<unsigned int>(sas->techniques[i].passes.size());
-        }
-    }
-    return 0;
-}
-
-// [sub_18001DD20] the load-time selection-table precompute. Scene-class
-// effects (ScriptClass scene) and any pre/post-process order clamp the
-// subset count to one, and pre/post effects build ONLY the object-mode
-// table [0x18001ddab-0x18001ddbe / 0x18001de1d]. The engine validates the
-// selections before returning an effect for this model. The native error
-// report is reachable: its local counter is the invalid-handle set's size,
-// incremented by sub_18003BF10 (x86 sub_10003590).
-static void MmeBuildDrawTechniqueTable(MaterialBinding* binding, SasEffect* sas,
-                                       ModelData* model)
-{
-    for (int i = 0; i < 5; ++i) {
-        binding->drawTechniques[i].clear();
-    }
-    binding->drawTableBuilt = true;
-    if (binding->effect == nullptr || sas == nullptr) {
-        return;   // [!*a1] no effect: the empty table selects nothing
-    }
-    int materialCount = (model != nullptr) ? model->materialCount() : 0;
-    if (materialCount <= 0) {
-        return;   // [a2 <= 0] every lookup misses -> the raw host draw
-    }
-    if (sas->scriptClass == kSasClassScene ||
-        sas->scriptOrder != kSasOrderStandard) {
-        materialCount = 1;
-    }
-    for (int mode = 0; mode < 5; ++mode) {
-        if (mode != 0 && sas->scriptOrder != kSasOrderStandard) {
-            continue;   // pre/post effects never draw the other four modes
-        }
-        for (int subset = 0; subset < materialCount; ++subset) {
-            if (mode <= 1) {
-                // [0x18001df12-0x18001df40] the eight Use* states: combo bit
-                // 0 = useTexture, bit 1 = useSpheremap, bit 2 = useToon.
-                for (int combo = 0; combo < 8; ++combo) {
-                    D3DXHANDLE handle = SasSelectTechnique(
-                        sas, mode, subset, (combo & 1) != 0, (combo & 2) != 0,
-                        (combo & 4) != 0, nullptr);
-                    binding->drawTechniques[mode].push_back(std::make_pair(
-                        handle, MmeTechniquePassCount(sas, handle)));
-                }
-            } else {
-                // [0x18001de40-0x18001de5c] shadow/edge/zplot select with
-                // every Use* state false.
-                D3DXHANDLE handle =
-                    SasSelectTechnique(sas, mode, subset, false, false, false,
-                                       nullptr);
-                binding->drawTechniques[mode].push_back(std::make_pair(
-                    handle, MmeTechniquePassCount(sas, handle)));
-            }
-        }
-    }
-}
-
-// [FUN_18001b940 0x18001b955-0x18001b978] the per-draw table lookup. A
-// negative subset or an out-of-range index resolves to the null technique
-// (the original leaves v8 = 0 and forwards the raw draw); the selected
-// entry (a null handle included) is installed into the slot the draw
-// wrapper reads (host draw type 1..5 = mode 0..4 + 1).
-static void MmeRefreshDrawTechnique(MaterialBinding* binding,
-                                    const RenderSnapshot& snap)
-{
-    if (binding == nullptr) {
-        return;
-    }
-    const int mode = snap.draw_type_index;   // snapshot+0x30, normalized 0..4
-    if (mode < 0 || mode > 4) {
-        return;
-    }
-    D3DXHANDLE technique = nullptr;
-    unsigned int passes = 0;
-    int index = snap.subset_index;           // snapshot+0x28
-    if (index >= 0) {
-        if (mode <= 1) {
-            // object/object_ss fold the material state into the index:
-            // base_texture_present (+0x56), 0 < sphere_mode (+0x50),
-            // toon_used (+0x54).
-            index = index * 8
-                  | ((snap.base_texture_present != 0) ? 1 : 0)
-                  | ((snap.sphere_mode > 0) ? 2 : 0)
-                  | ((snap.toon_used != 0) ? 4 : 0);
-        }
-        const std::vector<std::pair<D3DXHANDLE, unsigned int> >& table =
-            binding->drawTechniques[mode];
-        if (index < static_cast<int>(table.size())) {
-            technique = table[static_cast<size_t>(index)].first;
-            passes = table[static_cast<size_t>(index)].second;
-        }
-    }
-    binding->techniques[mode + 1] = technique;
-    binding->passCounts[mode + 1] = passes;
-}
-
-// ---------------------------------------------------------------------------
-// MME_SelectMaterialEffectBinding [0x18005a020]
-// ---------------------------------------------------------------------------
-
-void MmeSelectMaterialEffectBinding(ModelData* model, void* bindingContext,
-                                    const RenderSnapshot& snap)
-{
-    // The original stores &ModelData+0x138 (the cached snapshot) at
-    // ModelData+0xe0 [kit L23]; the port reads the snapshot through the model.
-    (void)bindingContext;
-    if (model == nullptr) {
-        return;
-    }
-
-    // [kit L25-27 / 0x18005a252] count = bindingContext ?
-    // *(u32*)(bindingContext+0x38) : 0 - original bindingContext is a 0x48-byte turn
-    // wrapper; +0x38 (=56) is the current turn ID, not materialCount:
-    // base-turn wrapper == null -> 0 (scene key 0), offscreen turn -> its owner ID
-    // (the model's own (0, model, *) entries are invisible to it). This port has no numeric turn IDs,
-    // and MmeFindMaterialBinding's offscreen shortcut already handles lookups within offscreen turns
-    // (carrier / DefaultEffect rows), leaving only the base-turn component in manager-map keys: always 0.
-    // The old implementation treated bindingContext as ModelData* and read materialCount();
-    // when the carrier's materialCount != 0 during a ScriptExternal suspension window, this looked up
-    // the wrong (materialCount, model, subset) key (missing or colliding with an unrelated owner entry),
-    // violating original (turnId, model, subset) semantics; corrected in 2026-09.
-    const unsigned int count = 0;
-
-    // [kit L56-58] re-apply the existing binding for the snapshot subset.
-    MaterialBinding* binding = MmeFindMaterialBinding(count, model, snap.subset_index, true);
-    if (binding != nullptr) {
-        MmeBindStandardParameters(model, binding, snap);
-    }
-
-    // [kit L59-100] renderClass == 0 with materialCount > 0: walk the subsets
-    // and re-apply each per-material binding.
-    if (model->renderClass() == 0 && model->materialCount() > 0) {
-        for (int i = 0; i < model->materialCount(); ++i) {
-            MaterialBinding* subsetBinding = MmeFindMaterialBinding(count, model, i, true);
-            if (subsetBinding != nullptr) {
-                MmeBindStandardParameters(model, subsetBinding, snap);
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// MME_ApplyModelRenderSnapshot [0x18005a1e0]
-// ---------------------------------------------------------------------------
-
-void MmeApplyModelRenderSnapshot(ModelData* model, void* bindingContext,
-                                 const RenderSnapshot& snap)
-{
-    if (model == nullptr) {
-        return;
-    }
-
-    // [kit L14-15] memcpy(ModelData+0x138, snapshot, 0x220).
-    int drawTypeIndex = snap.draw_type_index;            // snapshot+0x30 [kit L14]
+    const bool offscreen = MmeInOffscreenRenderTurn();
+    const auto turn = offscreen ? g_context->currentBindingTurnId : 0;
     model->snapshot() = snap;
-
-    // [kit L16-24] technique (re)selection when the draw-type index changed.
-    if (model->drawTypeIndex() != drawTypeIndex) {
-        model->setDrawTypeIndex(drawTypeIndex);
-        MmeSelectMaterialEffectBinding(model, bindingContext, model->snapshot());
+    auto* binding = MmeFindMaterialBinding(0, model, snap.subset_index, true);
+    if (!binding && !offscreen) {
+        const auto assigned = model->subsetEffects().find(snap.subset_index);
+        if (assigned != model->subsetEffects().end())
+            binding = MmeResolveSubsetEffectBinding(model, snap.subset_index, assigned->second);
+        if (!binding)
+            binding = MmeResolveModelEffectBinding(model);
     }
 
-    // [kit L25-33] count from the binding context (+0x38, 0 when null).
-    // Same key-semantics verification as MmeSelectMaterialEffectBinding: original wrapper+0x38 is
-    // turn ID (base turn 0), not materialCount. MmeFindMaterialBinding's offscreen shortcut handles
-    // offscreen owner-key lookups (carrier / DefaultEffect row expansion),
-    // leaving only base-turn scene key 0 here. The old implementation keyed by the carrier's
-    // materialCount(), producing incorrect keys during ScriptExternal suspension windows (P2, corrected).
-    (void)bindingContext;
-    const unsigned int count = 0;
-
-    // [kit L31-37] FUN_18002d910 + FUN_18001b940(binding, draw_type_index,
-    // subset, base_texture_present, 0 < sphere_mode, toon_used, model+0x08).
-    MaterialBinding* binding = MmeFindMaterialBinding(count, model, snap.subset_index, true);
-    if (binding == nullptr) {
-        // [offscreen DefaultEffect window; sub_18005A1E0] Inside the window
-        // a null resolution is the original's EMPTY binding (an unlisted or
-        // "none" row) - the lazy creation of the model's own binding must
-        // not run: the owner-keyed entry exists as a null/empty binding and
-        // the draw replays through the host pipeline (the draw wrapper's
-        // raw forward), never through the main effect.
-        // [2026-09 P1] Also expand the window test to "offscreen render turn" (original wrapper non-
-        // null): turns without DefaultEffect rows also miss the owner key (original
-        // sub_18002D910 returns 0; sub_18005A1E0 does not call FUN_18001b940). The model's
-        // own (0, model, -1) binding is invisible, so lazy resolve must not run either
-        // (or it would apply the model's own effect to the offscreen target). Carrier-window lookup in
-        // MmeFindMaterialBinding's shortcut already returns its binding and never reaches this point.
-        MmeContext* windowCtx = g_context;
-        if (windowCtx != nullptr && MmeInOffscreenRenderTurn()) {
-            return;
-        }
-        // The Phase 2 binding creation: resolve the model's assigned effect
-        // through the engine cache and create the whole-object binding (the
-        // original's FUN_18001b7b0/binding-ctor work at assign time). Without
-        // this the map stays empty and no effect ever reaches the device.
-        binding = MmeResolveModelEffectBinding(model);
-        if (binding != nullptr) {
-            binding = MmeFindMaterialBinding(count, model, snap.subset_index, true);
+    if (g_ownerManager && model->drawTypeIndex() != snap.draw_type_index) {
+        model->setDrawTypeIndex(snap.draw_type_index);
+        // The whole-object binding precedes its explicitly assigned subsets.
+        const auto& entries = g_ownerManager->bindings;
+        for (auto it = entries.lower_bound({turn, model, -1}); it != entries.end(); ++it) {
+            const auto& key = it->first;
+            if (key.turnId != turn || key.model != model)
+                break;
+            if (key.subset >= 0 && (model->renderClass() != 0 || key.subset >= model->materialCount()))
+                break;
+            MmeBindModelParameters(model, it->second, snap);
         }
     }
-    if (binding != nullptr) {
-        // [kit L31-37 / FUN_18001b940 0x18001b955-0x18001b978] the per-draw
-        // technique table lookup: index the precomputed per-MmdPass table
-        // with the snapshot's subset and material Use* state (mode 0/1 fold
-        // them into subset*8 + tex | sph<<1 | toon<<2) and install the
-        // selected technique/pass count into the slot the draw wrapper
-        // reads. A miss installs null - the wrapper then forwards the raw
-        // host draw, the original's v8 == 0 path.
-        MmeRefreshDrawTechnique(binding, snap);
-        // FUN_18001b940's op walk reduces to the standard parameter set in
-        // Phase 2; the technique/pass state itself is executed by the object
-        // draw's SAS walk in callbacks.cpp (SasExecuteTechnique - the walk
-        // runs the technique/pass Script annotations and replays the
-        // recorded draw per pass through the host kind-0 callback
-        // FUN_18005a740: Begin/BeginPass/DIP/EndPass/End, the observable
-        // equivalent of the original's op array).
-        MmeBindStandardParameters(model, binding, snap);
-
-    }
+    return binding;
 }
 
-// ---------------------------------------------------------------------------
-// MmeResolveModelEffectBinding - the binding creation. The original builds
-// the binding (and its per-technique op arrays) when an effect is assigned to
-// an object [FUN_18002ca80]; the port resolves lazily on the first draw.
-// Technique selection runs through the per-MmdPass selector table
-// (sub_18001DB50/sub_18001DD20 - MmdPass + Subset + UseTexture/UseSpheremap/
-// UseToon against the material state); there is NO name-based fallback: a
-// mode/subset/state combination that matches nothing draws through the host
-// pipeline (FUN_18001b940's null-technique forward; the "MainTec0" convention
-// does not exist in the binary). A scene/sceneorobject-class effect
-// additionally writes its scriptClass/scriptOrder into the ModelData
-// (+0x360/+0x364/+0x368) - the pass planner then routes the object through
-// passPlanA/B and renderPassList [FUN_18002ca80 L292-320].
-// ---------------------------------------------------------------------------
 static int MmeFirstSceneTechnique(SasEffect* sas) {
     if (sas == nullptr || sas->scriptClass == kSasClassObject) return -1;
     for (D3DXHANDLE handle : sas->techniqueOrder) {
@@ -683,9 +310,6 @@ MaterialBinding* MmeResolveModelEffectBinding(ModelData* model)
                                                         loaded);
     if (binding == nullptr || binding->effect == nullptr) {
         return binding;
-    }
-    if (!binding->drawTableBuilt) {
-        MmeBuildDrawTechniqueTable(binding, binding->sas, model);
     }
 
     // Scene-class wiring: the planner picks the object up as a pass record.
@@ -758,18 +382,7 @@ MaterialBinding* MmeResolveSubsetEffectBinding(ModelData* model, int subsetIndex
     if (loaded == nullptr || loaded->effect == nullptr) {
         return nullptr;
     }
-    MaterialBinding* binding = MmeEnsureMaterialBinding(
-        0, model, subsetIndex, loaded->effect, effectPath, loaded);
-    if (binding == nullptr) {
-        return nullptr;
-    }
-    if (!binding->drawTableBuilt) {
-        // [sub_18001DD20] same per-MmdPass selection table as the whole-object
-        // binding; the per-draw apply indexes it (FUN_18001b940). No
-        // name-based fallback (see MmeResolveModelEffectBinding).
-        MmeBuildDrawTechniqueTable(binding, binding->sas, model);
-    }
-    return binding;
+    return MmeEnsureMaterialBinding(0, model, subsetIndex, loaded->effect, effectPath, loaded);
 }
 
 // ---------------------------------------------------------------------------
@@ -1058,7 +671,6 @@ MaterialBinding* MmeResolveTurnEffectBinding(unsigned int turnId,
         loaded->effect, path, loaded);
     if (!binding) return nullptr;
     binding->sceneTechIndex = MmeFirstSceneTechnique(binding->sas);
-    if (!binding->drawTableBuilt) MmeBuildDrawTechniqueTable(binding, binding->sas, model);
     return binding;
 }
 
@@ -1084,35 +696,14 @@ bool MmeOffscreenDefaultEffectHides(ModelData* model, int subsetIndex)
     return value != nullptr && *value == "hide";
 }
 
-
-
-// ---------------------------------------------------------------------------
-// MME_BindMaterialParameter [0x18005eff0]
-// ---------------------------------------------------------------------------
-
-void MmeBindMaterialParameter(ModelData* model, ID3DXEffect* effect, int semantic,
-                              D3DXHANDLE handle, int count)
+static void BindMaterialParameter(ModelData* model, ID3DXEffect* effect, const RenderSnapshot& snap,
+                                  SasSemanticId semantic, D3DXHANDLE handle, int count)
 {
-    if (model == nullptr || effect == nullptr || handle == nullptr) {
+    if (!model || !effect || !handle)
         return;
-    }
-    (void)count;   // the wrapper's SetVector count; the standard interface
-                   // writes what the declared parameter type consumes.
-    const RenderSnapshot& snap = model->snapshot();   // ModelData+0xe0 target
-
-    float value[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
-
+    float value[4]{};
     switch (semantic) {
-    case 0x1C: {
-        // ToonColor [big-C 53-79]. Effect path: snapshot+0x1a8 when the model
-        // is a PMD/PMX model (kind 1) in the draw-type-2 pass; otherwise the
-        // all-1.0 fallback (DAT_1800b5b28). Fixed-function path
-        // [0x18005f069-0x18005f0ae]: only for a kind-1 model in the
-        // draw-type-1 pass - GetTexture(0) (device slot 0x200) feeds
-        // FUN_180056c30 (ported as MmeComputeFixedFunctionToonColor), which
-        // memoizes per texture pointer and derives the color from the
-        // bottom-left pixel of the level-0 surface; everything else falls
-        // back to the all-1.0 vector.
+    case kSasToonColor: {
         if (snap.effect_file_used != 0) {
             if (model->kind() == 1 && snap.draw_type == 2) {
                 value[0] = snap.toon_color.r;
@@ -1123,26 +714,15 @@ void MmeBindMaterialParameter(ModelData* model, ID3DXEffect* effect, int semanti
                 value[0] = value[1] = value[2] = value[3] = 1.0f;
             }
         } else if (model->kind() == 1 && snap.draw_type == 1) {
-            // [0x18005f069-0x18005f0ae] Fixed-function branch without a host .fx: sample the stage-0
-            // texture through the port of FUN_180056c30, then Release it.
             IDirect3DDevice9* device = model->device();
-            IDirect3DBaseTexture9* texture = nullptr;
-            if (device != nullptr) {
-                device->GetTexture(0, &texture);
-            }
-            MmeComputeFixedFunctionToonColor(value, texture);
-            if (texture != nullptr) {
-                texture->Release();               // [0x18005f0a6]
-            }
+            const auto color = FixedFunctionToonColor(device);
+            std::memcpy(value, &color, sizeof(value));
         } else {
             value[0] = value[1] = value[2] = value[3] = 1.0f;
         }
         break;
     }
-    case 0x1D: {
-        // EdgeColor [big-C 80-99]. Only during the edge pass (raw draw
-        // type 4); effect path = snapshot+0x198, fixed-function = the drawn
-        // vertex diffuse (FUN_18005ee60 port) scaled by 1/255.
+    case kSasEdgeColor: {
         if (snap.draw_type != 4) {
             return;
         }
@@ -1159,64 +739,47 @@ void MmeBindMaterialParameter(ModelData* model, ID3DXEffect* effect, int semanti
         }
         break;
     }
-    case 0x4E: {
-        // GroundShadowColor [big-C 100-141; 0x18005eff0 case 78]. Only during
-        // the shadow pass (raw draw type 3). The rgb base is the Ambient
-        // slice of the CURRENT device material (GetMaterial - draw type 3
-        // routes through that branch here), multiplied by light0's Ambient
-        // rgb (GetLight(0), D3DLIGHT9 +0x24). kind==1 alpha = the fixed-
-        // function vertex diffuse alpha (FUN_18005ee60, snapshot+0x08 /
-        // snapshot+0x14) scaled 1/255 then by DAT_1800b68b8 (= 0.65f);
-        // kind==0 alpha = the material Diffuse.a - the light alpha never
-        // enters the composition.
+    case kSasGroundShadowColor: {
         if (snap.draw_type != 3) {
             return;
         }
         float ambientValue[4];
         float diffuseValue[4];
         float power = 0.0f;
-        MmeComposeMaterialColor(model, snap, 0x19, ambientValue, &power);
-        MmeComposeMaterialColor(model, snap, 0x18, diffuseValue, &power);
+        MmeComposeMaterialColor(model, snap, kSasAmbient, ambientValue, &power);
+        MmeComposeMaterialColor(model, snap, kSasDiffuse, diffuseValue, &power);
         if (model->kind() == 1) {
             IDirect3DDevice9* device = model->device();
             unsigned int color = MmeReadVertexDiffuseColor(
                 device, snap.base_vertex_index, static_cast<int>(snap.start_index));
             value[3] = static_cast<float>((color >> 24) & 0xff) * 0.0039215689f;
-            value[3] *= 0.64999998f;                        // [0x1800b68b8]
+            value[3] *= 0.65f;
         } else {
-            value[3] = diffuseValue[3];                     // material Diffuse.a
+            value[3] = diffuseValue[3];
         }
         D3DLIGHT9 light;
         memset(&light, 0, sizeof(light));
         IDirect3DDevice9* device = model->device();
         if (device == nullptr || FAILED(device->GetLight(0, &light))) {
-            light = g_cachedLight;                          // DAT_1800d9890
+            light = g_cachedLight;
         }
         value[0] = ambientValue[0] * light.Ambient.r;
         value[1] = ambientValue[1] * light.Ambient.g;
         value[2] = ambientValue[2] * light.Ambient.b;
         break;
     }
-    case 0x18:
-    case 0x19:
-    case 0x1A:
-    case 0x1B: {
-        // Diffuse / Ambient / Emissive / Specular (Geometry) [big-C 142-218;
-        // 0x1A is the Emissive id, 0x1B the Specular id - see the slice
-        // switch in MmeComposeMaterialColor].
+    case kSasDiffuse:
+    case kSasAmbient:
+    case kSasEmissive:
+    case kSasSpecular: {
         float power = 0.0f;
         MmeComposeMaterialColor(model, snap, semantic, value, &power);
         break;
     }
-    case 0x1E: {
-        // SpecularPower [big-C 202-215]: the material Power; 0.0f -> 0.1f
-        // [DAT_1800b5c1c/DAT_1800b5c18]; count 1 = scalar, else splat. The
-        // standard ID3DXEffect::SetVector writes what the declared parameter
-        // type consumes (a float1 parameter takes the x component), so the
-        // scalar case is served by the same splat.
+    case kSasSpecularPower: {
         float power = 0.0f;
         float unused[4];
-        MmeComposeMaterialColor(model, snap, 0x18, unused, &power);
+        MmeComposeMaterialColor(model, snap, kSasDiffuse, unused, &power);
         (void)unused;
         if (power == 0.0f) {
             power = 0.1f;
@@ -1229,64 +792,6 @@ void MmeBindMaterialParameter(ModelData* model, ID3DXEffect* effect, int semanti
     }
 
     effect->SetFloatArray(handle, value, (std::min)(count, 4));
-}
-
-// ---------------------------------------------------------------------------
-// MME_BindBooleanParameter [0x18005fb40]
-// ---------------------------------------------------------------------------
-
-void MmeBindBooleanParameter(ModelData* model, ID3DXEffect* effect, int semantic,
-                             D3DXHANDLE handle)
-{
-    if (model == nullptr || effect == nullptr || handle == nullptr) {
-        return;
-    }
-    const RenderSnapshot& snap = model->snapshot();   // lVar1 = ModelData+0xe0
-
-    BOOL value = FALSE;
-    switch (semantic) {
-    case 0x3C: {
-        // parthf [big-C 19-23]: read the CURRENT effect's parthf handle and
-        // forward it (the pool shares the value; the copy keeps pool-less
-        // effects correct).
-        ID3DXEffect* current = static_cast<ID3DXEffect*>(GetCurrentEffect());
-        BOOL parthf = FALSE;
-        if (current != nullptr) {
-            current->GetBool(g_paramHandles[kParamParthf], &parthf);
-        }
-        value = parthf;
-        break;
-    }
-    case 0x3D:
-        value = (snap.sphere_mode == 2) ? TRUE : FALSE;    // spadd [big-C 25]
-        break;
-    case 0x3E:
-        value = snap.transparent != 0 ? TRUE : FALSE;      // transp [big-C 30]
-        break;
-    case 0x3F:
-        value = snap.base_texture_present != 0 ? TRUE : FALSE;   // use_texture [L35]
-        break;
-    case 0x40:
-        value = (static_cast<int>(snap.sphere_mode) > 0) ? TRUE : FALSE;  // use_spheremap [L40]
-        break;
-    case 0x41:
-        value = (snap.sphere_mode == 3) ? TRUE : FALSE;    // use_subtexture [L43]
-        break;
-    case 0x42:
-        value = snap.toon_used != 0 ? TRUE : FALSE;        // use_toon [L46]
-        break;
-    case 0x45: {
-        // opadd [big-C 50-54]: GetBlendMode() == 1.
-        int blendMode = GetBlendMode();
-        value = (blendMode == 1) ? TRUE : FALSE;
-        break;
-    }
-    default:
-        return;
-    }
-
-    // [big-C 22/30/58] the SetBool tail (**(effect+0xb0))(effect, handle, v).
-    effect->SetBool(handle, value);
 }
 
 namespace {
@@ -1315,15 +820,24 @@ void ResolveParameters(MaterialBinding& binding)
         if (annotation)
             effect->GetString(annotation, &object);
         const bool light = object && (!_stricmp(object, "Light") || !_stricmp(object, "Light0"));
-        binding.parameters.push_back({handle, semantic, pd.Columns, light});
+        const bool lightColor = light && (semantic == kSasDiffuse || semantic == kSasAmbient ||
+                                          semantic == kSasSpecular);
+        const bool material = !lightColor && semantic >= kSasDiffuse && semantic <= kSasSpecularPower;
+        const bool texture = semantic >= kSasMaterialTexture && semantic <= kSasMaterialToonTexture;
+        const bool modulation = semantic >= kSasAddingTexture && semantic <= kSasMultiplyingSphereTexture;
+        auto& parameters = material || texture || modulation || semantic == kSasGroundShadowColor
+            ? binding.passParameters : binding.modelParameters;
+        parameters.push_back({handle, semantic, pd.Columns, light});
     }
     binding.parametersResolved = true;
 }
 
 }  // namespace
 
-void MmeBindStandardParameters(ModelData* model, MaterialBinding* binding,
-                               const RenderSnapshot& snap)
+static void BindSemanticParameters(ModelData* model, ID3DXEffect* effect, const RenderSnapshot& snap,
+                                   const std::vector<MaterialBinding::Parameter>& parameters);
+
+void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap)
 {
     if (model == nullptr || binding == nullptr || binding->effect == nullptr) {
         return;
@@ -1332,103 +846,96 @@ void MmeBindStandardParameters(ModelData* model, MaterialBinding* binding,
     if (!binding->parametersResolved)
         ResolveParameters(*binding);
 
-    auto named = [&](const char* name) {
-        const auto it = binding->namedHandles.find(name);
-        return it != binding->namedHandles.end() ? it->second : nullptr;
-    };
-    effect->SetMatrix(named("matWorld"),
-                      reinterpret_cast<const D3DXMATRIX*>(&snap.effect_world));
-    effect->SetMatrix(named("matWorldViewProj"),
-                      reinterpret_cast<const D3DXMATRIX*>(&snap.world_view_projection));
-    effect->SetMatrix(named("matLightViewProj"),
-                      reinterpret_cast<const D3DXMATRIX*>(&snap.light_view_projection));
-    effect->SetMatrix(named("matRotate"),
-                      reinterpret_cast<const D3DXMATRIX*>(&snap.rotation));
-
-    if (snap.effect_file_used != 0) {
-        effect->SetVector(named("EgColor"),
-                          reinterpret_cast<const D3DXVECTOR4*>(&snap.edge_color));
-        effect->SetVector(named("SpcColor"),
-                          reinterpret_cast<const D3DXVECTOR4*>(&snap.specular_color));
-        effect->SetVector(named("DifColor"),
-                          reinterpret_cast<const D3DXVECTOR4*>(&snap.diffuse_color));
-    } else {
-        IDirect3DDevice9* bindDevice = nullptr;
-        if (SUCCEEDED(effect->GetDevice(&bindDevice)) && bindDevice != nullptr) {
-            D3DMATERIAL9 mat;
-            D3DLIGHT9 light;
-            memset(&mat, 0, sizeof(mat));
-            memset(&light, 0, sizeof(light));
-            bindDevice->GetMaterial(&mat);
-            bindDevice->GetLight(0, &light);
-            float eg[4];
-            float spc[4];
-            float dif[4];
-            if (model->kind() == 1) {
-                eg[0] = light.Ambient.r * mat.Diffuse.r + mat.Emissive.r;
-                eg[1] = light.Ambient.g * mat.Diffuse.g + mat.Emissive.g;
-                eg[2] = light.Ambient.b * mat.Diffuse.b + mat.Emissive.b;
-            } else {
-                eg[0] = mat.Ambient.r * light.Ambient.r + mat.Emissive.r;
-                eg[1] = mat.Ambient.g * light.Ambient.g + mat.Emissive.g;
-                eg[2] = mat.Ambient.b * light.Ambient.b + mat.Emissive.b;
-            }
-            eg[3] = mat.Diffuse.a;
-            spc[0] = light.Specular.r * mat.Specular.r;
-            spc[1] = light.Specular.g * mat.Specular.g;
-            spc[2] = light.Specular.b * mat.Specular.b;
-            spc[3] = (mat.Power == 0.0f) ? 0.1f : mat.Power;
-            dif[0] = light.Diffuse.r * mat.Diffuse.r;
-            dif[1] = light.Diffuse.g * mat.Diffuse.g;
-            dif[2] = light.Diffuse.b * mat.Diffuse.b;
-            dif[3] = 1.0f;
-            effect->SetVector(named("EgColor"),
-                              reinterpret_cast<const D3DXVECTOR4*>(eg));
-            effect->SetVector(named("SpcColor"),
-                              reinterpret_cast<const D3DXVECTOR4*>(spc));
-            effect->SetVector(named("DifColor"),
-                              reinterpret_cast<const D3DXVECTOR4*>(dif));
-            bindDevice->Release();
+    auto matrix = [&](const char* name, const D3DMATRIX& value) {
+        if (auto h = binding->named(name)) {
+            const D3DXMATRIX data(value);
+            effect->SetMatrix(h, &data);
         }
+    };
+    matrix("matWorld", snap.effect_world);
+    matrix("matWorldViewProj", snap.world_view_projection);
+    matrix("matLightViewProj", snap.light_view_projection);
+    matrix("matRotate", snap.rotation);
+    if (auto h = binding->named("LightDir")) {
+        const auto& direction = g_cachedLight.Direction;
+        const D3DXVECTOR4 light(direction.x, direction.y, direction.z, 0.0f);
+        effect->SetVector(h, &light);
     }
-
-    MmeBindMaterialParameter(model, effect, 0x1C, named("ToonColor"), 4);
-    {
-        float lightDir[4];
-        lightDir[0] = g_cachedLight.Direction.x;
-        lightDir[1] = g_cachedLight.Direction.y;
-        lightDir[2] = g_cachedLight.Direction.z;
-        lightDir[3] = 0.0f;
-        effect->SetVector(named("LightDir"),
-                          reinterpret_cast<const D3DXVECTOR4*>(lightDir));
+    if (auto h = binding->named("parthf")) {
+        BOOL value = FALSE;
+        if (auto* current = static_cast<ID3DXEffect*>(GetCurrentEffect()))
+            current->GetBool(g_paramHandles[kParamParthf], &value);
+        effect->SetBool(h, value);
     }
-    effect->SetVector(named("TexCAdd"),
-                      reinterpret_cast<const D3DXVECTOR4*>(&snap.texture_add));
-    effect->SetVector(named("TexCMul"),
-                      reinterpret_cast<const D3DXVECTOR4*>(&snap.texture_multiply));
-    effect->SetVector(named("SphCAdd"),
-                      reinterpret_cast<const D3DXVECTOR4*>(&snap.sphere_add));
-    effect->SetVector(named("SphCMul"),
-                      reinterpret_cast<const D3DXVECTOR4*>(&snap.sphere_multiply));
-    MmeBindBooleanParameter(model, effect, 0x3C, named("parthf"));
-    MmeBindBooleanParameter(model, effect, 0x3D, named("spadd"));
-    MmeBindBooleanParameter(model, effect, 0x3E, named("transp"));
-    MmeBindBooleanParameter(model, effect, 0x3F, named("use_texture"));
-    MmeBindBooleanParameter(model, effect, 0x40, named("use_spheremap"));
-    MmeBindBooleanParameter(model, effect, 0x41, named("use_subtexture"));
-    MmeBindBooleanParameter(model, effect, 0x42, named("use_toon"));
-    MmeBindBooleanParameter(model, effect, 0x45, named("opadd"));
-    D3DXHANDLE handle = named("VertexCount");
+    if (auto h = binding->named("transp"))
+        effect->SetBool(h, snap.transparent);
+    if (auto h = binding->named("opadd"))
+        effect->SetBool(h, GetBlendMode() == 1);
+    D3DXHANDLE handle = binding->named("VertexCount");
     if (handle != nullptr) {
         effect->SetInt(handle, model->cachedPerVertexValue() >= 0
                                    ? model->cachedPerVertexValue() : 0);
     }
-    handle = named("SubsetCount");
+    handle = binding->named("SubsetCount");
     if (handle != nullptr) {
         effect->SetInt(handle, model->materialCount());
     }
 
-    MmeBindSemanticParameters(model, binding, snap);
+    BindSemanticParameters(model, effect, snap, binding->modelParameters);
+}
+
+void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap)
+{
+    if (model == nullptr || binding == nullptr || binding->effect == nullptr) {
+        return;
+    }
+    ID3DXEffect* effect = binding->effect;
+    if (!binding->parametersResolved)
+        ResolveParameters(*binding);
+
+    auto color = [&](const char* name, const D3DCOLORVALUE& value) {
+        if (auto h = binding->named(name)) {
+            const D3DXVECTOR4 data(value.r, value.g, value.b, value.a);
+            effect->SetVector(h, &data);
+        }
+    };
+    if (snap.effect_file_used) {
+        color("EgColor", snap.edge_color);
+        color("SpcColor", snap.specular_color);
+        color("DifColor", snap.diffuse_color);
+    } else if (binding->named("EgColor") || binding->named("SpcColor") || binding->named("DifColor")) {
+        ComPtr<IDirect3DDevice9> device;
+        if (SUCCEEDED(effect->GetDevice(&device)) && device) {
+            D3DMATERIAL9 mat{};
+            D3DLIGHT9 light{};
+            device->GetMaterial(&mat);
+            device->GetLight(0, &light);
+            const auto& ambient = model->kind() == 1 ? mat.Diffuse : mat.Ambient;
+            color("EgColor", {ambient.r * light.Ambient.r + mat.Emissive.r,
+                              ambient.g * light.Ambient.g + mat.Emissive.g,
+                              ambient.b * light.Ambient.b + mat.Emissive.b, mat.Diffuse.a});
+            color("SpcColor", {light.Specular.r * mat.Specular.r, light.Specular.g * mat.Specular.g,
+                               light.Specular.b * mat.Specular.b, mat.Power == 0.0f ? 0.1f : mat.Power});
+            color("DifColor", {light.Diffuse.r * mat.Diffuse.r, light.Diffuse.g * mat.Diffuse.g,
+                               light.Diffuse.b * mat.Diffuse.b, 1.0f});
+        }
+    }
+    BindMaterialParameter(model, effect, snap, kSasToonColor, binding->named("ToonColor"), 4);
+    color("TexCAdd", snap.texture_add);
+    color("TexCMul", snap.texture_multiply);
+    color("SphCAdd", snap.sphere_add);
+    color("SphCMul", snap.sphere_multiply);
+    if (auto h = binding->named("spadd"))
+        effect->SetBool(h, snap.sphere_mode == 2);
+    if (auto h = binding->named("use_texture"))
+        effect->SetBool(h, snap.base_texture_present);
+    if (auto h = binding->named("use_spheremap"))
+        effect->SetBool(h, static_cast<int>(snap.sphere_mode) > 0);
+    if (auto h = binding->named("use_subtexture"))
+        effect->SetBool(h, snap.sphere_mode == 3);
+    if (auto h = binding->named("use_toon"))
+        effect->SetBool(h, snap.toon_used);
+    BindSemanticParameters(model, effect, snap, binding->passParameters);
 }
 
 namespace {
@@ -1523,16 +1030,10 @@ D3DCOLORVALUE LightColor(ModelData* model, int drawType, SasSemanticId semantic)
 
 }  // namespace
 
-void MmeBindSemanticParameters(ModelData* model, MaterialBinding* binding,
-                               const RenderSnapshot& snap)
+static void BindSemanticParameters(ModelData* model, ID3DXEffect* effect, const RenderSnapshot& snap,
+                                   const std::vector<MaterialBinding::Parameter>& parameters)
 {
-    if (!binding || !binding->effect)
-        return;
-    if (!binding->parametersResolved)
-        ResolveParameters(*binding);
-
-    auto* effect = binding->effect;
-    for (const auto& param : binding->parameters) {
+    for (const auto& param : parameters) {
         const auto h = param.handle;
         const auto semantic = param.semantic;
         if (semantic >= kSasWorld && semantic <= kSasWorldViewProjectionInverseTranspose) {
@@ -1566,7 +1067,7 @@ void MmeBindSemanticParameters(ModelData* model, MaterialBinding* binding,
         case kSasEdgeColor:
         case kSasSpecularPower:
         case kSasGroundShadowColor:
-            MmeBindMaterialParameter(model, effect, semantic, h, param.columns);
+            BindMaterialParameter(model, effect, snap, semantic, h, param.columns);
             break;
         case kSasTime:         effect->SetFloat(h, g_effectTime.time); break;
         case kSasElapsedTime:  effect->SetFloat(h, g_effectTime.elapsed); break;

@@ -2853,150 +2853,147 @@ bool SasGetPassInfo(const SasEffect* sas, int techIndex, int passIndex,
     return true;
 }
 
-bool SasIsSubsetAllowed(const SasEffect* sas, int techIndex, int subset) {
-    if (sas == nullptr || techIndex < 0 ||
-        techIndex >= static_cast<int>(sas->techniques.size())) {
-        return false;
-    }
-    const SasTechnique& t = sas->techniques[static_cast<size_t>(techIndex)];
-    if (t.allSubsets) {
+namespace {
+
+bool MatchesSubset(const SasTechnique& technique, int subset)
+{
+    if (technique.allSubsets || technique.subsets.empty())
         return true;
-    }
-    for (std::map<int, int>::const_iterator it = t.subsets.begin();
-         it != t.subsets.end(); ++it) {
-        if (subset >= it->first && subset <= it->second) {
+    for (const auto& range : technique.subsets) {
+        if (subset < range.first)
+            break;
+        if (subset <= range.second)
             return true;
-        }
     }
     return false;
 }
 
-// [sub_18001DB50 0x18001DB50-0x18001DD1F] the technique selector. Ports the
-// original's iteration over the sas+0xF8 order vector (the techniqueOrder
-// here: every technique in declaration order, or - after a valid
-// STANDARDSGLOBAL Script annotation [0x18000d072 clear] - ONLY the
-// Technique= names it lists) and the per-record filter chain:
-//   *(_DWORD*)record == drawMode   [0x18001dbcd]  MmdPass match
-//   subset-range walk              [0x18001dc11-0x18001dc3e] ordered-map
-//                                   membership; no Subset annotation (empty
-//                                   map, record+64 == 0) skips the check
-//   record+5/+6/+7 signed compare  [0x18001dc65-0x18001dcb1] Use* bytes:
-//                                   negative (0xFF default) = wildcard,
-//                                   otherwise (byte != 0) == material state
-//   validity byte                   [0x18001dcb3] SkipValidation
-//                                   (DAT_1800d99d9) selects the shader-caps
-//                                   record+9 over the ValidateTechnique
-//                                   record+8
-// The FIRST valid match returns immediately; a matched-but-invalid technique
-// is remembered (the LAST one wins) and returned only when the whole order
-// was walked without a valid match, with the "found" byte cleared. The
-// load-time table builder rejects those selections. Its local counter is a
-// set size, incremented by the out-of-line tree insertion helper, rather
-// than a flag local to sub_18001DD20.
-D3DXHANDLE SasSelectTechnique(const SasEffect* sas, int drawMode, int subset,
-                              bool useTexture, bool useSpheremap, bool useToon,
-                              bool* validMatch) {
-    if (validMatch != nullptr) {
-        *validMatch = true;   // the out "found" byte defaults to 1
+constexpr unsigned Texture = 1;
+constexpr unsigned Sphere = 2;
+constexpr unsigned Toon = 4;
+
+unsigned TextureFlags(bool texture, bool sphere, bool toon)
+{
+    return (texture ? Texture : 0) | (sphere ? Sphere : 0) | (toon ? Toon : 0);
+}
+
+int VariantCount(int mode)
+{
+    return mode == kSasPassObject || mode == kSasPassObjectSS ? 8 : 1;
+}
+
+struct Selection {
+    int index = -1;
+    bool valid = true;
+};
+
+std::vector<int> OrderedTechniques(const SasEffect& effect)
+{
+    std::vector<int> order;
+    order.reserve(effect.techniqueOrder.size());
+    for (const auto handle : effect.techniqueOrder) {
+        const int index = SasFindTechniqueIndex(&effect, handle);
+        if (index >= 0)
+            order.push_back(index);
     }
-    // [0x18001db6d] no effect (or no SAS model) / negative subset: the null
-    // handle with found = 1 - the caller draws through the host pipeline.
-    if (sas == nullptr || sas->effect == nullptr || subset < 0) {
-        return nullptr;
-    }
-    D3DXHANDLE fallback = nullptr;   // the last matched-but-invalid handle
-    for (size_t o = 0; o < sas->techniqueOrder.size(); ++o) {
-        // sub_18001F1A0: the map[handle] record lookup (inserts a wildcard
-        // default record for an unknown handle). Every ordered handle here
-        // was scanned, so the miss branch cannot fire; skip defensively.
-        const SasTechnique* tech = nullptr;
-        for (size_t t = 0; t < sas->techniques.size(); ++t) {
-            if (sas->techniques[t].handle == sas->techniqueOrder[o]) {
-                tech = &sas->techniques[t];
-                break;
-            }
-        }
-        if (tech == nullptr) {
+    return order;
+}
+
+Selection SelectTechnique(const SasEffect& effect, const std::vector<int>& order,
+                          int mode, int subset, unsigned flags)
+{
+    auto matches = [flags](int required, unsigned bit) {
+        return required < 0 || (required != 0) == ((flags & bit) != 0);
+    };
+    Selection fallback;
+    for (int index : order) {
+        const auto& tech = effect.techniques[index];
+        if (tech.mmdPass != mode || !MatchesSubset(tech, subset) ||
+            !matches(tech.useTexture, Texture) || !matches(tech.useSpheremap, Sphere) ||
+            !matches(tech.useToon, Toon))
             continue;
-        }
-        if (tech->mmdPass != drawMode) {
-            continue;
-        }
-        if (!tech->allSubsets) {
-            bool inRange = false;
-            for (std::map<int, int>::const_iterator it = tech->subsets.begin();
-                 it != tech->subsets.end(); ++it) {
-                if (subset >= it->first && subset <= it->second) {
-                    inRange = true;
-                    break;
-                }
-            }
-            if (!inRange) {
-                continue;
-            }
-        }
-        if (tech->useTexture >= 0 &&
-            (tech->useTexture != 0) != useTexture) {
-            continue;
-        }
-        if (tech->useSpheremap >= 0 &&
-            (tech->useSpheremap != 0) != useSpheremap) {
-            continue;
-        }
-        if (tech->useToon >= 0 && (tech->useToon != 0) != useToon) {
-            continue;
-        }
-        const bool valid = g_skipValidation ? tech->shaderCapsOk
-                                            : tech->hardwareOk;
-        if (valid) {
-            return tech->handle;
-        }
-        fallback = tech->handle;
-    }
-    if (fallback != nullptr && validMatch != nullptr) {
-        *validMatch = false;
+        if (g_skipValidation ? tech.shaderCapsOk : tech.hardwareOk)
+            return {index, true};
+        fallback = {index, false};
     }
     return fallback;
 }
 
-std::string SasValidateTechniqueSelections(const SasEffect* sas, int materialCount) {
-    if (sas == nullptr || sas->effect == nullptr || materialCount <= 0) {
-        return {};
-    }
-    if (sas->scriptClass == kSasClassScene || sas->scriptOrder != kSasOrderStandard) {
+template<class Visitor>
+void VisitDrawTechniques(const SasEffect& effect, int materialCount, Visitor visit)
+{
+    if (!effect.effect || materialCount <= 0)
+        return;
+    if (effect.scriptClass == kSasClassScene || effect.scriptOrder != kSasOrderStandard)
         materialCount = 1;
-    }
-    std::set<D3DXHANDLE, std::less<D3DXHANDLE>> invalid;
-    for (int mode = 0; mode < 5; ++mode) {
-        if (mode != 0 && sas->scriptOrder != kSasOrderStandard) {
-            continue;
-        }
+    const int last = effect.scriptOrder == kSasOrderStandard ? kSasPassZplot : kSasPassObject;
+    const auto order = OrderedTechniques(effect);
+    for (int mode = kSasPassObject; mode <= last; ++mode) {
         for (int subset = 0; subset < materialCount; ++subset) {
-            const int combinations = mode <= 1 ? 8 : 1;
-            for (int flags = 0; flags < combinations; ++flags) {
-                bool valid = true;
-                const D3DXHANDLE handle = SasSelectTechnique(
-                    sas, mode, subset, (flags & 1) != 0, (flags & 2) != 0,
-                    (flags & 4) != 0, &valid);
-                if (!valid) {
-                    invalid.insert(handle);
-                }
-            }
+            for (int flags = 0; flags < VariantCount(mode); ++flags)
+                visit(mode, SelectTechnique(effect, order, mode, subset, flags));
         }
     }
-    if (invalid.empty()) {
+}
+
+} // namespace
+
+bool SasIsSubsetAllowed(const SasEffect* sas, int techIndex, int subset)
+{
+    return sas && techIndex >= 0 && static_cast<size_t>(techIndex) < sas->techniques.size() &&
+           MatchesSubset(sas->techniques[techIndex], subset);
+}
+
+D3DXHANDLE SasSelectTechnique(const SasEffect* sas, int drawMode, int subset,
+                              bool useTexture, bool useSpheremap, bool useToon, bool* validMatch)
+{
+    Selection match;
+    if (sas && sas->effect && subset >= 0)
+        match = SelectTechnique(*sas, OrderedTechniques(*sas), drawMode, subset,
+                                TextureFlags(useTexture, useSpheremap, useToon));
+    if (validMatch)
+        *validMatch = match.valid;
+    return match.index >= 0 ? sas->techniques[match.index].handle : nullptr;
+}
+
+void SasTechniqueTable::build(const SasEffect& effect, int materialCount)
+{
+    for (auto& mode : modes_)
+        mode.clear();
+    VisitDrawTechniques(effect, materialCount, [&](int mode, Selection match) {
+        modes_[mode].push_back(match.index);
+    });
+}
+
+int SasTechniqueTable::select(int mode, int subset, bool texture, bool sphere, bool toon) const
+{
+    if (mode < 0 || mode >= static_cast<int>(modes_.size()) || subset < 0)
+        return -1;
+    const auto& table = modes_[mode];
+    const int variants = VariantCount(mode);
+    if (static_cast<size_t>(subset) >= table.size() / variants)
+        return -1;
+    const unsigned flags = variants == 1 ? 0 : TextureFlags(texture, sphere, toon);
+    return table[static_cast<size_t>(subset) * variants + flags];
+}
+
+std::string SasValidateTechniqueSelections(const SasEffect* sas, int materialCount)
+{
+    if (!sas)
         return {};
-    }
-    std::string error = "Error: some techniques cannot run on this hardware:";
-    for (D3DXHANDLE handle : invalid) {
-        for (const SasTechnique& technique : sas->techniques) {
-            if (technique.handle == handle) {
-                error += " " + technique.name;
-                break;
-            }
+    std::map<D3DXHANDLE, const SasTechnique*> invalid;
+    VisitDrawTechniques(*sas, materialCount, [&](int, Selection match) {
+        if (!match.valid) {
+            const auto& technique = sas->techniques[match.index];
+            invalid.emplace(technique.handle, &technique);
         }
-    }
+    });
+    if (invalid.empty())
+        return {};
+    std::string error = "Error: some techniques cannot run on this hardware:";
+    for (const auto& entry : invalid)
+        error += " " + entry.second->name;
     return error + "\n";
 }
 
-}  // namespace mme
+} // namespace mme

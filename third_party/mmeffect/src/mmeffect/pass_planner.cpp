@@ -28,24 +28,6 @@ namespace mme {
 
 namespace {
 
-// [R3 forward declaration] the host slots (SasDefaultDrawBufferPass /
-// SasHostRunPass, above the definition) bind the scene walk carrier's
-// whole-object record through the same current-turn resolver the scene
-// drivers use - the definition sits with the other record helpers below.
-static MaterialBinding* MmeSceneRecordBinding(ModelData* record);
-
-// [PHASE3 wiring] the fullscreen-quad pass draw for post-effect techniques
-// (RunPass kind 1), a 1:1 port of MMEffect.dll v0.37 x64 [0x18005A9C0]
-// (verified by full decompile + disasm, IDA session 2109c52a, 2026-09-15).
-// The original draws a screen-covering TRIANGLEFAN of four XYZ|NORMAL|TEX1
-// vertices (SetFVF(274) = 0x112, stride 32, DrawPrimitiveUP) in NDC with a
-// one-pixel outward expansion on the left and top edges, wrapped in the
-// effect sandwich Begin / param-bind / SetFVF / BeginPass / draw / EndPass /
-// End, between a save-clear-restore of four render states and the geometry
-// bindings (vertex declaration, stream-0 source, indices). NOT XYZRHW and
-// NOT pixel coordinates: ray.fx's ScreenSpaceQuadVS is `return Position;`
-// and reconstructs the view ray from Position, so it consumes exactly these
-// NDC inputs.
 struct SasQuadVertex {
     float x, y, z;
     float nx, ny, nz;
@@ -65,12 +47,11 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
     if (effect == nullptr) {
         return S_OK;
     }
-    MmeContext* walkCtx = g_context;
-    ModelData* walkCarrier =
-        (walkCtx != nullptr) ? walkCtx->sceneWalkCarrier : nullptr;
-    if (walkCarrier != nullptr && walkCarrier->renderClass() == 2) {
+    auto* walkCtx = g_context;
+    auto* walkCarrier = walkCtx ? walkCtx->activeDraw.model : nullptr;
+    if (walkCarrier && walkCarrier->renderClass() == 2)
         MmeEraseStagedClearColor(walkCtx);
-    }
+
     Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> savedDecl;
     Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> savedStreamVb;
     UINT savedStreamOffset = 0;
@@ -104,13 +85,8 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
         }
         return hr;
     }
-    if (walkCarrier != nullptr) {
-        MaterialBinding* passBinding = MmeSceneRecordBinding(walkCarrier);
-        if (passBinding != nullptr) {
-            MmeBindStandardParameters(walkCarrier, passBinding,
-                                      walkCarrier->snapshot());
-        }
-    }
+    if (walkCarrier)
+        MmeBindPassParameters(walkCarrier, walkCtx->activeDraw.binding, walkCarrier->snapshot());
     const float w = static_cast<float>(vp.Width);
     const float h = static_cast<float>(vp.Height);
     const float xLeft = -1.0f - (1.0f / w) * 2.0f;
@@ -169,114 +145,139 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
 
 namespace {
 
-long SasHostRunPass(void* /*ctx*/, SasEffect* sas, int kind, int passIndex)
-{
-    // The device comes from the live context (registration is one-time, the
-    // device can be recreated across resets).
-    MmeContext* ctx = g_context;
-    IDirect3DDevice9* device = (ctx != nullptr) ? ctx->device : nullptr;
-    if (device == nullptr) {
-        return E_POINTER;
+class DrawScope {
+public:
+    DrawScope(MmeContext& ctx, ModelData* model, MaterialBinding* binding, SasTechnique* technique)
+        : current_(ctx.activeDraw), previous_(current_)
+    {
+        current_ = {model, binding, technique};
     }
-    if (kind == 1) {
-        ID3DXEffect* effect = (sas != nullptr) ? sas->effect : nullptr;
-        HRESULT hr = SasDefaultDrawBufferPass(effect, device, passIndex);
-        return SUCCEEDED(hr) ? 0 : hr;
-    }
-    // kind 0 (standard-geometry draw) = the original's host slot 0
-    // [FUN_18005a740, the ModelData+0x08 embedded callback]. The walk reached
-    // here after SetTechnique (SasRunPassCommands / SasApplyCommandImpl), so
-    // the remaining sandwich is Begin / BeginPass(passIndex) / the RECORDED
-    // DrawIndexedPrimitive / EndPass / End.
-    // [fcn_18005a740 instruction-level, 2026-09-18 audit correction] the original
-    // resolves the draw through the slot-0 SELF's record - the WALKED
-    // CARRIER's persistent ModelData+0x138 snapshot for scene walks, the
-    // staged per-draw record for object walks. The carrier snapshot is live:
-    // fcn_180059ba0 updates it on every owning host draw BEFORE the
-    // render-class 1/2 "not drawn as an object" early-return (fcn_18005d340
-    // L94 precedes L118). The previous "scene carriers never record a draw"
-    // note was a misread - without this fallback every Draw=Geometry (and
-    // script-less Pass=) inside a scene/sceneorobject technique silently
-    // dropped the carrier's geometry layer (lost layers in companion light/fog child fx in the ray family).
-    // The "+0x160 < 0" invalid-DrawState guard is the snapshot's unset
-    // subset marker (subset_index < 0).
-    SasHostDrawRecord stagedRec;
-    SasHostDrawRecord* rec = SasHostDrawRecordCurrent();
-    ModelData* walkCarrier =
-        (ctx != nullptr) ? ctx->sceneWalkCarrier : nullptr;
-    if ((rec == nullptr || rec->device == nullptr) && walkCarrier != nullptr &&
-        ctx != nullptr && ctx->device != nullptr) {
-        const RenderSnapshot& cs = walkCarrier->snapshot();
-        if (cs.subset_index >= 0 && cs.enabled != 0 && cs.primitive_count > 0) {
-            stagedRec.device = ctx->device;
-            stagedRec.primitiveType = cs.primitive_type;
-            stagedRec.baseVertexIndex = cs.base_vertex_index;
-            stagedRec.minVertexIndex = cs.min_vertex_index;
-            stagedRec.vertexCount = cs.vertex_count;
-            stagedRec.startIndex = cs.start_index;
-            stagedRec.primitiveCount = cs.primitive_count;
-            rec = &stagedRec;
+
+    ~DrawScope() { current_ = previous_; }
+    DrawScope(const DrawScope&) = delete;
+    DrawScope& operator=(const DrawScope&) = delete;
+
+private:
+    MmeDrawContext& current_;
+    MmeDrawContext previous_;
+};
+
+class VertexIndexStream {
+public:
+    explicit VertexIndexStream(IDirect3DDevice9* device) : device_(device) {}
+    VertexIndexStream(const VertexIndexStream&) = delete;
+    VertexIndexStream& operator=(const VertexIndexStream&) = delete;
+
+    ~VertexIndexStream()
+    {
+        if (saved_) {
+            device_->SetVertexDeclaration(saved_.Get());
+            device_->SetStreamSource(1, nullptr, 0, 0);
         }
     }
-    if (rec == nullptr || rec->device == nullptr) {
-        return 0;
+
+    void bind(MmeVertexIndices& cache, int vertexCount)
+    {
+        if (vertexCount <= 0 || static_cast<UINT>(vertexCount) > UINT_MAX / sizeof(float))
+            return;
+        DWORD fvf = 0;
+        Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> original;
+        if (device_->GetFVF(&fvf) != S_OK || !fvf ||
+            device_->GetVertexDeclaration(&original) != S_OK || !original)
+            return;
+
+        auto& declaration = cache.declarations[fvf];
+        if (!declaration) {
+            D3DVERTEXELEMENT9 elements[256]{};
+            UINT count = 256;
+            if (original->GetDeclaration(elements, &count) != S_OK || count < 2 || count >= 256)
+                return;
+            elements[count] = D3DDECL_END();
+            elements[count - 1] = {1, 0, D3DDECLTYPE_FLOAT1, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_PSIZE, 15};
+            if (device_->CreateVertexDeclaration(elements, &declaration) != S_OK)
+                return;
+        }
+
+        const UINT count = static_cast<UINT>(vertexCount);
+        if (cache.capacity < count) {
+            Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> buffer;
+            if (device_->CreateVertexBuffer(count * sizeof(float), D3DUSAGE_WRITEONLY, D3DFVF_PSIZE,
+                                            D3DPOOL_MANAGED, &buffer, nullptr) != S_OK)
+                return;
+            void* data = nullptr;
+            if (buffer->Lock(0, 0, &data, D3DLOCK_NOSYSLOCK) != S_OK)
+                return;
+            auto* indices = static_cast<float*>(data);
+            for (UINT i = 0; i < count; ++i)
+                indices[i] = static_cast<float>(i);
+            buffer->Unlock();
+            cache.buffer = std::move(buffer);
+            cache.capacity = count;
+        }
+        if (device_->SetVertexDeclaration(declaration.Get()) != S_OK)
+            return;
+        if (device_->SetStreamSource(1, cache.buffer.Get(), 0, sizeof(float)) != S_OK) {
+            device_->SetVertexDeclaration(original.Get());
+            return;
+        }
+        saved_ = std::move(original);
     }
-    // [FUN_18005a740 0x18005a77f-0x18005a781] right after the pass-index
-    // guard, the original checks the walk carrier's class
-    // (`*(ModelData+0x364) == 2`, scene/postprocess) and erases the staged
-    // per-target clear colors (sub_18005E5D0) - BEFORE the effect resolution
-    // and Begin. Object-class walks (ctx->sceneWalkCarrier null) skip it.
-    if (walkCarrier != nullptr && walkCarrier->renderClass() == 2) {
-        MmeEraseStagedClearColor(ctx);                  // [sub_18005E5D0]
-    }
-    ID3DXEffect* effect = (sas != nullptr) ? sas->effect : nullptr;
-    if (effect == nullptr) {
-        // [FUN_18005a740 a2 == null branch] the bare recorded draw, no effect
-        // sandwich (the FUN_18001b940 fallback `(**a7)(a7, 0, 0)` lands here;
-        // its result is discarded by that caller).
-        return rec->device->DrawIndexedPrimitive(
-            static_cast<D3DPRIMITIVETYPE>(rec->primitiveType),
-            rec->baseVertexIndex, rec->minVertexIndex, rec->vertexCount,
-            rec->startIndex, rec->primitiveCount);
-    }
+
+private:
+    IDirect3DDevice9* device_;
+    Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> saved_;
+};
+
+HRESULT DrawGeometryPass(MmeContext& ctx, ID3DXEffect* effect, int passIndex)
+{
+    const auto& draw = ctx.activeDraw;
+    if (!draw.model)
+        return S_OK;
+    const auto& snap = draw.model->snapshot();
+    if (snap.subset_index < 0)
+        return S_OK;
+    if (draw.model->renderClass() == 2)
+        MmeEraseStagedClearColor(&ctx);
+    if (!effect)
+        return snap.drawIndexed(ctx.device);
+
+    VertexIndexStream indices(ctx.device);
+    if (draw.technique && passIndex >= 0 &&
+        static_cast<size_t>(passIndex) < draw.technique->passes.size() &&
+        draw.technique->passes[passIndex].needsPsize15)
+        indices.bind(ctx.vertexIndices, MmeCachePerVertexValue(draw.model));
+
     UINT passes = 0;
     HRESULT hr = effect->Begin(&passes, 0);
-    if (FAILED(hr)) {
+    if (hr != S_OK)
         return hr;
-    }
-    // [FUN_18005a740 0x18005a839-0x18005a840] the current-subset context
-    // store (`ModelData+0xE0 = &ModelData+0x138`) + sub_18001B5B0(binding,
-    // ModelData) BETWEEN Begin and BeginPass - the same pass parameter bind
-    // the quad slot does (see SasDefaultDrawBufferPass). Only scene walks
-    // carry a binding context here; object-class effects keep their per-draw
-    // binding (MmeApplyModelRenderSnapshot), unchanged.
-    if (walkCarrier != nullptr) {
-        MaterialBinding* passBinding = MmeSceneRecordBinding(walkCarrier);
-        if (passBinding != nullptr) {
-            MmeBindStandardParameters(walkCarrier, passBinding,
-                                      walkCarrier->snapshot());
-        }
-    }
+    MmeBindPassParameters(draw.model, draw.binding, snap);
     hr = effect->BeginPass(static_cast<UINT>(passIndex));
-    if (FAILED(hr)) {
-        // [FUN_18005a740 failure chain] the original skips EndPass/End after
-        // a failed BeginPass/Begin - the propagated failure latches the
-        // sas+0x39 run-failed flag in the walk, which stops every further
-        // effect draw for this effect (the bare host draw takes over).
+    if (hr != S_OK)
         return hr;
-    }
-    hr = rec->device->DrawIndexedPrimitive(
-        static_cast<D3DPRIMITIVETYPE>(rec->primitiveType),
-        rec->baseVertexIndex, rec->minVertexIndex, rec->vertexCount,
-        rec->startIndex, rec->primitiveCount);
-    if (FAILED(hr)) {
-        return hr;   // no EndPass/End after a failed draw, like the original
-    }
+    hr = snap.drawIndexed(ctx.device);
+    if (hr != S_OK)
+        return hr;
     hr = effect->EndPass();
-    if (FAILED(hr)) {
+    if (hr != S_OK)
         return hr;
+    hr = effect->End();
+    if (hr == S_OK && snap.draw_type == 4 && snap.effect_file_used && g_currentEffect) {
+        g_currentEffect->EndPass();
+        g_currentEffect->BeginPass(0);
     }
-    return effect->End();
+    return hr;
+}
+
+long SasHostRunPass(void*, SasEffect* sas, int kind, int passIndex)
+{
+    auto* ctx = g_context;
+    if (!ctx || !ctx->device)
+        return E_POINTER;
+    auto* effect = sas ? sas->effect : nullptr;
+    if (kind == 1)
+        return SasDefaultDrawBufferPass(effect, ctx->device, passIndex);
+    return DrawGeometryPass(*ctx, effect, passIndex);
 }
 
 unsigned long SasHostGetClearColor(void* /*ctx*/)
@@ -289,26 +290,9 @@ float SasHostGetClearDepth(void* /*ctx*/)
     return 1.0f;
 }
 
-// One-time host-callback registration (thread-safe enough for MMD's single
-// render thread; guarded by a simple flag).
-void SasEnsureHostCallbacksInstalled()
-{
-    static bool installed = false;
-    if (installed) {
-        return;
-    }
-    SasHostCallbacks callbacks;
-    callbacks.ctx = nullptr;
-    callbacks.RunPass = &SasHostRunPass;
-    callbacks.GetClearColor = &SasHostGetClearColor;
-    callbacks.GetClearDepth = &SasHostGetClearDepth;
-    SasSetHostCallbacks(callbacks);
-    installed = true;
-}
-
 int MmeAbsInt(int value)
 {
-    // [big-C 72287] (uVar9 ^ (int)uVar9 >> 0x1f) - ((int)uVar9 >> 0x1f).
+
     return (value ^ (value >> 31)) - (value >> 31);
 }
 
@@ -406,13 +390,12 @@ static void MmeRunSceneRecord(ModelData* record, ScenePhase phase)
     }
     if (phase != ScenePhase::AfterScene) {
         record->setDrawTypeIndex(record->snapshot().draw_type_index);
-        MmeBindStandardParameters(record, binding, record->snapshot());
+        MmeBindModelParameters(record, binding, record->snapshot());
     }
 
     auto& tech = sas->techniques[techIndex];
     const size_t logBefore = sas->log.size();
-    auto* previous = ctx->sceneWalkCarrier;
-    ctx->sceneWalkCarrier = record;
+    DrawScope scope(*ctx, record, binding, &tech);
     switch (phase) {
         case ScenePhase::BeforeScene:
             SasExecuteTechniqueStep(sas, &tech, device, record->runState());
@@ -426,7 +409,6 @@ static void MmeRunSceneRecord(ModelData* record, ScenePhase phase)
             break;
         }
     }
-    ctx->sceneWalkCarrier = previous;
     MmeFlushSasLogDelta(sas, logBefore);
     if (phase == ScenePhase::AfterScene) {
         record->endSceneRun();
@@ -434,6 +416,52 @@ static void MmeRunSceneRecord(ModelData* record, ScenePhase phase)
 }
 
 } // namespace
+
+void SasEnsureHostCallbacksInstalled()
+{
+    static bool installed = false;
+    if (installed) {
+        return;
+    }
+    SasHostCallbacks callbacks{};
+    callbacks.ctx = nullptr;
+    callbacks.RunPass = &SasHostRunPass;
+    callbacks.GetClearColor = &SasHostGetClearColor;
+    callbacks.GetClearDepth = &SasHostGetClearDepth;
+    SasSetHostCallbacks(callbacks);
+    installed = true;
+}
+
+void MmeDrawModel(ModelData* model, const RenderSnapshot& snap)
+{
+    auto* ctx = g_context;
+    if (!model || !ctx || !ctx->device || snap.subset_index < 0)
+        return;
+
+    if (MmeInOffscreenRenderTurn()) {
+        if (!MmeHasOffscreenDefaultEffectRow(model, snap.subset_index) ||
+            MmeOffscreenDefaultEffectHides(model, snap.subset_index))
+            return;
+    } else if (!MmeEmmEffectiveSubsetShown(model, snap.subset_index)) {
+        return;
+    }
+
+    auto* binding = MmePrepareModelDraw(model, snap);
+    auto* sas = binding ? binding->sas : nullptr;
+    const int index = sas ? binding->drawTechniques.select(snap.draw_type_index, snap.subset_index,
+        snap.base_texture_present != 0, static_cast<int>(snap.sphere_mode) > 0, snap.toon_used != 0) : -1;
+    if (!sas || !sas->effect || sas->runFailed || index < 0) {
+        snap.drawIndexed(ctx->device);
+        return;
+    }
+
+    auto& technique = sas->techniques[index];
+    const auto logBefore = sas->log.size();
+    DrawScope scope(*ctx, model, binding, &technique);
+    SasRunState state(ctx->device);
+    SasResumeTechnique(sas, &technique, ctx->device, &state);
+    MmeFlushSasLogDelta(sas, logBefore);
+}
 
 void MmeResetObjectPlanState(ModelData* model)
 {
@@ -785,11 +813,11 @@ void MmeUpdatePassBookkeeping(MmeContext* ctx)
     ctx->pendingSnapshots.clear();
     ctx->clearColorMap.clear();
     ctx->clearDepthMap.clear();
-    ctx->bindingReadyFlag = 0;
+    ctx->modelDrawStarted = 0;
     ctx->lastDrawnModel = nullptr;
     ctx->postBindingContext = nullptr;
-    ctx->errorReportedFlag = 0;
-    ctx->backgroundDrawnFlag = 0;
+    ctx->sceneEffectsStarted = 0;
+    ctx->sceneEffectsFinished = 0;
 
     if (ctx->lastRepeatCount == static_cast<int>(ctx->renderPassList.size())) {
         ctx->cachedTargetSet.capture(ctx->device);
@@ -1468,13 +1496,13 @@ static void ClearMainTargets(MmeContext* ctx)
 
 void MmeRunPostEffect(MmeContext* ctx)
 {
-    if (!ctx || ctx->backgroundDrawnFlag)
+    if (!ctx || ctx->sceneEffectsFinished)
         return;
 
     SceneStateScope scene(ctx);
-    if (!ctx->errorReportedFlag)
-        MmeReportDrawError(ctx);
-    ctx->backgroundDrawnFlag = 1;
+    if (!ctx->sceneEffectsStarted)
+        MmeBeginSceneEffects(ctx);
+    ctx->sceneEffectsFinished = 1;
 
     auto* device = ctx->device;
     const bool main = !ctx->currentBindingObject;
@@ -1518,11 +1546,11 @@ static void SnapshotSceneTargets(MmeContext* ctx, unsigned redirected)
     device->BeginScene();
 }
 
-void MmeReportDrawError(MmeContext* ctx)
+void MmeBeginSceneEffects(MmeContext* ctx)
 {
-    if (!ctx || ctx->errorReportedFlag)
+    if (!ctx || ctx->sceneEffectsStarted)
         return;
-    ctx->errorReportedFlag = 1;
+    ctx->sceneEffectsStarted = 1;
     SceneStateScope scene(ctx);
     auto* device = ctx->device;
     DWORD multisample = FALSE;

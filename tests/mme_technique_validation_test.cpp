@@ -45,6 +45,45 @@ void Order(mme::SasEffect& sas) {
     }
 }
 
+void CheckDrawTable() {
+    mme::SasEffect sas;
+    sas.effect = reinterpret_cast<ID3DXEffect*>(static_cast<std::uintptr_t>(1));
+    for (int mode = mme::kSasPassObject; mode <= mme::kSasPassZplot; ++mode) {
+        const int variants = mode <= mme::kSasPassObjectSS ? 8 : 1;
+        for (int flags = 0; flags < variants; ++flags) {
+            auto tech = Technique(static_cast<unsigned>(sas.techniques.size() + 1), "Draw", mode, true);
+            tech.useTexture = (flags & 1) != 0;
+            tech.useSpheremap = (flags & 2) != 0;
+            tech.useToon = (flags & 4) != 0;
+            tech.allSubsets = false;
+            tech.subsets[1] = 2;
+            sas.techniques.push_back(tech);
+        }
+    }
+    Order(sas);
+    mme::SasTechniqueTable table;
+    table.build(sas, 3);
+    for (int mode = 0; mode < 5; ++mode) {
+        for (int flags = 0; flags < 8; ++flags) {
+            const int expected = mode < 2 ? 8 * mode + flags : 16 + (mode - 2);
+            for (int subset : {1, 2}) {
+                Check(table.select(mode, subset, flags & 1, flags & 2, flags & 4) == expected,
+                      "Object modes use all three flags, other modes ignore them");
+            }
+        }
+        for (int subset : {-1, 0, 3, INT_MAX})
+            Check(table.select(mode, subset, false, false, false) == -1,
+                  "An excluded or out-of-range subset has no technique");
+    }
+    sas.scriptOrder = mme::kSasOrderPostprocess;
+    sas.techniques[0].allSubsets = true;
+    table.build(sas, 3);
+    Check(table.select(0, 0, false, false, false) == 0 &&
+          table.select(0, 1, false, false, false) == -1 &&
+          table.select(1, 1, false, false, false) == -1,
+          "Rebuilding a post-process table retains only object subset zero");
+}
+
 void ScriptContinuation() {
     SnapshotDeviceFixture device(nullptr);
     mme::SasEffect effect;
@@ -191,6 +230,7 @@ void AssignmentFailures() {
 }
 
 int main() {
+    CheckDrawTable();
     ScriptContinuation();
     const bool oldSkip = mme::g_skipValidation;
     mme::g_skipValidation = false;

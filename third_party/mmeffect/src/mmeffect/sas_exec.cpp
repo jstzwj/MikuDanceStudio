@@ -1045,49 +1045,6 @@ HRESULT SasResumeTechnique(SasEffect* sas, SasTechnique* tech,
     return RunTechnique(sas, tech, device, state, false);
 }
 
-void SasExecuteTechnique(SasEffect* sas, IDirect3DDevice9* device, int techIndex,
-                         int subset) {
-    if (sas == nullptr || device == nullptr || techIndex < 0 ||
-        techIndex >= static_cast<int>(sas->techniques.size())) {
-        return;
-    }
-    // [FUN_18001B940 0x18001b9ec `cmp byte ptr [rbx+39h], 0`] the object-draw
-    // entry never walks a latched-failed script: the original falls straight
-    // to the host slot-0 plain draw `(**a7)(a7, 0, 0)`. The port's draw
-    // wrapper (callbacks.cpp) consumes the flag at its technique gate and
-    // forwards the raw host draw - the same observable degradation - so this
-    // entry only needs the walk-side skip.
-    if (sas->runFailed) {
-        return;
-    }
-    SasTechnique& t = sas->techniques[static_cast<size_t>(techIndex)];
-    if (t.empty) {
-        return;  // the "empty technique" convention suppresses drawing
-    }
-    if (!SasIsSubsetAllowed(sas, techIndex, subset)) {
-        return;
-    }
-    SasRunState state(device);
-    SasResumeTechnique(sas, &t, device, &state);
-}
-
-// ===========================================================================
-// Host geometry-draw record [FUN_18005a740, the ModelData+0x08 slot-0
-// callback] - see the header note. Staged by the object draw path in
-// callbacks.cpp around SasExecuteTechnique, consumed by the RunPass kind-0
-// callback in pass_planner.cpp.
-// ===========================================================================
-
-static SasHostDrawRecord* g_hostDrawRecord = nullptr;
-
-void SasSetHostDrawRecord(SasHostDrawRecord* record) {
-    g_hostDrawRecord = record;
-}
-
-SasHostDrawRecord* SasHostDrawRecordCurrent() {
-    return g_hostDrawRecord;
-}
-
 int SasFindTechniqueIndex(const SasEffect* sas, D3DXHANDLE handle) {
     if (sas == nullptr || handle == nullptr) {
         return -1;

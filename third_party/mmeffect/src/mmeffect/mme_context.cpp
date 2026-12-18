@@ -125,9 +125,9 @@ void EffectOwnerManager::UnregisterObject(ModelData* model)
 MmeContext::MmeContext(IDirect3DDevice9* device)
     : device(nullptr)
     , lastDrawnModel(nullptr)
-    , bindingReadyFlag(0)
-    , errorReportedFlag(0)
-    , backgroundDrawnFlag(0)
+    , modelDrawStarted(0)
+    , sceneEffectsStarted(0)
+    , sceneEffectsFinished(0)
     , effectEnabled(1)                    // [ctor L77] ctx+0x13 = 1
     , lastRepeatCount(0)                  // [ctor L33] ctx+0x14 = 0
     , bindingContextDevice(nullptr)
@@ -146,7 +146,6 @@ MmeContext::MmeContext(IDirect3DDevice9* device)
     , postClearColor(0)                   // ctx+0x3c staged clear color
     , currentBindingObject(nullptr)
     , currentBindingOffscreen(nullptr)
-    , sceneWalkCarrier(nullptr)          // [R3/R8] no active scene walk
     , animatedTextures(nullptr)
     , thirdDeviceRef(nullptr)
     , ownerManager(nullptr)
@@ -538,7 +537,7 @@ void MmeStageSceneClearRuntime(unsigned long flags, unsigned long color,
                                float depth)
 {
     MmeContext* ctx = g_context;
-    ModelData* carrier = (ctx != nullptr) ? ctx->sceneWalkCarrier : nullptr;
+    ModelData* carrier = ctx ? ctx->activeDraw.model : nullptr;
     if (carrier == nullptr || carrier->renderClass() != 2) {
         return;
     }

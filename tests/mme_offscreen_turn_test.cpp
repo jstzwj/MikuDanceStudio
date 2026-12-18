@@ -163,7 +163,7 @@ int main(int argc, char** argv) {
     material->defaultEffectMap.clear();
     if (mme::MmeHasOffscreenDefaultEffectRow(sky)) return 1;
     material->defaultEffectMap = savedRows;
-    mme::MmeReportDrawError(ctx);
+    mme::MmeBeginSceneEffects(ctx);
     Com<IDirect3DSurface9> after;
     REQUIRE_HR(device->GetRenderTarget(0, &after.p));
     const bool rowsAfter = ctx->offscreenDefaultEffect == &material->defaultEffectMap;
@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
     REQUIRE_HR(device->SetRenderTarget(0, material->surface));
     ctx->renderPassList.emplace_back(carrier, material, 1);
     ctx->lastRepeatCount = 1;
-    ctx->backgroundDrawnFlag = 1; // Previous turn's post-effects are complete.
+    ctx->sceneEffectsFinished = 1; // Previous turn's post-effects are complete.
     REQUIRE_HR(device->BeginScene());
     mme::MmePassBookkeeping(ctx);
     REQUIRE_HR(device->EndScene());

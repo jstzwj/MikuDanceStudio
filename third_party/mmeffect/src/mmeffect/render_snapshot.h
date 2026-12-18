@@ -79,6 +79,14 @@ struct RenderSnapshot {
     // ---- +0x218 ----
     int32_t  transparent;           // +0x218 transp bool (DAT_1800d9b90) [L138]
     uint32_t reserved_21c;          // +0x21c tail padding
+
+    HRESULT drawIndexed(IDirect3DDevice9* device) const
+    {
+        if (!device)
+            return E_POINTER;
+        return device->DrawIndexedPrimitive(static_cast<D3DPRIMITIVETYPE>(primitive_type),
+            base_vertex_index, min_vertex_index, vertex_count, start_index, primitive_count);
+    }
 };
 
 static_assert(sizeof(RenderSnapshot) == 0x220, "RenderSnapshot must match the original 0x220-byte record");
@@ -125,10 +133,5 @@ void MmeCaptureCurrentRenderState(ModelData* model, RenderSnapshot* snap);
 // GetStreamSource(0) stride and vertex-buffer desc.Size; returns the cached
 // value or -1 when unavailable. Called at the top of UpdateModelRenderSnapshot.
 int MmeCachePerVertexValue(ModelData* model);
-
-// [0x18005a1e0] MME_ApplyModelRenderSnapshot: material/effect selection +
-// parameter binding for the first use of a model in a pass.
-// PHASE 2 seam (material_bind): Phase 1 provides the entry point only.
-void MmeApplyModelRenderSnapshot(ModelData* model, void* bindingContext, const RenderSnapshot& snap);
 
 } // namespace mme
