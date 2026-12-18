@@ -210,6 +210,17 @@ void CheckFileTextures(IDirect3DDevice9* device, const std::filesystem::path& di
 struct ScriptDevice : SnapshotDeviceFixture {
     ScriptDevice() : SnapshotDeviceFixture(nullptr) {}
     ~ScriptDevice() { mme::MmeEngineClearCaches(); }
+    struct ClearCall {
+        DWORD flags;
+        D3DCOLOR color;
+        float depth;
+    };
+    std::vector<ClearCall> clears;
+    HRESULT STDMETHODCALLTYPE Clear(DWORD, const D3DRECT*, DWORD flags, D3DCOLOR color,
+                                    float depth, DWORD) override {
+        clears.push_back({flags, color, depth});
+        return S_OK;
+    }
     unsigned restoredTargets = 0;
     unsigned restoredViewports = 0;
     HRESULT STDMETHODCALLTYPE SetRenderTarget(DWORD slot, IDirect3DSurface9* target) override {
@@ -423,6 +434,20 @@ void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& direct
     auto* sas = source->sas;
     auto& tech = sas->techniques.front();
     tech.hasScript = true;
+    Check(!mme::SasCompileScript(sas, "Clear=Color;Clear=Depth;", tech.handle, nullptr,
+                                 tech.name, "", &tech.cmds) &&
+              tech.cmds.size() == 2 && tech.cmds[0].id == mme::kSasCmdClearColor &&
+              tech.cmds[1].id == mme::kSasCmdClearDepth, "compile separate color and depth clears");
+    mme::SasRunState clear;
+    clear.clearColor = 0xff102030;
+    clear.clearDepth = 0.25f;
+    Check(mme::SasResumeTechnique(sas, &tech, device, &clear) == S_OK &&
+              device->clears.size() == 2 && device->clears[0].flags == D3DCLEAR_TARGET &&
+              device->clears[0].color == clear.clearColor && device->clears[0].depth == 1.0f &&
+              device->clears[1].flags == (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL) &&
+              device->clears[1].color == 0 && device->clears[1].depth == clear.clearDepth,
+          "each script clear submits only its own value");
+    tech.cmds.clear();
     const char* script =
         "LoopByCount=Disabled;LoopByCount=InnerCount;Pass=A;LoopEnd=;LoopEnd=;"
         "LoopByCount=OuterCount;LoopGetIndex=OuterIndex;Pass=B;"
@@ -460,7 +485,8 @@ void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& direct
         return E_FAIL;
     };
     mme::SasRunState failed;
-    failed.redirectedMask = 1u << 2;  // color target 1
+    failed.saved.mask = mme::MmeTargetSet::all;
+    failed.redirectedMask = mme::MmeTargetSet::colorBit(1);
     mme::SasSetHostCallbacks(host);
     const auto failure = mme::SasResumeTechnique(sas, &tech, device, &failed);
     mme::SasSetHostCallbacks({});

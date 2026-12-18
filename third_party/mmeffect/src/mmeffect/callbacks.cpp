@@ -796,7 +796,8 @@ void __cdecl OnLostDevice(IDirect3DDevice9* /*device*/)
     //      surface families (POOL_DEFAULT render targets).
     //   3) sub_180055780(ctx+0x68) - the binding-context state-block pool.
     if (g_context != nullptr) {
-        MmeReleaseTargetSet(g_context->cachedTargetSet);   // 1)
+        g_context->SetCurrentTurn(nullptr);
+        g_context->cachedTargetSet.reset();
         g_context->ReleaseMainSnapshotCache();             // 2)
         g_context->ReleaseStateBlockPool();                // 3)
     }

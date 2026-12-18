@@ -4,9 +4,11 @@
 #include <algorithm>
 #include <set>
 #include <cstdint>
+#include <wrl/client.h>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <deque>
 
 #include "MMDExport.h"   // ExpGetPmd*/ExpGetAcs*/ExpGet/SetRenderRepeatCount
 #include "mmhack_api.h"  // GetClearColor / LoadedPMMFile
@@ -57,49 +59,27 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
     if (device == nullptr) {
         return E_POINTER;
     }
-    // [0x18005aa0e] GetViewport FIRST: the expansion terms below use the
-    // CURRENT viewport W/H - during a redirected technique walk this is the
-    // offscreen RT viewport, exactly what the original computes against.
     D3DVIEWPORT9 vp;
     memset(&vp, 0, sizeof(vp));
     device->GetViewport(&vp);
     if (effect == nullptr) {
-        // [0x18005aa14-0x18005aa22] a null effect is a silent S_OK no-op in
-        // the original (the result is preset to 0), not a latching failure.
         return S_OK;
     }
-    // [0x18005aa2f-0x18005aa31] the staged per-target clear ERASE: the
-    // original checks the walk carrier's class here (`*(ModelData+0x364) ==
-    // 2`, the scene/postprocess class) and, when set, calls sub_18005E5D0 -
-    // the four CURRENT render targets leave the ctx+0x1E0 color map (the
-    // depth map is untouched). Once this pass draws onto the targets, their
-    // staged "needs clear" decision must not survive into the next snapshot
-    // validation. The port resolves the carrier from ctx->sceneWalkCarrier
-    // (set by the scene walk drivers); object-class walks carry no carrier
-    // and keep their existing behavior.
     MmeContext* walkCtx = g_context;
     ModelData* walkCarrier =
         (walkCtx != nullptr) ? walkCtx->sceneWalkCarrier : nullptr;
     if (walkCarrier != nullptr && walkCarrier->renderClass() == 2) {
-        MmeEraseStagedClearColor(walkCtx);              // [sub_18005E5D0]
+        MmeEraseStagedClearColor(walkCtx);
     }
-    // [0x18005aa36-0x18005aab8] save the geometry bindings: the vertex
-    // declaration (GetVertexDeclaration, device vtable slot 88), the
-    // stream-0 source (GetStreamSource -> VB + offset + stride, slot 101)
-    // and the index buffer (GetIndices, slot 105).
-    IDirect3DVertexDeclaration9* savedDecl = nullptr;
-    IDirect3DVertexBuffer9* savedStreamVb = nullptr;
+    Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> savedDecl;
+    Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> savedStreamVb;
     UINT savedStreamOffset = 0;
     UINT savedStreamStride = 0;
-    IDirect3DIndexBuffer9* savedIndices = nullptr;
+    Microsoft::WRL::ComPtr<IDirect3DIndexBuffer9> savedIndices;
     device->GetVertexDeclaration(&savedDecl);
     device->GetStreamSource(0, &savedStreamVb, &savedStreamOffset,
                             &savedStreamStride);
     device->GetIndices(&savedIndices);
-    // [0x18005aacf-0x18005ab14] save ZENABLE(7) / LIGHTING(137) /
-    // STENCILENABLE(52) / MULTISAMPLEANTIALIAS(161), then zero all four.
-    // These are SDK enum values: FILLMODE is 8 and SCISSORTESTENABLE is
-    // 174. The original does not modify either of those states here.
     DWORD rsZEnable = 0;
     DWORD rsLighting = 0;
     DWORD rsStencil = 0;
@@ -112,23 +92,6 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
     device->SetRenderState(D3DRS_LIGHTING, 0);
     device->SetRenderState(D3DRS_STENCILENABLE, 0);
     device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, FALSE);
-    // Every failure path below releases the saved refs (indices, stream VB,
-    // declaration - the original's release order) WITHOUT restoring the
-    // device [0x18005ab87-0x18005aba9 and the parallel branches]: the
-    // propagated failure latches the sas+0x39 run-failed flag in the walk,
-    // this path never draws again, and the original deliberately leaves the
-    // cleared state behind.
-    auto releaseSavedRefs = [&]() {
-        if (savedIndices != nullptr) {
-            savedIndices->Release();
-        }
-        if (savedStreamVb != nullptr) {
-            savedStreamVb->Release();
-        }
-        if (savedDecl != nullptr) {
-            savedDecl->Release();
-        }
-    };
     UINT passes = 0;
     HRESULT hr = effect->Begin(&passes, 0);
     if (FAILED(hr)) {
@@ -139,20 +102,8 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
                       static_cast<unsigned int>(hr));
             MmeLogWrite(line, 0);
         }
-        releaseSavedRefs();
         return hr;
     }
-    // [0x18005abb5-0x18005abc3] the pass parameter bind, BETWEEN Begin and
-    // BeginPass/SetFVF: the original stores the current-subset context
-    // (`ModelData+0xE0 = &ModelData+0x138` - the carrier's cached snapshot
-    // block) and calls sub_18001B5B0(binding, ModelData) - the material-color
-    // family (ids 24-30/0x4E via host vt+0x10), the material textures
-    // (0x29-0x2B via vt+0x48), the name-table colors (0x39-0x49 via vt+0x58),
-    // the scalar bools (0x3D-0x42 via vt+0x60) and the ANIMATEDTEXTURE seek
-    // (case 45). The port's unified binder reads the same cached snapshot via
-    // MmeBindStandardParameters/MmeBindSemanticParameters. Only scene walks
-    // publish a carrier (ctx->sceneWalkCarrier); object-class effects already
-    // bind through their per-draw snapshot apply, unchanged.
     if (walkCarrier != nullptr) {
         MaterialBinding* passBinding = MmeSceneRecordBinding(walkCarrier);
         if (passBinding != nullptr) {
@@ -160,26 +111,18 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
                                       walkCarrier->snapshot());
         }
     }
-    // [0x18005abf5-0x18005acbc] the quad, from the entry viewport: one full
-    // pixel of NDC expansion on the left/top (2/W, 2/H) and one full texel
-    // of under-scan on the matching u/v edges (-1/W, -1/H). V0 is the
-    // constant pair 0x1800B3A90={1,-1,0,0} / 0x1800B3AA0={0,0,1,1} (so
-    // uv=(1,1)); V1..V3 carry the computed edges. Every normal is (0,0,0)
-    // and every z is 0.
     const float w = static_cast<float>(vp.Width);
     const float h = static_cast<float>(vp.Height);
-    const float xLeft = -1.0f - (1.0f / w) * 2.0f;    // [0x18005ac29]
-    const float yTop = (1.0f / h) * 2.0f + 1.0f;      // [0x18005ac6f]
-    const float uLeft = -(1.0f / w);                  // [0x18005ac51]
-    const float vTop = -(1.0f / h);                   // [0x18005ac94]
+    const float xLeft = -1.0f - (1.0f / w) * 2.0f;
+    const float yTop = (1.0f / h) * 2.0f + 1.0f;
+    const float uLeft = -(1.0f / w);
+    const float vTop = -(1.0f / h);
     SasQuadVertex quad[4] = {
         { 1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f },
         { xLeft, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f, uLeft, 1.0f },
         { xLeft, yTop, 0.0f, 0.0f, 0.0f, 0.0f, uLeft, vTop },
         { 1.0f, yTop, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, vTop },
     };
-    // [0x18005accd] SetFVF(274) = D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1
-    // (32 bytes/vertex), set BEFORE BeginPass - not an XYZRHW/POSITIONT quad.
     device->SetFVF(D3DFVF_XYZ | D3DFVF_NORMAL | D3DFVF_TEX1);
     hr = effect->BeginPass(static_cast<UINT>(passIndex));
     if (FAILED(hr)) {
@@ -190,10 +133,8 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
                       passIndex, static_cast<unsigned int>(hr));
             MmeLogWrite(line, 0);
         }
-        releaseSavedRefs();
-        return hr;   // no End after a failed BeginPass [0x18005ace9]
+        return hr;
     }
-    // [0x18005ad2c] DrawPrimitiveUP(TRIANGLEFAN = 6, 2 primitives, stride 32).
     hr = device->DrawPrimitiveUP(D3DPT_TRIANGLEFAN, 2, quad,
                                  sizeof(SasQuadVertex));
     if (FAILED(hr)) {
@@ -205,31 +146,24 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
                       static_cast<unsigned int>(hr), vp.Width, vp.Height);
             MmeLogWrite(line, 0);
         }
-        releaseSavedRefs();
-        return hr;   // no EndPass/End after a failed draw [0x18005ad38]
-    }
-    hr = effect->EndPass();                          // [0x18005ad65]
-    if (FAILED(hr)) {
-        releaseSavedRefs();
         return hr;
     }
-    hr = effect->End();                              // [0x18005ad9e]
+    hr = effect->EndPass();
     if (FAILED(hr)) {
-        releaseSavedRefs();
         return hr;
     }
-    // [0x18005ade2-0x18005ae6d] the success-path restore: the four render
-    // states first, then SetVertexDeclaration, SetStreamSource(0),
-    // SetIndices (the original ignores every restore call's HRESULT).
+    hr = effect->End();
+    if (FAILED(hr)) {
+        return hr;
+    }
     device->SetRenderState(D3DRS_ZENABLE, rsZEnable);
     device->SetRenderState(D3DRS_LIGHTING, rsLighting);
     device->SetRenderState(D3DRS_STENCILENABLE, rsStencil);
     device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, rsMultisample);
-    device->SetVertexDeclaration(savedDecl);
-    device->SetStreamSource(0, savedStreamVb, savedStreamOffset,
+    device->SetVertexDeclaration(savedDecl.Get());
+    device->SetStreamSource(0, savedStreamVb.Get(), savedStreamOffset,
                             savedStreamStride);
-    device->SetIndices(savedIndices);
-    releaseSavedRefs();   // [0x18005ae7c-0x18005aea3] indices, VB, decl
+    device->SetIndices(savedIndices.Get());
     return hr;
 }
 
@@ -405,71 +339,68 @@ static void MmeFlushSasLogDelta(SasEffect* sas, size_t logLengthBefore)
     }
 }
 
-// [0x18005a449-0x18005a4e5] The wrapper selects a binding by
-// (turn id, carrier, -1). Resource-name registration creates the TURN,
-// not a root-effect binding for its owner. DefaultEffect may hide that
-// owner or assign a different scene effect; use that binding's technique.
-static int MmeSceneWalkTechIndex(MmeContext* ctx, ModelData* record)
+void ApplyStateBlock(IDirect3DDevice9* device, IDirect3DStateBlock9* block)
 {
-    if (ctx == nullptr || record == nullptr) {
-        return -1;
-    }
-    MaterialBinding* binding = MmeSceneRecordBinding(record);
-    return binding != nullptr ? binding->sceneTechIndex : -1;
+    if (!block || !device)
+        return;
+    D3DVIEWPORT9 viewport{};
+    device->GetViewport(&viewport);
+    block->Apply();
+    device->SetViewport(&viewport);
 }
 
-// [FUN_18005a410 / FUN_18005a5c0 / FUN_18005a2c0 shared prologue,
-// 0x18005a4eb-0x18005a51f / 0x18005a63b-0x18005a65f / 0x18005a313-0x18005a337]
-// `if (*(record+0x158)) { GetViewport; Apply; SetViewport; }` - re-apply the
-// carrier's CACHED binding-context state block (ModelData+0x158 = the pooled
-// block MME_UpdateModelRenderSnapshot stored and Captured on the record's
-// whole-object host draws, sub_180059ba0 L36-41; render-class 1/2 carriers
-// acquire one), preserving the CURRENT viewport over the applied state (the
-// GetViewport right before, the SetViewport right after - device vtable
-// slots 0x180/0x178, state-block Apply slot 0x28).
-static void MmeApplyRecordStateBlock(ModelData* record,
-                                     IDirect3DDevice9* device)
-{
-    if (record == nullptr || device == nullptr) {
-        return;
+class SceneStateScope {
+public:
+    explicit SceneStateScope(MmeContext* ctx) : ctx_(ctx)
+    {
+        if (ctx_->postBindingContext)
+            return;
+        block_ = static_cast<IDirect3DStateBlock9*>(MmeAcquireBindingContext(ctx_));
+        if (block_) {
+            block_->Capture();
+            ctx_->postBindingContext = block_;
+        }
     }
-    IDirect3DStateBlock9* block =
-        static_cast<IDirect3DStateBlock9*>(record->snapshot().binding_context);
-    if (block == nullptr) {
-        return;
+
+    ~SceneStateScope()
+    {
+        if (block_) {
+            ApplyStateBlock(ctx_->device, block_);
+            ctx_->postBindingContext = nullptr;
+        }
     }
-    D3DVIEWPORT9 viewport;
-    memset(&viewport, 0, sizeof(viewport));
-    device->GetViewport(&viewport);                       // slot 0x180
-    block->Apply();                                       // slot 0x28
-    device->SetViewport(&viewport);                       // slot 0x178
-}
+
+    SceneStateScope(const SceneStateScope&) = delete;
+    SceneStateScope& operator=(const SceneStateScope&) = delete;
+
+private:
+    MmeContext* ctx_;
+    IDirect3DStateBlock9* block_ = nullptr;
+};
 
 enum class ScenePhase { BeforeScene, AfterScene, Full };
 
-static void MmeRunSceneRecord(ModelData* record, ScenePhase phase, int techIndex = -1)
+static void MmeRunSceneRecord(ModelData* record, ScenePhase phase)
 {
-    MmeContext* ctx = g_context;
-    if (!ctx || !ctx->device || !record) {
+    auto* ctx = g_context;
+    if (!ctx || !ctx->device || !record)
         return;
-    }
+    if (phase == ScenePhase::AfterScene && !record->runState())
+        return;
+
     auto* device = ctx->device;
     auto* binding = MmeSceneRecordBinding(record);
     auto* sas = binding ? binding->sas : nullptr;
-    if (phase == ScenePhase::Full && binding) {
-        techIndex = binding->sceneTechIndex;
-    }
-    if (!sas || techIndex < 0 || techIndex >= static_cast<int>(sas->techniques.size())) {
+    const int techIndex = binding ? binding->sceneTechIndex : -1;
+    if (!sas || sas->runFailed || techIndex < 0 || techIndex >= static_cast<int>(sas->techniques.size())) {
         if (phase == ScenePhase::AfterScene) {
+            SasRestoreRunState(device, record->runState());
             record->endSceneRun();
         }
         return;
     }
 
-    if (phase == ScenePhase::AfterScene && !record->runState()) {
-        return;
-    }
-    MmeApplyRecordStateBlock(record, device);
+    ApplyStateBlock(device, static_cast<IDirect3DStateBlock9*>(record->snapshot().binding_context));
     if (phase == ScenePhase::BeforeScene) {
         record->beginSceneRun(device);
     }
@@ -478,46 +409,31 @@ static void MmeRunSceneRecord(ModelData* record, ScenePhase phase, int techIndex
         MmeBindStandardParameters(record, binding, record->snapshot());
     }
 
-    if (!sas->runFailed) {
-        auto& tech = sas->techniques[techIndex];
-        const size_t logBefore = sas->log.size();
-        auto* previous = ctx->sceneWalkCarrier;
-        ctx->sceneWalkCarrier = record;
-        switch (phase) {
-            case ScenePhase::BeforeScene:
-                SasExecuteTechniqueStep(sas, &tech, device, record->runState());
-                break;
-            case ScenePhase::AfterScene:
-                SasResumeTechnique(sas, &tech, device, record->runState());
-                break;
-            case ScenePhase::Full: {
-                SasRunState state(device);
-                SasResumeTechnique(sas, &tech, device, &state);
-                break;
-            }
+    auto& tech = sas->techniques[techIndex];
+    const size_t logBefore = sas->log.size();
+    auto* previous = ctx->sceneWalkCarrier;
+    ctx->sceneWalkCarrier = record;
+    switch (phase) {
+        case ScenePhase::BeforeScene:
+            SasExecuteTechniqueStep(sas, &tech, device, record->runState());
+            break;
+        case ScenePhase::AfterScene:
+            SasResumeTechnique(sas, &tech, device, record->runState());
+            break;
+        case ScenePhase::Full: {
+            SasRunState state(device);
+            SasResumeTechnique(sas, &tech, device, &state);
+            break;
         }
-        ctx->sceneWalkCarrier = previous;
-        MmeFlushSasLogDelta(sas, logBefore);
     }
+    ctx->sceneWalkCarrier = previous;
+    MmeFlushSasLogDelta(sas, logBefore);
     if (phase == ScenePhase::AfterScene) {
         record->endSceneRun();
     }
 }
 
 } // namespace
-
-// Forward declarations (mme scope, matching the definitions further below):
-// the sub_180067500-family target-set helpers [0x180067500 / 0x1800675E0 /
-// 0x180067680], used earlier in this file by the FUN_18005b9e0 frame head /
-// the FUN_18005c510 bookkeeping (the ctx+0x18 cached set).
-void MmeReleaseTargetSet(MmeTargetSet& set);
-void MmeSaveTargetSet(MmeTargetSet& set, IDirect3DDevice9* device,
-                      unsigned int mask);
-void MmeRestoreTargetSet(const MmeTargetSet& set, IDirect3DDevice9* device);
-
-// ---------------------------------------------------------------------------
-// FUN_1800599a0 / FUN_180059aa0
-// ---------------------------------------------------------------------------
 
 void MmeResetObjectPlanState(ModelData* model)
 {
@@ -627,24 +543,39 @@ void MmeSortPlanObjects(MmeContext* ctx,
     if (manager != nullptr) {
         struct PendingTurn {
             MmeRenderPassItem item;
+            const PendingTurn* parent;
             bool visible;
+
+            bool contains(ModelData* model, const MaterialBinding& binding,
+                          const SasResource& resource) const
+            {
+                for (auto* turn = this; turn; turn = turn->parent) {
+                    const auto& ancestor = turn->item;
+                    if (ancestor.carrier == model && ancestor.assignment->owner == binding.owner &&
+                        ancestor.offscreen->name == resource.name)
+                        return true;
+                }
+                return false;
+            }
         };
-        std::vector<PendingTurn> pending;
-        std::set<unsigned int> visited;
+        std::deque<PendingTurn> pending;
         std::set<MaterialBinding*> assignments;
-        auto collect = [&](ModelData* model, MaterialBinding* binding, bool visible, ModelData* owner) {
+        auto collect = [&](ModelData* model, MaterialBinding* binding, bool visible,
+                           const PendingTurn* parent) {
             if (!binding || !binding->sas || !assignments.insert(binding).second) return;
             SasRefreshViewport(binding->sas, ctx->device);
-            MmeUpdateControlObjects(model, binding, owner);
+            MmeUpdateControlObjects(model, binding, parent ? parent->item.carrier : nullptr);
             for (auto& resource : binding->sas->resources) {
                 if (resource.semanticId != 0x2E) continue;
+                // A recursive assignment gets a fresh instance and ID on every turn.
+                // Only cut the back edge, keeping sibling targets independent.
+                if (parent && parent->contains(model, *binding, resource)) continue;
                 unsigned int& id = binding->offscreenTurns[resource.name];
                 if (!id) id = ++manager->nextTurnId;
-                if (!visited.insert(id).second) continue;
                 manager->turnOwners[id] = model;
                 MmeRenderPassItem item(model, &resource, id);
                 item.assignment = binding;
-                pending.push_back({item, visible});
+                pending.push_back({item, parent, visible});
                 if (visible) manager->orderedPlan.push_back(item);
             }
         };
@@ -660,20 +591,17 @@ void MmeSortPlanObjects(MmeContext* ctx,
                     if (assigned == model->subsetEffects().end()) return nullptr;
                     return MmeResolveSubsetEffectBinding(model, subset, assigned->second);
                 };
-                collect(model, resolve(-1), visible, turn ? turn->item.carrier : nullptr);
+                collect(model, resolve(-1), visible, turn);
                 if (model->renderClass() == 0) {
                     for (int subset = 0; subset < model->materialCount(); ++subset)
-                        collect(model, resolve(subset), visible, turn ? turn->item.carrier : nullptr);
+                        collect(model, resolve(subset), visible, turn);
                 }
             }
         };
         visitScene(nullptr);
-        for (size_t index = 0; index < pending.size(); ++index) {
-            // Resolution appends to pending; copy before its vector can grow.
-            const PendingTurn turn = pending[index];
-            visitScene(&turn);
-        }
-        // Retire assignments belonging to targets no longer in this graph.
+        for (size_t index = 0; index < pending.size(); ++index)
+            visitScene(&pending[index]);
+
         for (auto it = manager->bindings.begin(); it != manager->bindings.end();) {
             if (it->first.turnId && !assignments.count(it->second)) {
                 delete it->second;
@@ -721,12 +649,9 @@ void MmeRebuildRenderPassPlan()
     // +0x38) and the depth ref (ctx+0x40) are released, and ctx+0x168 (the
     // current binding object) is nulled. The cached set stays empty until
     // FUN_18005c510's repeat == N branch re-captures it.
-    MmeReleaseTargetSet(ctx->cachedTargetSet);
-    ctx->currentBindingObject = nullptr;        // puVar5[0x2d] = 0 [L138]
-    ctx->currentBindingOffscreen = nullptr;
-    ctx->currentBindingTurnId = 0;
+    ctx->cachedTargetSet.reset();
+    ctx->SetCurrentTurn(nullptr);
 
-    // [L153-205] the PMD scan.
     int pmdNum = ExpGetPmdNum();                // [L153]
     int acsNum = ExpGetAcsNum();                // [L154]
     // [fcn_18005b9e0] the scratch |order| map is a UNIQUE-key tree: the
@@ -853,29 +778,11 @@ void MmeRebuildRenderPassPlan()
 
 void MmeUpdatePassBookkeeping(MmeContext* ctx)
 {
-    // [0x18005c510] FUN_18005c510.
-    if (ctx == nullptr) {
+    if (!ctx)
         return;
-    }
-
-    // [L74177-74180] per-model FUN_1800599a0 resets.
-    for (size_t i = 0; i < ctx->models.size(); ++i) {
-        MmeResetObjectPlanState(ctx->models[i]);
-    }
-
-    // [L74181-74183] the pending-snapshot vector clear (begin -> end copy).
-    if (!ctx->pendingSnapshots.empty()) {
-        ctx->pendingSnapshots.clear();
-    }
-
-    // [L74184-74189, 0x18005c58d-0x18005c5ba] the container/flag resets: the
-    // clear-color/depth maps (ctx+0x1e0 / ctx+0x210) are CLEARED here every
-    // call (sub_180060EC0 x2 - the hash-map node free); the repeat == 0 tail
-    // below restages the host color/z, and the FUN_18005c970 apply's
-    // sub_18005e4f0/sub_18005e570 re-stage the record's values. Without this
-    // clear, a previous record's staged values would leak into the next
-    // turn's snapshot validation. Then ctx+0x10 = 0, ctx+0x08 = 0,
-    // ctx+0x60 = 0, ctx+0x11/0x12 = 0.
+    for (auto* model : ctx->models)
+        MmeResetObjectPlanState(model);
+    ctx->pendingSnapshots.clear();
     ctx->clearColorMap.clear();
     ctx->clearDepthMap.clear();
     ctx->bindingReadyFlag = 0;
@@ -885,149 +792,23 @@ void MmeUpdatePassBookkeeping(MmeContext* ctx)
     ctx->backgroundDrawnFlag = 0;
 
     if (ctx->lastRepeatCount == static_cast<int>(ctx->renderPassList.size())) {
-        // [L74191-74315] the state re-init block (runs when the draw-time
-        // repeat index reaches the pass size): re-read the render targets,
-        // reset the viewport bookkeeping, the animated-texture manager and
-        // the flags.
-        IDirect3DDevice9* device = ctx->device;
-        // [0x18005c5fb-0x18005c6aa] the ctx+0x18 cached target set: release
-        // the old slots, mask = 31, refetch GetRenderTarget(0..3) /
-        // GetDepthStencilSurface and GetViewport into the set (the set the
-        // FUN_18005d130 repeat-0 boundary and FUN_18005e210's postClear
-        // branch re-apply).
-        if (device != nullptr) {
-            MmeSaveTargetSet(ctx->cachedTargetSet, device, 31);
-        } else {
-            MmeReleaseTargetSet(ctx->cachedTargetSet);
-        }
-        // [0x18005c98e-0x18005ca33, the v18/v19 block] the mgr's PERSISTENT
-        // target set (mgr+0x08..0x38): release the old slots, mask = 31, and
-        // refetch the CURRENT device targets (GetRenderTarget(0..3) into
-        // mgr+0x10..0x2F, GetDepthStencilSurface into mgr+0x30, GetViewport
-        // into mgr+0x38). The ==N boundary is the frame's LAST turn
-        // boundary, so this captures the snapshot surfaces the previous turn
-        // rendered onto - the pool the sub_180002100/sub_180002440
-        // persistent fast paths borrow from until the set is dropped.
-        if (device != nullptr) {
-            MmeSaveTargetSet(ctx->persistentTargetSet, device, 31);
-        } else {
-            MmeReleaseTargetSet(ctx->persistentTargetSet);
-        }
-        // [0x18005c78e-0x18005c7c9] the mgr's saved main set (mgr+0x50, the
-        // set the sub_180001880 snapshot refetches and sub_180001e70
-        // consumes) is dropped here: mask = 0 + release every ref.
-        MmeReleaseTargetSet(ctx->mainTargetSet);
-        // [L74286, 0x18005c7d8] the WORD write at ctx+0x438 (0x438 <- 0,
-        // 0x439 <- 1): the persistent-snapshot marker that gates e210's
-        // Clear(0,0,7) goes down, and the persistent-layer gate goes up for
-        // the sub_180002100/sub_180002440 fast paths of the next turn.
-        // ctx+0x188 (the snapshot success flag) is NOT touched here.
+        ctx->cachedTargetSet.capture(ctx->device);
+        ctx->persistentTargetSet.capture(ctx->device);
+        ctx->mainTargetSet.reset();
         ctx->persistentClearUsed = 0;
         ctx->persistentLayerEligible = 1;
-        // sub_18005C510 @ 5C7EF..5C846: begin the next usage interval.
         ctx->snapshotCache.active.clear();
-        // [L74287] ctx+0x43a = 1, then [L74303-74313] cleared when any plan-B
-        // model is a "normal" object (scriptClass != 1 && drawsGeometry != 0).
-        ctx->allObjectsSpecialFlag = 1;
-        for (size_t i = 0; i < ctx->passPlanB.size(); ++i) {
-            ModelData* model = ctx->passPlanB[i];
-            if (model != nullptr && model->scriptClass() != 1 &&
-                model->drawsGeometry() != 0) {
-                ctx->allObjectsSpecialFlag = 0;
-                break;
-            }
-        }
+        ctx->allObjectsSpecialFlag = std::none_of(ctx->passPlanB.begin(), ctx->passPlanB.end(),
+            [](const ModelData* model) {
+                return model && model->scriptClass() != 1 && model->drawsGeometry();
+            });
     }
-
-    // [L74317-74336] repeat == 0: stage the clear colors (GetClearColor into
-    // the per-target map; the depth map gets 1.0f). The per-target map is the
-    // Phase 3 SAS target table; Phase 2 latches the host clear color.
     if (ctx->lastRepeatCount == 0) {
-        D3DCOLOR clearColor = GetClearColor();                        // [L74318]
-        ctx->postClearColor = clearColor;
-        IDirect3DDevice9* device = ctx->device;
-        for (int i = 0; i < 4; ++i) {
-            IDirect3DSurface9* target = nullptr;
-            if (device != nullptr && SUCCEEDED(device->GetRenderTarget(i, &target)) &&
-                target != nullptr) {
-                ctx->clearColorMap[target] = clearColor;              // [L74321-74325]
-                target->Release();
-            }
-        }
-        IDirect3DSurface9* depth = nullptr;
-        if (device != nullptr && SUCCEEDED(device->GetDepthStencilSurface(&depth)) &&
-            depth != nullptr) {
-            ctx->clearDepthMap[depth] = 1.0f;                         // [L74330-74334]
-            depth->Release();
-        }
+        ctx->postClearColor = GetClearColor();
+        MmeStageClearColor(ctx, ctx->postClearColor);
+        MmeStageClearDepth(ctx, 1.0f);
     }
 }
-
-// ---------------------------------------------------------------------------
-// [0x180067500 / 0x1800675E0] FUN_180067500 / FUN_1800675E0: save / rebind a
-// device target set ({mask, targets[4], depth, viewport}; mask bit 0 =
-// depth, bits 1..4 = color targets 0..3 - the redirectedMask layout).
-// ---------------------------------------------------------------------------
-
-void MmeReleaseTargetSet(MmeTargetSet& set)
-{
-    for (int i = 0; i < 4; ++i) {
-        if (set.targets[i] != nullptr) {
-            set.targets[i]->Release();
-            set.targets[i] = nullptr;
-        }
-    }
-    if (set.depth != nullptr) {
-        set.depth->Release();
-        set.depth = nullptr;
-    }
-    set.mask = 0;
-}
-
-// [0x180067500] release the previous contents, store the mask,
-// GetRenderTarget(i) for bits 1..4, GetDepthStencilSurface for bit 0,
-// GetViewport unconditionally.
-void MmeSaveTargetSet(MmeTargetSet& set, IDirect3DDevice9* device,
-                      unsigned int mask)
-{
-    MmeReleaseTargetSet(set);
-    set.mask = mask;
-    if (mask != 0) {
-        for (int i = 0; i < 4; ++i) {
-            if ((mask & (2u << i)) != 0) {
-                device->GetRenderTarget(static_cast<UINT>(i), &set.targets[i]);
-            }
-        }
-        if ((mask & 1u) != 0) {
-            device->GetDepthStencilSurface(&set.depth);
-        }
-    }
-    device->GetViewport(&set.viewport);
-}
-
-// [0x1800675E0] SetRenderTarget(i) for mask bits 1..4,
-// SetDepthStencilSurface for bit 0, SetViewport always.
-void MmeRestoreTargetSet(const MmeTargetSet& set,
-                         IDirect3DDevice9* device)
-{
-    for (int i = 0; i < 4; ++i) {
-        if ((set.mask & (2u << i)) != 0) {
-            device->SetRenderTarget(static_cast<UINT>(i), set.targets[i]);
-        }
-    }
-    if ((set.mask & 1u) != 0) {
-        device->SetDepthStencilSurface(set.depth);
-    }
-    device->SetViewport(&set.viewport);
-}
-
-// ---------------------------------------------------------------------------
-// [FUN_18005da50 L75190-75229 == FUN_18005cac0 staged validation] every
-// present color target of the just-saved set must carry one staged clear
-// color in ctx+0x1E0 (clearColorMap; RT0 must be present) and the depth
-// target a staged z in ctx+0x210 (clearDepthMap). The color starts as the
-// host GetClearColor() and is overridden by RT0's staged value.
-// ---------------------------------------------------------------------------
 
 static void MmeValidateStagedClear(MmeContext* ctx,
                                    IDirect3DSurface9* const* targets,
@@ -1256,7 +1037,7 @@ static IDirect3DSurface9* MmeGetSnapshotDepth(MmeContext* ctx,
 //      tracked by the manager with an offscreen snapshot surface
 //      (sub_180002100 / sub_180002440 caches - which may answer from the
 //      PERSISTENT set instead: a hit hands back the current device target
-//      itself, and the `workTargets[i] != snapshot` guard below leaves the
+//      itself, and the `work.targets[i] != snapshot` guard below leaves the
 //      working set untouched, so no copy or rebind happens for that slot);
 //   4. on any create failure: rebind the saved set (sub_1800675E0), drop
 //      the manager refs + both cache families (sub_180001660), return the
@@ -1281,122 +1062,43 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
                                bool depthStaged, D3DCOLOR clearColor,
                                float clearDepth)
 {
-    IDirect3DDevice9* device = (ctx != nullptr) ? ctx->device : nullptr;
-    if (device == nullptr) {
+    auto* device = ctx ? ctx->device : nullptr;
+    if (!device)
         return E_POINTER;
-    }
-    MmeTargetSet& mgr = ctx->mainTargetSet;
 
-    // [prologue, sub_180002C60/sub_180003170 x4+1] clear the inactive cache
-    // family. The mgr+0x08 persistent set and the
-    // mgr+0x50 saved set are NOT dropped here (the original's prologue never
-    // touches them).
+    auto& mgr = ctx->mainTargetSet;
     const bool familySpecial = ctx->allObjectsSpecialFlag != 0;
     ctx->snapshotCache.DiscardInactiveFamily(familySpecial);
+    mgr.capture(device);
+    MmeTargetSet work(device);
 
-    // [step 1] the manager's saved set, mask 31.
-    MmeSaveTargetSet(mgr, device, 31);
-
-    // [step 2] the working set (v49/v50/v51). workOwnsTarget[i] tracks the
-    // GetRenderTarget references the snapshot replaces.
-    IDirect3DSurface9* workTargets[4] = {nullptr, nullptr, nullptr, nullptr};
-    IDirect3DSurface9* workDepth = nullptr;
-    bool workOwnsTarget[4] = {false, false, false, false};
-    bool workOwnsDepth = false;
-    D3DVIEWPORT9 workViewport;
-    memset(&workViewport, 0, sizeof(workViewport));
-    const unsigned int workMask = 31;
-    for (int i = 0; i < 4; ++i) {
-        device->GetRenderTarget(static_cast<UINT>(i), &workTargets[i]);
-        workOwnsTarget[i] = workTargets[i] != nullptr;
-    }
-    device->GetDepthStencilSurface(&workDepth);
-    workOwnsDepth = workDepth != nullptr;
-    device->GetViewport(&workViewport);
-
-    // [step 3] per-slot snapshots; the tracked slots replace the fetched
-    // current targets in the working set.
+    // Try every attachment. The caller gets the first failure, while the
+    // cache keeps the last allocation error for the diagnostic dialog.
     HRESULT firstError = S_OK;
+    auto acquire = [&](IDirect3DSurface9*& slot, IDirect3DSurface9* replacement) {
+        if (replacement)
+            MmeTargetSet::replace(slot, replacement);
+        else if (firstError == S_OK)
+            firstError = static_cast<HRESULT>(ctx->snapshotError);
+    };
     for (int i = 0; i < 4; ++i) {
-        IDirect3DSurface9* savedTarget = mgr.targets[i];
-        if (savedTarget == nullptr) {
+        if (!mgr.targets[i])
             continue;
-        }
-        D3DSURFACE_DESC desc;
-        memset(&desc, 0, sizeof(desc));
-        savedTarget->GetDesc(&desc);                            // vtable+0x60
-        IDirect3DSurface9* snapshot =
-            MmeGetSnapshotSurface(ctx, device, i, desc.Format, familySpecial);
-        if (snapshot == nullptr) {
-            if (firstError == S_OK) firstError = static_cast<HRESULT>(ctx->snapshotError);
-            continue;
-        }
-        if (workTargets[i] != snapshot) {
-            snapshot->AddRef();
-            if (workOwnsTarget[i] && workTargets[i] != nullptr) {
-                workTargets[i]->Release();
-            }
-            workTargets[i] = snapshot;
-            workOwnsTarget[i] = true;
-        }
+        D3DSURFACE_DESC desc{};
+        mgr.targets[i]->GetDesc(&desc);
+        acquire(work.targets[i], MmeGetSnapshotSurface(ctx, device, i, desc.Format, familySpecial));
     }
-    if (mgr.depth != nullptr) {
-        D3DSURFACE_DESC desc;
-        memset(&desc, 0, sizeof(desc));
+    if (mgr.depth) {
+        D3DSURFACE_DESC desc{};
         mgr.depth->GetDesc(&desc);
-        IDirect3DSurface9* snapshot =
-            MmeGetSnapshotDepth(ctx, device, desc.Format, familySpecial);
-        if (snapshot == nullptr) {
-            if (firstError == S_OK) firstError = static_cast<HRESULT>(ctx->snapshotError);
-        } else if (workDepth != snapshot) {
-            snapshot->AddRef();
-            if (workOwnsDepth && workDepth != nullptr) {
-                workDepth->Release();
-            }
-            workDepth = snapshot;
-            workOwnsDepth = true;
-        }
+        acquire(work.depth, MmeGetSnapshotDepth(ctx, device, desc.Format, familySpecial));
     }
-
     if (firstError != S_OK) {
-        // [LABEL_59] restore the pre-snapshot bindings (sub_1800675E0 on the
-        // mgr+0x50 set), drop the manager refs and the caches
-        // (sub_180001660), return the stored HRESULT.
-        if (mgr.mask != 0) {
-            MmeRestoreTargetSet(mgr, device);
-        }
-        mgr.mask = 0;
-        for (int i = 0; i < 4; ++i) {
-            if (mgr.targets[i] != nullptr) {
-                mgr.targets[i]->Release();
-                mgr.targets[i] = nullptr;
-            }
-        }
-        if (mgr.depth != nullptr) {
-            mgr.depth->Release();
-            mgr.depth = nullptr;
-        }
+        mgr.restore(device);
         ctx->ReleaseMainSnapshotCache();
-        if (workOwnsDepth && workDepth != nullptr) {
-            workDepth->Release();
-        }
-        for (int i = 3; i >= 0; --i) {
-            if (workOwnsTarget[i] && workTargets[i] != nullptr) {
-                workTargets[i]->Release();
-            }
-        }
         return firstError;
     }
 
-    // [step 5, 0x180001cc6-d11] the color-Clear decision. The loop IS the
-    // snapshot: each main RT's content is StretchRect-copied into its
-    // offscreen copy; the first FAILED copy (content not preservable) turns
-    // the Clear on. [0x180001c9c-0x180001cc2] the copy's DEST rect is
-    // {0, 0, W, H} (the saved-set viewport W/H at mgr+0x88/+0x8C) when the
-    // mgr+0x1FA family flag is set - the big-enough family-B snapshot may be
-    // larger than the viewport, so the copy must land on the sub-rect - and
-    // whole-surface (null) otherwise (exact-triple family A is viewport
-    // sized). Source rect null, filter D3DTEXF_NONE.
     RECT copyRect;
     memset(&copyRect, 0, sizeof(copyRect));
     copyRect.right = static_cast<LONG>(mgr.viewport.Width);
@@ -1405,11 +1107,11 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
     bool clearColorNow = clearColorsValid;                      // a2
     if (!clearColorNow) {
         for (int i = 0; i < 4; ++i) {
-            if (workTargets[i] == nullptr) {
+            if (work.targets[i] == nullptr) {
                 continue;
             }
             if (FAILED(device->StretchRect(mgr.targets[i], nullptr,
-                                           workTargets[i], copyDstRect,
+                                           work.targets[i], copyDstRect,
                                            D3DTEXF_NONE))) {
                 clearColorNow = true;
                 break;
@@ -1419,14 +1121,14 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
 
     // [step 6, 0x180001d17-d64] the depth-Clear decision.
     bool clearDepthNow = false;
-    if (workDepth != nullptr) {
+    if (work.depth != nullptr) {
         clearDepthNow = depthStaged;                            // a3
         if (!clearDepthNow) {
             if (familySpecial) {
                 clearDepthNow = true;                           // [0x180001d31]
             } else if (mgr.depth != nullptr &&
                        FAILED(device->StretchRect(mgr.depth, nullptr,
-                                                  workDepth, nullptr,
+                                                  work.depth, nullptr,
                                                   D3DTEXF_NONE))) {
                 clearDepthNow = true;
             }
@@ -1434,19 +1136,7 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
     }
 
     // [step 7, 0x180001d64-dc6] rebind the snapshots as the device targets.
-    if (workMask != 0) {
-        for (int i = 0; i < 4; ++i) {
-            if ((workMask & (2u << i)) != 0) {
-                device->SetRenderTarget(static_cast<UINT>(i), workTargets[i]);
-            }
-        }
-        if ((workMask & 1u) != 0) {
-            device->SetDepthStencilSurface(workDepth);
-        }
-        device->SetViewport(&workViewport);
-    }
-
-    // [step 8, 0x180001dcc-e0e] the staged Clear lands on the snapshots.
+    work.restore(device);
     DWORD clearFlags = (clearColorNow ? D3DCLEAR_TARGET : 0u) |
                        (clearDepthNow ? (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL)
                                       : 0u);
@@ -1454,14 +1144,6 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
         device->Clear(0, nullptr, clearFlags, clearColor, clearDepth, 0);
     }
 
-    if (workOwnsDepth && workDepth != nullptr) {
-        workDepth->Release();
-    }
-    for (int i = 3; i >= 0; --i) {
-        if (workOwnsTarget[i] && workTargets[i] != nullptr) {
-            workTargets[i]->Release();
-        }
-    }
     return S_OK;
 }
 
@@ -1501,7 +1183,7 @@ void MmeRunPostEffectRecord(MmeContext* ctx, ModelData* record,
     }
     device->EndScene();                                        // slot 0x150
     MmeTargetSet current;
-    MmeSaveTargetSet(current, device, 31);                     // [FUN_180067500]
+    current.capture(device);                     // [FUN_180067500]
     bool colorsValid = false;
     bool depthStaged = false;
     D3DCOLOR color = 0;
@@ -1521,139 +1203,44 @@ void MmeRunPostEffectRecord(MmeContext* ctx, ModelData* record,
         MmeReportPostEffectFailure(hr);
     }
     device->BeginScene();                                      // slot 0x148
-    MmeReleaseTargetSet(current);
+    current.reset();
 }
 
-// ---------------------------------------------------------------------------
-// [0x18005c970] FUN_18005c970(record, device, adaptive): the repeat-boundary
-// record apply (called by FUN_18005d130 at 0x18005d218 after the bookkeeping).
-// Verified against the binary (instruction level, incl. the 2026-09 re-audit):
-//   - a1 = the renderPassList wrapper (ctx+0x168 = renderPassList[repeat-1],
-//     ONE PER QUEUED 0x2E RESOURCE); v4 = *a1 = the wrapper's inner record =
-//     the 0x98 OFFSCREEN record of THAT resource (carried by the port's
-//     queue item as SasResource* - sub_18002CA80 stored it at wrapper+0 at
-//     queue-build time, 0x18002d415; inner+0 = the 0xC0 resource object
-//     whose +8 surface feeds SetRenderTarget; inner+8 = the PAIRED depth
-//     stencil; inner+0x18/+0x10 = the ClearColor annotation flag / packed
-//     ARGB; inner+0x19/+0x14 = ClearDepth flag / float; inner+0x1A = the
-//     "AntiAlias" annotation flag).
-//   - the ONLY branch is `if (*a1)`: without an inner offscreen record the
-//     WHOLE apply is a no-op - no gate write, no rebind, no viewport, no
-//     Clear, no staging (the wrapper+0x3c gate byte keeps its previous
-//     value, which nothing else ever sets - it stays 0 for such a binding).
-//     There is NO suspended/staged precondition and NO "no-redirect early
-//     exit"; FUN_18005d130 even runs FUN_18005c510 (whose per-model reset
-//     destroys every +0x358 run states) BETWEEN the step and this apply, so
-//     the original can never consult a live staged state here - wrapper+0
-//     is sticky for the binding's lifetime.
-//   - with an inner record the body ALWAYS runs: the gate
-//     wrapper+0x3c = adaptive && inner+0x1A (AntiAlias) && !wrapper+0x3d,
-//     SetRenderTarget(0, *(inner->resource+8)) (slot 0 ONLY),
-//     UNCONDITIONAL SetDepthStencilSurface(inner+8), the viewport
-//     {X=0, Y=0, W=wrapper+0x40, H=wrapper+0x44} on top of the CURRENT
-//     GetViewport values (MinZ/MaxZ keep the live values), the
-//     ANNOTATION-driven Clear (D3DCLEAR_ZBUFFER always; D3DCLEAR_TARGET when
-//     the ClearColor annotation is present, with the +0x10 packed ARGB;
-//     D3DCLEAR_STENCIL when the ClearDepth annotation is present, with the
-//     +0x14 float) and the annotation color/z staging into the per-surface
-//     maps (sub_18005e4f0/sub_18005e570), gated on the same flags. The gate
-//     and its failure latch live on the wrapper (one per turn id); the port
-//     keeps both on the queue item's SasResource.
-// ---------------------------------------------------------------------------
-static void MmeApplyPassRecord(MmeContext* ctx, ModelData* record,
-                               SasResource* offscreen,
-                               IDirect3DDevice9* device,
-                               int adaptiveTessSet)
+static void BeginOffscreenTurn(MmeContext* ctx)
 {
-    if (record == nullptr || device == nullptr || offscreen == nullptr) {
-        return;   // FUN_18005c970: `if (!*a1) return;`
-    }
-    // [FUN_18005c970 head, 0x18005c9b0] `v4 = *a1` - the wrapper's inner
-    // offscreen record, carried by the queue item (a queue item exists only
-    // because a 0x2E resource did, so the null case can only be a defensive
-    // one): the whole apply is a no-op and the gate byte is NOT written (it
-    // keeps its previous value, exactly like a wrapper whose +0 never held
-    // an offscreen record).
-    // [0x18005c9b6] the gate: wrapper+0x3c = adaptive (a3, the
-    // GetRenderState(0xa1) probe) && inner+0x1A (the offscreen's "AntiAlias"
-    // annotation flag) && !wrapper+0x3d (the failure latch). No staged or
-    // suspended precondition.
-    offscreen->passSnapshotGate =
-        (adaptiveTessSet != 0 && offscreen->antiAlias &&
-         offscreen->passSnapshotFailed == 0) ? 1 : 0;
-    // [0x18005c9c9] SetRenderTarget(0, *(inner->resource + 8)) - the
-    // offscreen's level-0 surface on render target slot 0 ONLY. The original
-    // never rebinds slots 1..3 here: an MRT record's other slots keep
-    // whatever the step's script commands left bound (the step re-walks the
-    // technique from index 0 right before this apply, so the pre-scene
-    // SetRenderTarget commands refreshed them).
+    auto* device = ctx->device;
+    auto* offscreen = ctx->currentBindingOffscreen;
+    if (!device || !ctx->currentBindingObject || !offscreen)
+        return;
+
+    DWORD multisample = FALSE;
+    device->GetRenderState(D3DRS_MULTISAMPLEANTIALIAS, &multisample);
+    offscreen->passSnapshotGate = multisample && offscreen->antiAlias && !offscreen->passSnapshotFailed;
+
     device->SetRenderTarget(0, offscreen->surface);
-    // Offscreen DefaultEffect staging: the apply just re-bound the offscreen
-    // RT0 for the upcoming turn's scene draws - publish (or clear) the
-    // offscreen's rows for the binding resolution's unassigned-model
-    // fallback.
-    ctx->offscreenDefaultEffect =
-        !offscreen->defaultEffectMap.empty()
-            ? &offscreen->defaultEffectMap
-            : nullptr;
-    // [0x18005c9dc] SetDepthStencilSurface(inner + 8) - the offscreen
-    // record's PAIRED depth stencil (offscreen+8, created unconditionally by
-    // sub_1800143D0 case 46), UNCONDITIONAL here: it overrides whatever
-    // RenderDepthStencilTarget the script staged for the suspension turn
-    // (a null surface legitimately unbinds to the device default depth).
     device->SetDepthStencilSurface(offscreen->offscreenDepth);
-    // [0x18005c9ee-0x18005ca17] GetViewport into a stack copy, overwrite
-    // Width/Height with the wrapper's staged size (wrapper+0x40/+0x44) and
-    // zero X/Y (one qword store); MinZ/MaxZ keep the CURRENT values the
-    // GetViewport just fetched. [wrapper+0x40/+0x44 pinned 2026-09-15] the
-    // two dwords are the offscreen resource surface's width/height, queried
-    // ONCE at queue-build time (0x18002d426-0x18002d443: the 0x98 record's
-    // 0xC0 resource object -> +8 surface -> vtable+0x60 descriptor query ->
-    // the two dwords at desc+0x18/+0x1C stored as wrapper+0x40/+0x44). The
-    // port re-derives them from the same surface's GetDesc at apply time -
-    // the same numbers through the same source, and they track a device-
-    // reset surface swap without a queue rebuild.
-    D3DVIEWPORT9 viewport;
-    memset(&viewport, 0, sizeof(viewport));
+    D3DVIEWPORT9 viewport{};
     device->GetViewport(&viewport);
     viewport.X = 0;
     viewport.Y = 0;
-    if (offscreen->surface != nullptr) {
-        D3DSURFACE_DESC desc = {};
-        if (SUCCEEDED(offscreen->surface->GetDesc(&desc))) {
-            viewport.Width = desc.Width;
-            viewport.Height = desc.Height;
-        }
+    D3DSURFACE_DESC desc{};
+    if (offscreen->surface && SUCCEEDED(offscreen->surface->GetDesc(&desc))) {
+        viewport.Width = desc.Width;
+        viewport.Height = desc.Height;
     }
     device->SetViewport(&viewport);
-    // [0x18005ca20-0x18005ca62] the ANNOTATION-driven frame-head clear:
-    // flags = D3DCLEAR_ZBUFFER (always) | D3DCLEAR_TARGET when the
-    // ClearColor annotation is present | D3DCLEAR_STENCIL when the
-    // ClearDepth annotation is present, with the record's packed ARGB
-    // (offscreen+0x10) and ClearDepth float (offscreen+0x14). Note the
-    // Z clear runs even without a ClearDepth annotation - the original
-    // reads the then-uninitialized +0x14 (a fresh MSVC small-heap page
-    // reads 0.0f, the port's pinned default).
-    DWORD clearFlags = D3DCLEAR_ZBUFFER;
-    if (offscreen->hasClearColor) {
-        clearFlags |= D3DCLEAR_TARGET;
-    }
-    if (offscreen->hasClearDepth) {
-        clearFlags |= D3DCLEAR_STENCIL;
-    }
-    device->Clear(0, nullptr, clearFlags, offscreen->clearColorArgb,
-                  offscreen->clearDepth, 0);
-    // [0x18005ca6c-0x18005ca98] stage the OFFSCREEN's annotation color/z
-    // into the per-surface maps for the CURRENT (just-rebound) targets
-    // (sub_18005e4f0 / sub_18005e570) - the values the DA50
-    // record-branch snapshot validates at the next first draw. Gated on
-    // the same annotation flags.
-    if (offscreen->hasClearColor) {
+
+    DWORD flags = D3DCLEAR_STENCIL;
+    if (offscreen->hasClearColor)
+        flags |= D3DCLEAR_TARGET;
+    if (offscreen->hasClearDepth)
+        flags |= D3DCLEAR_ZBUFFER;
+    device->Clear(0, nullptr, flags, offscreen->clearColorArgb, offscreen->clearDepth, 0);
+
+    if (offscreen->hasClearColor)
         MmeStageClearColor(ctx, offscreen->clearColorArgb);
-    }
-    if (offscreen->hasClearDepth) {
+    if (offscreen->hasClearDepth)
         MmeStageClearDepth(ctx, offscreen->clearDepth);
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1809,480 +1396,163 @@ static void MmeReplayBackgroundRecords(MmeContext* ctx)
     }
 }
 
-// ---------------------------------------------------------------------------
-// FUN_18005d130
-// ---------------------------------------------------------------------------
-
 void MmePassBookkeeping(MmeContext* ctx)
 {
-    // [0x18005d130] FUN_18005d130.
-    if (ctx == nullptr) {
+    if (!ctx)
         return;
-    }
-    IDirect3DDevice9* device = ctx->device;
-    bool hasPasses = !ctx->renderPassList.empty() && ctx->effectEnabled != 0;
-    if (hasPasses && ctx->lastRepeatCount < static_cast<int>(ctx->renderPassList.size())) {
-        // [L74723-74725] the post effect runs when the repeat index is still
-        // inside the pass list.
-        MmeRunPostEffect(ctx);
-        // [0x18005d17c-0x18005d18d] wrapper -> offscreen record ->
-        // resource -> texture, then texture vtable slot 16 (+0x80):
-        // GenerateMipSubLevels. This is NOT a scene-script callback.
-        const MmeRenderPassItem& nextItem = ctx->renderPassList[
-            static_cast<size_t>(ctx->lastRepeatCount)];
-        if (nextItem.offscreen != nullptr && nextItem.offscreen->texture != nullptr) {
-            nextItem.offscreen->texture->GenerateMipSubLevels();
-        }
-        // [L74731-74733, 0x18005d199-0x18005d1a6] when lastRepeatCount == 0
-        // (the base-scene turn of a new frame) and the ctx+0x18 cached
-        // target set is present (its mask was set by FUN_18005c510's
-        // repeat == N capture at the end of the previous frame), APPLY it
-        // (sub_1800675E0: SetRenderTarget per mask bit + depth +
-        // SetViewport) so the main targets captured at the frame tail are
-        // rebound before the base scene's draws.
-        if (ctx->lastRepeatCount == 0 && ctx->cachedTargetSet.mask != 0 &&
-            device != nullptr) {
-            MmeRestoreTargetSet(ctx->cachedTargetSet, device);
-        }
-    }
-    // The mapping window follows the wrapper; assignments survive turn changes.
-    ctx->offscreenDefaultEffect = nullptr;
-    MmeUpdatePassBookkeeping(ctx);                                 // [L74736]
-    if (hasPasses) {
-        // [L74738-74749] the scene is closed while the new repeat's record is
-        // applied and reopened for the draws that follow. Offsets 0x150/0x148
-        // on the original's wrapper vtable are EndScene/BeginScene (the same
-        // slots MMHack hooks for its own BeginScene/EndScene).
-        if (device != nullptr) {
-            device->EndScene();                                    // [L74738 slot 0x150]
-        }
-        if (ctx->lastRepeatCount < 1) {
-            ctx->currentBindingObject = nullptr;                   // [L74740]
-            ctx->currentBindingOffscreen = nullptr;
-            ctx->currentBindingTurnId = 0;
-        } else {
-            // [L74743-74745] ctx+0x168 = renderPassList[lastRepeatCount - 1]
-            // - the CURRENT turn's queue item (the original stores the 0x48
-            // wrapper; its resource identity is what the port's
-            // currentBindingOffscreen carries for the step/resume/apply
-            // drivers).
-            int index = ctx->lastRepeatCount - 1;
-            if (index >= 0 &&
-                index < static_cast<int>(ctx->renderPassList.size())) {
-                const MmeRenderPassItem& item = ctx->renderPassList[
-                    static_cast<size_t>(index)];
-                ctx->currentBindingObject = item.carrier;
-                ctx->currentBindingOffscreen = item.offscreen;
-                ctx->currentBindingTurnId = item.turnId;
-            } else {
-                ctx->currentBindingObject = nullptr;
-                ctx->currentBindingOffscreen = nullptr;
-                ctx->currentBindingTurnId = 0;
-            }
-            // [L74746] GetRenderState(0xa1) feeds the FUN_18005c970 record
-            // apply (the record's SetRenderTarget/SetDepthStencilSurface/
-            // viewport/Clear choreography + the snapshot-gate recompute).
-            DWORD adaptive = 0;
-            if (device != nullptr) {
-                device->GetRenderState(static_cast<D3DRENDERSTATETYPE>(0xa1), &adaptive);   // 161 = D3DRS_MULTISAMPLEANTIALIAS
-            }
-            MmeApplyPassRecord(ctx, ctx->currentBindingObject,
-                               ctx->currentBindingOffscreen, device,
-                               adaptive != 0 ? 1 : 0);
-        }
-        if (device != nullptr) {
-            device->BeginScene();                                  // [L74749 slot 0x148]
-        }
-    }
-}
 
-// ---------------------------------------------------------------------------
-// [0x180001e70] sub_180001e70(mgr = ctx+0x240): the live-screen -> saved-slot
-// refresh, called by BOTH FUN_18005e210 branches between their EndScene and
-// BeginScene. Verified against the binary:
-//   1. gate: the mgr's saved main set (mgr+0x50, mask dword) must be present;
-//      nothing to refresh otherwise (the set is produced by the sub_180001880
-//      snapshot's refetch and consumed exactly here);
-//   2. save the CURRENT device target set on the stack (sub_180067500,
-//      mask 31 - targets 0..3 + depth + viewport);
-//   3. per slot: StretchRect(LIVE targets[i] -> saved targets[i]) - the
-//      composite on the working targets lands on the saved mains. The source
-//      rect is null, or {0, 0, savedViewport.W, savedViewport.H} when the
-//      mgr+0x1FA family flag (== ctx+0x43A, c510's all-planB-special flag)
-//      is set; filter D3DTEXF_NONE, dest rect null;
-//   4. when the family flag is CLEAR and the live depth exists:
-//      StretchRect(live depth -> saved depth) - D3D9 cannot stretch
-//      depth-stencil, so this fails harmlessly exactly like the original;
-//   5. rebind the saved set (sub_1800675E0: SetRenderTarget per mask bit +
-//      SetDepthStencilSurface + SetViewport) - the mains become the device
-//      targets again;
-//   6. drop the saved set (mask = 0, release every ref) and release the
-//      stack set.
-// ---------------------------------------------------------------------------
+    auto* device = ctx->device;
+    const int repeat = ctx->lastRepeatCount;
+    const int count = static_cast<int>(ctx->renderPassList.size());
+    const bool hasPasses = ctx->effectEnabled && count > 0;
+
+    // The host counts down. Finish the previous target before selecting the next one.
+    if (hasPasses && repeat >= 0 && repeat < count) {
+        MmeRunPostEffect(ctx);
+        auto* completed = ctx->renderPassList[repeat].offscreen;
+        if (completed && completed->texture)
+            completed->texture->GenerateMipSubLevels();
+        if (repeat == 0)
+            ctx->cachedTargetSet.restore(device);
+    }
+
+    ctx->SetCurrentTurn(nullptr);
+    MmeUpdatePassBookkeeping(ctx);
+    if (!hasPasses)
+        return;
+
+    if (device)
+        device->EndScene();
+    if (repeat > 0 && repeat <= count) {
+        ctx->SetCurrentTurn(&ctx->renderPassList[repeat - 1]);
+        BeginOffscreenTurn(ctx);
+    }
+    if (device)
+        device->BeginScene();
+}
 
 static void MmeRefreshMainSaveFromLive(MmeContext* ctx)
 {
-    IDirect3DDevice9* device = (ctx != nullptr) ? ctx->device : nullptr;
-    if (device == nullptr) {
+    auto* device = ctx->device;
+    auto& saved = ctx->mainTargetSet;
+    if (!device || !saved.mask)
         return;
+
+    MmeTargetSet live(device);
+    const RECT area{0, 0, static_cast<LONG>(saved.viewport.Width),
+                    static_cast<LONG>(saved.viewport.Height)};
+    const RECT* source = ctx->allObjectsSpecialFlag ? &area : nullptr;
+    for (int slot = 0; slot < 4; ++slot) {
+        if (live.targets[slot] && saved.targets[slot])
+            device->StretchRect(live.targets[slot], source, saved.targets[slot], nullptr, D3DTEXF_NONE);
     }
-    MmeTargetSet& mgr = ctx->mainTargetSet;
-    if (mgr.mask == 0) {
-        return;                                   // [0x180001ead] gate
-    }
-    MmeTargetSet live;
-    MmeSaveTargetSet(live, device, 31);           // [0x180001ed7-0x180001fa4]
-    RECT srcRect;
-    memset(&srcRect, 0, sizeof(srcRect));
-    srcRect.right = static_cast<LONG>(mgr.viewport.Width);
-    srcRect.bottom = static_cast<LONG>(mgr.viewport.Height);
-    const bool familySpecial = ctx->allObjectsSpecialFlag != 0;  // mgr+0x1FA
-    const RECT* sourceRect = familySpecial ? &srcRect : nullptr;
-    for (int i = 0; i < 4; ++i) {
-        if (live.targets[i] == nullptr || mgr.targets[i] == nullptr) {
-            continue;
-        }
-        device->StretchRect(live.targets[i], sourceRect, mgr.targets[i],
-                            nullptr, D3DTEXF_NONE);   // [0x180002011]
-    }
-    if (!familySpecial && live.depth != nullptr && mgr.depth != nullptr) {
-        device->StretchRect(live.depth, nullptr, mgr.depth, nullptr,
-                            D3DTEXF_NONE);            // [0x18000204b]
-    }
-    MmeRestoreTargetSet(mgr, device);             // [0x18000205f]
-    MmeReleaseTargetSet(mgr);                     // [0x180002064-0x18000209a]
-    MmeReleaseTargetSet(live);
+    if (!ctx->allObjectsSpecialFlag && live.depth && saved.depth)
+        device->StretchRect(live.depth, nullptr, saved.depth, nullptr, D3DTEXF_NONE);
+
+    saved.restore(device);
+    saved.reset();
 }
 
-// ---------------------------------------------------------------------------
-// FUN_18005e210
-// ---------------------------------------------------------------------------
+static void ClearMainTargets(MmeContext* ctx)
+{
+    ctx->postClearColor = GetClearColor();
+    const auto color = ctx->clearColorMap.find(ctx->cachedTargetSet.targets[0]);
+    const auto depth = ctx->clearDepthMap.find(ctx->cachedTargetSet.depth);
+    MmeTargetSet current(ctx->device);
+    ctx->cachedTargetSet.restore(ctx->device);
+    ctx->device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
+                       color == ctx->clearColorMap.end() ? ctx->postClearColor : color->second,
+                       depth == ctx->clearDepthMap.end() ? 1.0f : depth->second, 0);
+    current.restore(ctx->device);
+}
 
 void MmeRunPostEffect(MmeContext* ctx)
 {
-    // [0x18005e210] FUN_18005e210.
-    if (ctx == nullptr || ctx->backgroundDrawnFlag != 0) {
-        return;                                                        // [L75462]
-    }
-    IDirect3DDevice9* device = ctx->device;
-    bool hadBinding = ctx->postBindingContext != nullptr;
-    if (!hadBinding) {
-        // [L75464-75468] acquire + Capture (slot 0x20 on the standard
-        // IDirect3DStateBlock9 = Capture).
-        ctx->postBindingContext =
-            static_cast<IDirect3DStateBlock9*>(MmeAcquireBindingContext(ctx));
-        if (ctx->postBindingContext != nullptr) {
-            ctx->postBindingContext->Capture();
-        }
-    }
-    if (ctx->errorReportedFlag == 0) {
-        MmeReportDrawError(ctx);                                       // [L75469-75471]
-    }
-    ctx->backgroundDrawnFlag = 1;                                      // [L75472]
+    if (!ctx || ctx->backgroundDrawnFlag)
+        return;
 
-    if (ctx->currentBindingObject == nullptr) {
-        // [0x18005e297] the gate reads ctx+0x188 (byte 392) - da50's
-        // snapshot success flag for THIS turn, not any c510-staged marker.
-        if (ctx->snapshotSuccessFlag != 0) {
-            // [L75477-75503] the frame's scene is closed (slot 0x150 =
-            // EndScene on the original's wrapper vtable), the live-screen
-            // -> saved-slot refresh runs (sub_180001e70(ctx+0x240) - the
-            // working targets' composite is StretchRect'd onto the saved
-            // mains and the mains are rebound), the optional post Clear is
-            // issued, and a fresh scene is opened (slot 0x148 = BeginScene)
-            // so the draws that follow land on top of the post chain's
-            // output.
-            if (device != nullptr) {
-                device->EndScene();                                    // [L75477]
-            }
-            MmeRefreshMainSaveFromLive(ctx);                           // [L75478]
-            // [0x18005e2bb] the Clear gate reads ctx+0x438 (byte 1080),
-            // set only by the persistent-surface fast paths of
-            // sub_180002100/sub_180002440 (a snapshot whose surface IS the
-            // current device target) and cleared by c510's WORD write at
-            // every ==N boundary. With the persistent layer live the gate
-            // fires the turn after the persistent snapshot was taken: the
-            // restore re-binds the ctx+0x18 cached set (= the persistent
-            // surfaces captured at the ==N boundary) and the Clear(0,0,7)
-            // wipes them for the next persistent reuse.
-            if (ctx->persistentClearUsed != 0) {
-                // [L75479-75501, 0x18005e2bb-0x18005e3ff] the optional post
-                // Clear. READ-ONLY staged lookup: color = clearColorMap[
-                // cachedRT0] when present else GetClearColor(); z =
-                // clearDepthMap[cachedDepth] when present else 1.0f. The
-                // original NEVER writes the maps here - the staged values
-                // survive for the next turn's snapshot validation. The
-                // Clear itself is bracketed by a stack target-set
-                // save/apply/restore (sub_180067500 mask 31 -> apply the
-                // ctx+0x18 cached set when its mask is set -> Clear(0,0,7)
-                // -> re-apply the stack set), so the clear lands on the
-                // cached MAIN targets while the current (possibly
-                // redirected) bindings are preserved.
-                D3DCOLOR clearColor = GetClearColor();                 // [L75479]
-                float clearDepth = 1.0f;
-                ctx->postClearColor = clearColor;
-                IDirect3DSurface9* cachedTarget0 = ctx->cachedTargetSet.targets[0];
-                std::map<IDirect3DSurface9*, D3DCOLOR>::const_iterator colorIt =
-                    ctx->clearColorMap.find(cachedTarget0);            // [sub_180061470]
-                if (colorIt != ctx->clearColorMap.end()) {
-                    clearColor = colorIt->second;                      // [0x18005e30e]
-                }
-                IDirect3DSurface9* cachedDepth = ctx->cachedTargetSet.depth;
-                std::map<IDirect3DSurface9*, float>::const_iterator depthIt =
-                    ctx->clearDepthMap.find(cachedDepth);              // [sub_180061470]
-                if (depthIt != ctx->clearDepthMap.end()) {
-                    clearDepth = depthIt->second;                      // [0x18005e347]
-                }
-                if (device != nullptr) {
-                    MmeTargetSet current;
-                    MmeSaveTargetSet(current, device, 31);             // [0x18005e389]
-                    if (ctx->cachedTargetSet.mask != 0) {
-                        MmeRestoreTargetSet(ctx->cachedTargetSet, device);  // [0x18005e39a]
-                    }
-                    device->Clear(0, nullptr, 7, clearColor, clearDepth, 0); // [0x18005e3c3]
-                    if (current.mask != 0) {
-                        MmeRestoreTargetSet(current, device);          // [0x18005e3d8]
-                    }
-                    MmeReleaseTargetSet(current);
-                }
-            }
-            if (device != nullptr) {
-                device->BeginScene();                                  // [slot 0x148]
-            }
-        }
-    } else {
-        // [L75513-75519] the pass-record branch: gated by `*record &&
-        // record+0x3c` (0x18005e41b) - the CURRENT queue item's 0x2E
-        // resource (wrapper+0, carried by the item) AND its gate byte, NOT
-        // the run state (a preprocess-class carrier never holds a +0x358
-        // state yet runs this branch when its offscreen turn and gate are
-        // set). The scene is closed around sub_180001e70(ctx+0x240) - the
-        // live-screen -> saved-slot refresh (StretchRect the working
-        // targets into the mgr's saved mains and rebind them) - and
-        // reopened.
-        SasResource* turnOffscreen = ctx->currentBindingOffscreen;
-        if (ctx->currentBindingObject != nullptr &&
-            turnOffscreen != nullptr && turnOffscreen->passSnapshotGate != 0) {
-            if (device != nullptr) {
-                device->EndScene();                                // slot 0x150
-            }
-            MmeRefreshMainSaveFromLive(ctx);                       // [0x18005e43b]
-            if (device != nullptr) {
-                device->BeginScene();                              // slot 0x148
-            }
-        }
+    SceneStateScope scene(ctx);
+    if (!ctx->errorReportedFlag)
+        MmeReportDrawError(ctx);
+    ctx->backgroundDrawnFlag = 1;
+
+    auto* device = ctx->device;
+    const bool main = !ctx->currentBindingObject;
+    const bool resolve = main ? ctx->snapshotSuccessFlag != 0
+                              : ctx->currentBindingOffscreen && ctx->currentBindingOffscreen->passSnapshotGate;
+    if (device && resolve) {
+        device->EndScene();
+        MmeRefreshMainSaveFromLive(ctx);
+        if (main && ctx->persistentClearUsed)
+            ClearMainTargets(ctx);
+        device->BeginScene();
     }
 
-    // [0x18005e46a] Resume each carrier through its CURRENT TURN binding.
-    // A hidden/unassigned carrier has no binding, even if its root effect
-    // declared this turn's target. An explicitly assigned child scene effect
-    // resumes the same technique that its step suspended.
-    for (size_t i = 0; i < ctx->passPlanB.size(); ++i) {
-        ModelData* record = ctx->passPlanB[i];
-        int techIndex = MmeSceneWalkTechIndex(ctx, record);
-        if (techIndex < 0) {
-            continue;
-        }
-        MmeRunSceneRecord(record, ScenePhase::AfterScene, techIndex);
-    }
-
-    if (!hadBinding) {
-        // [L75528-75533] restore: GetViewport / Apply (slot 0x28) /
-        // SetViewport, then drop the borrowed context.
-        D3DVIEWPORT9 viewport;
-        memset(&viewport, 0, sizeof(viewport));
-        if (device != nullptr) {
-            device->GetViewport(&viewport);                            // slot 0x180
-        }
-        if (ctx->postBindingContext != nullptr) {
-            ctx->postBindingContext->Apply();                          // slot 0x28 [L75530]
-        }
-        if (device != nullptr) {
-            device->SetViewport(&viewport);                            // slot 0x178
-        }
-        ctx->postBindingContext = nullptr;
-    }
+    for (auto* record : ctx->passPlanB)
+        MmeRunSceneRecord(record, ScenePhase::AfterScene);
 }
 
-// ---------------------------------------------------------------------------
-// FUN_18005da50 - the first-draw runner. Despite the historical name in the
-// port, the decompiled body is the per-repeat choreography entry, not just an
-// error reporter: state-block capture, the GetRenderState(0xa1) probe, the
-// passPlanB backwards step walk, the null-binding branch (EndScene ->
-// staged validation over the mask-saved target set -> the FUN_180001880
-// main-RT snapshot + staged Clear -> BeginScene, gated on adaptive-tess +
-// the redirected-mask OR, deduped by ctx+0x189), the bound-record executor
-// (FUN_18005cac0), the passPlanA walk, the queued background-record replay
-// (FUN_18005d5c0) and the viewport/state restore.
-// ---------------------------------------------------------------------------
+static void SnapshotSceneTargets(MmeContext* ctx, unsigned redirected)
+{
+    auto* device = ctx->device;
+    device->EndScene();
+    MmeTargetSet current(device, redirected);
+    bool colorsValid = false;
+    bool depthStaged = false;
+    D3DCOLOR stagedColor = 0;
+    float stagedDepth = 1.0f;
+    MmeValidateStagedClear(ctx, current.targets, current.depth,
+                           &colorsValid, &stagedColor, &depthStaged, &stagedDepth);
+    if (!ctx->clearColorMap.count(ctx->cachedTargetSet.targets[0]) ||
+        !ctx->clearDepthMap.count(ctx->cachedTargetSet.depth))
+        ctx->persistentLayerEligible = 0;
+
+    const HRESULT hr = MmeSnapshotMainTargets(ctx, colorsValid, depthStaged, stagedColor, stagedDepth);
+    ctx->lastPostEffectHr = static_cast<unsigned long>(hr);
+    if (SUCCEEDED(hr)) {
+        ctx->snapshotSuccessFlag = 1;
+    } else {
+        ctx->postEffectRanFlag = 1;
+        MmeReportPostEffectFailure(ctx->lastPostEffectHr);
+    }
+    device->BeginScene();
+}
+
 void MmeReportDrawError(MmeContext* ctx)
 {
-    if (ctx == nullptr || ctx->errorReportedFlag != 0) {
-        return;                                                        // [L75142]
-    }
-    ctx->errorReportedFlag = 1;                                        // [L75143]
-    IDirect3DDevice9* device = ctx->device;
-    bool acquiredHere = ctx->postBindingContext == nullptr;
-    if (acquiredHere) {
-        ctx->postBindingContext =
-            static_cast<IDirect3DStateBlock9*>(MmeAcquireBindingContext(ctx));
-        if (ctx->postBindingContext != nullptr) {
-            ctx->postBindingContext->Capture();                        // slot 0x20
-        }
+    if (!ctx || ctx->errorReportedFlag)
+        return;
+    ctx->errorReportedFlag = 1;
+    SceneStateScope scene(ctx);
+    auto* device = ctx->device;
+    DWORD multisample = FALSE;
+    if (device)
+        device->GetRenderState(D3DRS_MULTISAMPLEANTIALIAS, &multisample);
+
+    // ScriptExternal opens the scene effects in reverse order and resumes them in order.
+    unsigned redirected = 0;
+    for (auto it = ctx->passPlanB.rbegin(); it != ctx->passPlanB.rend(); ++it) {
+        auto* record = *it;
+        MmeRunSceneRecord(record, ScenePhase::BeforeScene);
+        if (record && record->runState())
+            redirected |= record->runState()->redirectedMask;
     }
 
-    // [L75150-75176] GetRenderState(0xa1); when set, probe the RT0 surface
-    // description (the original keeps it for the validation block below).
-    DWORD adaptive = 0;
-    if (device != nullptr) {
-        device->GetRenderState(static_cast<D3DRENDERSTATETYPE>(0xa1), &adaptive);   // slot 0x1d0; 161 = D3DRS_MULTISAMPLEANTIALIAS
-    }
-    if (adaptive != 0 && device != nullptr) {
-        IDirect3DSurface9* target = nullptr;
-        if (SUCCEEDED(device->GetRenderTarget(0, &target)) && target != nullptr) {
-            D3DSURFACE_DESC desc;
-            memset(&desc, 0, sizeof(desc));
-            target->GetDesc(&desc);
-            (void)desc;
-            target->Release();
-        }
-    }
-
-    // [0x18005db44] Walk scene carriers backwards using (turn id,
-    // carrier, -1) bindings. Never substitute an owning carrier's root
-    // effect for a missing or hidden DefaultEffect assignment.
-    unsigned int bindingErrorFlags = 0;
-    for (size_t i = ctx->passPlanB.size(); i > 0; --i) {
-        ModelData* record = ctx->passPlanB[i - 1];
-        int techIndex = MmeSceneWalkTechIndex(ctx, record);
-        if (techIndex < 0) {
-            continue;
-        }
-        MmeRunSceneRecord(record, ScenePhase::BeforeScene, techIndex);
-        if (record->runState() != nullptr) {
-            bindingErrorFlags |= record->runState()->redirectedMask;
-        }
-    }
-
-    if (ctx->currentBindingObject == nullptr) {                        // [L75177]
-        ctx->snapshotSuccessFlag = 0;                                  // [0x18005db8d] ctx+0x188 = 0
-        if (adaptive != 0 && bindingErrorFlags != 0) {                 // [L75179 gate]
-            if (ctx->postEffectRanFlag != 0) {
-                // [L75180-75182] ctx+0x189 set: the failure message was
-                // already shown this session - skip the whole snapshot block
-                // (ctx+0x188 stays 0, the LABEL_93 host clear runs).
-            } else if (device != nullptr) {
-                // [L75184] the scene is closed around the snapshot chain
-                // (slot 0x150 = EndScene; slot 0x148 = BeginScene at
-                // LABEL_89 below).
-                device->EndScene();
-                // [L75186-75189] FUN_180067500: save the current targets
-                // masked by the planB redirectedMask OR into a local set.
-                MmeTargetSet current;
-                MmeSaveTargetSet(current, device, bindingErrorFlags);
-                // [L75190-75229] the staged validation over the saved set:
-                // RT0 present, all present color targets share one staged
-                // color (ctx+0x1e0 map), the depth target staged (ctx+0x210
-                // map, else the fallback is the host clear color / 1.0f).
-                bool colorsValid = false;
-                bool depthStaged = false;
-                D3DCOLOR stagedColor = 0;
-                float stagedDepth = 1.0f;
-                MmeValidateStagedClear(ctx, current.targets, current.depth,
-                                       &colorsValid, &stagedColor,
-                                       &depthStaged, &stagedDepth);
-                // [0x18005dce9] the ctx+0x439 byte clear: when the cached
-                // main RT0/depth carry no staged clear, the persistent-layer
-                // gate goes down (read by the sub_180002100/sub_180002440
-                // fast paths; NOT the family flag at ctx+0x43A).
-                if (ctx->clearColorMap.find(ctx->cachedTargetSet.targets[0]) ==
-                        ctx->clearColorMap.end() ||
-                    ctx->clearDepthMap.find(ctx->cachedTargetSet.depth) ==
-                        ctx->clearDepthMap.end()) {
-                    ctx->persistentLayerEligible = 0;
-                }
-                // [L75230] sub_180001880(ctx+0x240, ...) - the turn-boundary
-                // main-RT snapshot + staged Clear (the post-effect HRESULT;
-                // mirrored into ctx->lastPostEffectHr, the mgr+0x1fc
-                // equivalent).
-                HRESULT hr = MmeSnapshotMainTargets(ctx, colorsValid,
-                                                    depthStaged, stagedColor,
-                                                    stagedDepth);
-                ctx->lastPostEffectHr = static_cast<unsigned long>(hr);
-                if (SUCCEEDED(hr)) {
-                    ctx->snapshotSuccessFlag = 1;                     // [0x18005dd16] ctx+0x188 = 1
-                } else {
-                    ctx->postEffectRanFlag = 1;                        // [0x18005dd22] ctx+0x189 = 1
-                    // [L75237-75346] "DirectX Error: <desc> [%08X]\n" + the
-                    // localized "Failed to process post effect:" message box.
-                    MmeReportPostEffectFailure(static_cast<unsigned long>(hr));
-                }
-                device->BeginScene();                                  // [LABEL_89 slot 0x148]
-                MmeReleaseTargetSet(current);                          // [LABEL_89 release]
-            }
-        }
-    } else {
-        // [L75410] FUN_18005cac0(record, device): the bound record's
-        // post-effect EXECUTOR - EndScene, staged validation and the
-        // sub_180001880 snapshot + Clear (which resets the bound snapshot
-        // targets for the new turn), BeginScene; gated by the wrapper+0x3c
-        // byte the FUN_18005c970 apply recomputes at the repeat boundary
-        // (kept on the turn's 0x2E resource).
-        // (The c970 rebind semantics live in MmeApplyPassRecord, called by
-        // FUN_18005d130 - the ORIGINAL call site of FUN_18005c970.)
+    if (ctx->currentBindingObject) {
         MmeRunPostEffectRecord(ctx, ctx->currentBindingObject, 0, device);
+    } else {
+        ctx->snapshotSuccessFlag = 0;
+        if (device && multisample && redirected && !ctx->postEffectRanFlag)
+            SnapshotSceneTargets(ctx, redirected);
+        if (device && !ctx->snapshotSuccessFlag)
+            device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
+                          GetClearColor(), 1.0f, 0);
     }
 
-    // [L75413-75421, 0x18005e11e] with no record bound and no snapshot
-    // success this turn, re-issue the host clear the suppressed OnClear was
-    // holding back. This runs once per repeat iteration, after the queued
-    // background records have been collected and before they are replayed
-    // below.
-    if (ctx->currentBindingObject == nullptr && ctx->snapshotSuccessFlag == 0) {
-        D3DCOLOR clearColor = GetClearColor();
-        if (device != nullptr) {
-            device->Clear(0, nullptr, 7, clearColor, 1.0f, 0);         // slot 0x158
-        }
-    }
-
-    // [L75423] the passPlanA walk (FUN_18005a2c0): preprocess-class scene
-    // effects run their whole technique here (they precede the objects; no
-    // suspension - the original routes them through FUN_18001bab0's full
-    // run on a fresh state that never touches +0x358). The walk site passes
-    // ctx+0x168 (0x18005e170 `mov rdx,[rsi+0x168]`), so at an item turn
-    // only carriers with an applicable current-turn binding run
-    // (the (turn id, carrier, -1) map miss no-ops the others) - the base
-    // turn's null wrapper resolves the root record and every carrier runs.
-    for (size_t i = 0; i < ctx->passPlanA.size(); ++i) {
-        if (MmeSceneWalkTechIndex(ctx, ctx->passPlanA[i]) < 0) {
-            continue;
-        }
-        MmeRunSceneRecord(ctx->passPlanA[i], ScenePhase::Full);
-    }
-
-    // [L75426] FUN_18005d5c0: replay every queued background record so the
-    // grid / axis / tool-icon / background-image draws suppressed during the
-    // record collection land on the fresh clear.
-    if (ctx->currentBindingObject == nullptr) {
+    for (auto* record : ctx->passPlanA)
+        MmeRunSceneRecord(record, ScenePhase::Full);
+    if (!ctx->currentBindingObject)
         MmeReplayBackgroundRecords(ctx);
-    }
-
-    if (acquiredHere) {
-        // [L75429-75437] restore: GetViewport / Apply (slot 0x28) /
-        // SetViewport, then drop the borrowed context.
-        D3DVIEWPORT9 viewport;
-        memset(&viewport, 0, sizeof(viewport));
-        if (device != nullptr) {
-            device->GetViewport(&viewport);                            // slot 0x180
-        }
-        if (ctx->postBindingContext != nullptr) {
-            ctx->postBindingContext->Apply();                          // slot 0x28
-        }
-        if (device != nullptr) {
-            device->SetViewport(&viewport);                            // slot 0x178
-        }
-        ctx->postBindingContext = nullptr;
-    }
 }
 
 // ---------------------------------------------------------------------------

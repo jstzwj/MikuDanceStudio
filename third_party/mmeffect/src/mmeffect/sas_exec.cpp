@@ -23,6 +23,7 @@
 //   FUN_18001c760 [0x18001c760] command applier: render-target switching with
 //       the shared redirect bookkeeping, clears with the staged values.
 #include "sas_exec.h"
+#include <wrl/client.h>
 #include "mme_context.h"   // [R8] MmeStageSceneClearRuntime (g_context)
 #include "mme_globals.h"    // g_offscreenSurface (qword_1800D9A38)
 
@@ -157,8 +158,8 @@ const char* SasCommandDisplayName(int id) {
         case kSasCmdRenderDepthTarget:  return "RenderDepthStencilTarget";
         case kSasCmdClearSetColor:      return "ClearSetColor";
         case kSasCmdClearSetDepth:      return "ClearSetDepth";
-        case kSasCmdClear:              return "Clear";
-        case kSasCmdClearEx:            return "Clear(extended)";
+        case kSasCmdClearColor:         return "Clear=Color";
+        case kSasCmdClearDepth:         return "Clear=Depth";
         case kSasCmdDrawGeometry:       return "Draw=Geometry";
         case kSasCmdDrawBuffer:         return "Draw=Buffer";
         case kSasCmdScriptExternal:     return "ScriptExternal";
@@ -404,27 +405,17 @@ static bool SasCompileToken(SasCompiler* c, const std::string& command,
     // "Warning: unsupported script command" path below like any other
     // unknown command [0x1800B3DB0].
 
-    // --- clear [L20839-20847] ---
     if (command == "clear") {
         if (SasValueEqualsNoCase(value, "color")) {
-            cmd.id = kSasCmdClear;
-            cmd.value = D3DCLEAR_TARGET;
+            cmd.id = kSasCmdClearColor;
             out->push_back(cmd);
             return true;
         }
         if (SasValueEqualsNoCase(value, "depth")) {
-            // The original compiles clear=color to record id 8 and
-            // clear=depth to record id 9 [FUN_180018200 0x180019907 v215=8 /
-            // 0x180019926 v215=9] and hardcodes the flags per id in the
-            // executor; case 9 @0x18001dae3 passes 6 = ZBUFFER|STENCIL (the
-            // stencil plane clears to 0). This port keeps the single id-8
-            // record and carries the flags in value.
-            cmd.id = kSasCmdClear;
-            cmd.value = D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL;
+            cmd.id = kSasCmdClearDepth;
             out->push_back(cmd);
             return true;
         }
-        // [0x1800B4910] "Warning: unknown clear type: %s"
         SasLogFormat(c->sas, "Warning: unknown clear type: %s  %s\n", whole.c_str(),
                      ctx.c_str());
         return true;  // warning only, not an error
@@ -640,30 +631,10 @@ bool SasCompileScript(SasEffect* sas, const std::string& script,
 // FUN_18001b7b0 / FUN_180059a30 - the run state
 // ===========================================================================
 
-SasRunState::SasRunState(IDirect3DDevice9* device) {
-    if (!device) {
-        return;
-    }
-    for (UINT i = 0; i < 4; ++i) {
-        device->GetRenderTarget(i, &savedColor[i]);
-    }
-    device->GetDepthStencilSurface(&savedDepth);
-    device->GetViewport(&savedViewport);
-    currentViewport = savedViewport;
-    if (g_host.GetClearColor) {
+SasRunState::SasRunState(IDirect3DDevice9* device)
+    : saved(device), currentViewport(saved.viewport) {
+    if (device && g_host.GetClearColor)
         clearColor = g_host.GetClearColor(g_host.ctx);
-    }
-}
-
-SasRunState::~SasRunState() {
-    for (auto* target : savedColor) {
-        if (target) {
-            target->Release();
-        }
-    }
-    if (savedDepth) {
-        savedDepth->Release();
-    }
 }
 
 SasRunState* SasCreateRunState(IDirect3DDevice9* device) {
@@ -675,28 +646,10 @@ void SasDestroyRunState(SasRunState* state) {
 }
 
 void SasRestoreRunState(IDirect3DDevice9* device, SasRunState* state) {
-    if (device == nullptr || state == nullptr || state->redirectedMask == 0) {
+    if (!device || !state)
         return;
-    }
-    // [FUN_18001bbc0 LABEL_13] bits 1..4 = color slots 0..3, bit 0 = depth;
-    // the saved viewport is re-asserted with the restore.
-    for (int i = 0; i < 4; ++i) {
-        unsigned int bit = 1u << (i + 1);
-        if ((state->redirectedMask & bit) != 0) {
-            // MRT1..3 are normally unbound. nullptr is the saved state and
-            // must be actively restored; leaving Ray's auxiliary MRT bound
-            // makes the next back-buffer draw invalid/frozen. RT0 itself may
-            // not be null, so only issue its restore when capture succeeded.
-            if (i != 0 || state->savedColor[i] != nullptr) {
-                device->SetRenderTarget(static_cast<UINT>(i),
-                                        state->savedColor[i]);
-            }
-        }
-    }
-    if ((state->redirectedMask & 1u) != 0) {
-        device->SetDepthStencilSurface(state->savedDepth);
-    }
-    device->SetViewport(&state->savedViewport);
+    state->saved.restore(device, state->redirectedMask);
+    state->currentViewport = state->saved.viewport;
     state->redirectedMask = 0;
     state->suspended = false;
 }
@@ -761,98 +714,84 @@ static void SasReportTargetError(SasEffect* sas, D3DXHANDLE technique,
     }
 }
 
-// The two QI targets FUN_18001c760 passes at 0x18001c855 / 0x18001c8d7
-// (bytes at 0x1800B2550 / 0x1800B2560): IID_IDirect3DTexture9 and
-// IID_IDirect3DCubeTexture9. Defined locally like the dshow GUID constants
-// so the link does not depend on dxguid.lib.
-static const GUID kIidD3DTexture9 = {
-    0x85c31227, 0x3de5, 0x4f00, {0x9b, 0x3a, 0xf1, 0x1a, 0xc3, 0x8c, 0x18, 0xb5}};
-static const GUID kIidD3DCubeTexture9 = {
-    0xfff32f81, 0xd953, 0x473a, {0x92, 0x23, 0x93, 0xd6, 0x52, 0xab, 0xa9, 0x3f}};
+namespace {
 
-// [FUN_18001c760 0x18001c811-0x18001c931] acquire the surface for a color
-// target redirect from the LIVE texture bound to the parameter (GetTexture,
-// so ANIMATEDTEXTURE rebinding is picked up). Returns S_OK with an AddRef'd
-// surface in *surface (owned by the caller):
-//   - element < 0: the texture must be D3DRTYPE_TEXTURE; QI to
-//     IDirect3DTexture9 and GetSurfaceLevel(0) [0x18001c88d].
-//   - element >= 0: the texture must be D3DRTYPE_CUBETEXTURE; QI to
-//     IDirect3DCubeTexture9 and GetCubeMapSurface(element, 0) - the script
-//     index selects the cube FACE, the mip level stays 0 [0x18001c913].
-// Any other resource type fails with the original's synthetic code 1.
-// *unbound is set when the parameter exists but has no texture bound.
-static HRESULT SasAcquireColorSurface(ID3DXEffect* effect, D3DXHANDLE param,
-                                      int element,
-                                      IDirect3DSurface9** surface,
-                                      bool* unbound) {
-    *surface = nullptr;
-    *unbound = false;
-    IDirect3DBaseTexture9* tex = nullptr;
-    HRESULT hr = effect->GetTexture(param, &tex);
-    if (FAILED(hr)) {
-        return hr;  // [0x18001c816] the GetTexture failure is reported as-is
+using Microsoft::WRL::ComPtr;
+
+HRESULT ColorSurface(IDirect3DBaseTexture9* texture, int face,
+                     IDirect3DSurface9** surface) {
+    if (face >= 0) {
+        ComPtr<IDirect3DCubeTexture9> cube;
+        if (texture->GetType() != D3DRTYPE_CUBETEXTURE ||
+            FAILED(texture->QueryInterface(IID_PPV_ARGS(cube.GetAddressOf()))) || !cube)
+            return S_FALSE;
+        return cube->GetCubeMapSurface(static_cast<D3DCUBEMAP_FACES>(face), 0, surface);
     }
-    if (tex == nullptr) {
-        *unbound = true;  // [0x18001c93c] handled by the caller (RT0 fallback)
-        return S_OK;
-    }
-    if (element >= 0) {
-        if (tex->GetType() != D3DRTYPE_CUBETEXTURE) {
-            tex->Release();
-            return 1;
-        }
-        IDirect3DCubeTexture9* cube = nullptr;
-        if (FAILED(tex->QueryInterface(kIidD3DCubeTexture9,
-                                       reinterpret_cast<void**>(&cube))) ||
-            cube == nullptr) {
-            tex->Release();
-            return 1;
-        }
-        hr = cube->GetCubeMapSurface(static_cast<D3DCUBEMAP_FACES>(element), 0,
-                                     surface);
-        cube->Release();
-    } else {
-        if (tex->GetType() != D3DRTYPE_TEXTURE) {
-            tex->Release();
-            return 1;
-        }
-        IDirect3DTexture9* tex2d = nullptr;
-        if (FAILED(tex->QueryInterface(kIidD3DTexture9,
-                                       reinterpret_cast<void**>(&tex2d))) ||
-            tex2d == nullptr) {
-            tex->Release();
-            return 1;
-        }
-        hr = tex2d->GetSurfaceLevel(0, surface);
-        tex2d->Release();
-    }
-    tex->Release();
-    return hr;
+
+    ComPtr<IDirect3DTexture9> image;
+    if (texture->GetType() != D3DRTYPE_TEXTURE ||
+        FAILED(texture->QueryInterface(IID_PPV_ARGS(image.GetAddressOf()))) || !image)
+        return S_FALSE;
+    return image->GetSurfaceLevel(0, surface);
 }
 
-// [FUN_18000a8e0 0x18000a96e / qword_1800D9A38] the RT0 fallback for an
-// unbound target is MMEffect's global scratch surface - the single 16x16
-// D3DFMT_X8R8G8B8 (fmt 0x16) render target the engine init creates once
-// next to the effect pool (CreateRenderTarget(16, 16, 22, 0, 0, 0, ...),
-// recreated on device reset by MmeEngineInit). The fallback path never
-// creates a surface: 0x18001c93e-0x18001c973 AddRefs the singleton
-// (vtable+8), swaps it into the slot and Releases the previous occupant
-// (vtable+0x10); the caller here drops its acquisition ref right after the
-// bind (SetRenderTarget holds its own reference).
-static HRESULT SasCreateFallbackSurface(IDirect3DDevice9* /*device*/,
-                                        IDirect3DSurface9** surface) {
-    *surface = g_offscreenSurface;                 // qword_1800D9A38
-    if (*surface == nullptr) {
-        return 1;   // engine init never produced the scratch target
+HRESULT BindScriptTarget(ID3DXEffect* effect, const SasScriptCmd& cmd,
+                         IDirect3DDevice9* device, SasRunState& state) {
+    const bool depth = cmd.id == kSasCmdRenderDepthTarget;
+    const UINT slot = depth ? 0 : cmd.id - kSasCmdRenderColorTarget0;
+    const unsigned bit = depth ? MmeTargetSet::depthBit : MmeTargetSet::colorBit(slot);
+    ComPtr<IDirect3DBaseTexture9> texture;
+    ComPtr<IDirect3DSurface9> surface;
+    if (!cmd.param) {
+        surface = depth ? state.saved.depth : state.saved.targets[slot];
+    } else {
+        const HRESULT hr = effect->GetTexture(cmd.param, &texture);
+        if (hr != S_OK)
+            return hr;
+        if (!texture) {
+            if (!depth && slot == 0)
+                surface = g_offscreenSurface;
+        } else if (depth) {
+            IDirect3DSurface9* registered = nullptr;
+            if (!SasFindDepthSurface(texture.Get(), &registered))
+                return S_FALSE;
+            surface = registered;
+        } else {
+            const HRESULT result = ColorSurface(texture.Get(), cmd.value, &surface);
+            if (result != S_OK)
+                return result;
+        }
     }
-    (*surface)->AddRef();                          // [0x18001c95a]
+    // Only the primary color slot requires a surface.
+    if (!depth && slot == 0 && !surface)
+        return S_FALSE;
+    const HRESULT hr = depth ? device->SetDepthStencilSurface(surface.Get())
+                             : device->SetRenderTarget(slot, surface.Get());
+    if (hr != S_OK)
+        return hr;
+
+    if (cmd.param)
+        state.redirectedMask |= bit;
+    else
+        state.redirectedMask &= ~bit;
+    if (!depth && slot == 0) {
+        if (!cmd.param) {
+            state.currentViewport = state.saved.viewport;
+        } else {
+            D3DSURFACE_DESC desc{};
+            if (SUCCEEDED(surface->GetDesc(&desc))) {
+                state.currentViewport.X = state.currentViewport.Y = 0;
+                state.currentViewport.Width = desc.Width;
+                state.currentViewport.Height = desc.Height;
+            }
+        }
+    }
+    device->SetViewport(&state.currentViewport);
     return S_OK;
 }
 
-// The per-command applier (FUN_18001c760 switch). Render-target redirects
-// and clear staging live in the SHARED run state - they persist across the
-// whole technique execution (step + suspension + resume), matching the
-// original's single run-context object.
+}  // namespace
+
 static HRESULT SasApplyCommandImpl(SasEffect* sas, const SasScriptCmd& cmd,
                                    IDirect3DDevice9* device, SasRunState* state,
                                    D3DXHANDLE techniqueHandle, int passIndex) {
@@ -862,177 +801,13 @@ static HRESULT SasApplyCommandImpl(SasEffect* sas, const SasScriptCmd& cmd,
         case kSasCmdRenderColorTarget0:
         case kSasCmdRenderColorTarget1:
         case kSasCmdRenderColorTarget2:
-        case kSasCmdRenderColorTarget3: {
-            int slot = cmd.id - kSasCmdRenderColorTarget0;
-            unsigned int bit = 1u << (slot + 1);
-            if (cmd.param == nullptr) {
-                // "=;" reset: rebind the saved surface and drop the redirect
-                // bit (FUN_18001c760 0x18001c984-0x18001ca67). A null saved
-                // surface is only representable for slots 1..3 (bind null);
-                // slot 0 takes the LABEL_31 synthetic code 1 + report.
-                if (slot != 0 || state->savedColor[slot] != nullptr) {
-                    HRESULT hr = device->SetRenderTarget(
-                        static_cast<UINT>(slot), state->savedColor[slot]);
-                    if (hr != S_OK) {
-                        // [LABEL_44] no mask clear, no viewport re-assert.
-                        SasReportTargetError(sas, techniqueHandle, cmd.param,
-                                             false, slot, hr);
-                        return hr;
-                    }
-                    state->redirectedMask &= ~bit;
-                    state->activeColor[slot] = nullptr;
-                    if (slot == 0) {
-                        // [0x18001c9f0-0x18001ca22] the reset copies the saved
-                        // viewport back in full (all six fields).
-                        state->currentViewport = state->savedViewport;
-                    }
-                    // [0x18001ca74] every color target switch re-asserts the
-                    // current viewport.
-                    device->SetViewport(&state->currentViewport);
-                    return hr;
-                }
-                SasReportTargetError(sas, techniqueHandle, cmd.param, false,
-                                     slot, 1);
-                return 1;
-            }
-            // [0x18001c811] resolve the surface from the live bound texture;
-            // the element index (cmd.value) selects a cube face.
-            IDirect3DSurface9* surf = nullptr;
-            bool unbound = false;
-            HRESULT hr = SasAcquireColorSurface(effect, cmd.param,
-                                                cmd.value, &surf, &unbound);
-            if (hr != S_OK) {
-                // includes the original's synthetic failure code 1 (LABEL_31)
-                SasReportTargetError(sas, techniqueHandle, cmd.param, false,
-                                     slot, hr);
-                return hr;
-            }
-            bool owned = (surf != nullptr);
-            if (unbound) {
-                // [0x18001c93c-0x18001c973] RT0 falls back to the global 16x16
-                // scratch target; RT1..3 rebind an empty target.
-                if (slot == 0) {
-                    hr = SasCreateFallbackSurface(device, &surf);
-                    if (hr != S_OK) {
-                        SasReportTargetError(sas, techniqueHandle, cmd.param,
-                                             false, slot, hr);
-                        return hr;  // fallback unavailable (code 1 like LABEL_31)
-                    }
-                    owned = true;
-                }
-            }
-            // [FUN_18001c760 0x18001c7dc-0x18001c9c0] saved is captured only once during run-state
-            // construction (FUN_18001b7b0 0x18001b818-0x18001b83c);
-            // the command executor's bind path never reads the current target back with GetRenderTarget.
-            // Never recapture here: nullptr is the valid saved value for MRT1..3 (the host
-            // has no multiple targets bound). Capturing during redirect would store the intermediate render target
-            // left by the previous pass in saved, causing LABEL_13 restoration (from 0x18001bd5a)
-            // to restore the wrong target (inevitable when ray-MMD resets MRT each pass).
-            hr = device->SetRenderTarget(static_cast<UINT>(slot), surf);
-            if (hr != S_OK) {
-                // [LABEL_44] failure: the redirect bit, the active-target
-                // mirror and the viewport all stay untouched.
-                if (owned && surf != nullptr) {
-                    surf->Release();
-                }
-                SasReportTargetError(sas, techniqueHandle, cmd.param, false,
-                                     slot, hr);
-                return hr;
-            }
-            state->redirectedMask |= bit;
-            state->activeColor[slot] = surf;
-            if (slot == 0 && surf != nullptr) {
-                // [0x18001ca38-0x18001ca51] GetDesc, then rewrite ONLY
-                // X/Y/Width/Height of the current viewport - MinZ/MaxZ keep
-                // their current values. (The original does not check the
-                // GetDesc return; the port keeps the guard - unreachable on
-                // a live surface.)
-                D3DSURFACE_DESC desc;
-                memset(&desc, 0, sizeof(desc));
-                if (SUCCEEDED(surf->GetDesc(&desc))) {
-                    state->currentViewport.X = 0;
-                    state->currentViewport.Y = 0;
-                    state->currentViewport.Width = desc.Width;
-                    state->currentViewport.Height = desc.Height;
-                }
-            }
-            // [0x18001ca74] LABEL_40: re-assert the current viewport after
-            // every color target switch.
-            device->SetViewport(&state->currentViewport);
-            if (owned && surf != nullptr) {
-                surf->Release();  // [0x18001ca8f] drop the acquisition ref
-            }
-            return hr;
-        }
+        case kSasCmdRenderColorTarget3:
         case kSasCmdRenderDepthTarget: {
-            if (cmd.param == nullptr) {
-                // "=;" reset [0x18001d0f5-0x18001d13f]: AddRef + rebind the
-                // saved depth (a null saved depth binds NULL - not an error).
-                HRESULT hr = device->SetDepthStencilSurface(state->savedDepth);
-                if (hr != S_OK) {
-                    // [LABEL_160] no mask clear, no viewport re-assert.
-                    SasReportTargetError(sas, techniqueHandle, cmd.param, true,
-                                         -1, hr);
-                    return hr;
-                }
-                state->redirectedMask &= ~1u;
-                state->activeDepth = nullptr;
-                // [0x18001d3eb] the depth switch re-asserts the current
-                // viewport (unchanged - the depth path never rewrites it).
-                device->SetViewport(&state->currentViewport);
-                return hr;
-            }
-            // [FUN_18001c760 case 5 0x18001d2f4-0x18001d40c] resolve the
-            // surface from the LIVE texture bound to the parameter, then the
-            // process-wide depth-target registry (see SasFindDepthSurface):
-            //   GetTexture failed          -> LABEL_160 report, return hr
-            //   tex == null                -> bind NULL (no error)
-            //   tex not registered         -> synthetic code 1 + report
-            //   registered, surface == null-> bind NULL (no error)
-            IDirect3DBaseTexture9* tex = nullptr;
-            HRESULT hr = effect->GetTexture(cmd.param, &tex);
+            const HRESULT hr = BindScriptTarget(effect, cmd, device, *state);
             if (hr != S_OK) {
-                SasReportTargetError(sas, techniqueHandle, cmd.param, true, -1,
-                                     hr);
-                return hr;
-            }
-            IDirect3DSurface9* surf = nullptr;
-            bool owned = false;
-            if (tex != nullptr) {
-                bool registered = SasFindDepthSurface(tex, &surf);
-                if (!registered) {
-                    tex->Release();
-                    SasReportTargetError(sas, techniqueHandle, cmd.param, true,
-                                         -1, 1);
-                    return 1;
-                }
-                if (surf != nullptr) {
-                    surf->AddRef();  // [0x18001d38b] IUnknown::AddRef (vtbl+8)
-                    owned = true;
-                }
-                tex->Release();      // [case 5 tail] the GetTexture reference
-            }
-            // [FUN_18001c760 case 5 0x18001d2f4-0x18001d3b5] As with the color path,
-            // savedDepth is captured only at construction (0x18001b86a); the bind path never reads back with
-            // GetDepthStencilSurface. Do not capture the current depth surface during redirect.
-            hr = device->SetDepthStencilSurface(surf);
-            if (hr != S_OK) {
-                // [LABEL_160] failure: the redirect bit and the active-depth
-                // mirror stay untouched, no viewport re-assert.
-                if (owned) {
-                    surf->Release();
-                }
-                SasReportTargetError(sas, techniqueHandle, cmd.param, true, -1,
-                                     hr);
-                return hr;
-            }
-            state->redirectedMask |= 1u;
-            state->activeDepth = surf;
-            // [0x18001d3eb] the depth switch re-asserts the current viewport
-            // (unchanged - the depth path never rewrites it).
-            device->SetViewport(&state->currentViewport);
-            if (owned) {
-                surf->Release();
+                const bool depth = cmd.id == kSasCmdRenderDepthTarget;
+                SasReportTargetError(sas, techniqueHandle, cmd.param, depth,
+                                     depth ? -1 : cmd.id - kSasCmdRenderColorTarget0, hr);
             }
             return hr;
         }
@@ -1053,62 +828,21 @@ static HRESULT SasApplyCommandImpl(SasEffect* sas, const SasScriptCmd& cmd,
             DWORD b = static_cast<DWORD>(static_cast<int>(clamp01(f[2]) * 255.0f));
             DWORD a = static_cast<DWORD>(static_cast<int>(clamp01(f[3]) * 255.0f));
             state->clearColor = D3DCOLOR_ARGB(a, r, g, b);
-            state->clearColorStaged = true;
             return S_OK;
         }
-        case kSasCmdClearSetDepth: {
-            // [FUN_18001c760 case 7 0x18001dac7] GetFloatArray of 1 into the
-            // staged z - the first element of whatever numeric parameter the
-            // (type-only) compile check accepted.
-            float f = 1.0f;
-            effect->GetFloatArray(cmd.param, &f, 1);
-            state->clearDepth = f;
-            state->clearDepthStaged = true;
+        case kSasCmdClearSetDepth:
+            effect->GetFloatArray(cmd.param, &state->clearDepth, 1);
+            return S_OK;
+        case kSasCmdClearColor:
+            MmeStageSceneClearRuntime(D3DCLEAR_TARGET, state->clearColor, 1.0f);
+            device->Clear(0, nullptr, D3DCLEAR_TARGET, state->clearColor, 1.0f, 0);
+            return S_OK;
+        case kSasCmdClearDepth: {
+            constexpr DWORD flags = D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL;
+            MmeStageSceneClearRuntime(flags, 0, state->clearDepth);
+            device->Clear(0, nullptr, flags, 0, state->clearDepth, 0);
             return S_OK;
         }
-        case kSasCmdClear: {
-            DWORD flags = static_cast<DWORD>(cmd.value);
-            // [FUN_18001c760 case 8 0x18001dacf] clear=color: flags=1, color
-            // = the staged +0x60 color, z = the 1.0 constant [0x1800B5B28]
-            // (D3D ignores z without D3DCLEAR_ZBUFFER). Case 9 0x18001dae3
-            // clear=depth: flags=6 = ZBUFFER|STENCIL, color = 0, z = the
-            // staged +0x64 depth. Both go through the host clear dispatcher
-            // sub_18005AEE0, which passes stencil = 0 literally. The staged
-            // values are the run-state ones (host defaults at creation,
-            // ClearSetColor/ClearSetDepth overwrite them) - the original
-            // never re-reads the host at clear time.
-            D3DCOLOR color = 0;
-            float depth = 1.0f;
-            if ((flags & D3DCLEAR_TARGET) != 0) {
-                color = state->clearColor;
-            }
-            if ((flags & D3DCLEAR_ZBUFFER) != 0) {
-                depth = state->clearDepth;
-            }
-            // [sub_18005AEE0 0x18005af06-0x18005af2b] the host clear
-            // dispatcher first registers the RUNTIME values into the per
-            // -target staged-clear maps when the CURRENTLY-WALKING carrier
-            // is scene class (its ModelData+0x364 == 2, the port's
-            // renderClass() == 2 via ctx->sceneWalkCarrier): flags & 1 ->
-            // sub_18005E4F0 (the four current color targets get the staged
-            // ClearSetColor value), flags & 2 -> sub_18005E570 (the current
-            // depth surface gets the staged ClearSetDepth value). Object
-            // (class 0) and preprocess (class 1) carriers stage nothing -
-            // their only map writer stays the repeat-boundary annotation
-            // apply (FUN_18005c970 / MmeApplyPassRecord). Registered BEFORE
-            // the device Clear, exactly the original's ordering.
-            MmeStageSceneClearRuntime(flags, color, depth);
-            device->Clear(0, nullptr, flags, color, depth, 0);
-            // [FUN_18001c760 LABEL_222 0x18001db5b] the dispatcher call's
-            // return is DISCARDED - cases 8/9 always yield success.
-            return S_OK;
-        }
-        case kSasCmdClearEx:
-            // FUN_18001c760 case 9 is the original's clear=depth record;
-            // this port compiles clear=depth into kSasCmdClear with
-            // value = D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL, so id 9 is never
-            // compiled and this arm stays unreachable.
-            return S_OK;
         case kSasCmdDrawGeometry:
         case kSasCmdDrawBuffer: {
             // [FUN_18001bf80 L21774-21781] SetTechnique(technique) + host
@@ -1254,7 +988,7 @@ HRESULT RunScript(SasEffect* sas, SasTechnique* tech, IDirect3DDevice9* device,
                 }
                 break;
             default:
-                if (cmd.id >= kSasCmdRenderColorTarget0 && cmd.id <= kSasCmdClearEx) {
+                if (cmd.id >= kSasCmdRenderColorTarget0 && cmd.id <= kSasCmdClearDepth) {
                     hr = SasApplyCommandImpl(sas, cmd, device, state, tech->handle, -1);
                 }
                 break;

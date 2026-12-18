@@ -28,6 +28,7 @@
 #include <d3d9.h>
 
 #include "render_snapshot.h"
+#include "render_targets.h"
 
 namespace mme {
 
@@ -35,20 +36,6 @@ class ModelData;
 struct MaterialBinding;
 struct SasEffect;
 struct SasResource;
-
-// [FUN_180067500 / FUN_1800675E0 payload] a saved device target set: the
-// original saves the current render targets into this shape (mask bit 0 =
-// depth stencil, bits 1..4 = color targets 0..3 - the same bit layout as
-// SasRunState::redirectedMask) and rebinds it on the snapshot error paths.
-// Instances live on the stack (FUN_18005da50 / FUN_18005cac0 locals) and
-// permanently inside the ctx+0x240 manager (mgr+0x50 mask / mgr+0x58 targets
-// / mgr+0x78 depth / mgr+0x80 viewport).
-struct MmeTargetSet {
-    unsigned int       mask = 0;
-    IDirect3DSurface9* targets[4] = {nullptr, nullptr, nullptr, nullptr};
-    IDirect3DSurface9* depth = nullptr;
-    D3DVIEWPORT9       viewport = {};
-};
 
 // Each slot has two owning caches. The active set only records identities;
 // it does not extend a surface's COM lifetime (original manager +0x1D8).
@@ -157,6 +144,7 @@ class MmeContext {
 public:
     explicit MmeContext(IDirect3DDevice9* device);
     ~MmeContext();
+    void SetCurrentTurn(const MmeRenderPassItem* item);
 
     MmeContext(const MmeContext&) = delete;
     MmeContext& operator=(const MmeContext&) = delete;
@@ -426,16 +414,7 @@ void MmeStageClearColor(MmeContext* ctx, D3DCOLOR color);
 void MmeStageClearDepth(MmeContext* ctx, float clearDepth);
 void MmeEraseStagedClearColor(MmeContext* ctx);
 
-// [sub_18005AEE0 0x18005af06-0x18005af2b] the SAS Clear command's host
-// dispatcher: when the CURRENTLY-WALKING carrier (ctx->sceneWalkCarrier) is
-// scene class (ModelData+0x364 == 2, the port's renderClass() == 2), register
-// the RUNTIME clear values into the per-target maps BEFORE the device Clear -
-// flags & D3DCLEAR_TARGET -> the staged color, flags & D3DCLEAR_ZBUFFER -> the
-// staged depth (the values the caller selected per flag, i.e. the run state's
-// ClearSetColor/ClearSetDepth overrides or their creation defaults). A
-// non-scene carrier (class 0/1) or no active walk stages nothing; the
-// annotation-value staging of the repeat-boundary record apply
-// (MmeApplyPassRecord, FUN_18005c970) is a SEPARATE writer and stays as is.
+// Scene scripts stage the live clear values before calling the device.
 void MmeStageSceneClearRuntime(unsigned long flags, unsigned long color,
                                float depth);
 

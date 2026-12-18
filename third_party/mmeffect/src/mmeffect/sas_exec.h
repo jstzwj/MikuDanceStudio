@@ -46,6 +46,7 @@
 #include <vector>
 
 #include "sas_interpreter.h"
+#include "render_targets.h"
 
 namespace mme {
 
@@ -93,21 +94,8 @@ enum SasCommandId {
     kSasCmdRenderDepthTarget = 5,    // "renderdepthstenciltarget"
     kSasCmdClearSetColor = 6,        // "clearsetcolor"
     kSasCmdClearSetDepth = 7,        // "clearsetdepth"
-    kSasCmdClear = 8,                // "clear" (value = D3DCLEAR_* flags).
-                                     //   The original instead compiles
-                                     //   clear=color to record id 8 and
-                                     //   clear=depth to id 9 (FUN_180018200
-                                     //   0x180019907 / 0x180019926) with the
-                                     //   flags hardcoded per id in the
-                                     //   executor; this port folds both into
-                                     //   id 8 and carries the flags in value.
-    kSasCmdClearEx = 9,              // FUN_18001c760 case 9 = the original's
-                                     //   clear=depth record (Clear flags 6 =
-                                     //   ZBUFFER|STENCIL, color 0, staged z,
-                                     //   stencil 0 via sub_18005AEE0). Never
-                                     //   compiled by this port - clear=depth
-                                     //   rides kSasCmdClear with value =
-                                     //   D3DCLEAR_ZBUFFER|D3DCLEAR_STENCIL.
+    kSasCmdClearColor = 8,
+    kSasCmdClearDepth = 9,
     kSasCmdDrawGeometry = 10,        // "draw=geometry" -> SetTechnique + host
                                      //   standard-geometry pass draw (vtbl[0]);
                                      //   sets the sas+0x3c geometry-draw flag
@@ -165,14 +153,7 @@ struct SasResource {
     D3DFORMAT   format = D3DFMT_UNKNOWN;   // from "string Format" (defaults:
                                         // A8R8G8B8; 0x27 takes the current
                                         // depth-stencil format, D24S8 fallback)
-    // [FUN_180011960 0x2E block, offscreen record +0x10/+0x14/+0x18..0x1A]
-    // ClearColor is read as a 4-component vector, clamped per component to
-    // [0,1] and packed ONCE at parse time into a D3DCOLOR (A=int(w*255)<<24 |
-    // R=u8(x*255)<<16 | G=u8(y*255)<<8 | B=u8(z*255)). ClearDepth stores the
-    // single float verbatim (no clamping). The original never initializes
-    // +0x14 when the annotation is absent yet still clears Z with it (see
-    // MmeApplyPassRecord); a fresh MSVC small-heap page reads as 0.0f, so the
-    // port pins that effective default.
+    // Only explicit annotations clear color or depth on entry to the offscreen turn.
     unsigned long clearColorArgb = 0;   // +0x10 packed ARGB
     float       clearDepth = 0.0f;      // +0x14 (annotation value; no clamp)
     bool        antiAlias = false;      // +0x1A "AntiAlias"
@@ -413,34 +394,12 @@ struct SasLoopFrame {
 
 struct SasRunState {
     explicit SasRunState(IDirect3DDevice9* device = nullptr);
-    ~SasRunState();
-    SasRunState(const SasRunState&) = delete;
-    SasRunState& operator=(const SasRunState&) = delete;
-
-    unsigned int commandIndex = 0;            // +0x00 next command to run
-    unsigned int redirectedMask = 0;          // +0x04 bit0 = depth,
-                                              //      bits 1..4 = color 0..3
-    IDirect3DSurface9* savedColor[4] = {nullptr, nullptr, nullptr, nullptr};
-                                              // +0x08..0x20 (GetRenderTarget)
-    IDirect3DSurface9* savedDepth = nullptr;  // +0x28
-    // Currently redirected surfaces. These are borrowed from SasResource;
-    // they let the repeat-boundary record apply re-assert the exact targets
-    // selected before ScriptExternal, as MMEffect's record does.
-    IDirect3DSurface9* activeColor[4] = {nullptr, nullptr, nullptr, nullptr};
-    IDirect3DSurface9* activeDepth = nullptr;
-    D3DVIEWPORT9 savedViewport = {};          // +0x30 (GetViewport)
-    // +0x48 "current" viewport mirror. FUN_18001b7b0 initializes it as a full
-    // copy of the saved viewport (0x18001b883-0x18001ba1); the RT0 redirect
-    // update in FUN_18001c760 only rewrites X/Y/Width/Height (0x18001ca3b-
-    // 0x18001ca51) leaving MinZ/MaxZ at whatever the current viewport holds,
-    // and the "=;" reset copies the saved viewport back in full (0x18001c9f0-
-    // 0x18001ca22). Every color/depth target switch re-asserts it through
-    // SetViewport (0x18001ca74 / 0x18001d3eb).
-    D3DVIEWPORT9 currentViewport = {};
-    D3DCOLOR clearColor = 0;                  // +0x60 staged clear color
-    float clearDepth = 1.0f;                  // +0x64 staged clear z
-    bool clearColorStaged = false;            // ClearSetColor/ClearSetDepth ran
-    bool clearDepthStaged = false;
+    unsigned commandIndex = 0;
+    unsigned redirectedMask = 0;
+    MmeTargetSet saved;
+    D3DVIEWPORT9 currentViewport{};
+    D3DCOLOR clearColor = 0;
+    float clearDepth = 1.0f;
     std::vector<SasLoopFrame> loopStack;      // +0x68 vector<SasLoopFrame>
     bool suspended = false;                   // stopped at ScriptExternal
 };

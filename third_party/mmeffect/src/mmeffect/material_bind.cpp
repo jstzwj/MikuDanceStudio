@@ -374,6 +374,8 @@ void MmeDropMaterialBindings(ModelData* model)
     if (manager == nullptr || model == nullptr) {
         return;
     }
+    if (g_context && g_context->currentBindingObject == model)
+        g_context->SetCurrentTurn(nullptr);
     std::map<EffectOwnerManager::BindingKey, MaterialBinding*>::iterator it =
         manager->bindings.begin();
     while (it != manager->bindings.end()) {
@@ -1035,20 +1037,15 @@ MaterialBinding* MmeResolveTurnEffectBinding(unsigned int turnId,
         resource, model, offscreenOwner, subsetIndex);
     if (!value || *value == "none" || *value == "hide") return nullptr;
 
-    const bool explicitSubset = resource.effectOverrides.find(
-        {model->objectId(), subsetIndex}) != resource.effectOverrides.end();
-    // Ordinary annotation rows assign the whole object; material rows inherit
-    // it. main_default separately resolves the base scene's material mapping.
-    if (subsetIndex >= 0 && !explicitSubset && *value != "main_default")
-        return MmeResolveTurnEffectBinding(turnId, resource, offscreenOwner, model, -1);
-
+    const bool overrideSubset = subsetIndex >= 0 &&
+        resource.effectOverrides.count({model->objectId(), subsetIndex}) != 0;
+    int assignmentSubset = overrideSubset ? subsetIndex : -1;
     std::string path = *value;
     if (path == "main_default") {
-        auto assigned = model->subsetEffects().find(subsetIndex);
+        const auto assigned = model->subsetEffects().find(subsetIndex);
         if (subsetIndex >= 0 && assigned != model->subsetEffects().end()) {
             path = assigned->second;
-        } else if (subsetIndex >= 0) {
-            return MmeResolveTurnEffectBinding(turnId, resource, offscreenOwner, model, -1);
+            assignmentSubset = subsetIndex;
         } else {
             path = model->effectFile();
         }
@@ -1057,7 +1054,7 @@ MaterialBinding* MmeResolveTurnEffectBinding(unsigned int turnId,
     auto loaded = MmeEngineLoadEffectFile(g_context ? g_context->device : nullptr, path,
                                          model->materialCount());
     if (!loaded || !loaded->effect) return nullptr;
-    auto* binding = MmeEnsureMaterialBinding(turnId, model, subsetIndex,
+    auto* binding = MmeEnsureMaterialBinding(turnId, model, assignmentSubset,
         loaded->effect, path, loaded);
     if (!binding) return nullptr;
     binding->sceneTechIndex = MmeFirstSceneTechnique(binding->sas);

@@ -2,9 +2,13 @@
 // The forwarding device injects only creation results; the host edit-mode
 // query is controlled so the real OnEndScene callback can cover both modes.
 #include <windows.h>
+#include <algorithm>
 #include <cstdio>
+#include <vector>
 #include <stdexcept>
 #include "d3d9_device_fixture.hpp"
+#include "../third_party/mmeffect/src/mmeffect/sas_exec.h"
+#include "../third_party/mmeffect/src/mmeffect/model_data.h"
 static BOOL fixtureEditMode = TRUE;
 extern "C" BOOL __cdecl SnapshotFixtureIsEditMode() { return fixtureEditMode; }
 #define IsEditMode SnapshotFixtureIsEditMode
@@ -52,13 +56,138 @@ bool Empty(const mme::MmeSnapshotCache& cache) {
         if (!slot.exactSize.empty() || !slot.atLeastSize.empty()) return false;
     return cache.depth.exactSize.empty() && cache.depth.atLeastSize.empty();
 }
+struct ContextScope {
+    explicit ContextScope(mme::MmeContext* ctx) { mme::g_context = ctx; }
+    ~ContextScope() { mme::g_context = nullptr; }
+};
+
+struct TurnDevice : SnapshotDeviceFixture {
+    using SnapshotDeviceFixture::SnapshotDeviceFixture;
+    DWORD flags = 0;
+    int clears = 0;
+    bool failSecondTarget = false;
+    std::vector<DWORD> targetCalls;
+
+    HRESULT STDMETHODCALLTYPE SetRenderTarget(DWORD slot, IDirect3DSurface9* surface) override {
+        targetCalls.push_back(slot);
+        if (slot == 1 && failSecondTarget) {
+            failSecondTarget = false;
+            return D3DERR_INVALIDCALL;
+        }
+        return real->SetRenderTarget(slot, surface);
+    }
+    HRESULT STDMETHODCALLTYPE Clear(DWORD count, const D3DRECT* rects, DWORD mask,
+                                    D3DCOLOR color, float depth, DWORD stencil) override {
+        ++clears;
+        flags = mask;
+        return real->Clear(count, rects, mask, color, depth, stencil);
+    }
+};
+
+void CheckOffscreenTurns(IDirect3DDevice9* real) {
+    TurnDevice device(real);
+    mme::MmeContext ctx(&device);
+    ContextScope scope(&ctx);
+    mme::ModelData carrier(real, 1, "post.x", 0, 0, nullptr);
+    auto main = Color(real, D3DFMT_A8R8G8B8);
+    auto second = Color(real, D3DFMT_A8R8G8B8);
+    auto depth = Depth(real, D3DFMT_D24S8);
+    auto target = Color(real, D3DFMT_A8R8G8B8);
+    auto targetDepth = Depth(real, D3DFMT_D24S8);
+    Hr(real->SetRenderTarget(0, main.get()), "bind main color");
+    Hr(real->SetRenderTarget(1, second.get()), "bind main MRT");
+    Hr(real->SetDepthStencilSurface(depth.get()), "bind main depth");
+    const D3DVIEWPORT9 view{3, 5, 80, 60, 0.1f, 0.9f};
+    Hr(real->SetViewport(&view), "set main viewport");
+    mme::SasResource offscreen;
+    offscreen.surface = target.get();
+    offscreen.offscreenDepth = targetDepth.get();
+    offscreen.clearColorArgb = 0xff334455;
+    offscreen.clearDepth = 0.25f;
+    ctx.effectEnabled = 1;
+    ctx.renderPassList.emplace_back(&carrier, &offscreen, 7);
+    Hr(real->BeginScene(), "start turn test");
+    for (unsigned bits = 0; bits < 4; ++bits) {
+        offscreen.hasClearColor = (bits & 1) != 0;
+        offscreen.hasClearDepth = (bits & 2) != 0;
+        ctx.lastRepeatCount = 1;
+        mme::MmePassBookkeeping(&ctx);
+        Check(ctx.currentBindingTurnId == 7 && ctx.currentBindingObject == &carrier &&
+              ctx.currentBindingOffscreen == &offscreen, "active turn");
+        auto active = Bound(real);
+        Check(active.color0.get() == target.get() && active.color1.get() == second.get() &&
+              active.depth.get() == targetDepth.get(), "offscreen preserves secondary MRT");
+        Check(device.clears == int(bits + 1) && device.flags == (D3DCLEAR_STENCIL | bits),
+              "offscreen clears stencil and only annotated color/depth");
+        Check(ctx.clearColorMap.size() == (offscreen.hasClearColor ? 2u : 0u) &&
+              ctx.clearDepthMap.size() == (offscreen.hasClearDepth ? 1u : 0u),
+              "only explicit clears enter the snapshot history");
+        ctx.backgroundDrawnFlag = 1;
+        ctx.lastRepeatCount = 0;
+        mme::MmePassBookkeeping(&ctx);
+        D3DVIEWPORT9 restored{};
+        Hr(real->GetViewport(&restored), "read main viewport");
+        auto after = Bound(real);
+        Check(!ctx.currentBindingTurnId && !ctx.currentBindingOffscreen &&
+              !ctx.currentBindingObject && after.color0.get() == main.get() &&
+              after.color1.get() == second.get() && after.depth.get() == depth.get() &&
+              std::memcmp(&restored, &view, sizeof view) == 0, "restore main targets and viewport");
+    }
+
+    carrier.beginSceneRun(&device);
+    carrier.runState()->suspended = true;
+    carrier.runState()->redirectedMask = mme::MmeTargetSet::colorBit(0) | mme::MmeTargetSet::depthBit;
+    Hr(real->SetRenderTarget(0, target.get()), "redirect suspended target");
+    Hr(real->SetDepthStencilSurface(targetDepth.get()), "redirect suspended depth");
+    ctx.passPlanB.push_back(&carrier);
+    ctx.errorReportedFlag = 1;
+    mme::MmeRunPostEffect(&ctx);
+    auto afterAbort = Bound(real);
+    D3DVIEWPORT9 restored{};
+    Hr(real->GetViewport(&restored), "read viewport after interruption");
+    Check(!carrier.runState() && afterAbort.color0.get() == main.get() &&
+          afterAbort.color1.get() == second.get() && afterAbort.depth.get() == depth.get() &&
+          std::memcmp(&restored, &view, sizeof view) == 0,
+          "losing the binding at ScriptExternal restores targets and drops the suspended run");
+
+    D3DCAPS9 caps{};
+    Hr(real->GetDeviceCaps(&caps), "read MRT support");
+    const DWORD slots = (std::min)(caps.NumSimultaneousRTs, 4ul);
+    mme::SasRunState run(&device);
+    std::vector<Surface> replacements;
+    for (DWORD slot = 0; slot < slots; ++slot) {
+        replacements.push_back(Color(real, D3DFMT_A8R8G8B8));
+        Hr(real->SetRenderTarget(slot, replacements.back().get()), "redirect MRT");
+        run.redirectedMask |= mme::MmeTargetSet::colorBit(slot);
+    }
+    mme::SasEffect effect;
+    mme::SasTechnique script;
+    script.hasScript = true;
+    script.cmds = {{mme::kSasCmdRenderColorTarget0}, {mme::kSasCmdRenderColorTarget1},
+                   {mme::kSasCmdClearColor}};
+    device.targetCalls.clear();
+    device.failSecondTarget = true;
+    const int clears = device.clears;
+    const HRESULT failure = mme::SasResumeTechnique(&effect, &script, &device, &run);
+    Check(failure == D3DERR_INVALIDCALL && effect.runFailed && !run.redirectedMask &&
+          clears == device.clears, "a rejected MRT switch stops the script before the clear");
+    std::vector<DWORD> expected{0, 1};
+    for (DWORD slot = 1; slot < slots; ++slot)
+        expected.push_back(slot);
+    Check(device.targetCalls == expected, "restore only outstanding slots in ascending order");
+    mme::MmeTargetSet afterFailure(real);
+    for (DWORD slot = 0; slot < slots; ++slot)
+        Check(afterFailure.targets[slot] == run.saved.targets[slot], "restore MRT after failure");
+    Check(std::memcmp(&afterFailure.viewport, &view, sizeof view) == 0,
+          "restore viewport after partial MRT switch");
+    Hr(real->EndScene(), "finish turn test");
+}
+
 void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
+    CheckOffscreenTurns(real);
     SnapshotDeviceFixture device(real);
     mme::MmeContext ctx(&device);
-    struct ContextScope {
-        explicit ContextScope(mme::MmeContext* ctx) { mme::g_context = ctx; }
-        ~ContextScope() { mme::g_context = nullptr; }
-    } scope(&ctx);
+    ContextScope scope(&ctx);
     ctx.effectEnabled = 0; // EndScene tests maintenance, not unrelated effects.
     auto color0 = Color(real, D3DFMT_A8R8G8B8);
     auto color1 = Color(real, D3DFMT_A8R8G8B8);
@@ -74,7 +203,7 @@ void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
         Hr(real->SetDepthStencilSurface(other ? otherDepth.get() : depth.get()), "bind depth");
         D3DVIEWPORT9 vp = {0, 0, size, size, 0.0f, 1.0f};
         Hr(real->SetViewport(&vp), "set viewport");
-        mme::MmeSaveTargetSet(ctx.persistentTargetSet, &device, 31);
+        ctx.persistentTargetSet.capture(&device);
         ctx.persistentLayerEligible = 0;
     };
     auto snapshot = [&](UINT size, bool special, bool other = false) {

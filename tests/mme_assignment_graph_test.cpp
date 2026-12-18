@@ -208,6 +208,28 @@ int main() {
     // Refreshing a turn must not overwrite another assignment's controls.
     check(selfX(ba,"Self") == 11 && selfX(bb,"Self") == 22 && selfX(bc,"Self") == 33,
         "Offscreen resolution must preserve base assignment parameters");
+
+    auto rebuild = [&] { mme::MmeSortPlanObjects(ctx, {{1,a},{2,b},{3,c},{4,leaf}}); };
+    auto& first = *ctx->renderPassList.front().offscreen;
+    first.shownOverrides[{leaf->objectId(), -1}] = false;
+    first.shownOverrides[{leaf->objectId(), 1}] = true;
+    check(!mme::MmeResolveTurnEffectBinding(originalIds[0], first, a, leaf, 0) &&
+           mme::MmeResolveTurnEffectBinding(originalIds[0], first, a, leaf, 1),
+        "A shown subset inherits the hidden object's effect without inheriting its visibility");
+    rebuild();
+    check(ctx->renderPassList.size() == 6, "A shown subset keeps the inherited target alive");
+    first.shownOverrides.erase({leaf->objectId(), 1});
+    rebuild();
+    check(ctx->renderPassList.size() == 5, "Hiding an object removes only its own child turn");
+    first.shownOverrides.clear();
+    rebuild();
+    check(ctx->renderPassList.size() == 6, "Restoring visibility restores the child turn");
+
+    auto& childTarget = *ctx->renderPassList[3].offscreen;
+    childTarget.effectOverrides[{a->objectId(), -1}] = "main_default";
+    rebuild();
+    check(ctx->renderPassList.size() == 6, "A nested reference back to its parent ends the branch");
+    childTarget.effectOverrides.clear();
     c->clearSubsetEffects();
     mme::MmeDropMaterialBindings(c);
     mme::MmeSortPlanObjects(ctx, {{1,a},{2,b},{3,c},{4,leaf}});

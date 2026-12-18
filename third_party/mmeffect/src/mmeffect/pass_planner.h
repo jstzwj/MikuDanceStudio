@@ -120,15 +120,4 @@ void MmeReportDrawError(MmeContext* ctx);
 // the callers Capture() them at slot 0x20).
 void* MmeAcquireBindingContext(MmeContext* ctx);
 
-struct MmeTargetSet;
-
-// [FUN_180067500 / FUN_1800675E0 / sub_180067680 payloads] the saved device
-// target-set helpers (implemented in pass_planner.cpp; MmeTargetSet is
-// defined in mme_context.h).
-void MmeReleaseTargetSet(MmeTargetSet& set);
-void MmeSaveTargetSet(MmeTargetSet& set, IDirect3DDevice9* device,
-                      unsigned int mask);
-void MmeRestoreTargetSet(const MmeTargetSet& set,
-                         IDirect3DDevice9* device);
-
 } // namespace mme

@@ -12,7 +12,6 @@
 #include "effect_engine.h"
 #include "model_data.h"
 #include "mme_globals.h"
-#include "pass_planner.h"   // MmeReleaseTargetSet (ReleaseMainSnapshotCache)
 #include "anime_texture.h"   // [Phase 4] MmeAnimeCreate/MmeAnimeDestroy
 
 namespace mme {
@@ -115,6 +114,12 @@ void EffectOwnerManager::UnregisterObject(ModelData* model)
 {
     // [0x18005b910 L21] FUN_18002a430 removes the matching list entry.
     registeredObjects.remove(model);
+    for (auto it = turnOwners.begin(); it != turnOwners.end();) {
+        if (it->second == model)
+            it = turnOwners.erase(it);
+        else
+            ++it;
+    }
 }
 
 MmeContext::MmeContext(IDirect3DDevice9* device)
@@ -177,6 +182,15 @@ MmeContext::MmeContext(IDirect3DDevice9* device)
     // [ctor L46] ctx+0x190 / [ctor L70] ctx+0x448 containers - Phase 2 seams.
 }
 
+void MmeContext::SetCurrentTurn(const MmeRenderPassItem* item)
+{
+    currentBindingObject = item ? item->carrier : nullptr;
+    currentBindingOffscreen = item ? item->offscreen : nullptr;
+    currentBindingTurnId = item ? item->turnId : 0;
+    offscreenDefaultEffect = currentBindingOffscreen && !currentBindingOffscreen->defaultEffectMap.empty()
+        ? &currentBindingOffscreen->defaultEffectMap : nullptr;
+}
+
 MmeContext::~MmeContext()
 {
     // [0x18005b2f0] FUN_18005b2f0: destroy every remaining ModelData
@@ -199,18 +213,7 @@ MmeContext::~MmeContext()
     // cached render-target/depth surfaces and the binding-context pool
     // (FUN_180055780 releases every pooled IDirect3DStateBlock9).
     ReleaseBindingContextPool();
-    // The ctx+0x18 cached target set's borrowed references.
-    for (int i = 0; i < 4; ++i) {
-        if (cachedTargetSet.targets[i] != nullptr) {
-            cachedTargetSet.targets[i]->Release();
-            cachedTargetSet.targets[i] = nullptr;
-        }
-    }
-    if (cachedTargetSet.depth != nullptr) {
-        cachedTargetSet.depth->Release();
-        cachedTargetSet.depth = nullptr;
-    }
-    cachedTargetSet.mask = 0;
+    cachedTargetSet.reset();
 
     // [L3393-3405] release the tail COM pointers (Phase 2 binding objects)
     // and the ctx+0x440 device reference.
@@ -302,8 +305,8 @@ void MmeContext::FinishSnapshotFrame(bool editMode)
 {
     // sub_180001320: both saved sets are released on every EndScene;
     // only edit mode evicts cache entries not used since the last boundary.
-    MmeReleaseTargetSet(persistentTargetSet);
-    MmeReleaseTargetSet(mainTargetSet);
+    persistentTargetSet.reset();
+    mainTargetSet.reset();
     if (editMode) snapshotCache.Prune();
 }
 
@@ -313,8 +316,8 @@ void MmeContext::ReleaseMainSnapshotCache()
     // sub_180001660's leading sub_180067680(a1+1)), the snapshot surfaces
     // (mgr+0x98 family, sub_180002100/sub_180002440 cache owners) and the
     // saved main target set's (mgr+0x50) borrowed references.
-    MmeReleaseTargetSet(persistentTargetSet);
-    MmeReleaseTargetSet(mainTargetSet);
+    persistentTargetSet.reset();
+    mainTargetSet.reset();
     snapshotCache.ReleaseSurfaces();
 }
 
@@ -417,8 +420,7 @@ void MmeUnregisterModelData(unsigned long long objectId)
                        }),
         ctx->renderPassList.end());
     if (ctx->currentBindingObject == model) {
-        ctx->currentBindingObject = nullptr;
-        ctx->currentBindingOffscreen = nullptr;
+        ctx->SetCurrentTurn(nullptr);
     }
     if (ctx->lastDrawnModel == model) {
         ctx->lastDrawnModel = nullptr;
