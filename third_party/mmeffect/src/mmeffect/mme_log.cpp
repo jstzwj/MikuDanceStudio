@@ -126,6 +126,23 @@ void MmeLogWrite(const char* text, int showMessageBox)
     }
 }
 
+void MmeLogScriptError(const char* detail)
+{
+    MmeLogWrite(detail, 0);
+    if (!g_mainWindow)
+        return;
+
+    // The host calls MessageBoxA with a Shift-JIS prefix in Japanese mode.
+    const char* prefix = MmeIsEnglishUiMode()
+        ? "Failed to run the effect script:\n"
+        : "\x83\x47\x83\x74\x83\x46\x83\x4E\x83\x67\x83\x74\x83\x40\x83\x43"
+          "\x83\x8B\x82\xCC\x8F\x88\x97\x9D\x92\x86\x82\xC9\x83\x47\x83\x89"
+          "\x81\x5B\x82\xAA\x94\xAD\x90\xB6\x82\xB5\x82\xDC\x82\xB5\x82\xBD:\n";
+    const std::string message = std::string(prefix) + detail;
+    if (MmeLogShouldShowMessageBox(message.c_str()))
+        MessageBoxA(g_mainWindow, message.c_str(), "MikuMikuEffect", MB_ICONERROR);
+}
+
 void MmeLogFlush(unsigned char phase)
 {
     EnsureLock();

@@ -101,36 +101,34 @@ const unsigned long kD3dxShaderForcePsSoftwareNoOpt = 1u << 7;          // 0x80
 
 } // namespace
 
-// [0x180093660] FUN_180093660 - the DXErr9 HRESULT description lookup. The
-// original walks the static description tables at 0x1800b2018-0x1800b2530 (the
-// full dxerr9 catalog). Phase 2 ships a compact subset of the D3D/D3DX HRESULTs
-// the engine path can actually produce; unknown codes fall back to the format
-// "DirectX Error:  [%08X]" text. Divergence documented in
-// PHASE2_IMPLEMENTATION_NOTES.md.
+// DXErr descriptions for the HRESULTs returned by the effect and draw paths.
 const char* MmeDxErrDescription(unsigned long hr)
 {
     switch (hr) {
-    case 0x00000000: return "S_OK";
-    case 0x00000001: return "S_FALSE";
-    case 0x80070005: return "E_ACCESSDENIED";
-    case 0x8007000E: return "E_OUTOFMEMORY";
-    case 0x80070057: return "E_INVALIDARG";
-    case 0x80004001: return "E_NOTIMPL";
-    case 0x80004002: return "E_NOINTERFACE";
-    case 0x80004003: return "E_POINTER";
-    case 0x80004004: return "E_ABORT";
-    case 0x80004005: return "E_FAIL";
-    case 0x80004006: return "E_UNEXPECTED";
-    case D3DERR_INVALIDCALL: return "D3DERR_INVALIDCALL";
-    case D3DERR_NOTAVAILABLE: return "D3DERR_NOTAVAILABLE";
-    case D3DERR_OUTOFVIDEOMEMORY: return "D3DERR_OUTOFVIDEOMEMORY";
-    case D3DERR_WASSTILLDRAWING: return "D3DERR_WASSTILLDRAWING";
-    case D3DERR_DEVICELOST: return "D3DERR_DEVICELOST";
-    case D3DERR_DEVICENOTRESET: return "D3DERR_DEVICENOTRESET";
-    case D3DERR_DEVICEHUNG: return "D3DERR_DEVICEHUNG";
-    case D3DERR_DRIVERINTERNALERROR: return "D3DERR_DRIVERINTERNALERROR";
-    case 0x88760B59: return "D3DXERR_INVALIDDATA";
-    default: return nullptr;
+    case S_OK: return "The function completed successfully";
+    case S_FALSE: return "Call successful, but returned FALSE";
+    case E_ACCESSDENIED: return "Access is denied";
+    case E_OUTOFMEMORY: return "Ran out of memory";
+    case E_INVALIDARG: return "An invalid parameter was passed to the returning function";
+    case E_NOTIMPL: return "The function called is not supported at this time";
+    case E_NOINTERFACE: return "The requested COM interface is not available";
+    case E_POINTER: return "Invalid pointer";
+    case E_ABORT: return "Operation aborted";
+    case E_FAIL: return "An undetermined error occurred";
+    case E_UNEXPECTED: return "Catastrophic failure";
+    case D3DERR_INVALIDCALL: return "Invalid call";
+    case D3DERR_NOTAVAILABLE: return "Not available";
+    case D3DERR_OUTOFVIDEOMEMORY: return "Out of video memory";
+    case D3DERR_WASSTILLDRAWING: return "Was still drawing";
+    case D3DERR_DEVICELOST: return "Device lost";
+    case D3DERR_DEVICENOTRESET: return "Device not reset";
+    case D3DERR_DEVICEHUNG: return "Hardware adapter reset by OS";
+    case D3DERR_DRIVERINTERNALERROR: return "Driver internal error";
+    case D3DERR_INVALIDDEVICE: return "Invalid device";
+    case D3DERR_NOTFOUND: return "Not found";
+    case D3DERR_MOREDATA: return "More data";
+    case 0x88760B59: return "Invalid data";
+    default: return "n/a";
     }
 }
 

@@ -1,53 +1,16 @@
-// sas_exec.cpp - the SAS script compiler and the runtime technique executor.
-//
-// Ports:
-//   FUN_180018200 [0x180018200] SasCompileScript: normalize + tokenize the
-//       script ("^\s*((\w+)\s*=\s*([^=;\s]*))\s*;\s*(.*)", [0x1800B46C8]),
-//       lowercase the command through std::ctype<char>, then dispatch.
-//       Enum values compare without case; parameter and pass names retain it.
-//       "pass=Name" compiles to an id-0 entry (the original's compiler
-//       references the token "pass" and the error "Error: unknown pass
-//       name: "), "scriptexternal" to id 12, loops stay as runtime ids.
-//   FUN_18001b7b0 [0x18001b7b0] SasCreateRunState: save the color targets
-//       0..3, the depth stencil and the viewport; stage the host clear color
-//       and z = 1.0.
-//   FUN_18001bbc0 [0x18001bbc0] the technique command walk - a RUNTIME state
-//       machine over the flat list with a persisted command index and a loop
-//       stack. Case 0xC (ScriptExternal) in step mode (a4=1) stores the next
-//       command index and returns; in full mode (a4=0) it is a no-op. Cases
-//       0xD/0xE/0xF are LoopByCount/LoopGetIndex/LoopEnd with runtime count
-//       evaluation and the loop stack in the run context. The LABEL_13
-//       epilogue restores the redirected targets / depth / viewport.
-//   FUN_18001bf80 [0x18001bf80] SasRunPassCommands: one pass entry (its own
-//       script, or the default host draw for a script-less pass).
-//   FUN_18001c760 [0x18001c760] command applier: render-target switching with
-//       the shared redirect bookkeeping, clears with the staged values.
 #include "sas_exec.h"
+
+#include "effect_engine.h"
+#include "mme_context.h"
+#include "mme_globals.h"
+#include "mme_log.h"
+
 #include <wrl/client.h>
-#include "mme_context.h"   // [R8] MmeStageSceneClearRuntime (g_context)
-#include "mme_globals.h"    // g_offscreenSurface (qword_1800D9A38)
-
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
-#include <cctype>
-#include <string_view>
+#include <cstdarg>
+#include <cstdio>
 #include <unordered_map>
 
-// effect_engine.cpp exports this [0x180093660]; the script failure reporter
-// uses it exactly like the original's "DirectX Error: <desc> [<hr>]" lines.
 namespace mme {
-const char* MmeDxErrDescription(unsigned long hr);
-}
-
-namespace mme {
-
-// ===========================================================================
-// Host callbacks (the RunPass slots draw through; the clear hooks feed the
-// staged defaults. Registered once by the pass planner.)
-// ===========================================================================
 
 static SasHostCallbacks g_host;
 
@@ -55,60 +18,23 @@ void SasSetHostCallbacks(const SasHostCallbacks& callbacks) {
     g_host = callbacks;
 }
 
-// ===========================================================================
-// Process-wide depth-target registry [qword_1800D9C48]
-// ===========================================================================
+// Resources own the surfaces. Scripts can refer to another effect's depth target.
+static std::unordered_map<IDirect3DBaseTexture9*, IDirect3DSurface9*> g_depthSurfaceRegistry;
 
-// The original's global std::map (red-black tree at qword_1800D9C48). The
-// port uses an unordered_map - only point lookups/insert/erase exist, no
-// iteration order is observable. Raw pointers, no AddRef - the map merely
-// records texture -> surface associations; the OWNER (SasResource) outlives
-// every lookup because scripts never run between the resource's release and
-// its rebuild.
-static std::unordered_map<IDirect3DBaseTexture9*, IDirect3DSurface9*>
-    g_depthSurfaceRegistry;
-
-void SasRegisterDepthSurface(IDirect3DBaseTexture9* texture,
-                             IDirect3DSurface9* surface) {
-    if (texture == nullptr) {
-        return;  // [0x1800140ed] the creation-time gate: texture must exist
-    }
-    // [sub_18001EC90 operator[] + store / sub_180014270 0x180014326]
-    // insert-or-overwrite semantics: a device-reset rebuild re-registers the
-    // NEW texture key, overwriting any same-key entry.
-    g_depthSurfaceRegistry[texture] = surface;
+void SasRegisterDepthSurface(IDirect3DBaseTexture9* texture, IDirect3DSurface9* surface) {
+    if (texture)
+        g_depthSurfaceRegistry[texture] = surface;
 }
 
 void SasUnregisterDepthSurface(IDirect3DBaseTexture9* texture) {
-    if (texture == nullptr) {
-        return;
-    }
-    // [sub_18001ED20] map::erase(key) - removes the entry keyed by the
-    // record's CURRENT texture at unload.
     g_depthSurfaceRegistry.erase(texture);
 }
 
-bool SasFindDepthSurface(IDirect3DBaseTexture9* texture,
-                         IDirect3DSurface9** surface) {
-    *surface = nullptr;
-    if (texture == nullptr) {
-        return false;
-    }
-    // [sub_18001EF30 count + sub_18001EC90 operator[]]: a miss and a hit
-    // with a null value are DIFFERENT outcomes (synthetic code 1 vs a quiet
-    // NULL bind) - the caller distinguishes them by the return value.
-    std::unordered_map<IDirect3DBaseTexture9*, IDirect3DSurface9*>::iterator
-        it = g_depthSurfaceRegistry.find(texture);
-    if (it == g_depthSurfaceRegistry.end()) {
-        return false;
-    }
-    *surface = it->second;
-    return true;
+bool SasFindDepthSurface(IDirect3DBaseTexture9* texture, IDirect3DSurface9** surface) {
+    const auto it = g_depthSurfaceRegistry.find(texture);
+    *surface = it == g_depthSurfaceRegistry.end() ? nullptr : it->second;
+    return it != g_depthSurfaceRegistry.end();
 }
-
-// ===========================================================================
-// Logging
-// ===========================================================================
 
 void SasLogLine(SasEffect* sas, const char* line) {
     if (sas != nullptr && line != nullptr) {
@@ -116,8 +42,6 @@ void SasLogLine(SasEffect* sas, const char* line) {
     }
 }
 
-// [FUN_180005760/0x180005830 chain] the original concatenates fixed string
-// fragments; this helper produces the identical line text.
 void SasLogFormat(SasEffect* sas, const char* fmt, ...) {
     char buf[1024];
     va_list args;
@@ -127,615 +51,55 @@ void SasLogFormat(SasEffect* sas, const char* fmt, ...) {
     SasLogLine(sas, buf);
 }
 
-// ---------------------------------------------------------------------------
-// Port-side observability for the sas+0x39 run-failed latch (divergence,
-// additive logging only): the original latches silently, and once latched
-// every script walk - including the frame-end epilogue that restores the
-// render targets to the back buffer - is skipped forever.  A latched ray
-// therefore renders into a suspended offscreen target with a frozen/black
-// viewport and no diagnostic in the log dialog. Record the first
-// latch cause once per effect load (the flag is one-way until unload, so
-// logging only when it is still clear matches the latch's own semantics).
-namespace {
-
-const char* SasCommandDisplayName(int id) {
-    switch (id) {
-        case kSasCmdPass:               return "Pass";
-        case kSasCmdRenderColorTarget0: return "RenderColorTarget0";
-        case kSasCmdRenderColorTarget1: return "RenderColorTarget1";
-        case kSasCmdRenderColorTarget2: return "RenderColorTarget2";
-        case kSasCmdRenderColorTarget3: return "RenderColorTarget3";
-        case kSasCmdRenderDepthTarget:  return "RenderDepthStencilTarget";
-        case kSasCmdClearSetColor:      return "ClearSetColor";
-        case kSasCmdClearSetDepth:      return "ClearSetDepth";
-        case kSasCmdClearColor:         return "Clear=Color";
-        case kSasCmdClearDepth:         return "Clear=Depth";
-        case kSasCmdDrawGeometry:       return "Draw=Geometry";
-        case kSasCmdDrawBuffer:         return "Draw=Buffer";
-        case kSasCmdScriptExternal:     return "ScriptExternal";
-        case kSasCmdLoopByCount:        return "LoopByCount";
-        case kSasCmdLoopGetIndex:       return "LoopGetIndex";
-        case kSasCmdLoopEnd:            return "LoopEnd";
-        default:                        return "PassCommands";
-    }
-}
-
-void SasNoteRunFailureFirstCause(SasEffect* sas, const char* where,
-                                 int commandIndex, int commandId,
-                                 HRESULT hr) {
-    if (sas == nullptr || sas->runFailed) {
-        return;
-    }
-    SasLogFormat(sas,
-                 "Error: script run failed, effect disabled (runFailed "
-                 "latch): %s, command %d (%s), hr=0x%08X  %s\n",
-                 where, commandIndex, SasCommandDisplayName(commandId),
-                 static_cast<unsigned int>(hr), sas->path.c_str());
-}
-
-} // namespace
-
-namespace {
-
-struct SasCompiler {
-    SasEffect* sas;
-    D3DXHANDLE techniqueHandle = nullptr;  // owning technique ("pass=" lookup)
-    std::string techniqueName;
-    std::string passName;
-    bool hasPass;
-
-    std::string ContextSuffix() const {
-        // [FUN_180018200 L19741-19743] "(technique: X)" / "(pass: Y, technique: X)"
-        if (!hasPass) {
-            std::string s = "(technique: ";
-            s += techniqueName;
-            s += ")";
-            return s;
-        }
-        std::string s = "(pass: ";
-        s += passName;
-        s += ", technique: ";
-        s += techniqueName;
-        s += ")";
-        return s;
-    }
-};
-
-// Case-insensitive compare for script enum values ("Color"/"Buffer"/...).
-// ray.fx writes them capitalized; the original MME compares case-blind for
-// the command values while parameter-name lookups stay case-sensitive.
-static bool SasValueEqualsNoCase(const std::string& value, const char* literal) {
-    return _stricmp(value.c_str(), literal) == 0;
-}
-
-// Type-check a loop count/index parameter. [FUN_180018200 0x180019aea-
-// 0x180019b19] accepts Type in {BOOL, INT, FLOAT}, Class in {SCALAR, VECTOR}
-// (the `cmp 1 / test` pair on desc+0x10) and Columns == 1 (desc+0x1C), i.e.
-// any single-component bool/int/float. Error texts: [0x1800B49B8] "Error:
-// type of loop count must be 'int' or 'bool': " / [0x1800B49F0] "...index...".
-static bool SasIsLoopParameterType(SasEffect* sas, D3DXHANDLE param) {
-    ID3DXEffect* effect = sas->effect;
-    D3DXPARAMETER_DESC pd;
-    memset(&pd, 0, sizeof(pd));
-    if (param == nullptr || effect->GetParameterDesc(param, &pd) != S_OK) {
-        return false;
-    }
-    if (pd.Class != D3DXPC_SCALAR && pd.Class != D3DXPC_VECTOR) {
-        return false;
-    }
-    if (pd.Columns != 1) {
-        return false;
-    }
-    return pd.Type == D3DXPT_BOOL || pd.Type == D3DXPT_INT ||
-           pd.Type == D3DXPT_FLOAT;
-}
-
-// Evaluate the loop count at RUNTIME. [FUN_18001bbc0 case 0xD 0x18001be16-
-// 0x18001be38] zeroes an int, calls ID3DXEffect::GetInt unconditionally (the
-// D3DX getter converts BOOL/FLOAT parameters) and skips the loop when the
-// signed value is <= 0; a failed read leaves the zero (skip as well).
-static bool SasReadLoopParameterNow(ID3DXEffect* effect, D3DXHANDLE param,
-                                    int* out) {
-    int count = 0;
-    if (param == nullptr) {
-        return false;
-    }
-    effect->GetInt(param, &count);  // failure leaves count at 0 like the original
-    *out = count;
-    return true;
-}
-
-// Compile one token into `out`. Mirrors the FUN_180018200 dispatch.
-static bool SasCompileToken(SasCompiler* c, const std::string& command,
-                            const std::string& value, const std::string& whole,
-                            std::vector<SasScriptCmd>* out) {
-    ID3DXEffect* effect = c->sas->effect;
-    const std::string ctx = c->ContextSuffix();
-    SasScriptCmd cmd;
-    cmd.text = value;
-
-    // --- render targets [L20341-20380] ---
-    int slot = -1;
-    bool isColor = false;
-    bool isTarget = false;
-    if (command == "rendercolortarget" || command == "rendercolortarget0") {
-        slot = 0;
-        isColor = true;
-        isTarget = true;
-    } else if (command == "rendercolortarget1") {
-        slot = 1;
-        isColor = true;
-        isTarget = true;
-    } else if (command == "rendercolortarget2") {
-        slot = 2;
-        isColor = true;
-        isTarget = true;
-    } else if (command == "rendercolortarget3") {
-        slot = 3;
-        isColor = true;
-        isTarget = true;
-    } else if (command == "renderdepthstenciltarget") {
-        isTarget = true;
-    }
-    if (isTarget) {
-        cmd.id = isColor ? (kSasCmdRenderColorTarget0 + slot) : kSasCmdRenderDepthTarget;
-        if (value.empty()) {
-            cmd.param = nullptr;  // reset to the saved target
-            out->push_back(cmd);
-            return true;
-        }
-        // regex "^(\w+)\[([0-5])\]$" [DAT_1800b47b8]
-        std::string name = value;
-        int element = -1;
-        size_t bracket = value.find('[');
-        if (bracket != std::string::npos && value.size() >= bracket + 3 &&
-            value[value.size() - 1] == ']') {
-            char idx = value[bracket + 1];
-            if (idx >= '0' && idx <= '5') {
-                name = value.substr(0, bracket);
-                element = idx - '0';
-            }
-        }
-        D3DXHANDLE param = effect->GetParameterByName(nullptr, name.c_str());
-        if (param == nullptr) {
-            // [L20449] "Error: unknown texture name: %s  (ctx)\n"
-            SasLogFormat(c->sas, "Error: unknown texture name: %s  %s\n", value.c_str(),
-                         ctx.c_str());
-            c->sas->hasErrors = true;
-            return false;
-        }
-        D3DXPARAMETER_DESC pd;
-        memset(&pd, 0, sizeof(pd));
-        effect->GetParameterDesc(param, &pd);
-        int t = static_cast<int>(pd.Type);
-        const char* want = isColor ? "RENDERCOLORTARGET" : "RENDERDEPTHSTENCILTARGET";
-        const char* what = isColor ? "invalid render color target"
-                                   : "invalid render depth stencil target";
-        // [FUN_180018200 0x18001a6a1-0x18001a6c2] the element-index path
-        // ("name[i]") demands a cube-capable parameter type (TEXTURE or
-        // TEXTURECUBE); the plain path demands TEXTURE or TEXTURE2D.
-        bool typeOk;
-        if (element >= 0) {
-            typeOk = (t == D3DXPT_TEXTURE || t == D3DXPT_TEXTURECUBE);
-        } else {
-            typeOk = (t == D3DXPT_TEXTURE || t == D3DXPT_TEXTURE2D);
-        }
-        if (!typeOk || pd.Semantic == nullptr ||
-            _stricmp(pd.Semantic, want) != 0) {
-            // [0x1800B4858 / 0x1800B4810]
-            SasLogFormat(c->sas, "Error: %s: %s  %s\n", what, value.c_str(),
-                         ctx.c_str());
-            c->sas->hasErrors = true;
-            return false;
-        }
-        cmd.param = param;
-        cmd.value = element;
-        out->push_back(cmd);
-        return true;
-    }
-
-    // --- clearsetcolor / clearsetdepth [L20731-20735] ---
-    if (command == "clearsetcolor") {
-        D3DXHANDLE param = effect->GetParameterByName(nullptr, value.c_str());
-        bool ok = false;
-        if (param != nullptr) {
-            D3DXPARAMETER_DESC pd;
-            memset(&pd, 0, sizeof(pd));
-            effect->GetParameterDesc(param, &pd);
-            // [FUN_180018200 0x180019f3b-0x180019f77] Class == VECTOR,
-            // Columns == 4 and Type in {BOOL, INT, FLOAT} (any 4-component
-            // numeric vector; the runtime reads it with GetFloatArray).
-            if (pd.Class == D3DXPC_VECTOR && pd.Columns == 4 &&
-                (pd.Type == D3DXPT_BOOL || pd.Type == D3DXPT_INT ||
-                 pd.Type == D3DXPT_FLOAT)) {
-                cmd.id = kSasCmdClearSetColor;
-                cmd.param = param;
-                out->push_back(cmd);
-                ok = true;
-            }
-        }
-        if (!ok) {
-            // [0x1800B48A0] the message stays 'float4' for every rejection.
-            SasLogFormat(c->sas, "Error: type of clear color must be 'float4': %s  %s\n",
-                         value.c_str(), ctx.c_str());
-            c->sas->hasErrors = true;
-            return false;
-        }
-        return true;
-    }
-    if (command == "clearsetdepth") {
-        D3DXHANDLE param = effect->GetParameterByName(nullptr, value.c_str());
-        bool ok = false;
-        if (param != nullptr) {
-            D3DXPARAMETER_DESC pd;
-            memset(&pd, 0, sizeof(pd));
-            effect->GetParameterDesc(param, &pd);
-            // [FUN_180018200 0x18001a07e] only Type in {BOOL, INT, FLOAT} is
-            // required - no Class or shape constraint (scalars, vectors and
-            // matrices all pass; the runtime reads the first element).
-            if (pd.Type == D3DXPT_BOOL || pd.Type == D3DXPT_INT ||
-                pd.Type == D3DXPT_FLOAT) {
-                cmd.id = kSasCmdClearSetDepth;
-                cmd.param = param;
-                out->push_back(cmd);
-                ok = true;
-            }
-        }
-        if (!ok) {
-            // [0x1800B48D0] the message stays 'float' for every rejection.
-            SasLogFormat(c->sas, "Error: type of clear depth must be 'float': %s  %s\n",
-                         value.c_str(), ctx.c_str());
-            c->sas->hasErrors = true;
-            return false;
-        }
-        return true;
-    }
-    // NOTE: no "clearsetstencil" token exists in the original compiler
-    // (FUN_180018200 never compares against it), so it falls through to the
-    // "Warning: unsupported script command" path below like any other
-    // unknown command [0x1800B3DB0].
-
-    if (command == "clear") {
-        if (SasValueEqualsNoCase(value, "color")) {
-            cmd.id = kSasCmdClearColor;
-            out->push_back(cmd);
-            return true;
-        }
-        if (SasValueEqualsNoCase(value, "depth")) {
-            cmd.id = kSasCmdClearDepth;
-            out->push_back(cmd);
-            return true;
-        }
-        SasLogFormat(c->sas, "Warning: unknown clear type: %s  %s\n", whole.c_str(),
-                     ctx.c_str());
-        return true;  // warning only, not an error
-    }
-
-    // --- scriptexternal [L20871-20873]: technique-level only. FUN_180018200
-    // compares the token at 0x180019652 on the technique-script path entered
-    // at 0x1800194bf (jz loc_180019649 when the pass handle is null); in a
-    // pass script the command fails the draw check (0x1800194dc) and falls to
-    // LABEL_235 (0x180019820) -> "Warning: unsupported script command: "
-    // [0x1800B3DB0] without pushing the command. ---
-    if (command == "scriptexternal" && !c->hasPass) {
-        if (SasValueEqualsNoCase(value, "color")) {
-            cmd.id = kSasCmdScriptExternal;
-            out->push_back(cmd);
-            return true;
-        }
-        // [0x1800196a0-0x18001971b] the concatenated token is var_10D0 =
-        // wrapper-slot m[5] = the raw VALUE (the same string the case-blind
-        // "color" compare runs against); the whole-match token (m[3]) is only
-        // used by the clear/draw/unsupported warnings.
-        SasLogFormat(c->sas, "Warning: unknown script external type: %s  %s\n",
-                     value.c_str(), ctx.c_str());
-        return true;
-    }
-
-    // --- loopbycount / loopgetindex / loopend [L20895-20969]: technique-
-    // level only, same gate as scriptexternal (the token compares at
-    // 0x180019797 / 0x1800197c2 / 0x1800197ef sit behind the 0x1800194bf
-    // jz; a pass script falls to LABEL_235 and only warns). ---
-    if (command == "loopbycount" && !c->hasPass) {
-        D3DXHANDLE param = effect->GetParameterByName(nullptr, value.c_str());
-        if (param == nullptr || !SasIsLoopParameterType(c->sas, param)) {
-            SasLogFormat(c->sas,
-                         "Error: type of loop count must be 'int' or 'bool': %s  %s\n",
-                         value.c_str(), ctx.c_str());
-            c->sas->hasErrors = true;
-            return false;
-        }
-        // The count is read at RUNTIME every entry (FUN_18001bbc0 case 0xD);
-        // nothing is unrolled at compile time.
-        cmd.id = kSasCmdLoopByCount;
-        cmd.param = param;
-        out->push_back(cmd);
-        return true;
-    }
-    if (command == "loopgetindex" && !c->hasPass) {
-        D3DXHANDLE param = effect->GetParameterByName(nullptr, value.c_str());
-        if (param == nullptr || !SasIsLoopParameterType(c->sas, param)) {
-            // [0x1800B49F0] "Error: type of loop index must be 'int' or 'bool': "
-            SasLogFormat(c->sas,
-                         "Error: type of loop index must be 'int' or 'bool': %s  %s\n",
-                         value.c_str(), ctx.c_str());
-            c->sas->hasErrors = true;
-            return false;
-        }
-        cmd.id = kSasCmdLoopGetIndex;
-        cmd.param = param;
-        out->push_back(cmd);
-        return true;
-    }
-    if (command == "loopend" && !c->hasPass) {
-        cmd.id = kSasCmdLoopEnd;
-        out->push_back(cmd);
-        return true;
-    }
-
-    // --- draw [L20973-21027]: pass-level only. FUN_180018200 checks "draw"
-    // inside the `if (v158)` (pass script) branch at 0x1800194bf; a technique-
-    // level draw= never matches and falls to the unsupported-command warning
-    // (0x1800B3DB0). ---
-    if (command == "draw" && c->hasPass) {
-        if (SasValueEqualsNoCase(value, "geometry")) {
-            cmd.id = kSasCmdDrawGeometry;
-            c->sas->drawsGeometry = true;  // [0x180019515] sas+0x3c flag, pass-level branch only
-            out->push_back(cmd);
-            return true;
-        }
-        if (SasValueEqualsNoCase(value, "buffer")) {
-            cmd.id = kSasCmdDrawBuffer;
-            out->push_back(cmd);
-            return true;
-        }
-        SasLogFormat(c->sas, "Warning: unknown draw type: %s  %s\n", whole.c_str(),
-                     ctx.c_str());
-        return true;
-    }
-
-    // --- pass [FUN_180018200 token "pass", error "Error: unknown pass
-    // name: "]: technique-level only (the "pass" compare sits inside
-    // `if (!v158)` at 0x180018eda); a pass-level pass= falls to the
-    // unsupported-command warning. Compile to the id-0 entry with the pass
-    // index. ---
-    if (command == "pass" && !c->hasPass) {
-        SasTechnique* tech = nullptr;
-        for (size_t t = 0; t < c->sas->techniques.size(); ++t) {
-            if (c->sas->techniques[t].handle == c->techniqueHandle) {
-                tech = &c->sas->techniques[t];
-                break;
-            }
-        }
-        if (tech != nullptr) {
-            for (size_t p = 0; p < tech->passes.size(); ++p) {
-                SasPass& pass = tech->passes[p];
-                if (pass.name != value) {
-                    continue;
-                }
-                cmd.id = kSasCmdPass;
-                cmd.value = pass.index;
-                out->push_back(cmd);
-                return true;
-            }
-        }
-        SasLogFormat(c->sas, "Error: unknown pass name: %s  %s\n", value.c_str(),
-                     ctx.c_str());
-        c->sas->hasErrors = true;
-        return false;
-    }
-
-    // --- renderport [L20976-20981]: accepted and ignored ---
-    if (command == "renderport") {
-        return true;
-    }
-
-    // [0x1800B3DB0] "Warning: unsupported script command: %s  (ctx)\n"
-    SasLogFormat(c->sas, "Warning: unsupported script command: %s  %s\n",
-                 whole.c_str(), ctx.c_str());
-    return true;  // warnings never abort the compile
-}
-
-static bool ScriptSpace(char c) {
-    return isspace(static_cast<unsigned char>(c)) != 0;
-}
-
-static void SkipScriptSpace(std::string_view& text) {
-    while (!text.empty() && ScriptSpace(text.front())) {
-        text.remove_prefix(1);
-    }
-}
-
-// The value may be empty (LoopEnd=), but cannot contain spaces or another '='.
-static bool ParseCommand(std::string_view text, std::string& name, std::string& value) {
-    SkipScriptSpace(text);
-    name.clear();
-    while (!text.empty()) {
-        const auto c = static_cast<unsigned char>(text.front());
-        if (!isalnum(c) && c != '_') {
-            break;
-        }
-        name.push_back(static_cast<char>(tolower(c)));
-        text.remove_prefix(1);
-    }
-    SkipScriptSpace(text);
-    if (name.empty() || text.empty() || text.front() != '=') {
-        return false;
-    }
-    text.remove_prefix(1);
-    SkipScriptSpace(text);
-    for (char c : text) {
-        if (ScriptSpace(c) || c == '=') {
-            return false;
-        }
-    }
-    value.assign(text);
-    return true;
-}
-
-}  // namespace
-
-bool SasCompileScript(SasEffect* sas, const std::string& script,
-                      D3DXHANDLE technique, D3DXHANDLE pass,
-                      const std::string& techniqueName, const std::string& passName,
-                      std::vector<SasScriptCmd>* out) {
-    if (sas == nullptr || out == nullptr) {
-        return false;
-    }
-    out->clear();
-    SasCompiler compiler{sas, technique, techniqueName, passName, pass != nullptr};
-    bool hadErrors = false;
-    std::string name, value;
-    std::string_view remaining(script);
-    while (!remaining.empty()) {
-        const size_t end = remaining.find(';');
-        auto token = remaining.substr(0, end);
-        remaining.remove_prefix(end == std::string_view::npos ? remaining.size() : end + 1);
-        SkipScriptSpace(remaining);
-        while (!token.empty() && ScriptSpace(token.back())) {
-            token.remove_suffix(1);
-        }
-        if (token.empty()) {
-            continue;
-        }
-
-        // A syntax error ends the script. A bad reference only rejects this command.
-        if (!ParseCommand(token, name, value)) {
-            SasLogFormat(sas, "Error: script syntax error: %s  %s\n",
-                         std::string(token).c_str(), compiler.ContextSuffix().c_str());
-            hadErrors = true;
-            break;
-        }
-        SkipScriptSpace(token);
-        if (!SasCompileToken(&compiler, name, value, std::string(token), out)) {
-            hadErrors = true;
-        }
-    }
-    if (hadErrors) {
-        sas->hasErrors = true;
-    }
-    return hadErrors;
-}
-
-// ===========================================================================
-// FUN_18001b7b0 / FUN_180059a30 - the run state
-// ===========================================================================
-
 SasRunState::SasRunState(IDirect3DDevice9* device)
     : saved(device), currentViewport(saved.viewport) {
     if (device && g_host.GetClearColor)
         clearColor = g_host.GetClearColor(g_host.ctx);
 }
 
-SasRunState* SasCreateRunState(IDirect3DDevice9* device) {
-    return new SasRunState(device);
-}
-
-void SasDestroyRunState(SasRunState* state) {
-    delete state;
-}
-
-void SasRestoreRunState(IDirect3DDevice9* device, SasRunState* state) {
-    if (!device || !state)
-        return;
-    state->saved.restore(device, state->redirectedMask);
-    state->currentViewport = state->saved.viewport;
-    state->redirectedMask = 0;
-    state->suspended = false;
-}
-
-// ===========================================================================
-// FUN_18001c760 - command applier (ids 1..9)
-// ===========================================================================
-
-// [FUN_18001c760 case 5 0x18001d351-0x18001d390] the depth redirect resolves
-// the surface ONLY through the process-wide registry (see
-// SasFindDepthSurface): the LIVE texture bound to the parameter is the map
-// key, so a depth texture created by ANY loaded effect resolves
-// (cross-effect depth sharing), while color targets / offscreen targets /
-// file textures - textures that never registered - fail with the synthetic
-// code 1. A registered key whose surface is null binds NULL without error
-// (0x18001d383 `test rdi, rdi; jz loc_18001D3B5`). The former per-effect
-// resource-table search was a pre-registry stopgap; the original has no
-// such fallback.
-
-// [FUN_18001c760 LABEL_44 (color) / LABEL_160 (depth)] the render-target
-// failure report, assembled at 0x18001cab1-0x18001cfa4 / 0x18001d56c-0x18001d5ce:
-//   "<fullPath>:\n"
-//   "Error: invalid render target: RenderColorTarget<N>=<paramName>[ [XXXXXXXX]]  (technique: <tech>)\n"
-// (the depth variant spells "RenderDepthStencilTarget=" with no <N>; the
-// " [XXXXXXXX]" part is appended only when the code is not the synthetic 1).
-// The original dispatches the line to the global message list (sub_180009080)
-// and shows a deduplicated MessageBox (byte_1800D99D8 gates the dedup set).
-// The port has no message-box machinery: the line lands in the effect log
-// once per occurrence (each failure aborts the walk anyway).
-static void SasReportTargetError(SasEffect* sas, D3DXHANDLE technique,
-                                 D3DXHANDLE param, bool isDepth, int slot,
-                                 HRESULT hr) {
-    const char* paramName = "";
-    D3DXPARAMETER_DESC pd;
-    memset(&pd, 0, sizeof(pd));
-    if (param != nullptr && sas->effect->GetParameterDesc(param, &pd) == S_OK &&
-        pd.Name != nullptr) {
-        paramName = pd.Name;
-    }
-    const char* techName = "";
-    D3DXTECHNIQUE_DESC td;
-    memset(&td, 0, sizeof(td));
-    if (technique != nullptr &&
-        sas->effect->GetTechniqueDesc(technique, &td) == S_OK &&
-        td.Name != nullptr) {
-        techName = td.Name;
-    }
-    char hrbuf[24] = "";
-    if (hr != 1) {
-        _snprintf_s(hrbuf, sizeof(hrbuf), _TRUNCATE, " [%08X]",
-                    static_cast<unsigned int>(hr));
-    }
-    SasLogFormat(sas, "%s:\n", sas->path.c_str());
-    if (isDepth) {
-        SasLogFormat(sas,
-                     "Error: invalid render target: RenderDepthStencilTarget=%s%s  (technique: %s)\n",
-                     paramName, hrbuf, techName);
-    } else {
-        SasLogFormat(sas,
-                     "Error: invalid render target: RenderColorTarget%d=%s%s  (technique: %s)\n",
-                     slot, paramName, hrbuf, techName);
-    }
+void SasRunState::restore(IDirect3DDevice9* device) {
+    saved.restore(device, redirectedMask);
+    currentViewport = saved.viewport;
+    redirectedMask = 0;
+    suspended = false;
 }
 
 namespace {
 
 using Microsoft::WRL::ComPtr;
 
+UINT ColorSlot(SasOp op) {
+    return static_cast<UINT>(op) - static_cast<UINT>(SasOp::RenderColorTarget0);
+}
+
 HRESULT ColorSurface(IDirect3DBaseTexture9* texture, int face,
                      IDirect3DSurface9** surface) {
     if (face >= 0) {
         ComPtr<IDirect3DCubeTexture9> cube;
         if (texture->GetType() != D3DRTYPE_CUBETEXTURE ||
-            FAILED(texture->QueryInterface(IID_PPV_ARGS(cube.GetAddressOf()))) || !cube)
+            texture->QueryInterface(IID_PPV_ARGS(cube.GetAddressOf())) != S_OK || !cube)
             return S_FALSE;
         return cube->GetCubeMapSurface(static_cast<D3DCUBEMAP_FACES>(face), 0, surface);
     }
 
     ComPtr<IDirect3DTexture9> image;
     if (texture->GetType() != D3DRTYPE_TEXTURE ||
-        FAILED(texture->QueryInterface(IID_PPV_ARGS(image.GetAddressOf()))) || !image)
+        texture->QueryInterface(IID_PPV_ARGS(image.GetAddressOf())) != S_OK || !image)
         return S_FALSE;
     return image->GetSurfaceLevel(0, surface);
 }
 
-HRESULT BindScriptTarget(ID3DXEffect* effect, const SasScriptCmd& cmd,
+HRESULT BindScriptTarget(ID3DXEffect* effect, const SasInstruction& cmd,
                          IDirect3DDevice9* device, SasRunState& state) {
-    const bool depth = cmd.id == kSasCmdRenderDepthTarget;
-    const UINT slot = depth ? 0 : cmd.id - kSasCmdRenderColorTarget0;
+    const bool depth = cmd.op == SasOp::RenderDepthStencilTarget;
+    const UINT slot = depth ? 0 : ColorSlot(cmd.op);
     const unsigned bit = depth ? MmeTargetSet::depthBit : MmeTargetSet::colorBit(slot);
     ComPtr<IDirect3DBaseTexture9> texture;
     ComPtr<IDirect3DSurface9> surface;
-    if (!cmd.param) {
+    if (!cmd.handle) {
         surface = depth ? state.saved.depth : state.saved.targets[slot];
     } else {
-        const HRESULT hr = effect->GetTexture(cmd.param, &texture);
+        const HRESULT hr = effect->GetTexture(cmd.handle, &texture);
         if (hr != S_OK)
             return hr;
         if (!texture) {
@@ -747,7 +111,7 @@ HRESULT BindScriptTarget(ID3DXEffect* effect, const SasScriptCmd& cmd,
                 return S_FALSE;
             surface = registered;
         } else {
-            const HRESULT result = ColorSurface(texture.Get(), cmd.value, &surface);
+            const HRESULT result = ColorSurface(texture.Get(), cmd.cubeFace, &surface);
             if (result != S_OK)
                 return result;
         }
@@ -760,12 +124,12 @@ HRESULT BindScriptTarget(ID3DXEffect* effect, const SasScriptCmd& cmd,
     if (hr != S_OK)
         return hr;
 
-    if (cmd.param)
+    if (cmd.handle)
         state.redirectedMask |= bit;
     else
         state.redirectedMask &= ~bit;
     if (!depth && slot == 0) {
-        if (!cmd.param) {
+        if (!cmd.handle) {
             state.currentViewport = state.saved.viewport;
         } else {
             D3DSURFACE_DESC desc{};
@@ -780,259 +144,221 @@ HRESULT BindScriptTarget(ID3DXEffect* effect, const SasScriptCmd& cmd,
     return S_OK;
 }
 
-}  // namespace
-
-static HRESULT SasApplyCommandImpl(SasEffect* sas, const SasScriptCmd& cmd,
-                                   IDirect3DDevice9* device, SasRunState* state,
-                                   D3DXHANDLE techniqueHandle, int passIndex) {
-    ID3DXEffect* effect = sas->effect;
-
-    switch (cmd.id) {
-        case kSasCmdRenderColorTarget0:
-        case kSasCmdRenderColorTarget1:
-        case kSasCmdRenderColorTarget2:
-        case kSasCmdRenderColorTarget3:
-        case kSasCmdRenderDepthTarget: {
-            const HRESULT hr = BindScriptTarget(effect, cmd, device, *state);
-            if (hr != S_OK) {
-                const bool depth = cmd.id == kSasCmdRenderDepthTarget;
-                SasReportTargetError(sas, techniqueHandle, cmd.param, depth,
-                                     depth ? -1 : cmd.id - kSasCmdRenderColorTarget0, hr);
-            }
-            return hr;
-        }
-        case kSasCmdClearSetColor: {
-            // [FUN_18001c760 case 6 0x18001d9db-0x18001dab0] GetFloatArray of
-            // 4 (converted from bool4/int4/float4 alike), clamp every
-            // component to [0,1], then compose the staged D3DCOLOR with a
-            // TRUNCATING (int)(f * 255.0f) cast - no +0.5 rounding.
-            float f[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-            effect->GetFloatArray(cmd.param, f, 4);
-            auto clamp01 = [](float v) -> float {
-                if (!(v > 0.0f)) return 0.0f;   // NaN folds to 0 like the
-                if (v > 1.0f) return 1.0f;      // original's compare chain
-                return v;
-            };
-            DWORD r = static_cast<DWORD>(static_cast<int>(clamp01(f[0]) * 255.0f));
-            DWORD g = static_cast<DWORD>(static_cast<int>(clamp01(f[1]) * 255.0f));
-            DWORD b = static_cast<DWORD>(static_cast<int>(clamp01(f[2]) * 255.0f));
-            DWORD a = static_cast<DWORD>(static_cast<int>(clamp01(f[3]) * 255.0f));
-            state->clearColor = D3DCOLOR_ARGB(a, r, g, b);
-            return S_OK;
-        }
-        case kSasCmdClearSetDepth:
-            effect->GetFloatArray(cmd.param, &state->clearDepth, 1);
-            return S_OK;
-        case kSasCmdClearColor:
-            MmeStageSceneClearRuntime(D3DCLEAR_TARGET, state->clearColor, 1.0f);
-            device->Clear(0, nullptr, D3DCLEAR_TARGET, state->clearColor, 1.0f, 0);
-            return S_OK;
-        case kSasCmdClearDepth: {
-            constexpr DWORD flags = D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL;
-            MmeStageSceneClearRuntime(flags, 0, state->clearDepth);
-            device->Clear(0, nullptr, flags, 0, state->clearDepth, 0);
-            return S_OK;
-        }
-        case kSasCmdDrawGeometry:
-        case kSasCmdDrawBuffer: {
-            // [FUN_18001bf80 L21774-21781] SetTechnique(technique) + host
-            // slot 0 (geometry draw) / slot 1 (buffer draw).
-            effect->SetTechnique(techniqueHandle);
-            if (g_host.RunPass != nullptr) {
-                int kind = (cmd.id == kSasCmdDrawGeometry) ? 0 : 1;
-                return g_host.RunPass(g_host.ctx, sas, kind, passIndex);
-            }
-            return S_OK;
-        }
-        default:
-            return S_OK;  // loop / scriptexternal ids are handled by the walk
-    }
+D3DCOLOR ReadClearColor(ID3DXEffect* effect, D3DXHANDLE handle) {
+    float rgba[] = {1, 1, 1, 1};
+    effect->GetFloatArray(handle, rgba, 4);
+    const auto channel = [](float value) -> DWORD {
+        if (!(value > 0)) return 0;
+        if (value >= 1) return 255;
+        return static_cast<DWORD>(value * 255.0f);
+    };
+    return D3DCOLOR_ARGB(channel(rgba[3]), channel(rgba[0]), channel(rgba[1]), channel(rgba[2]));
 }
 
-// [FUN_18001bf80 L21796-21872] the "DirectX Error:" reporter.
-static void SasReportError(SasEffect* sas, const SasTechnique* tech,
-                           const SasPass* pass, HRESULT hr) {
-    const char* desc = MmeDxErrDescription(static_cast<unsigned long>(hr));
-    char hrbuf[16];
-    _snprintf_s(hrbuf, sizeof(hrbuf), _TRUNCATE, "%08X", static_cast<unsigned int>(hr));
-    if (pass != nullptr) {
-        SasLogFormat(sas, "technique: %s, pass: %s:\n",
-                     tech != nullptr ? tech->name.c_str() : "?",
-                     pass->name.c_str());
-    } else {
-        SasLogFormat(sas, "technique: %s:\n",
-                     tech != nullptr ? tech->name.c_str() : "?");
+unsigned SkipLoop(const SasScript& script, unsigned start) {
+    unsigned depth = 1;
+    while (++start < script.size()) {
+        const auto op = script[start].op;
+        if (op == SasOp::LoopByCount)
+            ++depth;
+        else if (op == SasOp::LoopEnd && --depth == 0)
+            break;
     }
-    SasLogFormat(sas, "DirectX Error: %s [%s]\n", (desc != nullptr) ? desc : "Unknown",
-                 hrbuf);
-    SasLogLine(sas, "Failed to run the effect script:\n");
+    return start;
 }
 
-HRESULT SasRunPassCommands(SasEffect* sas, SasTechnique* tech, SasPass* pass,
-                           IDirect3DDevice9* device, SasRunState* state) {
-    if (!sas || !pass || !device || !state) {
-        return E_POINTER;
+struct ScriptRunner {
+    SasEffect& sas;
+    const SasTechnique& technique;
+    IDirect3DDevice9* device;
+    SasRunState& state;
+
+    void reportError(const std::string& detail) const {
+        const std::string message = sas.path + ":\n" + detail + "\n";
+        sas.log += message;
+        MmeLogScriptError(message.c_str());
     }
-    const D3DXHANDLE technique = tech ? tech->handle : nullptr;
-    if (!pass->hasScript) {
-        sas->effect->SetTechnique(technique);
-        if (!g_host.RunPass) {
-            return S_OK;
+
+    static std::string errorCode(HRESULT hr) {
+        char text[16];
+        sprintf_s(text, " [%08lX]", static_cast<unsigned long>(hr));
+        return text;
+    }
+
+    void reportTargetError(const SasInstruction& cmd, HRESULT hr) const {
+        D3DXPARAMETER_DESC desc{};
+        if (cmd.handle)
+            sas.effect->GetParameterDesc(cmd.handle, &desc);
+
+        std::string detail = "Error: invalid render target: ";
+        if (cmd.op == SasOp::RenderDepthStencilTarget)
+            detail += "RenderDepthStencilTarget=";
+        else
+            detail += "RenderColorTarget" + std::to_string(ColorSlot(cmd.op)) + "=";
+        if (desc.Name)
+            detail += desc.Name;
+        if (hr != S_FALSE)
+            detail += errorCode(hr);
+        reportError(detail + "  (technique: " + technique.name + ")");
+    }
+
+    HRESULT apply(const SasInstruction& cmd) const {
+        switch (cmd.op) {
+            case SasOp::RenderColorTarget0:
+            case SasOp::RenderColorTarget1:
+            case SasOp::RenderColorTarget2:
+            case SasOp::RenderColorTarget3:
+            case SasOp::RenderDepthStencilTarget: {
+                const HRESULT hr = BindScriptTarget(sas.effect, cmd, device, state);
+                if (hr != S_OK)
+                    reportTargetError(cmd, hr);
+                return hr;
+            }
+            case SasOp::ClearSetColor:
+                state.clearColor = ReadClearColor(sas.effect, cmd.handle);
+                break;
+            case SasOp::ClearSetDepth:
+                sas.effect->GetFloatArray(cmd.handle, &state.clearDepth, 1);
+                break;
+            case SasOp::ClearColor:
+                MmeStageSceneClearRuntime(D3DCLEAR_TARGET, state.clearColor, 1.0f);
+                device->Clear(0, nullptr, D3DCLEAR_TARGET, state.clearColor, 1.0f, 0);
+                break;
+            case SasOp::ClearDepth: {
+                constexpr DWORD flags = D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL;
+                MmeStageSceneClearRuntime(flags, 0, state.clearDepth);
+                device->Clear(0, nullptr, flags, 0, state.clearDepth, 0);
+                break;
+            }
+            default:
+                break;
         }
-        const HRESULT hr = g_host.RunPass(g_host.ctx, sas, 0, pass->index);
+        return S_OK;
+    }
+
+    HRESULT draw(const SasPass& pass, SasDraw kind) const {
+        sas.effect->SetTechnique(technique.handle);
+        if (!g_host.RunPass)
+            return S_OK;
+        const HRESULT hr = g_host.RunPass(g_host.ctx, &sas, kind, pass.index);
         if (hr != S_OK) {
-            SasReportError(sas, tech, pass, hr);
+            const auto* description = MmeDxErrDescription(hr);
+            std::string detail = "DirectX Error: ";
+            if (description)
+                detail += description;
+            reportError(detail + errorCode(hr) + "  (technique: " + technique.name +
+                        ", pass: " + pass.name + ")");
         }
         return hr;
     }
 
-    for (const auto& cmd : pass->cmds) {
-        const HRESULT hr = SasApplyCommandImpl(sas, cmd, device, state, technique, pass->index);
-        if (hr != S_OK) {
-            if (cmd.id == kSasCmdDrawGeometry || cmd.id == kSasCmdDrawBuffer) {
-                SasReportError(sas, tech, pass, hr);
+    HRESULT runPass(const SasPass& pass) const {
+        if (!pass.script)
+            return draw(pass, SasDraw::Geometry);
+
+        for (const auto& cmd : *pass.script) {
+            HRESULT hr;
+            switch (cmd.op) {
+                case SasOp::DrawGeometry: hr = draw(pass, SasDraw::Geometry); break;
+                case SasOp::DrawBuffer:   hr = draw(pass, SasDraw::Buffer); break;
+                default:                  hr = apply(cmd); break;
             }
-            return hr;
+            if (hr != S_OK)
+                return hr;
         }
+        return S_OK;
     }
-    return S_OK;
-}
 
-namespace {
+    HRESULT runPass(D3DXHANDLE handle) const {
+        const auto it = technique.passIndices.find(handle);
+        if (it == technique.passIndices.end())
+            return D3DERR_INVALIDCALL;
+        return runPass(technique.passes[it->second]);
+    }
 
-static unsigned int SasSkipLoopBody(const std::vector<SasScriptCmd>& cmds,
-                                    unsigned int loopAtIndex) {
-    unsigned int i = loopAtIndex + 1;
-    int depth = 1;
-    while (i < cmds.size()) {
-        int id = cmds[i].id;
-        if (id == kSasCmdLoopByCount) {
-            ++depth;
-        } else if (id == kSasCmdLoopEnd) {
-            --depth;
-            if (depth == 0) {
-                return i + 1;  // first command after the matching LoopEnd
+    HRESULT run(SasRunMode mode) const {
+        if (!technique.script) {
+            if (mode == SasRunMode::ToExternal)
+                return S_OK;
+            for (const auto& pass : technique.passes) {
+                const HRESULT hr = runPass(pass);
+                if (hr != S_OK)
+                    return hr;
             }
-        }
-        ++i;
-    }
-    return static_cast<unsigned int>(cmds.size());
-}
-
-SasPass* SasFindPassByIndex(SasTechnique* tech, int index) {
-    auto& passes = tech->passes;
-    if (index >= 0 && static_cast<size_t>(index) < passes.size() &&
-        passes[index].index == index) {
-        return &passes[index];
-    }
-    // A missing D3DX pass leaves a gap in the original indices.
-    for (auto& pass : passes) {
-        if (pass.index == index) {
-            return &pass;
-        }
-    }
-    return nullptr;
-}
-
-HRESULT RunScript(SasEffect* sas, SasTechnique* tech, IDirect3DDevice9* device,
-                  SasRunState* state, bool stopAtExternal) {
-    auto& loops = state->loopStack;
-    unsigned int next = state->commandIndex;
-    while (next < tech->cmds.size()) {
-        const unsigned int index = next++;
-        const auto& cmd = tech->cmds[index];
-        HRESULT hr = S_OK;
-        switch (cmd.id) {
-            case kSasCmdPass:
-                if (auto* pass = SasFindPassByIndex(tech, cmd.value)) {
-                    hr = SasRunPassCommands(sas, tech, pass, device, state);
-                }
-                break;
-            case kSasCmdScriptExternal:
-                if (stopAtExternal) {
-                    state->commandIndex = next;
-                    state->suspended = true;
-                    return S_OK;
-                }
-                break;
-            case kSasCmdLoopByCount: {
-                int count = 0;
-                if (SasReadLoopParameterNow(sas->effect, cmd.param, &count) && count > 0) {
-                    loops.push_back({static_cast<int>(index), 0, count});
-                } else {
-                    next = SasSkipLoopBody(tech->cmds, index);
-                }
-                break;
-            }
-            case kSasCmdLoopGetIndex:
-                sas->effect->SetInt(cmd.param, loops.empty() ? 0 : loops.back().iteration);
-                break;
-            case kSasCmdLoopEnd:
-                if (!loops.empty()) {
-                    auto& loop = loops.back();
-                    if (++loop.iteration < loop.count) {
-                        next = loop.commandIndex + 1;
-                    } else {
-                        loops.pop_back();
-                    }
-                }
-                break;
-            default:
-                if (cmd.id >= kSasCmdRenderColorTarget0 && cmd.id <= kSasCmdClearDepth) {
-                    hr = SasApplyCommandImpl(sas, cmd, device, state, tech->handle, -1);
-                }
-                break;
-        }
-        if (hr != S_OK) {
-            const char* source = cmd.id == kSasCmdPass ? "Pass command loop" : "script command";
-            SasNoteRunFailureFirstCause(sas, source, static_cast<int>(index), cmd.id, hr);
-            return hr;
-        }
-    }
-    state->commandIndex = next;
-    return S_OK;
-}
-
-HRESULT RunTechnique(SasEffect* sas, SasTechnique* tech, IDirect3DDevice9* device,
-                     SasRunState* state, bool stopAtExternal) {
-    if (!sas || !tech || !device || !state) {
-        return E_POINTER;
-    }
-    state->suspended = false;
-    HRESULT hr = S_OK;
-    if (tech->hasScript) {
-        hr = RunScript(sas, tech, device, state, stopAtExternal);
-        if (state->suspended) {
-            // The scene must draw into the targets selected by the script.
             return S_OK;
         }
-    } else if (!stopAtExternal) {
-        for (auto& pass : tech->passes) {
-            hr = SasRunPassCommands(sas, tech, &pass, device, state);
-            if (hr != S_OK) {
-                SasNoteRunFailureFirstCause(sas, "technique pass loop", -1, -1, hr);
-                break;
+
+        const auto& script = *technique.script;
+        auto& loops = state.loopStack;
+        unsigned index = state.commandIndex;
+        for (; index < script.size(); ++index) {
+            const auto& cmd = script[index];
+            HRESULT hr = S_OK;
+            switch (cmd.op) {
+                case SasOp::Pass:
+                    hr = runPass(cmd.handle);
+                    break;
+                case SasOp::ScriptExternal:
+                    if (mode == SasRunMode::ToExternal) {
+                        state.commandIndex = index + 1;
+                        state.suspended = true;
+                        return S_OK;
+                    }
+                    break;
+                case SasOp::LoopByCount: {
+                    int count = 0;
+                    sas.effect->GetInt(cmd.handle, &count);
+                    if (count > 0)
+                        loops.push_back({index, count});
+                    else
+                        index = SkipLoop(script, index);
+                    break;
+                }
+                case SasOp::LoopGetIndex:
+                    sas.effect->SetInt(cmd.handle, loops.empty() ? 0 : loops.back().iteration);
+                    break;
+                case SasOp::LoopEnd:
+                    if (!loops.empty()) {
+                        auto& loop = loops.back();
+                        if (++loop.iteration < loop.count)
+                            index = loop.commandIndex;
+                        else
+                            loops.pop_back();
+                    }
+                    break;
+                default:
+                    hr = apply(cmd);
+                    break;
             }
+            if (hr != S_OK)
+                return hr;
         }
+        state.commandIndex = index;
+        return S_OK;
+    }
+};
+
+} // namespace
+
+HRESULT SasRunTechnique(SasEffect& sas, const SasTechnique& technique,
+                        IDirect3DDevice9* device, SasRunState& state, SasRunMode mode) {
+    if (!device)
+        return E_POINTER;
+    if (sas.runFailed) {
+        state.restore(device);
+        return S_OK;
     }
 
-    if (hr != S_OK) {
-        sas->runFailed = true;
-    }
-    SasRestoreRunState(device, state);
+    state.suspended = false;
+    const HRESULT hr = ScriptRunner{sas, technique, device, state}.run(mode);
+    if (state.suspended)
+        return S_OK;
+
+    state.restore(device);
+    // S_FALSE also stops execution, for example when a target has the wrong type.
+    if (hr != S_OK)
+        sas.runFailed = true;
     return hr;
-}
-
-}  // namespace
-
-bool SasExecuteTechniqueStep(SasEffect* sas, SasTechnique* tech,
-                             IDirect3DDevice9* device, SasRunState* state) {
-    return RunTechnique(sas, tech, device, state, true) == S_OK && state->suspended;
-}
-
-HRESULT SasResumeTechnique(SasEffect* sas, SasTechnique* tech,
-                           IDirect3DDevice9* device, SasRunState* state) {
-    return RunTechnique(sas, tech, device, state, false);
 }
 
 int SasFindTechniqueIndex(const SasEffect* sas, D3DXHANDLE handle) {

@@ -162,13 +162,13 @@ void CheckOffscreenTurns(IDirect3DDevice9* real) {
     }
     mme::SasEffect effect;
     mme::SasTechnique script;
-    script.hasScript = true;
-    script.cmds = {{mme::kSasCmdRenderColorTarget0}, {mme::kSasCmdRenderColorTarget1},
-                   {mme::kSasCmdClearColor}};
+    script.script = mme::SasScript{{mme::SasOp::RenderColorTarget0},
+                                    {mme::SasOp::RenderColorTarget1},
+                                    {mme::SasOp::ClearColor}};
     device.targetCalls.clear();
     device.failSecondTarget = true;
     const int clears = device.clears;
-    const HRESULT failure = mme::SasResumeTechnique(&effect, &script, &device, &run);
+    const HRESULT failure = mme::SasRunTechnique(effect, script, &device, run);
     Check(failure == D3DERR_INVALIDCALL && effect.runFailed && !run.redirectedMask &&
           clears == device.clears, "a rejected MRT switch stops the script before the clear");
     std::vector<DWORD> expected{0, 1};

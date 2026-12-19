@@ -591,11 +591,7 @@ void __cdecl OnLostDevice(IDirect3DDevice9* /*device*/)
         g_context->ReleaseStateBlockPool();                // 3)
     }
 
-    //   4) the per-model run-state destruction (model+0x358,
-    //      0x18005e66f-0x18005e6be; sub_180059a30 = SasDestroyRunState).
-    //      Suspended scene runs retain the old back-buffer/depth surfaces;
-    //      they must be abandoned before Reset or those references make
-    //      Reset fail.
+    // Suspended scene runs must release the old back buffer and depth surface before Reset.
     if (g_context != nullptr) {
         for (ModelData* model : g_context->models) {
             if (model != nullptr) {

@@ -13,7 +13,7 @@
 #include "MMDExport.h"   // ExpGetPmd*/ExpGetAcs*/ExpGet/SetRenderRepeatCount
 #include "mmhack_api.h"  // GetClearColor / LoadedPMMFile
 
-#include "effect_engine.h"   // MmeDxErrDescription + MmeEngineForEachSas
+#include "effect_engine.h"
 #include "emm_manager.h"
 #include "material_bind.h"
 #include "mme_context.h"
@@ -269,13 +269,13 @@ HRESULT DrawGeometryPass(MmeContext& ctx, ID3DXEffect* effect, int passIndex)
     return hr;
 }
 
-long SasHostRunPass(void*, SasEffect* sas, int kind, int passIndex)
+long SasHostRunPass(void*, SasEffect* sas, SasDraw kind, int passIndex)
 {
     auto* ctx = g_context;
     if (!ctx || !ctx->device)
         return E_POINTER;
     auto* effect = sas ? sas->effect : nullptr;
-    if (kind == 1)
+    if (kind == SasDraw::Buffer)
         return SasDefaultDrawBufferPass(effect, ctx->device, passIndex);
     return DrawGeometryPass(*ctx, effect, passIndex);
 }
@@ -283,11 +283,6 @@ long SasHostRunPass(void*, SasEffect* sas, int kind, int passIndex)
 unsigned long SasHostGetClearColor(void* /*ctx*/)
 {
     return static_cast<unsigned long>(GetClearColor());
-}
-
-float SasHostGetClearDepth(void* /*ctx*/)
-{
-    return 1.0f;
 }
 
 int MmeAbsInt(int value)
@@ -312,15 +307,6 @@ static MaterialBinding* MmeSceneRecordBinding(ModelData* record)
         binding = MmeResolveModelEffectBinding(record);
     }
     return binding;
-}
-
-// Forward newly appended runtime script diagnostics to the shared log
-// history and log window.
-static void MmeFlushSasLogDelta(SasEffect* sas, size_t logLengthBefore)
-{
-    if (sas != nullptr && sas->log.size() > logLengthBefore) {
-        MmeLogWrite(sas->log.substr(logLengthBefore).c_str(), 0);
-    }
 }
 
 void ApplyStateBlock(IDirect3DDevice9* device, IDirect3DStateBlock9* block)
@@ -378,7 +364,7 @@ static void MmeRunSceneRecord(ModelData* record, ScenePhase phase)
     const int techIndex = binding ? binding->sceneTechIndex : -1;
     if (!sas || sas->runFailed || techIndex < 0 || techIndex >= static_cast<int>(sas->techniques.size())) {
         if (phase == ScenePhase::AfterScene) {
-            SasRestoreRunState(device, record->runState());
+            record->runState()->restore(device);
             record->endSceneRun();
         }
         return;
@@ -394,22 +380,20 @@ static void MmeRunSceneRecord(ModelData* record, ScenePhase phase)
     }
 
     auto& tech = sas->techniques[techIndex];
-    const size_t logBefore = sas->log.size();
     DrawScope scope(*ctx, record, binding, &tech);
     switch (phase) {
         case ScenePhase::BeforeScene:
-            SasExecuteTechniqueStep(sas, &tech, device, record->runState());
+            SasRunTechnique(*sas, tech, device, *record->runState(), SasRunMode::ToExternal);
             break;
         case ScenePhase::AfterScene:
-            SasResumeTechnique(sas, &tech, device, record->runState());
+            SasRunTechnique(*sas, tech, device, *record->runState());
             break;
         case ScenePhase::Full: {
             SasRunState state(device);
-            SasResumeTechnique(sas, &tech, device, &state);
+            SasRunTechnique(*sas, tech, device, state);
             break;
         }
     }
-    MmeFlushSasLogDelta(sas, logBefore);
     if (phase == ScenePhase::AfterScene) {
         record->endSceneRun();
     }
@@ -427,7 +411,6 @@ void SasEnsureHostCallbacksInstalled()
     callbacks.ctx = nullptr;
     callbacks.RunPass = &SasHostRunPass;
     callbacks.GetClearColor = &SasHostGetClearColor;
-    callbacks.GetClearDepth = &SasHostGetClearDepth;
     SasSetHostCallbacks(callbacks);
     installed = true;
 }
@@ -456,11 +439,9 @@ void MmeDrawModel(ModelData* model, const RenderSnapshot& snap)
     }
 
     auto& technique = sas->techniques[index];
-    const auto logBefore = sas->log.size();
     DrawScope scope(*ctx, model, binding, &technique);
     SasRunState state(ctx->device);
-    SasResumeTechnique(sas, &technique, ctx->device, &state);
-    MmeFlushSasLogDelta(sas, logBefore);
+    SasRunTechnique(*sas, technique, ctx->device, state);
 }
 
 void MmeResetObjectPlanState(ModelData* model)

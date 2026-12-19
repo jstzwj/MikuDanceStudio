@@ -66,6 +66,43 @@ void checkDepth(const mme::SasResource& depth)
           "depth placeholder registration");
 }
 
+void checkScriptTargets(IDirect3DDevice9* device, mme::SasEffect& sas)
+{
+    auto& tech = sas.techniques.front();
+    auto& pass = tech.passes.front();
+    check(mme::SasCompileScript(sas, tech,
+              "RenderColorTarget=Cube[5];ScriptExternal=Color;Pass=P;Clear=Color;") &&
+          mme::SasCompileScript(sas, tech, "RenderColorTarget=Cube;Draw=Geometry;", &pass),
+          "compile a target switch in both script scopes");
+
+    mme::SasRunState run(device);
+    check(mme::SasRunTechnique(sas, tech, device, run, mme::SasRunMode::ToExternal) == S_OK &&
+          run.suspended && run.commandIndex == 2 && run.redirectedMask == mme::MmeTargetSet::colorBit(0),
+          "keep the cube face bound until the scene finishes");
+    ComPtr<IDirect3DCubeTexture9> cube;
+    ComPtr<IDirect3DSurface9> expected, current;
+    check(sas.resources[3].texture->QueryInterface(IID_PPV_ARGS(&cube)) == S_OK &&
+          cube->GetCubeMapSurface(D3DCUBEMAP_FACE_NEGATIVE_Z, 0, &expected) == S_OK &&
+          device->GetRenderTarget(0, &current) == S_OK && current == expected &&
+          run.currentViewport.Width == 256, "select cube face five and update the viewport");
+
+    const auto before = sas.log.size();
+    check(mme::SasRunTechnique(sas, tech, device, run) == S_FALSE && sas.runFailed &&
+          !run.suspended && !run.redirectedMask && run.commandIndex == 2,
+          "a cube without a face stops the pass and propagates S_FALSE through the technique");
+    check(sas.log.substr(before) == sas.path +
+          ":\nError: invalid render target: RenderColorTarget0=Cube  (technique: Main)\n",
+          "report the target once without a synthetic HRESULT");
+    D3DVIEWPORT9 view{};
+    check(device->GetRenderTarget(0, &current) == S_OK && current.Get() == run.saved.targets[0] &&
+          device->GetViewport(&view) == S_OK && view.Width == run.saved.viewport.Width &&
+          view.Height == run.saved.viewport.Height, "restore the original target and viewport after failure");
+
+    check(!mme::SasCompileScript(sas, tech, "RenderColorTarget=Cube[2junk];") && tech.script->empty() &&
+          sas.log.find("unknown texture name: Cube[2junk]") != std::string::npos,
+          "a cube face is exactly one digit");
+}
+
 void checkTargets(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& pp, const File& file)
 {
     auto effect = file.compile(device, R"fx(
@@ -133,6 +170,7 @@ void checkTargets(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& pp, const Fil
     checkSize(fixed, 16, 8);
     checkSize(relative, 32, 16);
     checkDepth(depth);
+    checkScriptTargets(device, *sas);
     auto* placeholder = depth.texture.get();
     sas.reset();
     check(!mme::SasFindDepthSurface(placeholder, &stale), "stale depth after unload");

@@ -435,6 +435,87 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     mikudancestudio::g_Block = nullptr;
 }
 
+void CheckScriptAnnotations(ScriptDevice* device, const std::filesystem::path& directory) {
+    const auto path = directory / "scripts.fx";
+    Write(path, R"fx(
+        int Index = 7;
+        int Count = 0;
+        float4 Tint = {0.5, 1.25, -1, 1};
+        technique Default { pass A {} pass B < string Script=""; > {} }
+        technique Empty < string Script=""; > { pass C {} }
+        technique Explicit < string Script=
+            "LoopEnd=;LoopGetIndex=Index;LoopByCount=Count;Pass=Skip;LoopEnd=;"
+            "Draw=Geometry;Pass=Paint;Pass=Skip;"; > {
+            pass Paint < string Script="LoopByCount=Count;ClearSetColor=Tint;Clear=Color;"
+                                      "Draw=Buffer;Draw=Geometry;"; > {}
+            pass Skip {}
+        }
+    )fx");
+    auto entry = mme::MmeEngineLoadEffectFile(device, mme::MmeWideToAnsi(path.c_str()));
+    Check(entry && entry->sas && entry->sas->techniques.size() == 3, "load script annotations");
+    auto& sas = *entry->sas;
+    const auto& techniques = sas.techniques;
+    Check(!techniques[0].script && techniques[0].passes[1].script.has_value() &&
+              techniques[0].passes[1].script->empty() && techniques[1].script.has_value() &&
+              techniques[1].script->empty() && sas.drawsGeometry, "preserve explicit empty scripts");
+    Check(sas.log.find("unsupported script command: Draw=Geometry  (technique: Explicit)") != std::string::npos &&
+              sas.log.find("unsupported script command: LoopByCount=Count  (pass: Paint, technique: Explicit)") != std::string::npos,
+          "warn on commands outside their scope");
+
+    using Draw = mme::SasDraw;
+    using Calls = std::vector<std::pair<Draw, int>>;
+    Calls calls;
+    mme::SasHostCallbacks host{};
+    host.ctx = &calls;
+    host.RunPass = [](void* ctx, mme::SasEffect*, Draw draw, int pass) -> HRESULT {
+        static_cast<Calls*>(ctx)->emplace_back(draw, pass);
+        return draw == Draw::Buffer ? S_FALSE : S_OK;
+    };
+    mme::SasSetHostCallbacks(host);
+    mme::SasRunState implicit;
+    Check(mme::SasRunTechnique(sas, techniques[0], device, implicit, mme::SasRunMode::ToExternal) == S_OK &&
+              calls.empty() && !implicit.suspended, "defer implicit passes until the scene has rendered");
+    Check(mme::SasRunTechnique(sas, techniques[0], device, implicit) == S_OK &&
+              calls == Calls{{Draw::Geometry, 0}}, "only a pass without Script draws by default");
+    mme::SasRunState empty;
+    calls.clear();
+    Check(mme::SasRunTechnique(sas, techniques[1], device, empty) == S_OK && calls.empty(),
+          "an empty technique script suppresses the default pass walk");
+
+    mme::SasRunState run;
+    const auto before = sas.log.size();
+    const auto failure = mme::SasRunTechnique(sas, techniques[2], device, run, mme::SasRunMode::ToExternal);
+    int index = -1;
+    Check(sas.effect->GetInt("Index", &index) == S_OK && index == 0 && run.loopStack.empty(),
+          "LoopGetIndex outside a loop returns zero and a stray LoopEnd is harmless");
+    Check(failure == S_FALSE && sas.runFailed && !run.suspended && calls == Calls{{Draw::Buffer, 0}} &&
+              !device->clears.empty() && device->clears.back().color == 0xff7fff00, "stop both scripts on the first draw failure");
+    Check(sas.log.substr(before) == sas.path +
+              ":\nDirectX Error: Call successful, but returned FALSE [00000001]  (technique: Explicit, pass: Paint)\n",
+          "report the failing draw once with its technique and pass");
+    const auto after = sas.log.size();
+    Check(mme::SasRunTechnique(sas, techniques[0], device, implicit) == S_OK &&
+              calls.size() == 1 && sas.log.size() == after, "a disabled effect stays silent until reload");
+    mme::SasSetHostCallbacks({});
+
+    const auto invalid = directory / "invalid-script.fx";
+    Write(invalid, R"fx(
+        float4 Color;
+        technique Bad < string Script="LoopGetIndex=Missing;Pass=Unknown;LoopByCount=Color;"; > {
+            pass P < string Script="ClearSetDepth=Missing;bad syntax;ClearSetColor=Unreached;"; > {}
+        }
+    )fx");
+    auto rejected = mme::MmeEngineLoadEffectFile(device, mme::MmeWideToAnsi(invalid.c_str()));
+    Check(rejected && !rejected->sas, "a script error rejects the effect");
+    const auto& log = rejected->errorText;
+    Check(log.find("unknown parameter name: Missing  (technique: Bad)") != std::string::npos &&
+              log.find("unknown pass name: Unknown") != std::string::npos &&
+              log.find("type of loop count must be 'int' or 'bool': Color") != std::string::npos &&
+              log.find("unknown parameter name: Missing  (pass: P, technique: Bad)") != std::string::npos &&
+              log.find("script syntax error: bad syntax") != std::string::npos &&
+              log.find("Unreached") == std::string::npos, "collect semantic errors up to the syntax error");
+}
+
 void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& directory) {
     const auto path = directory / "loops.fx";
     Write(path, R"(
@@ -459,45 +540,45 @@ void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& direct
           "retiring an older assignment preserves the new file version");
     auto* sas = source->sas;
     auto& tech = sas->techniques.front();
-    tech.hasScript = true;
-    Check(!mme::SasCompileScript(sas, "Clear=Color;Clear=Depth;", tech.handle, nullptr,
-                                 tech.name, "", &tech.cmds) &&
-              tech.cmds.size() == 2 && tech.cmds[0].id == mme::kSasCmdClearColor &&
-              tech.cmds[1].id == mme::kSasCmdClearDepth, "compile separate color and depth clears");
+    Check(mme::SasCompileScript(*sas, tech, "Clear=Color;Clear=Depth;") &&
+              tech.script->size() == 2 && tech.script->at(0).op == mme::SasOp::ClearColor &&
+              tech.script->at(1).op == mme::SasOp::ClearDepth, "compile separate color and depth clears");
     mme::SasRunState clear;
     clear.clearColor = 0xff102030;
     clear.clearDepth = 0.25f;
-    Check(mme::SasResumeTechnique(sas, &tech, device, &clear) == S_OK &&
+    Check(mme::SasRunTechnique(*sas, tech, device, clear) == S_OK &&
               device->clears.size() == 2 && device->clears[0].flags == D3DCLEAR_TARGET &&
               device->clears[0].color == clear.clearColor && device->clears[0].depth == 1.0f &&
               device->clears[1].flags == (D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL) &&
               device->clears[1].color == 0 && device->clears[1].depth == clear.clearDepth,
           "each script clear submits only its own value");
-    tech.cmds.clear();
     const char* script =
         "LoopByCount=Disabled;LoopByCount=InnerCount;Pass=A;LoopEnd=;LoopEnd=;"
         "LoopByCount=OuterCount;LoopGetIndex=OuterIndex;Pass=B;"
         "LoopByCount=InnerCount;LoopGetIndex=InnerIndex;ScriptExternal=Color;"
         "Pass=A;LoopEnd=;LoopEnd=;Pass=B;";
-    Check(!mme::SasCompileScript(sas, script, tech.handle, nullptr, tech.name, "", &tech.cmds),
+    Check(mme::SasCompileScript(*sas, tech, script) &&
+              tech.script->at(2).handle == tech.passes[0].handle &&
+              tech.script->at(7).handle == tech.passes[1].handle,
           "compile nested loops and named passes");
 
     std::vector<int> passes;
     mme::SasHostCallbacks host{};
     host.ctx = &passes;
-    host.RunPass = [](void* ctx, mme::SasEffect*, int, int pass) -> HRESULT {
+    host.RunPass = [](void* ctx, mme::SasEffect*, mme::SasDraw, int pass) -> HRESULT {
         static_cast<std::vector<int>*>(ctx)->push_back(pass);
         return S_OK;
     };
     mme::SasSetHostCallbacks(host);
     mme::SasRunState state;
-    Check(mme::SasExecuteTechniqueStep(sas, &tech, device, &state) &&
+    Check(mme::SasRunTechnique(*sas, tech, device, state, mme::SasRunMode::ToExternal) == S_OK &&
+              state.suspended && state.commandIndex == 11 &&
               state.loopStack.size() == 2 && passes == std::vector<int>{1},
           "skip disabled loop and suspend inside the inner loop");
-    const auto hr = mme::SasResumeTechnique(sas, &tech, device, &state);
+    const auto hr = mme::SasRunTechnique(*sas, tech, device, state);
     mme::SasSetHostCallbacks({});
     Check(hr == S_OK && !state.suspended && state.loopStack.empty() &&
-              state.commandIndex == tech.cmds.size() &&
+              state.commandIndex == tech.script->size() &&
               passes == std::vector<int>{1, 0, 0, 1, 0, 0, 1},
           "resume each named pass in loop order");
     int outer = -1, inner = -1;
@@ -506,7 +587,20 @@ void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& direct
           "loop indices use the innermost active loop");
 
     passes.clear();
-    host.RunPass = [](void* ctx, mme::SasEffect*, int, int pass) -> HRESULT {
+    mme::SasSetHostCallbacks(host);
+    mme::SasRunState live;
+    Check(mme::SasRunTechnique(*sas, tech, device, live, mme::SasRunMode::ToExternal) == S_OK &&
+              live.suspended && live.loopStack.size() == 2, "pause with both counts captured");
+    Check(sas->effect->SetInt("OuterCount", 0) == S_OK && sas->effect->SetInt("InnerCount", 1) == S_OK,
+          "change the loop counts while the scene is drawn");
+    const auto resumed = mme::SasRunTechnique(*sas, tech, device, live);
+    mme::SasSetHostCallbacks({});
+    Check(resumed == S_OK && live.loopStack.empty() && passes == std::vector<int>{1, 0, 0, 1, 0, 1},
+          "active loops retain their counts and re-entered loops read the new value");
+    Check(sas->effect->SetInt("OuterCount", 2) == S_OK, "restore the outer count before testing failure");
+
+    passes.clear();
+    host.RunPass = [](void* ctx, mme::SasEffect*, mme::SasDraw, int pass) -> HRESULT {
         static_cast<std::vector<int>*>(ctx)->push_back(pass);
         return E_FAIL;
     };
@@ -514,9 +608,11 @@ void CheckScriptPasses(ScriptDevice* device, const std::filesystem::path& direct
     failed.saved.mask = mme::MmeTargetSet::all;
     failed.redirectedMask = mme::MmeTargetSet::colorBit(1);
     mme::SasSetHostCallbacks(host);
-    const auto failure = mme::SasResumeTechnique(sas, &tech, device, &failed);
+    const auto failure = mme::SasRunTechnique(*sas, tech, device, failed);
     mme::SasSetHostCallbacks({});
     Check(failure == E_FAIL && sas->runFailed && passes == std::vector<int>{1} &&
+              sas->log.find("An undetermined error occurred [80004005]  (technique: Main, pass: B)") !=
+                  std::string::npos &&
               !failed.suspended && !failed.redirectedMask && device->restoredTargets == 1 &&
               device->restoredViewports == 1,
           "failed pass stops dispatch and restores targets and viewport once");
@@ -607,6 +703,7 @@ int main(int argc, char** argv) {
             std::filesystem::create_directories(files.directory);
             ScriptDevice device;
             CheckScriptPasses(&device, files.directory);
+            CheckScriptAnnotations(&device, files.directory);
             CheckSemanticParameters(&device, files.directory);
             mme::MmeEngineClearCaches();
             Check(device.refs == 1, "script effect releases its device");

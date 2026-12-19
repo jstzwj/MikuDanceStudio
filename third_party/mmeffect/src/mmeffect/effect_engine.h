@@ -69,9 +69,7 @@ struct LoadedEffect {
     ~LoadedEffect();
 };
 
-// [0x180093660] FUN_180093660: DXErr9 HRESULT description lookup (compact
-// subset of the original's static tables; unknown codes return nullptr).
-// Shared with the post-effect error reporter (pass_planner).
+// Shared by the effect loader and the script and post-effect error dialogs.
 const char* MmeDxErrDescription(unsigned long hr);
 
 // [0x18000a8e0] FUN_18000a8e0: tear the engine down, (re)create the effect pool

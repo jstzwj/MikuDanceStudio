@@ -15,7 +15,10 @@ static int WINAPI CaptureMessageBox(HWND, LPCSTR text, LPCSTR, UINT) {
 #define MessageBoxA CaptureMessageBox
 #include "../third_party/mmeffect/src/mmeffect/mme_log.cpp"
 #undef MessageBoxA
-namespace mme { HWND g_mainWindow = nullptr; }
+namespace mme {
+HWND g_mainWindow = nullptr;
+bool MmeIsEnglishUiMode() { return true; }
+}
 static int failures;
 static void Check(bool ok, const char* what) {
     if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); ++failures; }

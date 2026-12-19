@@ -172,6 +172,41 @@ int main() {
     };
     invalidAnnotation("int Script=1;");
     invalidAnnotation("string Script=\"invalid syntax\";");
+    const auto failure = [&] {
+        mme::SasEffect sas;
+        sas.effect = effect;
+        sas.path = "draw.fx";
+        Check(!mme::SasScanTechnique(&sas, effect->GetTechniqueByName("Matched")), "scan draw failure case");
+        mme::SasRunState state(device);
+        Check(mme::SasRunTechnique(sas, sas.techniques.front(), device, state) == S_FALSE &&
+              sas.runFailed, "return the failed draw result");
+    };
+    mme::SasHostCallbacks host{};
+    host.RunPass = [](void*, mme::SasEffect*, mme::SasDraw, int) -> HRESULT { return S_FALSE; };
+    mme::SasSetHostCallbacks(host);
+    const auto oldLanguage = mme::g_uiJapaneseFlag;
+    mme::g_uiJapaneseFlag = 0;
+    messages.clear();
+    mme::MmeLogFlush(1);
+    failure();
+    failure();
+    const std::string detail =
+        "draw.fx:\nDirectX Error: Call successful, but returned FALSE [00000001]  (technique: Matched, pass: P)\n";
+    Check(messages.size() == 1 && messages.front().text == "Failed to run the effect script:\n" + detail &&
+          messages.front().owner == window && messages.front().flags == MB_ICONERROR &&
+          messages.front().log.find("draw.fx:\r\nDirectX Error: Call successful, but returned FALSE") != std::string::npos,
+          "log the direct error before displaying the script failure once per scene");
+    mme::MmeLogFlush(0);
+    mme::MmeLogFlush(1);
+    failure();
+    Check(messages.size() == 2, "report the same script error again in a new scene");
+    mme::g_uiJapaneseFlag = 1;
+    failure();
+    Check(messages.size() == 3 && messages.back().text.size() == 50 + detail.size() &&
+          messages.back().text.substr(50) == detail, "Japanese script failure prefix with the same detail");
+    mme::g_uiJapaneseFlag = oldLanguage;
+    mme::SasSetHostCallbacks({});
+
     effect->Release(); device->Release(); d3d->Release(); DestroyWindow(window);
     std::printf("shader message: %d failures, %zu captured messages\n", failures, messages.size());
     return failures ? 1 : 0;

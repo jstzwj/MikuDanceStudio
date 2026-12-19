@@ -202,25 +202,14 @@ private:
     std::array<std::vector<int>, kSasPassZplot + 1> modes_;
 };
 
-// Host callbacks for the steps that live outside the SAS module. All are
-// optional; the defaults implement the D3D-visible behavior directly.
+enum class SasDraw { Geometry, Buffer };
+
 struct SasHostCallbacks {
-    void* ctx;  // opaque host context, passed back verbatim
-    // [FUN_18001bf80 L21775-21781] the original invokes a vtable'd host object
-    // (slot 0 / slot 1) after SetTechnique to actually draw the pass: slot 0
-    // = the MMD-standard-shader pass draw, slot 1 = the effect-pass draw.
-    // Return S_OK (0) on success; nonzero fails the script with the
-    // "DirectX Error:" reporter. kind: 0 = standard-shader draw, 1 = effect
-    // pass draw (BeginPass/EndPass + fullscreen quad for post effects).
-    long (*RunPass)(void* ctx, SasEffect* sas, int kind, int passIndex);
-    // Default clear color/z when a technique clears without ClearSetColor
-    // (MMHack GetClearColor / host state).
-    unsigned long (*GetClearColor)(void* ctx);
-    float (*GetClearDepth)(void* ctx);
+    void* ctx = nullptr;
+    long (*RunPass)(void* ctx, SasEffect* sas, SasDraw draw, int passIndex) = nullptr;
+    unsigned long (*GetClearColor)(void* ctx) = nullptr;
 };
 
-// Install the host callbacks (pass_planner wiring point). Passing a
-// default-constructed struct restores the built-ins.
 void SasSetHostCallbacks(const SasHostCallbacks& callbacks);
 
 }  // namespace mme

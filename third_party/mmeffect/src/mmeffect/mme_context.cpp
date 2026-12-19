@@ -389,7 +389,7 @@ void MmeUnregisterModelData(unsigned long long objectId)
     // ModelData, otherwise OnEndScene/post processing dereferences freed
     // memory (the observed ntdll access violations while replacing a scene).
     if (model != nullptr && model->runState() != nullptr) {
-        SasRestoreRunState(ctx->device, model->runState());
+        model->runState()->restore(ctx->device);
     }
     ctx->passPlanA.erase(std::remove(ctx->passPlanA.begin(), ctx->passPlanA.end(), model),
                          ctx->passPlanA.end());

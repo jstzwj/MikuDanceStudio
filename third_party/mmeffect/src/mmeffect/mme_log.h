@@ -33,6 +33,7 @@ namespace mme {
 //   every time (big-C 8851-8889).
 //   Lines are split on '\n' and '\r' ("\r\n" collapses to one break).
 void MmeLogWrite(const char* text, int showMessageBox);
+void MmeLogScriptError(const char* detail);
 
 // [0x1800094e0] Flush gate. When `phase` differs from the current phase byte:
 // clear the MessageBox dedup set (the only state

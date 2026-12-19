@@ -231,11 +231,98 @@ static bool SasParseSubsetRanges(SasTechnique* tech, const std::string& value) {
     return true;
 }
 
-// FUN_1800169d0: scan one technique (annotations + validation flags).
-// Returns true when any error was recorded - every error in the original
-// sets its v6 return value, sub_180016900 ORs the per-technique and
-// per-pass results, and the loader [sub_18000BC90 0x18000c423-0x18000c42a]
-// rejects the whole effect on a nonzero return (same path as a c470 error).
+static unsigned ShaderVersion(const DWORD* code)
+{
+    return code ? D3DXGetShaderVersion(code) & 0xffffu : 0;
+}
+
+static bool UsesVertexIndex(const DWORD* code)
+{
+    UINT count = 0;
+    if (!code || D3DXGetShaderInputSemantics(code, nullptr, &count) != S_OK || !count)
+        return false;
+    std::vector<D3DXSEMANTIC> inputs(count);
+    if (D3DXGetShaderInputSemantics(code, inputs.data(), &count) != S_OK)
+        return false;
+    return std::any_of(inputs.begin(), inputs.end(), [](const D3DXSEMANTIC& input) {
+        return input.Usage == D3DDECLUSAGE_PSIZE && input.UsageIndex == 15;
+    });
+}
+
+static void InspectPassShaders(SasEffect& sas, SasTechnique& tech, SasPass& pass,
+                               const D3DXPASS_DESC& desc, const D3DCAPS9& caps)
+{
+    pass.hasCustomShaders = desc.pVertexShaderFunction || desc.pPixelShaderFunction;
+    pass.needsPsize15 = UsesVertexIndex(desc.pVertexShaderFunction);
+    const unsigned vs = ShaderVersion(desc.pVertexShaderFunction);
+    const unsigned ps = ShaderVersion(desc.pPixelShaderFunction);
+    if (vs > (caps.VertexShaderVersion & 0xffff) || ps > (caps.PixelShaderVersion & 0xffff))
+        tech.shaderCapsOk = false;
+
+    if (vs == ps || (vs < 0x300 && ps < 0x300))
+        return;
+
+    // A shader version mismatch is diagnostic. A malformed script rejects the effect.
+    pass.shaderMixOk = tech.shaderMixOk = false;
+    const std::string error =
+        "Error: vs_3_0 or ps_3_0 may not be used with any other shader versions. (pass: " +
+        pass.name + ", technique: " + tech.name + ")\n";
+    MmeLogWrite(error.c_str(), 0);
+    const std::string message = sas.path + "\n\n" + error;
+    if (MmeLogShouldShowMessageBox(message.c_str()))
+        MessageBoxA(g_mainWindow, message.c_str(), "MikuMikuEffect", MB_ICONERROR);
+}
+
+static bool ReadScriptAnnotation(SasEffect& sas, D3DXHANDLE annotation, LPCSTR& script,
+                                 const SasTechnique& tech, const SasPass* pass = nullptr)
+{
+    LPCSTR text = nullptr;
+    if (sas.effect->GetString(annotation, &text) == S_OK && text) {
+        script = text;
+        return true;
+    }
+    sas.log += "Error: type of annotation 'Script' is invalid. (";
+    if (pass)
+        sas.log += "pass: " + pass->name + ", ";
+    sas.log += "technique: " + tech.name + ")\n";
+    sas.hasErrors = true;
+    return false;
+}
+
+static bool ScanPass(SasEffect& sas, SasTechnique& tech, UINT index, const D3DCAPS9& caps)
+{
+    auto* effect = sas.effect;
+    const auto handle = effect->GetPass(tech.handle, index);
+    if (!handle)
+        return true;
+    tech.passIndices.emplace(handle, tech.passes.size());
+    auto& pass = tech.passes.emplace_back();
+    pass.handle = handle;
+    pass.index = static_cast<int>(index);
+    D3DXPASS_DESC desc{};
+    if (effect->GetPassDesc(handle, &desc) != S_OK)
+        return true;
+
+    pass.name = desc.Name ? desc.Name : "";
+    InspectPassShaders(sas, tech, pass, desc, caps);
+
+    LPCSTR script = nullptr;
+    bool valid = true;
+    for (UINT a = 0; a < desc.Annotations; ++a) {
+        const auto annotation = effect->GetAnnotation(handle, a);
+        D3DXPARAMETER_DESC param{};
+        if (!annotation || effect->GetParameterDesc(annotation, &param) != S_OK ||
+            !param.Name || _stricmp(param.Name, "Script") != 0)
+            continue;
+        if (!ReadScriptAnnotation(sas, annotation, script, tech, &pass))
+            valid = false;
+    }
+    if (script && !SasCompileScript(sas, tech, script, &pass))
+        valid = false;
+    return valid;
+}
+
+// Continue scanning after an error so the loader can report all invalid annotations.
 static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
     ID3DXEffect* effect = sas->effect;
     SasTechnique tech;
@@ -254,7 +341,7 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
     D3DCAPS9 caps = {};
     tech.shaderCapsOk = sas->device != nullptr && sas->device->GetDeviceCaps(&caps) == S_OK;
 
-    std::string script;
+    LPCSTR script = nullptr;
     for (UINT a = 0; a < td.Annotations; ++a) {
         D3DXHANDLE ann = effect->GetAnnotation(hTech, a);
         if (ann == nullptr) {
@@ -336,160 +423,22 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
                 scanError = true;
             }
         } else if (_stricmp(ad.Name, "Script") == 0) {
-            LPCSTR s = nullptr;
-            if (effect->GetString(ann, &s) != S_OK || s == nullptr) {
-                SasLogFormat(sas, "Error: type of annotation 'Script' is invalid. "
-                                  "(technique: %s)\n",
-                             tech.name.c_str());
-                sas->hasErrors = true;
+            if (!ReadScriptAnnotation(*sas, ann, script, tech))
                 scanError = true;
-                continue;
-            }
-            tech.hasScript = true;
-            script = s;
         }
     }
+    if (script && !SasCompileScript(*sas, tech, script))
+        scanError = true;
 
-    // Passes [FUN_180017a80].
+    tech.passes.reserve(td.Passes);
     for (UINT p = 0; p < td.Passes; ++p) {
-        D3DXHANDLE hPass = effect->GetPass(hTech, p);
-        if (hPass == nullptr) {
-            continue;
-        }
-        SasPass pass;
-        pass.handle = hPass;
-        pass.index = static_cast<int>(p);
-        D3DXPASS_DESC pdd;
-        memset(&pdd, 0, sizeof(pdd));
-        if (effect->GetPassDesc(hPass, &pdd) == S_OK) {
-            pass.name = (pdd.Name != nullptr) ? pdd.Name : "";
-            // [L19120-19142] PSIZE15 vertex-input probe + shader version mix.
-            // D3DXFX_NOT_CLONEABLE discards the shader token streams; the
-            // normal effect creation path retains them for this inspection.
-            if (pdd.pVertexShaderFunction != nullptr) {
-                pass.hasCustomShaders = true;
-                UINT count = 0;
-                if (D3DXGetShaderInputSemantics(pdd.pVertexShaderFunction, nullptr,
-                                                &count) == S_OK &&
-                    count > 0) {
-                    std::vector<D3DXSEMANTIC> sems(static_cast<size_t>(count));
-                    if (D3DXGetShaderInputSemantics(pdd.pVertexShaderFunction, &sems[0],
-                                                    &count) == S_OK) {
-                        for (UINT s = 0; s < count; ++s) {
-                            // usage 4, usage index 15 = the PSIZE15 probe
-                            if (sems[s].Usage == 4 && sems[s].UsageIndex == 15) {
-                                pass.needsPsize15 = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if (pdd.pPixelShaderFunction != nullptr) {
-                pass.hasCustomShaders = true;
-            }
-            // [MME_SasScanPass 0x180017bb1/0x180017bbf] both versions are
-            // truncated to 16 bits (movzx eax, ax) before the mix check: the
-            // 0xFFFE (vs) / 0xFFFF (ps) token high half drops out, so vs_3_0
-            // and ps_3_0 both become 0x0300 and compare equal. A missing
-            // shader keeps version 0.
-            unsigned int vsVer = (pdd.pVertexShaderFunction != nullptr)
-                                     ? static_cast<unsigned int>(
-                                           static_cast<unsigned short>(
-                                               D3DXGetShaderVersion(
-                                                   pdd.pVertexShaderFunction)))
-                                     : 0u;
-            unsigned int psVer = (pdd.pPixelShaderFunction != nullptr)
-                                     ? static_cast<unsigned int>(
-                                           static_cast<unsigned short>(
-                                               D3DXGetShaderVersion(
-                                                   pdd.pPixelShaderFunction)))
-                                     : 0u;
-            if (vsVer > static_cast<unsigned short>(caps.VertexShaderVersion) ||
-                psVer > static_cast<unsigned short>(caps.PixelShaderVersion)) {
-                tech.shaderCapsOk = false;
-            }
-            // [L19143 0x180017bc6] (vs >= 3.0 || ps >= 3.0) && vs != ps
-            bool mixOk = !(((vsVer >= 0x300u) || (psVer >= 0x300u)) &&
-                           (vsVer != psVer));
-            pass.shaderMixOk = mixOk;
-            if (!mixOk) {
-                tech.shaderMixOk = false;
-                // [0x1800B4630] "Error: vs_3_0 or ps_3_0 may not be used with
-                // any other shader versions. (pass: %s, technique: %s)\n"
-                const std::string error =
-                    "Error: vs_3_0 or ps_3_0 may not be used with any other "
-                    "shader versions. (pass: " + pass.name +
-                    ", technique: " + tech.name + ")\n";
-                // The direct diagnostic precedes the path-qualified modal
-                // message (0x180017D66..0x180017EF8). Each effect path has its
-                // own entry in the shared, phase-scoped suppression set.
-                MmeLogWrite(error.c_str(), 0);
-                const std::string message = sas->path + "\n\n" + error;
-                if (MmeLogShouldShowMessageBox(message.c_str())) {
-                    MessageBoxA(g_mainWindow, message.c_str(), "MikuMikuEffect",
-                                MB_ICONERROR);
-                }
-                // This diagnostic leaves the scan result unchanged. Only
-                // annotation/script failures below reject the effect.
-            }
-        }
-        // Pass "Script" annotation [FUN_180017a80 L19288-19307].
-        if (pdd.Annotations > 0) {
-            for (UINT a = 0; a < pdd.Annotations; ++a) {
-                D3DXHANDLE ann = effect->GetAnnotation(hPass, a);
-                if (ann == nullptr) {
-                    continue;
-                }
-                D3DXPARAMETER_DESC ad;
-                if (effect->GetParameterDesc(ann, &ad) != S_OK || ad.Name == nullptr) {
-                    continue;
-                }
-                if (_stricmp(ad.Name, "Script") == 0) {
-                    LPCSTR s = nullptr;
-                    if (effect->GetString(ann, &s) != S_OK || s == nullptr) {
-                        SasLogFormat(sas,
-                                     "Error: type of annotation 'Script' is invalid. "
-                                     "(pass: %s, technique: %s)\n",
-                                     pass.name.c_str(), tech.name.c_str());
-                        sas->hasErrors = true;
-                        scanError = true;  // [FUN_180017a80] error return
-                    } else {
-                        pass.hasScript = true;
-                        pass.scriptText = s;
-                    }
-                }
-            }
-        }
-        tech.passes.push_back(pass);
+        if (!ScanPass(*sas, tech, p, caps))
+            scanError = true;
     }
 
-    sas->techniques.push_back(tech);
-
-    // Compile scripts now that the records exist (FUN_180018200 compile side,
-    // implemented in sas_exec.cpp). The original compiles lazily with the
-    // technique context string; behavior identical.
-    if (tech.hasScript) {
-        if (SasCompileScript(sas, script, hTech, nullptr, tech.name, "",
-                             &sas->techniques.back().cmds)) {
-            scanError = true;  // [0x180017a2a-0x180017a31] compile failure ORs into v6
-        }
-    }
-    for (size_t p = 0; p < sas->techniques.back().passes.size(); ++p) {
-        SasPass& pass = sas->techniques.back().passes[p];
-        if (pass.hasScript) {
-            if (SasCompileScript(sas, pass.scriptText, hTech, pass.handle, tech.name,
-                                 pass.name, &pass.cmds)) {
-                scanError = true;
-            }
-        }
-    }
+    sas->techniques.push_back(std::move(tech));
     return scanError;
 }
-
-// ===========================================================================
-// Public API
-// ===========================================================================
 
 SasEffect* SasParse(ID3DXEffect* effect, const std::string& pathAnsi,
                     IDirect3DDevice9* device, std::string* outFailureLog)
@@ -573,7 +522,7 @@ bool SasGetTechniqueInfo(const SasEffect* sas, int index, SasTechniqueInfo* out)
     out->useToon = (t.useToon != 0);
     out->hardwareOk = t.hardwareOk;
     out->shaderMixOk = t.shaderMixOk;
-    out->hasScript = t.hasScript;
+    out->hasScript = t.script.has_value();
     out->empty = t.empty;
     out->passCount = static_cast<int>(t.passes.size());
     return true;
@@ -593,7 +542,7 @@ bool SasGetPassInfo(const SasEffect* sas, int techIndex, int passIndex,
     out->name = p.name.c_str();
     out->handle = p.handle;
     out->index = p.index;
-    out->hasScript = p.hasScript;
+    out->hasScript = p.script.has_value();
     out->hasCustomShaders = p.hasCustomShaders;
     out->needsPsize15 = p.needsPsize15;
     return true;

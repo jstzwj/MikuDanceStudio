@@ -41,9 +41,9 @@ struct DrawStats {
     HRESULT firstFailure = S_OK;
     std::set<int> passes;
 };
-long DrawPass(void* opaque, mme::SasEffect* sas, int kind, int index) {
+long DrawPass(void* opaque, mme::SasEffect* sas, mme::SasDraw kind, int index) {
     auto& stats = *static_cast<DrawStats*>(opaque);
-    if (kind != 1) {
+    if (kind != mme::SasDraw::Buffer) {
         std::fprintf(stderr, "Unexpected Draw=Geometry in Ray screen script\n");
         stats.firstFailure = E_NOTIMPL;
         return E_NOTIMPL;
@@ -127,15 +127,16 @@ int main(int argc, char** argv) {
         stats.passes.clear();
         const size_t logBefore = sas->log.size();
         REQUIRE_HR(device->BeginScene());
-        auto* state = mme::SasCreateRunState(device.p);
-        const bool suspended = mme::SasExecuteTechniqueStep(sas, &technique, device.p, state);
-        hr = sas->runFailed ? E_FAIL : mme::SasResumeTechnique(sas, &technique, device.p, state);
-        mme::SasDestroyRunState(state);
+        mme::SasRunState state(device.p);
+        hr = mme::SasRunTechnique(*sas, technique, device.p, state, mme::SasRunMode::ToExternal);
+        const bool suspended = state.suspended;
+        if (hr == S_OK)
+            hr = mme::SasRunTechnique(*sas, technique, device.p, state);
         REQUIRE_HR(device->EndScene());
         std::printf("Technique %s: suspended=%d, Buffer passes=%zu, hr=0x%08lX, runFailed=%d\n",
             technique.name.c_str(), suspended, stats.passes.size(), static_cast<unsigned long>(hr), sas->runFailed);
         std::fputs(sas->log.c_str() + logBefore, stdout);
-        if (FAILED(hr) || sas->runFailed || FAILED(stats.firstFailure)) return 1;
+        if (hr != S_OK || sas->runFailed || stats.firstFailure != S_OK) return 1;
         Com<IDirect3DSurface9> target, depth;
         REQUIRE_HR(device->GetRenderTarget(0, &target.p));
         REQUIRE_HR(device->GetDepthStencilSurface(&depth.p));

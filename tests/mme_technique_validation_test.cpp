@@ -88,18 +88,17 @@ void ScriptContinuation() {
     SnapshotDeviceFixture device(nullptr);
     mme::SasEffect effect;
     mme::SasTechnique technique;
-    technique.hasScript = true;
+    technique.name = "Main";
     mme::SasRunState state;
     const char* script = " ; ScriptExternal = Color ; ; scriptexternal=color ";
-    Check(!mme::SasCompileScript(&effect, script, nullptr, nullptr, "Main", "",
-                                 &technique.cmds) && technique.cmds.size() == 2,
+    Check(mme::SasCompileScript(effect, technique, script) && technique.script->size() == 2,
           "two external commands should compile");
     for (unsigned next = 1; next <= 2; ++next) {
-        Check(mme::SasExecuteTechniqueStep(&effect, &technique, &device, &state) &&
+        Check(mme::SasRunTechnique(effect, technique, &device, state, mme::SasRunMode::ToExternal) == S_OK &&
                   state.suspended && state.commandIndex == next,
               "a step should stop immediately after each external command");
     }
-    Check(!mme::SasExecuteTechniqueStep(&effect, &technique, &device, &state) &&
+    Check(mme::SasRunTechnique(effect, technique, &device, state, mme::SasRunMode::ToExternal) == S_OK &&
               !state.suspended && state.commandIndex == 2,
           "stepping past the last external command should finish");
 }
