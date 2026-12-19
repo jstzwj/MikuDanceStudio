@@ -104,12 +104,12 @@ int main() {
         mme::MmeRegisterModelData(6, file.c_str(), 0, 2, nullptr);
         auto* first = ctx->modelRegistry.at(6);
         auto* second = ctx->modelRegistry.at(5);
-        first->passPlanScratch().renderOrder = 1;
-        second->passPlanScratch().renderOrder = 2;
+        first->setPlan({1});
+        second->setPlan({2});
         check(!mme::MmeActiveModelBinding(first) && !mme::MmeActiveModelBinding(second),
               "Registration must wait for PMM mapping before allocating targets");
         mme::MmeAssignEffect(6, 1, "none");
-        mme::MmeSortPlanObjects(ctx, {{1, first}, {2, second}});
+        mme::MmeBuildRenderPlan(ctx, {{1, first}, {2, second}});
         auto* base = mme::MmeActiveModelBinding(first);
         auto* clone = mme::MmeActiveModelBinding(second);
         if (!base || !clone) return 1;
@@ -118,6 +118,13 @@ int main() {
               "Render order determines the first instance of a shared effect");
         check(first->subsetEffects().count(1) == 1,
               "Default effect discovery preserves explicit subset assignments");
+        // Re-resolving an existing object binding can retire a previous scene order.
+        first->setRenderClass(mme::kSasOrderPreprocess);
+        second->setRenderClass(mme::kSasOrderPostprocess);
+        mme::MmeBuildRenderPlan(ctx, {{1, first}, {2, second}});
+        check(ctx->preprocess.empty() && ctx->postprocess.empty() &&
+              !first->renderClass() && !second->renderClass(),
+              "Scene order must reflect the newly resolved assignments on the same frame");
         std::weak_ptr<mme::LoadedEffect> source = base->owner;
         mme::MmeUnregisterModelData(6);
         check(!source.expired() && clone->sas->resources.front().surface,
@@ -128,8 +135,8 @@ int main() {
 
     mme::MmeRegisterModelData(7, file.c_str(), 0, 2, nullptr);
     auto* watched = ctx->modelRegistry.at(7);
-    watched->passPlanScratch().flag = 1;
-    mme::MmeSortPlanObjects(ctx, {{1, watched}});
+    watched->setPlan({1, 0, true});
+    mme::MmeBuildRenderPlan(ctx, {{1, watched}});
     auto current = [&] { return mme::MmeActiveModelBinding(watched); };
     if (!current() || !current()->instance) return 1;
     // Exercise the actual modeless dialog without displaying it or stealing focus.
@@ -253,9 +260,12 @@ int main() {
 
     auto addModel = [&](unsigned id, const char* name, float x) {
         auto* model = new mme::ModelData(device.p, id, name, 0, 2, nullptr);
-        model->passPlanScratch().flag = 1;
-        model->passPlanScratch().renderOrder = static_cast<int>(id);
-        model->planMatrix().m[3][0] = x;
+        mme::ObjectPlanState plan{static_cast<int>(id), 0, true};
+        plan.world.m[3][0] = x;
+        model->setPlan(plan);
+        model->resetPass();
+        check(model->snapshot().model_world.m[3][0] == x && model->snapshot().subset_index == -1,
+              "Scene parameters start with the carrier world before its first draw");
         ctx->models.push_back(model);
         return model;
     };
@@ -266,7 +276,7 @@ int main() {
     a->setEffectFile(parentPath);
     b->setEffectFile(parentPath);
     c->setSubsetEffect(1, parentPath);
-    mme::MmeSortPlanObjects(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
+    mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
     check(ctx->renderPassList.size() == 6,
         "Three assignments and their three recursively discovered child targets must render");
     if (ctx->renderPassList.size() != 6) return 1;
@@ -301,10 +311,10 @@ int main() {
         auto* child = mme::MmeResolveTurnEffectBinding(parent.turnId,
             *parent.offscreen, parent.carrier, leaf);
         check(child && selfX(child,"Self") == 44 &&
-            selfX(child,"Owner") == parent.carrier->planMatrix().m[3][0],
+            selfX(child,"Owner") == parent.carrier->plan().world.m[3][0],
             "Recursive assignments must carry their own self and OffscreenOwner");
     }
-    mme::MmeSortPlanObjects(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
+    mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
     check(ctx->renderPassList.size() == originalIds.size(), "Rebuild must retain the complete graph");
     for (size_t i=0; i<ctx->renderPassList.size(); ++i)
         check(ctx->renderPassList[i].turnId == originalIds[i], "Assignment resource IDs must remain stable");
@@ -312,7 +322,7 @@ int main() {
     check(selfX(ba,"Self") == 11 && selfX(bb,"Self") == 22 && selfX(bc,"Self") == 33,
         "Offscreen resolution must preserve base assignment parameters");
 
-    auto rebuild = [&] { mme::MmeSortPlanObjects(ctx, {{1,a},{2,b},{3,c},{4,leaf}}); };
+    auto rebuild = [&] { mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}}); };
     auto& first = *ctx->renderPassList.front().offscreen;
     first.shownOverrides[{leaf->objectId(), -1}] = false;
     first.shownOverrides[{leaf->objectId(), 1}] = true;
@@ -335,7 +345,7 @@ int main() {
     childTarget.effectOverrides.clear();
     c->clearSubsetEffects();
     mme::MmeDropMaterialBindings(c);
-    mme::MmeSortPlanObjects(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
+    mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
     check(ctx->renderPassList.size() == 4, "Removing a subset retires its target and its recursive child");
     auto previousSource = bb->owner;
     // The original compile branch supplies the first assignment directly.

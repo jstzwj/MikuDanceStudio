@@ -71,6 +71,48 @@ void TestRows() {
     Reject([&] { recording.CapturePass(E_FAIL); }, "operation=draw");
     Check(recording.passes.empty(), "failed draws must not produce valid passes");
 }
+// Force a nonzero initial image so the test also fails on drivers that
+// happen to hand out zero-filled video memory.
+struct PatternDevice : SnapshotDeviceFixture {
+    using SnapshotDeviceFixture::SnapshotDeviceFixture;
+
+    HRESULT STDMETHODCALLTYPE CreateTexture(UINT w, UINT h, UINT levels, DWORD usage,
+                                            D3DFORMAT format, D3DPOOL pool,
+                                            IDirect3DTexture9** texture, HANDLE* shared) override {
+        auto result = real->CreateTexture(w, h, levels, usage, format, pool, texture, shared);
+        if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET)) {
+            Com<IDirect3DSurface9> level;
+            Hr((*texture)->GetSurfaceLevel(0, &level.p), "get fresh target");
+            Hr(real->ColorFill(level.p, nullptr, 0xffc08040), "seed fresh target");
+        }
+        return result;
+    }
+};
+
+void TestReload(IDirect3DDevice9* device) {
+    PatternDevice patterned(device);
+    Recording recording(&patterned);
+    Com<IDirect3DSurface9> pixels;
+    Hr(device->CreateOffscreenPlainSurface(8, 8, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
+                                           &pixels.p, nullptr), "allocate reload readback");
+    for (bool trace : {false, true, false}) {
+        recording.capturePasses = trace;
+        Com<IDirect3DTexture9> texture;
+        Hr(recording.CreateTexture(8, 8, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8,
+                                   D3DPOOL_DEFAULT, &texture.p, nullptr), "reload target");
+        Com<IDirect3DSurface9> level;
+        Hr(texture.p->GetSurfaceLevel(0, &level.p), "get reloaded target");
+        Hr(device->GetRenderTargetData(level.p, pixels.p), "read target before first draw");
+        D3DLOCKED_RECT lock{};
+        Hr(pixels.p->LockRect(&lock, nullptr, D3DLOCK_READONLY), "inspect first frame");
+        const auto hash = Recording::HashRows(lock.pBits, lock.Pitch, 32, 8);
+        Hr(pixels.p->UnlockRect(), "unlock first frame");
+        const std::array<unsigned char, 8 * 32> zero{};
+        Check(hash == Recording::HashRows(zero.data(), 32, 32, 8),
+              "traced and untraced reloads start with identical target pixels");
+    }
+}
+
 void TestFormat(IDirect3DDevice9* device, D3DFORMAT format) {
     constexpr UINT width = 13, height = 7;
     Com<IDirect3DSurface9> target, source;
@@ -184,6 +226,7 @@ int main() {
                         static_cast<unsigned long>(result));
             return 77;
         }
+        TestReload(device.p);
         TestFormat(device.p, D3DFMT_A8);
         TestFormat(device.p, D3DFMT_L8);
         return 0;

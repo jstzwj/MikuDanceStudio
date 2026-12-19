@@ -318,7 +318,7 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     record->loadComplete = 1;
     app->ModelSlot(2) = record.get();
     mme::ModelData model(nullptr, reinterpret_cast<uintptr_t>(record.get()), "model.pmx", 1, 0, nullptr);
-    model.passPlanScratch().passKey = 0;
+    model.setPlan({0, 0});
     mme::ModelData owner(nullptr, 2, "owner.pmx", 1, 0, nullptr);
     auto& snap = model.snapshot();
     snap.draw_type = 2;
@@ -399,9 +399,8 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
           "Model parameters refresh the transform independently from material values");
     snap.model_world = world;
 
-    model.passPlanScratch().flag = 1;
-    model.planMatrix() = world;
-    owner.planMatrix() = shadow;
+    model.setPlan({0, 0, true, world});
+    owner.setPlan({0, -1, true, shadow});
     mme::MmeUpdateControlObjects(&model, &binding, &owner);
     BOOL visible = FALSE;
     Check(effect->GetBool("Visible", &visible) == S_OK && visible &&
@@ -412,7 +411,7 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     Check(matrix("Bone")._41 == 7 && Read(effect, "Morph") == 0.375f,
           "control items resolve bone transforms and morph weights");
     morph.value = 0.875f;
-    model.passPlanScratch().flag = 0;
+    model.setPlan({0, 0, false, world});
     mme::MmeUpdateControlObjects(&model, &binding, nullptr);
     Check(Read(effect, "Morph") == 0.875f, "same binding reads the new morph value");
     Check(effect->GetBool("Visible", &visible) == S_OK && !visible &&

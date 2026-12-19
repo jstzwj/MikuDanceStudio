@@ -42,10 +42,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
     IDirect3DTexture9* offscreen = nullptr; // borrowed until assignment/reset
     UINT offscreenSize = 0;
     void InitializeTarget(IDirect3DSurface9* surface, UINT width, UINT height) {
-        if (!capturePasses)
-            return;
-        // Fresh D3D9 allocations have unspecified contents. Give both engines
-        // the same initial GPU memory, including pixels outside model coverage.
+        // A shader may sample a newly allocated target before the first write.
+        // Keep the starting contents identical with and without pass tracing.
         if (SUCCEEDED(real->ColorFill(surface, nullptr, 0)))
             return;
         std::array<Owned<IDirect3DSurface9>, 4> old;
@@ -503,7 +501,7 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
                                             IDirect3DTexture9** texture, HANDLE* shared) override {
         const HRESULT result =
             real->CreateTexture(width, height, levels, usage, format, pool, texture, shared);
-        if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET) && capturePasses) {
+        if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET)) {
             Owned<IDirect3DSurface9> surface;
             if (FAILED((*texture)->GetSurfaceLevel(0, &surface.p)))
                 throw std::runtime_error("initialize oracle texture surface");

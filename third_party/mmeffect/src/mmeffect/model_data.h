@@ -55,12 +55,7 @@ public:
     const std::wstring& displayFilename() const { return displayFilename_; }
     void setDisplayFilename(const wchar_t* path) { displayFilename_ = path ? path : L""; }
 
-    // +0x364 render-class flag: 0 = normal object, 1/2 = special pass
-    // (post-effect / self-shadow class) [180059ba0 L36, 18005d340 L106].
-    // Written when a scene/sceneorobject effect is assigned to the object:
-    // +0x360 = the effect's scriptClass, +0x364 = its scriptOrder
-    // (1 = preprocess -> passPlanA, 2 = postprocess -> passPlanB),
-    // +0x368 = its drawsGeometry flag [FUN_18002ca80 L292-320].
+    // Scene carriers inherit the script order of their active effect.
     int renderClass() const { return renderClass_; }
     void setRenderClass(int value) { renderClass_ = value; }
 
@@ -68,13 +63,7 @@ public:
     int scriptClass() const { return scriptClass_; }
     void setScriptClass(int value) { scriptClass_ = value; }
 
-    // +0x358 [FUN_18005a410/FUN_18005a5c0]: the persisted 0x88 run state of
-    // a scene-effect technique. Created unconditionally by the per-turn
-    // step; retained whether the walk suspends at ScriptExternal or
-    // completes (index past the last command - the later resume then runs
-    // no commands); resumed + destroyed by the post walk. Also destroyed by
-    // the plan-state reset / shutdown walks. A null state at the resume is
-    // impossible in the original (FUN_18001bbc0 would dereference null).
+    // The two halves of a scene technique share state across ScriptExternal.
     SasRunState* runState() const { return runState_.get(); }
     void beginSceneRun(IDirect3DDevice9* device) {
         runState_ = std::make_unique<SasRunState>(device);
@@ -144,48 +133,18 @@ public:
         attachedBoneIndex_ = boneIndex;
     }
 
-    // +0x368 (1): the "object registered/valid" flag read by the plan
-    // bookkeeping (FUN_18005c510's renderClass walk); the SAS wiring copies
-    // the assigned scene effect's drawsGeometry flag here.
     bool drawsGeometry() const { return drawsGeometry_; }
     void setDrawsGeometry(bool value) { drawsGeometry_ = value; }
 
-    // Original ModelData+0x3c WORD (FUN_18005c970 byte +0x3c gate write /
-    // FUN_18005cac0 read + failure WORD write 0x100): the turn-boundary
-    // post-effect snapshot gate. c970 recomputes the gate byte at every
-    // repeat boundary (adaptive && the offscreen record's AntiAlias
-    // annotation flag && !failed - no staged/suspended precondition, and a
-    // record with no offscreen association skips the write, keeping the
-    // previous value); the
-    // FUN_18005da50 record branch (and FUN_18005e210's record branch) run
-    // the main-RT snapshot only while it holds. A snapshot failure writes
-    // the WORD 0x100: gate byte 0 (disabled) + failed byte 1 (latched for
-    // the record's lifetime). The raw +0x3c slot aliases the port's
-    // cachedPerVertexValue in the layout notes; the port keeps the two
-    // bytes as separate named fields.
-    unsigned char postEffectSnapshotGate() const { return postEffectSnapshotGate_; }
-    void setPostEffectSnapshotGate(unsigned char value) { postEffectSnapshotGate_ = value; }
-    unsigned char postEffectFailedFlag() const { return postEffectFailedFlag_; }
-    void setPostEffectFailedFlag(unsigned char value) { postEffectFailedFlag_ = value; }
-
-    // +0xf8..+0x137: accessory world matrix, filled by
-    // MmeRefreshObjectPlan for accessories, identity for models.
-    D3DMATRIX& planMatrix()
-    {
-        return passPlanScratch_.world;
+    const ObjectPlanState& plan() const { return plan_; }
+    void setPlan(const ObjectPlanState& plan) {
+        plan_ = plan;
+        // A scene script can run before the host draws this carrier.
+        snapshot_.model_world = plan.world;
     }
-    const D3DMATRIX& planMatrix() const
-    {
-        return passPlanScratch_.world;
-    }
+    void resetFrame();
+    void resetPass();
 
-    // +0x190: the second copy of the same matrix
-    // [FUN_180059aa0 big-C 72338 memcpy(param_1+400, param_1+0xf8, 0x40)].
-    const D3DMATRIX& planMatrixCopy() const { return planMatrixCopy_; }
-    void setPlanMatrixCopy(const D3DMATRIX& m) { planMatrixCopy_ = m; }
-
-    // +0x138 cached 0x220 render snapshot (only updated for render-class 1/2
-    // models with subset_index < 0 [180059ba0 L36-41]).
     RenderSnapshot& snapshot() { return snapshot_; }
     const RenderSnapshot& snapshot() const { return snapshot_; }
 
@@ -197,14 +156,6 @@ public:
     // +0xa0 / +0xc0 per-material name vectors (Japanese / English).
     const std::vector<std::wstring>& materialNamesJp() const { return materialNamesJp_; }
     const std::vector<std::wstring>& materialNamesEn() const { return materialNamesEn_; }
-
-    // Pass-plan scratch (+0xec..+0x137), reset by MME_RebuildRenderPassPlan
-    // [18005b9e0 L84-97].
-    using PassPlanScratch = ObjectPlanState;
-    PassPlanScratch& passPlanScratch() { return passPlanScratch_; }
-    const PassPlanScratch& passPlanScratch() const { return passPlanScratch_; }
-
-    void ResetPassPlanScratch();  // [18005b9e0 L84-97]
 
 private:
     void BuildName();      // [0x180058c70 L80-103] basename+extension via _splitpath_s
@@ -226,15 +177,12 @@ private:
     int                   cachedPerVertexValue_;// +0x3c (init -1)
     int                   drawTypeIndex_;      // +0xe8 (init -1)
     std::unique_ptr<SasRunState> runState_;
-    unsigned char         postEffectSnapshotGate_ = 0;  // orig +0x3c byte
-    unsigned char         postEffectFailedFlag_ = 0;    // orig +0x3d byte
     int                   scriptClass_;      // +0x360 (scriptClass when a
                                                 //   scene effect is assigned)
     int                   renderClass_;         // +0x364 (scriptOrder; 0)
     bool                  drawsGeometry_;             // +0x368 (1)
-    PassPlanScratch       passPlanScratch_;     // +0xec..+0x137
-    RenderSnapshot        snapshot_;            // +0x138 (0x220 bytes)
-    D3DMATRIX             planMatrixCopy_;      // +0x190 (FUN_180059aa0 copy)
+    ObjectPlanState       plan_;
+    RenderSnapshot        snapshot_{};
     std::string           effectFile_;          // Phase 2: assigned .fx path
     bool                  shown_;               // Phase 2: EMM shown state
     bool                  shownRecorded_ = false; // original working node hasShow byte

@@ -202,7 +202,7 @@ void run(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& pp)
         mme::MmeRegisterModelData(id, file.c_str(), 0, 1, nullptr);
     auto* first = mme::g_context->modelRegistry.at(1);
     auto* second = mme::g_context->modelRegistry.at(2);
-    mme::MmeSortPlanObjects(mme::g_context, {{1, first}, {2, second}});
+    mme::MmeBuildRenderPlan(mme::g_context, {{1, first}, {2, second}});
     auto current = [](mme::ModelData* model) {
         auto* binding = mme::MmeActiveModelBinding(model);
         check(binding && binding->sas && binding->sas->animations.size() == 2 &&

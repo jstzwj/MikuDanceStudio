@@ -45,6 +45,28 @@ namespace {
 
 using namespace mme;
 
+void SyncRenderPass(MmeContext& ctx)
+{
+    if (ctx.lastRepeatCount != 0)
+        MmeAdvanceRenderPass(ctx, ExpGetRenderRepeatCount());
+}
+
+void DrawBackground(MmeContext& ctx, IDirect3DDevice9* device, RenderSnapshot& snap)
+{
+    if (ctx.effectEnabled) {
+        if (!ctx.modelDrawStarted) {
+            if (!snap.indexed || !ctx.currentBindingObject) {
+                snap.binding_context = ctx.stateBlocks.capture();
+                ctx.pendingSnapshots.push_back(snap);
+            }
+            return;
+        }
+        MmeRunPostEffect(&ctx);
+    }
+    if (!ctx.currentBindingObject)
+        snap.draw(device);
+}
+
 void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device, unsigned int type, int baseVertexIndex,
                                    unsigned int minVertexIndex, unsigned int vertexCount,
                                    unsigned int startIndex, unsigned int primitiveCount)
@@ -52,45 +74,23 @@ void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device, unsigned int type, 
     auto* ctx = g_context;
     if (!ctx)
         return;
-
-    if (ctx->lastRepeatCount != 0) {
-        const int repeat = ExpGetRenderRepeatCount();
-        if (repeat != ctx->lastRepeatCount) {
-            ctx->lastRepeatCount = repeat;
-            MmePassBookkeeping(ctx);
-        }
-    }
+    SyncRenderPass(*ctx);
 
     RenderSnapshot snap{};
-    snap.enabled = 1;
+    snap.indexed = true;
     snap.primitive_type = type;
     snap.base_vertex_index = baseVertexIndex;
     snap.min_vertex_index = minVertexIndex;
     snap.vertex_count = vertexCount;
     snap.start_index = startIndex;
     snap.primitive_count = primitiveCount;
-    if (!ctx->effectEnabled) {
-        if (!ctx->currentBindingObject)
-            snap.drawIndexed(device);
+    if (ctx->effectEnabled)
+        snap.draw_type = GetCurrentDrawType();
+    if (!snap.draw_type) {
+        DrawBackground(*ctx, device, snap);
         return;
     }
-
-    const int drawType = GetCurrentDrawType();
-    snap.draw_type = drawType;
-    if (drawType == 0) {
-        if (ctx->modelDrawStarted) {
-            MmeRunPostEffect(ctx);
-            if (!ctx->currentBindingObject)
-                snap.drawIndexed(device);
-        } else if (!ctx->currentBindingObject) {
-            auto* block = static_cast<IDirect3DStateBlock9*>(MmeAcquireBindingContext(ctx));
-            if (block)
-                block->Capture();
-            snap.binding_context = block;
-            ctx->pendingSnapshots.push_back(snap);
-        }
-        return;
-    }
+    const int drawType = snap.draw_type;
     if (drawType == 5 && ctx->currentBindingObject)
         return;
 
@@ -108,64 +108,26 @@ void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device, unsigned int type, 
 
     ctx->lastDrawnModel = model;
     if (drawType != 5)
-        ctx->modelDrawStarted = 1;
+        ctx->modelDrawStarted = true;
     if (model->renderClass() == 1 || model->renderClass() == 2)
         return;
-    if (ctx->modelDrawStarted && !ctx->sceneEffectsStarted)
+    if (ctx->modelDrawStarted)
         MmeBeginSceneEffects(ctx);
     MmeDrawModel(model, snap);
 }
 
-// [0x18005d250] FUN_18005d250 - OnDrawPrimitive handler.
-void MmeHandleDrawPrimitive(IDirect3DDevice9* device,
-                            unsigned int type, unsigned int startVertex,
-                            unsigned int primitiveCount)
+void MmeHandleDrawPrimitive(IDirect3DDevice9* device, unsigned int type,
+                            unsigned int startVertex, unsigned int primitiveCount)
 {
-    MmeContext* ctx = g_context;
-    if (ctx == nullptr) {
+    auto* ctx = g_context;
+    if (!ctx)
         return;
-    }
-
-    // [L74773-74778] repeat-count change detection.
-    if (ctx->lastRepeatCount != 0) {
-        int repeat = ExpGetRenderRepeatCount();
-        if (repeat != ctx->lastRepeatCount) {
-            ctx->lastRepeatCount = repeat;
-            MmePassBookkeeping(ctx);               // FUN_18005d130
-        }
-    }
-
-    if (ctx->effectEnabled != 0) {
-        if (ctx->modelDrawStarted == 0) {          // [L74781]
-            // [L74782-74791] queue a background record (enabled = 0) and
-            // return WITHOUT forwarding the draw.
-            RenderSnapshot snap;
-            memset(&snap, 0, sizeof(snap));
-            snap.enabled = 0;                      // [L74783]
-            snap.primitive_type = type;            // [L74784]
-            snap.start_index = startVertex;        // [L74785]
-            snap.primitive_count = primitiveCount; // [L74786]
-            void* bindingContext = MmeAcquireBindingContext(ctx);   // [L74787]
-            snap.binding_context = bindingContext;
-            // [L74788] slot 0x20 on the context = IDirect3DStateBlock9::
-            // Capture (the replay path Applies this block per record).
-            if (bindingContext != nullptr) {
-                static_cast<IDirect3DStateBlock9*>(bindingContext)->Capture();
-            }
-            ctx->pendingSnapshots.push_back(snap);                  // [L74790]
-            return;
-        }
-        if (ctx->sceneEffectsFinished == 0) {       // [L74793]
-            MmeRunPostEffect(ctx);                 // FUN_18005e210
-        }
-    }
-
-    // [L74797-74798] forward unless the engine holds a binding pass
-    // (device slot 0x288 = DrawPrimitive).
-    if (ctx->currentBindingObject == nullptr && device != nullptr) {
-        device->DrawPrimitive(static_cast<D3DPRIMITIVETYPE>(type),
-                              startVertex, primitiveCount);
-    }
+    SyncRenderPass(*ctx);
+    RenderSnapshot snap{};
+    snap.primitive_type = type;
+    snap.start_index = startVertex;
+    snap.primitive_count = primitiveCount;
+    DrawBackground(*ctx, device, snap);
 }
 
 // [0x180056220] FUN_180056220 - device/shader info string for the banner.
@@ -304,7 +266,6 @@ int __cdecl Initialize(IDirect3DDevice9* device)
 
     // [L178-185] effect-owner manager (operator new(400) + FUN_18002a220).
     g_ownerManager = new EffectOwnerManager();     // DAT_1800d9a40
-    g_context->ownerManager = g_ownerManager;
 
     // [L186-190] banner.
     MmeLogWrite("MikuMikuEffect  ver.0.37\n\n", 0);
@@ -574,44 +535,9 @@ void __cdecl OnLostDevice(IDirect3DDevice9* /*device*/)
 {
     MmeLogWrite("Resetting MME...", 0);            // [L29-32]
 
-    // [L40] FUN_18005e640's device-dependent release walk, in the original
-    // order:
-    //   1) sub_180067680(ctx+0x18) - the cached target set: mask = 0 and
-    //      release the saved GetRenderTarget(0..3)/GetDepthStencilSurface
-    //      refs (FUN_18005c510's ==N boundary refills them, so at loss they
-    //      can be live device-dependent surfaces).
-    //   2) sub_180001660(ctx+0x240) - the snapshot manager: the persistent
-    //      set (mgr+0x08), the saved main set (mgr+0x50) and both cached
-    //      surface families (POOL_DEFAULT render targets).
-    //   3) sub_180055780(ctx+0x68) - the binding-context state-block pool.
-    if (g_context != nullptr) {
-        g_context->SetCurrentTurn(nullptr);
-        g_context->cachedTargetSet.reset();
-        g_context->ReleaseMainSnapshotCache();             // 2)
-        g_context->ReleaseStateBlockPool();                // 3)
-    }
-
-    // Suspended scene runs must release the old back buffer and depth surface before Reset.
-    if (g_context != nullptr) {
-        for (ModelData* model : g_context->models) {
-            if (model != nullptr) {
-                model->endSceneRun();
-            }
-        }
-    }
-
-    //   5) sub_18002dd40 - the loaded effects' OnLostDevice (the engine-side
-    //      walk over the effect cache).
+    if (g_context)
+        g_context->ReleaseDeviceResources();
     MmeEngineOnLostDevice();
-
-    // PORT ADDITION: the background-quad fixup cache (ctx+0x190) holds
-    // device-dependent vertex buffers. The original's device-lost walk never
-    // frees that map (the context dtor and FUN_18005b9e0's viewport-change
-    // branch own it); the port releases the copies here so a Reset cannot
-    // leave dangling POOL_DEFAULT pointers in the cache.
-    if (g_context != nullptr) {
-        g_context->ReleaseBackgroundFixedVbs();
-    }
 
     // [L41] FUN_18000a990 clears the effect and texture caches. Running
     // pass bookkeeping here would reacquire saved targets during reset.

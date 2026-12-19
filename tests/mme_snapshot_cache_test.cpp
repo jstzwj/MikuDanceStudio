@@ -110,10 +110,11 @@ void CheckOffscreenTurns(IDirect3DDevice9* real) {
     for (unsigned bits = 0; bits < 4; ++bits) {
         offscreen.hasClearColor = (bits & 1) != 0;
         offscreen.hasClearDepth = (bits & 2) != 0;
-        ctx.lastRepeatCount = 1;
-        mme::MmePassBookkeeping(&ctx);
+        ctx.lastRepeatCount = 2;
+        mme::MmeAdvanceRenderPass(ctx, 1);
         Check(ctx.currentBindingTurnId == 7 && ctx.currentBindingObject == &carrier &&
               ctx.currentBindingOffscreen == &offscreen, "active turn");
+        mme::MmeAdvanceRenderPass(ctx, 1);
         auto active = Bound(real);
         Check(active.color0.get() == target.get() && active.color1.get() == second.get() &&
               active.depth.get() == targetDepth.get(), "offscreen preserves secondary MRT");
@@ -122,9 +123,8 @@ void CheckOffscreenTurns(IDirect3DDevice9* real) {
         Check(ctx.clearColorMap.size() == (offscreen.hasClearColor ? 2u : 0u) &&
               ctx.clearDepthMap.size() == (offscreen.hasClearDepth ? 1u : 0u),
               "only explicit clears enter the snapshot history");
-        ctx.sceneEffectsFinished = 1;
-        ctx.lastRepeatCount = 0;
-        mme::MmePassBookkeeping(&ctx);
+        ctx.sceneStage = mme::SceneStage::Finished;
+        mme::MmeAdvanceRenderPass(ctx, 0);
         D3DVIEWPORT9 restored{};
         Hr(real->GetViewport(&restored), "read main viewport");
         auto after = Bound(real);
@@ -134,13 +134,37 @@ void CheckOffscreenTurns(IDirect3DDevice9* real) {
               std::memcmp(&restored, &view, sizeof view) == 0, "restore main targets and viewport");
     }
 
+    ctx.SetCurrentTurn(&ctx.renderPassList.front());
+    mme::RenderSnapshot indexed{};
+    indexed.indexed = true;
+    DrawBackground(ctx, &device, indexed);
+    Check(ctx.pendingSnapshots.empty(), "offscreen turns skip indexed backgrounds");
+    MmeHandleDrawPrimitive(&device, D3DPT_TRIANGLELIST, 0, 2);
+    Check(ctx.pendingSnapshots.size() == 1 && !ctx.pendingSnapshots.front().indexed,
+          "offscreen turns still capture non-indexed backgrounds");
+    ctx.SetCurrentTurn(nullptr);
+
+    ctx.renderPassList.emplace_back(&carrier, &offscreen, 8);
+    ctx.lastRepeatCount = 3;
+    mme::MmeAdvanceRenderPass(ctx, 2);
+    Check(ctx.currentBindingTurnId == 8, "start with the last scheduled turn");
+    auto* firstCapture = ctx.stateBlocks.capture();
+    mme::MmeAdvanceRenderPass(ctx, 1);
+    Check(ctx.currentBindingTurnId == 7 && ctx.stateBlocks.capture() != firstCapture,
+          "advance without overwriting state captured by the preceding turn");
+    mme::MmeAdvanceRenderPass(ctx, 0);
+    mme::MmeAdvanceRenderPass(ctx, 2);
+    Check(ctx.lastRepeatCount == 0 && !ctx.currentBindingObject &&
+          ctx.clearColorMap.count(main.get()) && ctx.clearDepthMap.at(depth.get()) == 1.0f,
+          "the main scene is terminal and stages the restored targets");
+
     carrier.beginSceneRun(&device);
     carrier.runState()->suspended = true;
     carrier.runState()->redirectedMask = mme::MmeTargetSet::colorBit(0) | mme::MmeTargetSet::depthBit;
     Hr(real->SetRenderTarget(0, target.get()), "redirect suspended target");
     Hr(real->SetDepthStencilSurface(targetDepth.get()), "redirect suspended depth");
-    ctx.passPlanB.push_back(&carrier);
-    ctx.sceneEffectsStarted = 1;
+    ctx.postprocess.push_back(&carrier);
+    ctx.sceneStage = mme::SceneStage::Drawing;
     mme::MmeRunPostEffect(&ctx);
     auto afterAbort = Bound(real);
     D3DVIEWPORT9 restored{};
@@ -183,7 +207,74 @@ void CheckOffscreenTurns(IDirect3DDevice9* real) {
     Hr(real->EndScene(), "finish turn test");
 }
 
+void CheckBackgroundReplay(IDirect3DDevice9* real) {
+    TurnDevice device(real);
+    mme::MmeContext ctx(&device);
+    ContextScope scope(&ctx);
+
+    struct Vertex { float x, y, z, rhw; DWORD color; };
+    constexpr DWORD fvf = D3DFVF_XYZRHW | D3DFVF_DIFFUSE;
+    const Vertex vertices[] = {
+        {1, 3, 0, 1, 1}, {82, 3, 0, 1, 2}, {82, 64, 0, 1, 3},
+        {1, 3, 0, 1, 4}, {82, 64, 0, 1, 5}, {1, 64, 0, 1, 6}
+    };
+    Com<IDirect3DVertexBuffer9> stream;
+    Hr(real->CreateVertexBuffer(sizeof(vertices), 0, fvf, D3DPOOL_MANAGED,
+                                &stream.p, nullptr), "create background stream");
+    void* data = nullptr;
+    Hr(stream->Lock(0, 0, &data, 0), "write background");
+    std::memcpy(data, vertices, sizeof(vertices));
+    Hr(stream->Unlock(), "unlock background");
+    Hr(real->SetFVF(fvf), "set background FVF");
+    Hr(real->SetStreamSource(0, stream.p, 0, sizeof(Vertex)), "bind background");
+    Hr(real->BeginScene(), "begin background");
+    ctx.lastPlanViewport = {2, 4, 80, 60, 0, 1};
+    const D3DVIEWPORT9 viewport = {0, 0, 40, 30, 0, 1};
+    IDirect3DStateBlock9* firstCapture = nullptr;
+    Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> previousCopy;
+    for (int frame = 0; frame < 3; ++frame) {
+        ctx.stateBlocks.beginFrame();
+        mme::MmeResetRenderPass(&ctx);
+        Hr(real->SetViewport(&ctx.lastPlanViewport), "set host viewport");
+        MmeHandleDrawPrimitive(&device, D3DPT_TRIANGLELIST, 0, 2);
+        Check(ctx.pendingSnapshots.size() == 1 && ctx.pendingSnapshots.front().binding_context,
+              "capture non-indexed background before the first model");
+        auto* capture = ctx.pendingSnapshots.front().binding_context;
+        Hr(real->SetViewport(&viewport), "set redirected viewport");
+        mme::MmeRunPostEffect(&ctx);
+        mme::MmeRunPostEffect(&ctx);
+        Check(ctx.sceneStage == mme::SceneStage::Finished && device.clears == frame + 1,
+              "a model-free scene begins and finishes only once");
+        Check(ctx.backgroundFixedVbs.size() == 1, "two triangles trigger background correction");
+        auto* copy = ctx.backgroundFixedVbs.at(stream.p).Get();
+        if (frame == 0)
+            firstCapture = capture;
+        if (frame == 1)
+            Check(copy != previousCopy.Get(), "refresh the first cached copy after a resize");
+        if (frame == 2)
+            Check(copy == previousCopy.Get(), "reuse the refreshed background copy");
+        previousCopy = copy;
+        Check(capture == firstCapture, "reuse state blocks across frames");
+        Hr(copy->Lock(0, 0, &data, D3DLOCK_READONLY), "inspect corrected background");
+        const auto* fixed = static_cast<const Vertex*>(data);
+        const bool correct = fixed[0].x == -1 && fixed[0].y == -1 &&
+            fixed[2].x == 40 && fixed[2].y == 30 && fixed[5].y == 30 &&
+            fixed[5].rhw == 1 && fixed[5].color == 6;
+        Hr(copy->Unlock(), "unlock corrected background");
+        Check(correct, "scale nonnegative XY and preserve the full vertex stride");
+        D3DVIEWPORT9 live{};
+        Hr(real->GetViewport(&live), "check replay viewport");
+        Check(!std::memcmp(&viewport, &live, sizeof(live)), "state restore retains viewport");
+    }
+    Hr(real->EndScene(), "end background");
+    ctx.ReleaseDeviceResources();
+    Check(ctx.backgroundFixedVbs.empty() && ctx.pendingSnapshots.empty() && !ctx.sceneState,
+          "device loss invalidates borrowed background state");
+    Hr(real->SetStreamSource(0, nullptr, 0, 0), "unbind background");
+}
+
 void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
+    CheckBackgroundReplay(real);
     CheckOffscreenTurns(real);
     SnapshotDeviceFixture device(real);
     mme::MmeContext ctx(&device);
@@ -208,7 +299,7 @@ void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
     };
     auto snapshot = [&](UINT size, bool special, bool other = false) {
         bind(size, other);
-        ctx.allObjectsSpecialFlag = special;
+        ctx.allowLargerTargets = special;
         Check(mme::MmeSnapshotMainTargets(&ctx, true, true, 0xff123456, 1.0f) == S_OK,
               "production snapshot failed");
         return Bound(real);
@@ -226,11 +317,13 @@ void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
     // A non-boundary repeat must not clear active; ==N must clear it.
     ctx.renderPassList.resize(2);
     ctx.lastRepeatCount = 1;
-    mme::MmeUpdatePassBookkeeping(&ctx);
+    mme::MmeResetRenderPass(&ctx);
     Check(ctx.snapshotCache.active.size() == 6, "non-boundary repeat keeps active");
+    ctx.snapshotError = E_FAIL;
     ctx.lastRepeatCount = 2;
-    mme::MmeUpdatePassBookkeeping(&ctx);
-    Check(ctx.snapshotCache.active.empty(), "repeat==N clears active");
+    mme::MmeResetRenderPass(&ctx);
+    Check(ctx.snapshotCache.active.empty() && ctx.snapshotError == S_OK,
+          "first turn resets active identities and the preceding frame's snapshot error");
     again = snapshot(32, false);
     OnEndScene(&device);
     Check(ctx.mainTargetSet.mask == 0 && ctx.persistentTargetSet.mask == 0,
@@ -244,7 +337,7 @@ void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
           "active A survives EndScene");
     b = snapshot(64, false);
     ctx.lastRepeatCount = 2;
-    mme::MmeUpdatePassBookkeeping(&ctx);
+    mme::MmeResetRenderPass(&ctx);
     fixtureEditMode = FALSE;
     OnEndScene(&device);
     Check(ctx.snapshotCache.colors[0].exactSize.size() == 2 &&
@@ -290,12 +383,12 @@ void Run(IDirect3DDevice9* real, D3DPRESENT_PARAMETERS& pp) {
 
     // Inject two distinct failures into real device creation boundaries.
     bind(48);
-    ctx.allObjectsSpecialFlag = 0;
+    ctx.allowLargerTargets = 0;
     device.colorResults = {E_OUTOFMEMORY, D3DERR_INVALIDCALL};
     device.depthResults = {D3DERR_NOTAVAILABLE};
     Check(mme::MmeSnapshotMainTargets(&ctx, true, true, 0, 1) == E_OUTOFMEMORY,
           "snapshot returns first creation failure");
-    Check(ctx.snapshotError == static_cast<unsigned long>(D3DERR_NOTAVAILABLE),
+    Check(ctx.snapshotError == D3DERR_NOTAVAILABLE,
           "manager retains latest creation failure");
     Check(Empty(ctx.snapshotCache) && ctx.mainTargetSet.mask == 0 &&
           ctx.persistentTargetSet.mask == 0, "failure clears both families and saved sets");

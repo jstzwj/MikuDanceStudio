@@ -89,7 +89,7 @@ void MmeComposeMaterialColor(ModelData* model, const RenderSnapshot& snap, int s
         material.Diffuse.a = 1.0f;
         material.Ambient.a = 1.0f;
     } else {
-        int hostIndex = model != nullptr ? model->passPlanScratch().passKey : -1;
+        int hostIndex = model != nullptr ? model->plan().hostIndex : -1;
         int subset = snap.subset_index;
         if (model != nullptr && model->kind() == 0) {
             material = ExpGetAcsMaterial(hostIndex, subset);
@@ -264,9 +264,7 @@ void MmeDropMainBinding(ModelData* model, int subset)
 
 void MmeDropMaterialBindings(ModelData* model)
 {
-    // [0x18002a430 / FUN_180058740] erase every binding of the model; a
-    // scene-effect carrier also loses its SAS class flags (the planner must
-    // drop it from passPlanA/B/renderPassList).
+    // Removing an assignment also retires any suspended scene script.
     EffectOwnerManager* manager = g_ownerManager;
     if (manager == nullptr || model == nullptr) {
         return;
@@ -1177,7 +1175,7 @@ ModelData* FindModelByName(const std::string& objectName, ModelData* owner)
 {
     if (g_context == nullptr || owner == nullptr)
         return nullptr;
-    return g_context->modelsByName.Find(objectName, owner->passPlanScratch().renderOrder);
+    return g_context->modelsByName.Find(objectName, owner->plan().renderOrder);
 }
 
 int KindGuessForName(const std::string& objectName)
@@ -1264,7 +1262,7 @@ void ResolveOneControl(ID3DXEffect* effect, const SasControlObject& control,
     const auto target = ResolveControlTarget(control, owner, offscreenOwner);
     auto* model = target.model;
     if (control.output == ControlOutput::Visibility) {
-        effect->SetBool(control.param, model && model->passPlanScratch().flag);
+        effect->SetBool(control.param, model && model->plan().visible);
         return;
     }
 
@@ -1276,9 +1274,9 @@ void ResolveOneControl(ID3DXEffect* effect, const SasControlObject& control,
             D3DXMatrixScaling(&value, 10.0f, 10.0f, 10.0f);
         useScale = control.itemName.empty();
     } else if (control.itemName.empty()) {
-        value = model->planMatrix();
+        value = model->plan().world;
         useScale = true;
-    } else if (const int host = model->passPlanScratch().passKey; host >= 0) {
+    } else if (const int host = model->plan().hostIndex; host >= 0) {
         if (owner && owner->kind() == 0 && control.itemName == "(AttachedBone)") {
             if (target.attachedBone >= 0) {
                 value = ExpGetPmdBoneWorldMat(host, target.attachedBone);

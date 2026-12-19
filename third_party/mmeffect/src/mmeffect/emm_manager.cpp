@@ -233,7 +233,7 @@ struct SceneObject {
     ModelData* model;
     std::string path;
 
-    int order() const { return model ? model->passPlanScratch().renderOrder : 0; }
+    int order() const { return model ? model->plan().renderOrder : 0; }
     std::string key() const { return KeyName(isModel, order()); }
 };
 
@@ -290,7 +290,7 @@ void ApplyEffectToModel(ModelData* model, const std::string& effectPath)
     // time, not first draw): a scene-class effect writes its scriptClass/
     // scriptOrder into the ModelData now, so a carrier that never draws as a
     // plain object (hidden helper accessories like ray.x after a PMM load)
-    // still enters passPlanA/B and drives the repeat.
+    // still enters the scene plan and drives the repeat.
     if (loaded != nullptr && loaded->effect != nullptr) {
         MmeResolveModelEffectBinding(model);
         // [0x18000bc10-0x18000bc53] "done.\n\n" (0x1800B3AE0) closes a fresh

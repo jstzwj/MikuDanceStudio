@@ -260,7 +260,7 @@ int main() {
         REQUIRE_HR(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xffff0000, 1, 0));
 
         mme::RenderSnapshot snap{};
-        snap.enabled = 1;
+        snap.indexed = 1;
         snap.primitive_type = D3DPT_TRIANGLELIST;
         snap.vertex_count = 3;
         snap.primitive_count = 1;

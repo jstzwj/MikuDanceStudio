@@ -108,15 +108,15 @@ int main(int argc, char** argv) {
         if (resource.name == "ScnMap") scene = &resource;
     }
     if (!material || !scene || material->defaultEffectMap.empty()) return 1;
-    ctx->passPlanB.push_back(carrier);
+    ctx->postprocess.push_back(carrier);
     ctx->renderPassList.emplace_back(carrier, material, 1);
-    ctx->lastRepeatCount = 1;
+    ctx->lastRepeatCount = 2;
     REQUIRE_HR(device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, FALSE));
     REQUIRE_HR(device->BeginScene());
     // Exercise the actual repeat boundary; its private ApplyPassRecord stages
     // MaterialMap, depth and its DefaultEffect rows. With one selected turn,
     // lastRepeatCount == size avoids unrelated prior-turn resume work.
-    mme::MmePassBookkeeping(ctx);
+    mme::MmeAdvanceRenderPass(*ctx, 1);
     Com<IDirect3DSurface9> before;
     REQUIRE_HR(device->GetRenderTarget(0, &before.p));
     const bool rowsBefore = ctx->offscreenDefaultEffect == &material->defaultEffectMap;
@@ -198,10 +198,10 @@ int main(int argc, char** argv) {
     REQUIRE_HR(sentinelReadback->UnlockRect());
     REQUIRE_HR(device->SetRenderTarget(0, material->surface.Get()));
     ctx->renderPassList.emplace_back(carrier, material, 1);
-    ctx->lastRepeatCount = 1;
-    ctx->sceneEffectsFinished = 1; // Previous turn's post-effects are complete.
+    ctx->lastRepeatCount = 2;
+    ctx->sceneStage = mme::SceneStage::Finished; // Previous turn's post-effects are complete.
     REQUIRE_HR(device->BeginScene());
-    mme::MmePassBookkeeping(ctx);
+    mme::MmeAdvanceRenderPass(*ctx, 1);
     REQUIRE_HR(device->EndScene());
     REQUIRE_HR(device->GetRenderTargetData(scene->surface.Get(), sentinelReadback.p));
     REQUIRE_HR(sentinelReadback->LockRect(&locked, nullptr, D3DLOCK_READONLY));

@@ -55,10 +55,10 @@ void TestPlanMatrix() {
             CHECK(state.world.m[r][c] == (r == c ? 1.0f : 0.0f));
     state.world.m[3][0] = 17.0f;
     state.renderOrder = 42;
-    state.passKey = 3;
-    state.flag = 1;
+    state.hostIndex = 3;
+    state.visible = 1;
     state = mme::ObjectPlanState{};
-    CHECK(state.renderOrder == 0 && state.passKey == -1 && state.flag == 0);
+    CHECK(state.renderOrder == 0 && state.hostIndex == -1 && state.visible == 0);
     // Identity must preserve a general homogeneous position, not collapse it
     // as the old four colorN[0] stores did.
     const float point[4] = {2, 3, 7, 1};

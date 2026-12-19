@@ -80,11 +80,6 @@ ModelData::ModelData(IDirect3DDevice9* device,
     BuildName();
     BuildNameTable();
     BuildMaterialNames();
-
-    // [L362] +0xec = 0 (the rest of the pass-plan scratch is reset per frame
-    // by MME_RebuildRenderPassPlan).
-    passPlanScratch_.renderOrder = 0;
-    memset(&planMatrixCopy_, 0, sizeof(planMatrixCopy_));   // +0x190 copy
 }
 
 ModelData::~ModelData()
@@ -209,12 +204,27 @@ const int* ModelData::findNameIndex(const std::string& name) const
     return &it->second;
 }
 
-void ModelData::ResetPassPlanScratch()
+void ModelData::resetFrame()
 {
-    // [0x18005b9e0 L84-97] per-model scratch reset performed by
-    // MME_RebuildRenderPassPlan: +0xec = 0, +0xf0 = -1, +0xf4 = 0,
-    // zero 0xf8..0x137 then set +0xf8/+0x10c/+0x120/+0x134 = 1.0f.
-    passPlanScratch_ = ObjectPlanState{};
+    resetPass();
+    plan_ = {};
+}
+
+void ModelData::resetPass()
+{
+    drawTypeIndex_ = -1;
+    snapshot_.subset_index = -1;
+    snapshot_.draw_type = 1;
+    snapshot_.draw_type_index = 0;
+    snapshot_.binding_context = nullptr;
+    snapshot_.base_texture = nullptr;
+    snapshot_.toon_texture = nullptr;
+    snapshot_.sphere_texture = nullptr;
+    snapshot_.sphere_mode = 0;
+    snapshot_.toon_used = 0;
+    snapshot_.effect_file_used = 0;
+    snapshot_.base_texture_present = 0;
+    endSceneRun();
 }
 
 } // namespace mme

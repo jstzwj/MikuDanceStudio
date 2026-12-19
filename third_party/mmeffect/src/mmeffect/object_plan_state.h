@@ -4,12 +4,10 @@
 
 namespace mme {
 
-// Original ModelData +ec..+137: drawing order, host index, visibility and
-// an ordinary world matrix. The four 1.0 stores are its diagonal, not colors.
 struct ObjectPlanState {
     int renderOrder = 0;
-    int passKey = -1;
-    unsigned char flag = 0;
+    int hostIndex = -1;
+    bool visible = false;
     D3DMATRIX world = Identity();
 
     static D3DMATRIX Identity() {

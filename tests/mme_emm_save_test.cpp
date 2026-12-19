@@ -87,9 +87,9 @@ void Run() {
           "GUI labels retain subset number, cached localized name and Unicode fallback");
     // A real GUI save with one loaded model writes Pmd1, not Pmd0. Keys
     // follow the absolute display order, including mixed object types.
-    pmd->passPlanScratch().renderOrder = 1;
-    carrier->passPlanScratch().renderOrder = 0;
-    other->passPlanScratch().renderOrder = 2;
+    pmd->setPlan({1});
+    carrier->setPlan({0});
+    other->setPlan({2});
     const std::string main = "C:\\effects\\Main\\main.fx";
     pmd->setEffectFile(main);
     other->setEffectFile(main);
@@ -178,9 +178,9 @@ void Run() {
     Check(!Entry(saved.effectSections().front(), "Acs2").hasShow,
           "reset clears visibility row presence");
 
-    pmd->passPlanScratch().renderOrder = 10;
-    carrier->passPlanScratch().renderOrder = 20;
-    other->passPlanScratch().renderOrder = 30;
+    pmd->setPlan({10});
+    carrier->setPlan({20});
+    other->setPlan({30});
     binding->offscreenTurns["MaterialMap"] = 7;
     auto* nestedBinding = new mme::MaterialBinding;
     nestedBinding->sas = &nestedEffect;
@@ -237,9 +237,9 @@ void Run() {
     unresolved.entries.push_back(scoped);
     incoming.SetOwnerSections({unresolved});
     Check(incoming.Save(output.c_str()), "write reordered incoming mapping");
-    pmd->passPlanScratch().renderOrder = 2;
-    carrier->passPlanScratch().renderOrder = 3;
-    other->passPlanScratch().renderOrder = 1;
+    pmd->setPlan({2});
+    carrier->setPlan({3});
+    other->setPlan({1});
     Check(mme::MmeEmmLoad(output.c_str()), "apply mapping without D3D");
     Check(!other->shown() && other->shownRecorded() && carrier->shown() &&
               !carrier->shownRecorded(),

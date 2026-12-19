@@ -19,7 +19,7 @@ namespace mme {
 
 struct RenderSnapshot {
     // ---- +0x00 ----
-    uint8_t  enabled;               // +0x00 [18005d340] 1 = record built (indexed path), 0 = DrawPrimitive path
+    uint8_t  indexed;
     uint8_t  pad00[3];
     // ---- +0x04 : indexed-draw arguments ----
     uint32_t primitive_type;        // +0x04 D3DPRIMITIVETYPE
@@ -30,8 +30,7 @@ struct RenderSnapshot {
     uint32_t primitive_count;       // +0x18
     uint32_t reserved_01c;          // +0x1c (uninitialized in the original record)
     // ---- +0x20 ----
-    void*    binding_context;       // +0x20 MME draw/binding context (FUN_180055690 result, ctx+0x68 pool);
-                                    //        stored into ModelData+0x158 for cached snapshots [180059ba0]
+    IDirect3DStateBlock9* binding_context; // Borrowed from the current frame.
 #ifndef _WIN64
     uint32_t pad_ptr_20;            // x86: 4-byte pointers; explicit padding restores the x64 offset grid
 #endif
@@ -79,6 +78,16 @@ struct RenderSnapshot {
     // ---- +0x218 ----
     int32_t  transparent;           // +0x218 transp bool (DAT_1800d9b90) [L138]
     uint32_t reserved_21c;          // +0x21c tail padding
+
+    HRESULT draw(IDirect3DDevice9* device) const
+    {
+        if (indexed)
+            return drawIndexed(device);
+        if (!device)
+            return E_POINTER;
+        return device->DrawPrimitive(static_cast<D3DPRIMITIVETYPE>(primitive_type),
+                                     start_index, primitive_count);
+    }
 
     HRESULT drawIndexed(IDirect3DDevice9* device) const
     {

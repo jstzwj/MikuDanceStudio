@@ -334,6 +334,7 @@ add_library(MMEffect STATIC
     third_party/mmeffect/src/mmeffect/mme_util.cpp
     third_party/mmeffect/src/mmeffect/model_data.cpp
     third_party/mmeffect/src/mmeffect/pass_planner.cpp
+    third_party/mmeffect/src/mmeffect/render_plan.cpp
     third_party/mmeffect/src/mmeffect/render_snapshot.cpp
     third_party/mmeffect/src/mmeffect/sas_script.cpp
     third_party/mmeffect/src/mmeffect/sas_exec.cpp

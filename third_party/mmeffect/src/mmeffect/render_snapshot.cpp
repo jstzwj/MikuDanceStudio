@@ -8,7 +8,6 @@
 #include "model_data.h"
 #include "mme_context.h"
 #include "mme_globals.h"
-#include "pass_planner.h"   // MmeAcquireBindingContext (FUN_180055690)
 
 namespace mme {
 
@@ -128,7 +127,7 @@ void MmeCaptureCurrentRenderState(ModelData* model, RenderSnapshot* snap)
             memcpy(&snap->light_view_projection, &m, sizeof(D3DMATRIX));  // +0x158 [L107]
             if (model != nullptr && model->kind() == 0) {
                 // Accessory world matrix from the current render plan.
-                snap->model_world = model->planMatrix();
+                snap->model_world = model->plan().world;
                 memset(&m, 0, sizeof(m));
                 effect->GetMatrix(g_paramHandles[kParamMatWorld], &m);
                 memcpy(&snap->effect_world, &m, sizeof(D3DMATRIX));           // +0x98 [L110]
@@ -207,20 +206,12 @@ void MmeUpdateModelRenderSnapshot(ModelData* model, RenderSnapshot* snap)
     default: return;
     }
 
-    // [L36-42] for render-class 1/2 models with a negative cached subset
-    // index: cache the record into ModelData+0x138 (0x220 memcpy) and store
-    // the binding context at snapshot+0x20 (= ModelData+0x158).
+    // Scene scripts replay the first subset's device state for this turn.
     if ((model->renderClass() == 1 || model->renderClass() == 2) &&
         model->snapshot().subset_index < 0) {
         MmeContext* ctx = MmeGetContext();
         model->snapshot() = *snap;                       // [L38]
-        void* bindingContext = MmeAcquireBindingContext(ctx);          // [L39 FUN_180055690]
-        model->snapshot().binding_context = bindingContext;            // [L40]
-        // [L41] the original Captures the state block via vtable slot 0x20
-        // (standard IDirect3DStateBlock9 layout); the port Captures here.
-        if (bindingContext != nullptr) {
-            static_cast<IDirect3DStateBlock9*>(bindingContext)->Capture();
-        }
+        model->snapshot().binding_context = ctx ? ctx->stateBlocks.capture() : nullptr;
     }
 }
 
