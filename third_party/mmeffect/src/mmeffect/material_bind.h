@@ -88,25 +88,10 @@ struct MaterialBinding {
     std::map<std::string, unsigned int> offscreenTurns;
     // Retain edits while a source file is missing or being recompiled.
     std::map<std::string, OffscreenOverrides> pendingOverrides;
-    std::map<std::string, D3DXHANDLE, std::less<>> namedHandles;
+    std::optional<SasBindings> standaloneBindings;
     SasEffect* sas = nullptr;
     int sceneTechIndex = -1;
     SasTechniqueTable drawTechniques;
-
-    struct Parameter {
-        D3DXHANDLE handle;
-        SasSemanticId semantic;
-        UINT columns;
-        bool light;
-    };
-    std::vector<Parameter> modelParameters;
-    std::vector<Parameter> passParameters;
-    bool parametersResolved = false;
-
-    D3DXHANDLE named(const char* name) const {
-        const auto it = namedHandles.find(name);
-        return it == namedHandles.end() ? nullptr : it->second;
-    }
 };
 
 MaterialBinding* MmePrepareModelDraw(ModelData* model, const RenderSnapshot& snap);
@@ -201,10 +186,7 @@ bool MmeHasOffscreenDefaultEffectRow(ModelData* model, int subsetIndex = -1);
 // model must not be drawn into the offscreen target at all.
 bool MmeOffscreenDefaultEffectHides(ModelData* model, int subsetIndex = -1);
 
-// Per-frame CONTROLOBJECT resolution for every assignment (the original's
-// EffectFrameParamSetter walk, sub_180057BC0): resolve each control
-// parameter's object/item against the live ModelData name tables and push
-// the value into the effect. Called once per frame from the pass planner.
+// Update object controls and TEXTUREVALUE parameters once per assignment each frame.
 void MmeUpdateControlObjects(ModelData* model, MaterialBinding* binding,
                              ModelData* offscreenOwner);
 

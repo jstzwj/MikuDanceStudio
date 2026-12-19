@@ -23,7 +23,8 @@ private:
     std::vector<std::pair<const char*, D3DXHANDLE>> annotations_;
 };
 
-bool RegisterAnimation(const SasParameter& param);
-bool RegisterTextureValue(const SasParameter& param);
+bool SasRegisterParameters(SasEffect& sas, UINT count);
+SasBindings SasResolveBindings(ID3DXEffect* effect);
+bool SasRegisterResource(const SasParameter& parameter, SasSemanticId semantic);
 
 } // namespace mme

@@ -121,8 +121,8 @@ int main(int argc, char** argv) {
     REQUIRE_HR(device->GetRenderTarget(0, &before.p));
     const bool rowsBefore = ctx->offscreenDefaultEffect == &material->defaultEffectMap;
     std::printf("After repeat boundary: MaterialMap RT=%d, MaterialMap rows=%d\n",
-        before.p == material->surface, rowsBefore);
-    if (before.p != material->surface || !rowsBefore) return 1;
+        before.p == material->surface.Get(), rowsBefore);
+    if (before.p != material->surface.Get() || !rowsBefore) return 1;
     // A declared resource must not bypass its explicit self=hide row.
     if (!mme::MmeOffscreenDefaultEffectHides(carrier) ||
         mme::MmeFindMaterialBinding(0, carrier, -1, true) != nullptr) {
@@ -168,13 +168,13 @@ int main(int argc, char** argv) {
     REQUIRE_HR(device->GetRenderTarget(0, &after.p));
     const bool rowsAfter = ctx->offscreenDefaultEffect == &material->defaultEffectMap;
     std::printf("After first-draw choreography: MaterialMap RT=%d, ScnMap RT=%d, MaterialMap rows=%d, runFailed=%d\n",
-        after.p == material->surface, after.p == scene->surface, rowsAfter, sas->runFailed);
+        after.p == material->surface.Get(), after.p == scene->surface.Get(), rowsAfter, sas->runFailed);
     std::fputs(mme::SasGetLog(sas), stdout);
     REQUIRE_HR(device->EndScene());
     if (sas->runFailed) return 1;
     // This is the intended invariant, so the current bug produces a failing
     // regression rather than a test that blesses the broken implementation.
-    if (after.p != material->surface || !rowsAfter) {
+    if (after.p != material->surface.Get() || !rowsAfter) {
         std::fprintf(stderr, "Offscreen turn lost its render target or DefaultEffect rows before object drawing\n");
         return 1;
     }
@@ -188,22 +188,22 @@ int main(int argc, char** argv) {
     REQUIRE_HR(scene->surface->GetDesc(&sceneDesc));
     REQUIRE_HR(device->CreateOffscreenPlainSurface(sceneDesc.Width, sceneDesc.Height,
         sceneDesc.Format, D3DPOOL_SYSTEMMEM, &sentinelReadback.p, nullptr));
-    REQUIRE_HR(device->SetRenderTarget(0, scene->surface));
+    REQUIRE_HR(device->SetRenderTarget(0, scene->surface.Get()));
     REQUIRE_HR(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xffff00ff, 1.0f, 0));
-    REQUIRE_HR(device->GetRenderTargetData(scene->surface, sentinelReadback.p));
+    REQUIRE_HR(device->GetRenderTargetData(scene->surface.Get(), sentinelReadback.p));
     unsigned char sentinel[8] = {};
     D3DLOCKED_RECT locked = {};
     REQUIRE_HR(sentinelReadback->LockRect(&locked, nullptr, D3DLOCK_READONLY));
     std::memcpy(sentinel, locked.pBits, sizeof(sentinel));
     REQUIRE_HR(sentinelReadback->UnlockRect());
-    REQUIRE_HR(device->SetRenderTarget(0, material->surface));
+    REQUIRE_HR(device->SetRenderTarget(0, material->surface.Get()));
     ctx->renderPassList.emplace_back(carrier, material, 1);
     ctx->lastRepeatCount = 1;
     ctx->sceneEffectsFinished = 1; // Previous turn's post-effects are complete.
     REQUIRE_HR(device->BeginScene());
     mme::MmePassBookkeeping(ctx);
     REQUIRE_HR(device->EndScene());
-    REQUIRE_HR(device->GetRenderTargetData(scene->surface, sentinelReadback.p));
+    REQUIRE_HR(device->GetRenderTargetData(scene->surface.Get(), sentinelReadback.p));
     REQUIRE_HR(sentinelReadback->LockRect(&locked, nullptr, D3DLOCK_READONLY));
     const bool sceneUntouched = std::memcmp(sentinel, locked.pBits, sizeof(sentinel)) == 0;
     REQUIRE_HR(sentinelReadback->UnlockRect());

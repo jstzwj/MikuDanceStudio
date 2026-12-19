@@ -135,7 +135,7 @@ std::vector<OffscreenTab> DlgCollectOffscreenTabs()
         if (!binding || !binding->sas || binding->offscreenTurns.empty())
             continue;
         for (const auto& resource : binding->sas->resources) {
-            if (resource.semanticId != 0x2E)
+            if (resource.semanticId != kSasOffScreenRenderTarget)
                 continue;
             const auto turn = binding->offscreenTurns.find(resource.name);
             if (turn != binding->offscreenTurns.end() && turn->second)
@@ -172,7 +172,7 @@ std::optional<MmeAssignmentTarget> DlgCurrentTarget()
         if (it == binding->offscreenTurns.end() || it->second != turn)
             continue;
         for (auto& resource : binding->sas->resources)
-            if (resource.semanticId == 0x2E && resource.name == tab->name)
+            if (resource.semanticId == kSasOffScreenRenderTarget && resource.name == tab->name)
                 return MmeAssignmentTarget{entry.first.model, &resource};
     }
     return std::nullopt;

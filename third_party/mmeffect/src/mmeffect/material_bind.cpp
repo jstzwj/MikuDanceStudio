@@ -1,4 +1,5 @@
 // material_bind.cpp - see material_bind.h
+#include "sas_parameters.h"
 #include "material_bind.h"
 
 #include <algorithm>
@@ -188,14 +189,14 @@ static void TransferOffscreenAssignments(MaterialBinding& old, MaterialBinding& 
     next.pendingOverrides = std::move(old.pendingOverrides);
     if (old.sas) {
         for (auto& resource : old.sas->resources) {
-            if (resource.semanticId == 0x2E && !resource.empty())
+            if (resource.semanticId == kSasOffScreenRenderTarget && !resource.empty())
                 next.pendingOverrides[resource.name] = std::move(resource);
         }
     }
     if (!next.sas)
         return;
     for (auto& resource : next.sas->resources) {
-        if (resource.semanticId != 0x2E)
+        if (resource.semanticId != kSasOffScreenRenderTarget)
             continue;
         const auto saved = next.pendingOverrides.find(resource.name);
         if (saved != next.pendingOverrides.end())
@@ -574,7 +575,7 @@ static ModelData* MmeOffscreenDefaultEffectOwner(MmeContext* ctx)
         }
         SasEffect* sas = binding->sas;
         for (size_t r = 0; r < sas->resources.size(); ++r) {
-            if (sas->resources[r].semanticId == 0x2E &&
+            if (sas->resources[r].semanticId == kSasOffScreenRenderTarget &&
                 &sas->resources[r].defaultEffectMap ==
                     ctx->offscreenDefaultEffect) {
                 if (binding->sceneTechIndex >= 0) {
@@ -833,48 +834,17 @@ static void BindMaterialParameter(ModelData* model, ID3DXEffect* effect, const R
     effect->SetFloatArray(handle, value, (std::min)(count, 4));
 }
 
-namespace {
-
-void ResolveParameters(MaterialBinding& binding)
+static const SasBindings& Parameters(MaterialBinding& binding)
 {
-    ID3DXEffect* effect = binding.effect;
-    D3DXEFFECT_DESC desc{};
-    if (FAILED(effect->GetDesc(&desc)))
-        return;
-
-    for (UINT i = 0; i < desc.Parameters; ++i) {
-        auto handle = effect->GetParameter(nullptr, i);
-        D3DXPARAMETER_DESC pd{};
-        if (!handle || FAILED(effect->GetParameterDesc(handle, &pd)))
-            continue;
-        const auto semantic = SasParameterSemantic(pd);
-        if (semantic == kSasUnknownSemantic) {
-            if (const char* name = SasNamedParameter(pd))
-                binding.namedHandles[name] = handle;
-            continue;
-        }
-
-        LPCSTR object = nullptr;
-        auto annotation = effect->GetAnnotationByName(handle, "Object");
-        if (annotation)
-            effect->GetString(annotation, &object);
-        const bool light = object && (!_stricmp(object, "Light") || !_stricmp(object, "Light0"));
-        const bool lightColor = light && (semantic == kSasDiffuse || semantic == kSasAmbient ||
-                                          semantic == kSasSpecular);
-        const bool material = !lightColor && semantic >= kSasDiffuse && semantic <= kSasSpecularPower;
-        const bool texture = semantic >= kSasMaterialTexture && semantic <= kSasMaterialToonTexture;
-        const bool modulation = semantic >= kSasAddingTexture && semantic <= kSasMultiplyingSphereTexture;
-        auto& parameters = material || texture || modulation || semantic == kSasGroundShadowColor
-            ? binding.passParameters : binding.modelParameters;
-        parameters.push_back({handle, semantic, pd.Columns, light});
-    }
-    binding.parametersResolved = true;
+    if (binding.sas)
+        return binding.sas->bindings;
+    if (!binding.standaloneBindings)
+        binding.standaloneBindings = SasResolveBindings(binding.effect);
+    return *binding.standaloneBindings;
 }
 
-}  // namespace
-
 static void BindSemanticParameters(ModelData* model, ID3DXEffect* effect, const RenderSnapshot& snap,
-                                   const std::vector<MaterialBinding::Parameter>& parameters);
+                                   const std::vector<SasRuntimeParameter>& parameters);
 
 void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap)
 {
@@ -882,11 +852,10 @@ void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const Re
         return;
     }
     ID3DXEffect* effect = binding->effect;
-    if (!binding->parametersResolved)
-        ResolveParameters(*binding);
+    const auto& parameters = Parameters(*binding);
 
     auto matrix = [&](const char* name, const D3DMATRIX& value) {
-        if (auto h = binding->named(name)) {
+        if (auto h = parameters.named(name)) {
             const D3DXMATRIX data(value);
             effect->SetMatrix(h, &data);
         }
@@ -895,32 +864,32 @@ void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const Re
     matrix("matWorldViewProj", snap.world_view_projection);
     matrix("matLightViewProj", snap.light_view_projection);
     matrix("matRotate", snap.rotation);
-    if (auto h = binding->named("LightDir")) {
+    if (auto h = parameters.named("LightDir")) {
         const auto& direction = g_cachedLight.Direction;
         const D3DXVECTOR4 light(direction.x, direction.y, direction.z, 0.0f);
         effect->SetVector(h, &light);
     }
-    if (auto h = binding->named("parthf")) {
+    if (auto h = parameters.named("parthf")) {
         BOOL value = FALSE;
         if (auto* current = static_cast<ID3DXEffect*>(GetCurrentEffect()))
             current->GetBool(g_paramHandles[kParamParthf], &value);
         effect->SetBool(h, value);
     }
-    if (auto h = binding->named("transp"))
+    if (auto h = parameters.named("transp"))
         effect->SetBool(h, snap.transparent);
-    if (auto h = binding->named("opadd"))
+    if (auto h = parameters.named("opadd"))
         effect->SetBool(h, GetBlendMode() == 1);
-    D3DXHANDLE handle = binding->named("VertexCount");
+    D3DXHANDLE handle = parameters.named("VertexCount");
     if (handle != nullptr) {
         effect->SetInt(handle, model->cachedPerVertexValue() >= 0
                                    ? model->cachedPerVertexValue() : 0);
     }
-    handle = binding->named("SubsetCount");
+    handle = parameters.named("SubsetCount");
     if (handle != nullptr) {
         effect->SetInt(handle, model->materialCount());
     }
 
-    BindSemanticParameters(model, effect, snap, binding->modelParameters);
+    BindSemanticParameters(model, effect, snap, parameters.model);
 }
 
 void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap)
@@ -929,11 +898,10 @@ void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const Ren
         return;
     }
     ID3DXEffect* effect = binding->effect;
-    if (!binding->parametersResolved)
-        ResolveParameters(*binding);
+    const auto& parameters = Parameters(*binding);
 
     auto color = [&](const char* name, const D3DCOLORVALUE& value) {
-        if (auto h = binding->named(name)) {
+        if (auto h = parameters.named(name)) {
             const D3DXVECTOR4 data(value.r, value.g, value.b, value.a);
             effect->SetVector(h, &data);
         }
@@ -942,7 +910,7 @@ void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const Ren
         color("EgColor", snap.edge_color);
         color("SpcColor", snap.specular_color);
         color("DifColor", snap.diffuse_color);
-    } else if (binding->named("EgColor") || binding->named("SpcColor") || binding->named("DifColor")) {
+    } else if (parameters.named("EgColor") || parameters.named("SpcColor") || parameters.named("DifColor")) {
         ComPtr<IDirect3DDevice9> device;
         if (SUCCEEDED(effect->GetDevice(&device)) && device) {
             D3DMATERIAL9 mat{};
@@ -959,22 +927,22 @@ void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const Ren
                                light.Diffuse.b * mat.Diffuse.b, 1.0f});
         }
     }
-    BindMaterialParameter(model, effect, snap, kSasToonColor, binding->named("ToonColor"), 4);
+    BindMaterialParameter(model, effect, snap, kSasToonColor, parameters.named("ToonColor"), 4);
     color("TexCAdd", snap.texture_add);
     color("TexCMul", snap.texture_multiply);
     color("SphCAdd", snap.sphere_add);
     color("SphCMul", snap.sphere_multiply);
-    if (auto h = binding->named("spadd"))
+    if (auto h = parameters.named("spadd"))
         effect->SetBool(h, snap.sphere_mode == 2);
-    if (auto h = binding->named("use_texture"))
+    if (auto h = parameters.named("use_texture"))
         effect->SetBool(h, snap.base_texture_present);
-    if (auto h = binding->named("use_spheremap"))
+    if (auto h = parameters.named("use_spheremap"))
         effect->SetBool(h, static_cast<int>(snap.sphere_mode) > 0);
-    if (auto h = binding->named("use_subtexture"))
+    if (auto h = parameters.named("use_subtexture"))
         effect->SetBool(h, snap.sphere_mode == 3);
-    if (auto h = binding->named("use_toon"))
+    if (auto h = parameters.named("use_toon"))
         effect->SetBool(h, snap.toon_used);
-    BindSemanticParameters(model, effect, snap, binding->passParameters);
+    BindSemanticParameters(model, effect, snap, parameters.material);
     if (binding->sas) {
         for (const auto& animation : binding->sas->animations)
             animation.bind(effect, g_effectTime.timeline);
@@ -983,7 +951,7 @@ void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const Ren
 
 namespace {
 
-D3DXMATRIX ParameterMatrix(const MaterialBinding::Parameter& param, const RenderSnapshot& snap)
+D3DXMATRIX ParameterMatrix(const SasRuntimeParameter& param, const RenderSnapshot& snap)
 {
     // Each matrix occupies four consecutive semantics: plain, inverse,
     // transpose and inverse transpose.
@@ -1074,7 +1042,7 @@ D3DCOLORVALUE LightColor(ModelData* model, int drawType, SasSemanticId semantic)
 }  // namespace
 
 static void BindSemanticParameters(ModelData* model, ID3DXEffect* effect, const RenderSnapshot& snap,
-                                   const std::vector<MaterialBinding::Parameter>& parameters)
+                                   const std::vector<SasRuntimeParameter>& parameters)
 {
     for (const auto& param : parameters) {
         const auto h = param.handle;

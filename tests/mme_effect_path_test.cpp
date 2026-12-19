@@ -185,14 +185,14 @@ void CheckFileTextures(IDirect3DDevice9* device, const std::filesystem::path& di
     auto clone = mme::MmeEngineCreateEffectInstance(device, source);
     Check(first && clone && first->effect != clone->effect, "independent effect instances");
     const auto& resources = first->sas->resources;
-    auto* shared = resources[0].texture;
-    Check(shared && shared == resources[1].texture && shared != resources[2].texture &&
-              shared == clone->sas->resources[0].texture, "typed texture cache and clone sharing");
-    std::weak_ptr<IDirect3DBaseTexture9> previous = resources[0].fileTexture;
+    auto* shared = resources[0].texture.get();
+    Check(shared && shared == resources[1].texture.get() && shared != resources[2].texture.get() &&
+              shared == clone->sas->resources[0].texture.get(), "typed texture cache and clone sharing");
+    std::weak_ptr<IDirect3DBaseTexture9> previous = resources[0].texture;
     std::filesystem::last_write_time(image, std::filesystem::last_write_time(image) +
                                               std::chrono::seconds(2));
     auto changed = mme::MmeEngineCreateEffectInstance(device, source);
-    Check(changed && changed->sas->resources[0].texture != shared, "updated texture file");
+    Check(changed && changed->sas->resources[0].texture.get() != shared, "updated texture file");
     mme::MmeEngineClearCaches();
     auto fresh = mme::MmeEngineLoadEffectFile(device, name);
     Check(fresh && fresh->sas && fresh->sas->resources[0].texture != changed->sas->resources[0].texture,
@@ -272,12 +272,16 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
         float3 Eye : POSITION < string Object = "Camera"; >;
         float4 Sun : DIFFUSE < string Object = "Light"; >;
         float4 Tint : MULTIPLYINGTEXTURE;
-        float3 MaterialColor : DIFFUSE;
+        float3 MaterialColor : DIFFUSE < string Object = "Geometry"; >;
         float4x4 Bone : CONTROLOBJECT < string name = "(self)"; string item = "hand"; >;
         float Morph : CONTROLOBJECT < string name = "(self)"; string item = "smile"; >;
         float T : TIME;
         float DT : ELAPSEDTIME;
         float T2 : TIME2;
+        float Synced : TIME < bool SyncInEditMode = true; >;
+        float RealDelta : ELAPSEDTIME2 < bool syncineditmode = false; >;
+        float3 MissingObject : DIFFUSE = {0.2, 0.4, 0.6};
+        float3 InvalidObject : POSITION < string Object = "Geometry"; > = {0.2, 0.4, 0.6};
         float DT2 : ELAPSEDTIME2;
         bool Visible : CONTROLOBJECT < string name = "(self)"; >;
         float3 Location : CONTROLOBJECT < string name = "(OffscreenOwner)"; >;
@@ -345,7 +349,8 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
         mme::MmeBindModelParameters(&model, &binding, snap);
         mme::MmeBindPassParameters(&model, &binding, snap);
         Check(Read(effect, "T") == time && Read(effect, "DT") == delta &&
-                  Read(effect, "T2") == cursor && Read(effect, "DT2") == dt2,
+                  Read(effect, "T2") == cursor && Read(effect, "DT2") == dt2 &&
+                  Read(effect, "Synced") == cursor && Read(effect, "RealDelta") == delta,
               "time semantics during editing, playback, seek and stop");
     };
     mme::g_effectTime = {};
@@ -364,6 +369,12 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
               matrix("Shadow")._43 == 9 && matrix("ShadowWVP")._41 == 10,
           "camera and light matrix sources");
     float v[4]{};
+    for (auto name : {"MissingObject", "InvalidObject"})
+        Check(effect->GetFloatArray(name, v, 3) == S_OK && v[1] == 0.4f,
+              "unsupported Object must preserve the original parameter");
+    Check(source->sas->log.find("annotation 'Object' is not found") != std::string::npos &&
+          source->sas->log.find("object type 'Geometry' is not supported") != std::string::npos,
+          "missing and unsupported objects produce separate warnings");
     Check(effect->GetFloatArray("Eye", v, 3) == S_OK &&
               std::abs(v[0] - 1) < 1e-5f && std::abs(v[1] - 2) < 1e-5f &&
               std::abs(v[2] - 3) < 1e-5f,

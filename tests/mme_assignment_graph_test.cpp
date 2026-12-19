@@ -281,7 +281,7 @@ int main() {
     for (const auto& turn : ctx->renderPassList) {
         ids.insert(turn.turnId);
         originalIds.push_back(turn.turnId);
-        surfaces.insert(turn.offscreen->surface);
+        surfaces.insert(turn.offscreen->surface.Get());
         check(turn.assignment && turn.assignment->sas && !mme::SasHadErrors(turn.assignment->sas),
             "Mixed-case SAS commands must parse on every instance");
         check(turn.offscreen->name == "SceneColor", "Same-name targets must keep distinct identities");

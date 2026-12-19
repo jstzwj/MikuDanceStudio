@@ -45,9 +45,10 @@
 #include <utility>
 #include <vector>
 
-#include "sas_interpreter.h"
+#include <optional>
 #include "anime_texture.h"
 #include "texture_value.h"
+#include "sas_interpreter.h"
 #include "render_targets.h"
 
 namespace mme {
@@ -140,116 +141,60 @@ struct OffscreenOverrides {
     }
 };
 
-// Texture resource object (FUN_180011960 record + FUN_1800143d0 creation).
-// Covers RENDERCOLORTARGET / RENDERDEPTHSTENCILTARGET /
-// OFFSCREENRENDERTARGET / ANIMATEDTEXTURE / plain textures (semantic id 0x2c)
-// and TEXTUREVALUE holders (Phase 3b fills the texel arrays).
-struct SasResource : OffscreenOverrides {
-    D3DXHANDLE  param = 0;
-    std::string name;
-    int         semanticId = 0;      // 0x26/0x27/0x2c/0x2d/0x2e/0x33
-    int         textureType = 0;     // D3DXPT_TEXTURE / _2D / _3D / _CUBE
-    int         reqWidth = 0;        // resolved request (viewport ratio applied)
-    int         reqHeight = 0;
-    int         reqDepth = 0;
-    bool        hasViewportRatio = false;
-    float       viewportRatio[2] = {1.0f, 1.0f};
-    int         mipLevels = 1;
-    // [sub_180011960 0x1800123bb-0x1800125ee / 0x1800129bf] the RAW
-    // "Dimensions"/"Width"/"Height" triple and "Miplevels"/"Levels" value
-    // as stored in the original record (+0x58/+0x5C/+0x6C): every component
-    // defaults to -1 (= D3DX_DEFAULT) and negative annotation values are
-    // normalized back to -1. sub_1800143D0's file-texture path
-    // (0x180015195, D3DXCreateTextureFromFileExA) passes them verbatim.
-    int         texWidth = -1;
-    int         texHeight = -1;
-    int         texMips = -1;
-    // [sub_180014270 0x1800142e7] the reset-time rebuild only touches
-    // records whose cached desc flag at +100 is set (= created in
-    // D3DPOOL_DEFAULT). MANAGED file textures survive the reset.
-    bool        defaultPool = false;
-    D3DFORMAT   format = D3DFMT_UNKNOWN;   // from "string Format" (defaults:
-                                        // A8R8G8B8; 0x27 takes the current
-                                        // depth-stencil format, D24S8 fallback)
-    // Only explicit annotations clear color or depth on entry to the offscreen turn.
-    unsigned long clearColorArgb = 0;   // +0x10 packed ARGB
-    float       clearDepth = 0.0f;      // +0x14 (annotation value; no clamp)
-    bool        antiAlias = false;      // +0x1A "AntiAlias"
-    bool        hasClearColor = false;  // +0x18 annotation present
-    bool        hasClearDepth = false;  // +0x19 annotation present
-    // [sub_1800143D0 case 46, offscreen record +8/+0x1C/+0x20] EVERY
-    // OFFSCREENRENDERTARGET gets a depth stencil paired to its texture
-    // (D3DFMT_D24S8, the created texture's own desc size/multisample,
-    // Discard=FALSE) stored at offscreen+8; the AntiAlias annotation only
-    // decides whether the CURRENT render target's MultiSampleType/Quality are
-    // mirrored into +0x1C/+0x20 (the creation call keeps using the texture's
-    // own desc values - textures cannot be multisampled, so the surface is
-    // always created with D3DMULTISAMPLE_NONE).
-    IDirect3DSurface9*     offscreenDepth = nullptr;  // +8 paired D24S8
-    D3DMULTISAMPLE_TYPE    offscreenMsType = D3DMULTISAMPLE_NONE;  // +0x1C
-    DWORD                  offscreenMsQuality = 0;               // +0x20
-    std::string description;
-    std::string defaultEffect;
-    // [sub_180011960 0x180013301-0x1800135F4, offscreen record +0x78] the
-    // DefaultEffect annotation parsed into ORDERED (key -> value) rows (the
-    // original vector's 80-byte pair elements, appended in annotation order).
-    // The key is the text before '=' trim()ed of " \t\v\r\n"; the value is
-    // "none" / "hide" / "main_default" (compared case-insensitively after
-    // trim, an empty value becoming "none") or the ABSOLUTE path of the
-    // referenced effect file resolved against the .fx directory (a row whose
-    // path cannot be opened fails the whole effect load - the original
-    // destroys the offscreen record and returns failure).
-    std::vector<std::pair<std::string, std::string>> defaultEffectMap;
-    std::shared_ptr<IDirect3DBaseTexture9> fileTexture;
-    std::string resourceName;
-    // [FUN_180011960 0x180012F43/0x180012F7D, record +0x70/+0x98] the 0x2C
-    // texture-generation path: "Function" names the shader entry point that
-    // is compiled FROM THE EFFECT'S OWN .fx FILE (pSrcFile = the loader's
-    // FullPath string at sas+0x48, NOT a separate file); "Target" is the
-    // compile profile and defaults to "tx_1_0" when the annotation is absent
-    // [0x180012FAD-0x180012FC3]. An empty Function means "not generated" -
-    // the availability check consumes it (see sas_interpreter.cpp).
-    std::string functionName;   // "Function" annotation (entry point name)
-    std::string functionTarget; // "Target" annotation (profile; tx_1_0 default)
-    IDirect3DBaseTexture9* texture = nullptr;  // created by SasEnsureResourceTexture
-    IDirect3DSurface9*     surface = nullptr;  // level 0 / face 0 surface
-
-    // [sub_18002CA80 0x18002d349-0x18002d3fe / FUN_18005c970 0x18005c9b6 /
-    // FUN_18005cac0 gate WORD / FUN_18005e210 0x18005e41b] the render-turn
-    // wrapper's two state bytes, carried on the 0x2E resource the wrapper
-    // names (wrapper+0x3C/+0x3D): the repeat-boundary apply recomputes the
-    // gate every turn as adaptive && AntiAlias && !failed, the post-effect
-    // snapshot executor latches the failure bit once sub_180001880 fails for
-    // this turn's wrapper (after which the gate stays 0 - the original keeps
-    // the latch for the wrapper's mgr-lifetime). Per turn-id granularity:
-    // one failing offscreen turn must not kill its siblings' gates.
-    unsigned char passSnapshotGate = 0;    // wrapper+0x3C
-    unsigned char passSnapshotFailed = 0;  // wrapper+0x3D (one-way latch)
-
-    // [FUN_18000B210 case 39] the unload path erases the record's entry from
-    // the process-wide depth registry (sub_18001ED20, keyed by the CURRENT
-    // texture pointer) before releasing the D3D objects. The port fires the
-    // same erase from the record destructor: a SasEffect dies only through
-    // SasUnload's `delete sas`, so this runs exactly at the original's unload
-    // point. INVARIANT: SasResource copies/moves only exist during the parse
-    // build (SasBuildResourceObject's local + the vector's relocation) - at
-    // that stage texture is still null (SasEnsureResourceTexture fills the
-    // vector elements IN PLACE afterwards and nothing appends to
-    // sas->resources after that), so only the final owner ever carries a
-    // non-null texture here and no premature erase can fire. Like the
-    // original, the 0x27 create path erases the record's CURRENT
-    // depth-registry key before releasing/replacing the old surface
-    // (sub_1800143D0 prologue 0x180014434-0x180014441), so no stale key
-    // survives a device-reset rebuild; the port mirrors this with
-    // SasUnregisterDepthSurface before the release.
-    ~SasResource();
+struct TextureDimensions {
+    int width = -1;
+    int height = -1;
+    int depth = -1;
 };
 
-// One CONTROLOBJECT parameter collected at parse time (the original resolves
-// these per frame through the ModelData "EffectFrameParamSetter" vtable,
-// sub_180057BC0). `param` is the effect parameter handle; objectName/itemName
-// come from the "Name"/"Item" string annotations [0x1800B40F8/0x1800B4100,
-// case-insensitive; Name mandatory, Item optional].
+struct SasResource : OffscreenOverrides {
+    D3DXHANDLE param = nullptr;
+    std::string name;
+    SasSemanticId semanticId = kSasTexture;
+    D3DXPARAMETER_TYPE textureType = D3DXPT_TEXTURE;
+    TextureDimensions dimensions;
+    std::optional<std::array<float, 2>> viewportRatio;
+    int mipLevels = -1;
+    D3DFORMAT format = D3DFMT_UNKNOWN;
+    std::string resourceName;
+    std::string functionName;
+    std::string functionTarget;
+
+    std::string description;
+    std::vector<std::pair<std::string, std::string>> defaultEffectMap;
+    DWORD clearColorArgb = 0;
+    float clearDepth = 0;
+    bool antiAlias = false;
+    bool hasClearColor = false;
+    bool hasClearDepth = false;
+    D3DMULTISAMPLE_TYPE offscreenMsType = D3DMULTISAMPLE_NONE;
+    DWORD offscreenMsQuality = 0;
+    unsigned char passSnapshotGate = 0;
+    unsigned char passSnapshotFailed = 0;
+
+    Microsoft::WRL::ComPtr<IDirect3DSurface9> surface;
+    Microsoft::WRL::ComPtr<IDirect3DSurface9> offscreenDepth;
+    std::shared_ptr<IDirect3DBaseTexture9> texture;
+};
+
+struct SasRuntimeParameter {
+    D3DXHANDLE handle;
+    SasSemanticId semantic;
+    UINT columns;
+    bool light;
+};
+
+struct SasBindings {
+    std::vector<SasRuntimeParameter> model;
+    std::vector<SasRuntimeParameter> material;
+    std::map<std::string, D3DXHANDLE, std::less<>> names;
+
+    D3DXHANDLE named(const char* name) const {
+        auto it = names.find(name);
+        return it == names.end() ? nullptr : it->second;
+    }
+};
+
 enum class ControlOutput { Visibility, Scalar, Vector3, Vector4, Matrix };
 
 struct SasControlObject {
@@ -333,7 +278,8 @@ struct SasEffect {
     // annotation is present and a string - NOT "Script= order first".
     std::vector<D3DXHANDLE>  techniqueOrder;
     std::vector<SasTechnique> techniques;
-    std::vector<SasResource>  resources;       // sas+0x1b8
+    SasBindings bindings;
+    std::vector<SasResource> resources;
     std::vector<AnimationBinding> animations;
     std::vector<TextureValue> textureValues;
     std::vector<SasControlObject> controls;    // CONTROLOBJECT parameters

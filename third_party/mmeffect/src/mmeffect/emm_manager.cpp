@@ -705,7 +705,7 @@ void ApplyOwnerSections(const std::vector<EmmEffectSection> &sections,
                 continue;
             for (auto &resource : binding->sas->resources)
             {
-                if (resource.semanticId != 0x2E || resource.name != section.baseName)
+                if (resource.semanticId != kSasOffScreenRenderTarget || resource.name != section.baseName)
                     continue;
                 unsigned &turn = binding->offscreenTurns[resource.name];
                 if (!turn)
@@ -752,7 +752,7 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<SceneObject
                     continue;
                 std::map<std::string, SasResource *> resources;
                 for (auto &resource : binding->sas->resources)
-                    if (resource.semanticId == 0x2E)
+                    if (resource.semanticId == kSasOffScreenRenderTarget)
                         resources[resource.name] = &resource;
                 for (const auto &named : resources)
                 {
@@ -1171,7 +1171,7 @@ std::shared_ptr<MmeAssignmentSnapshot> MmeCaptureAssignments()
         auto rows = binding->pendingOverrides;
         if (binding->sas) {
             for (const auto& resource : binding->sas->resources)
-                if (resource.semanticId == 0x2E)
+                if (resource.semanticId == kSasOffScreenRenderTarget)
                     rows[resource.name] = resource;
         }
         if (!rows.empty())
@@ -1259,7 +1259,7 @@ void MmeRestoreAssignments(const MmeAssignmentSnapshot& snapshot)
             continue;
         }
         for (auto& resource : binding->sas->resources) {
-            if (resource.semanticId != 0x2E)
+            if (resource.semanticId != kSasOffScreenRenderTarget)
                 continue;
             const auto saved = row.overrides.find(resource.name);
             if (saved != row.overrides.end())

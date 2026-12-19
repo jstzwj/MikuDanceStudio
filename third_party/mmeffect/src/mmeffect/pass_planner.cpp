@@ -594,7 +594,7 @@ void MmeSortPlanObjects(MmeContext* ctx,
             SasRefreshViewport(binding->sas, ctx->device);
             MmeUpdateControlObjects(model, binding, parent ? parent->item.carrier : nullptr);
             for (auto& resource : binding->sas->resources) {
-                if (resource.semanticId != 0x2E) continue;
+                if (resource.semanticId != kSasOffScreenRenderTarget) continue;
                 // A recursive assignment gets a fresh instance and ID on every turn.
                 // Only cut the back edge, keeping sibling targets independent.
                 if (parent && parent->contains(model, *binding, resource)) continue;
@@ -1245,8 +1245,8 @@ static void BeginOffscreenTurn(MmeContext* ctx)
     device->GetRenderState(D3DRS_MULTISAMPLEANTIALIAS, &multisample);
     offscreen->passSnapshotGate = multisample && offscreen->antiAlias && !offscreen->passSnapshotFailed;
 
-    device->SetRenderTarget(0, offscreen->surface);
-    device->SetDepthStencilSurface(offscreen->offscreenDepth);
+    device->SetRenderTarget(0, offscreen->surface.Get());
+    device->SetDepthStencilSurface(offscreen->offscreenDepth.Get());
     D3DVIEWPORT9 viewport{};
     device->GetViewport(&viewport);
     viewport.X = 0;

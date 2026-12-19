@@ -451,7 +451,7 @@ std::vector<DWORD> CheckOffscreen(Fixture& f) {
         Hr(f.device->CreateOffscreenPlainSurface(64, 64, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM,
                                                  copy.Out(), nullptr),
            "offscreen readback");
-        Hr(f.device->GetRenderTargetData(resource.surface, copy.p), "offscreen copy");
+        Hr(f.device->GetRenderTargetData(resource.surface.Get(), copy.p), "offscreen copy");
         D3DLOCKED_RECT lock{};
         Hr(copy->LockRect(&lock, nullptr, D3DLOCK_READONLY), "offscreen lock");
         std::set<DWORD> colors;

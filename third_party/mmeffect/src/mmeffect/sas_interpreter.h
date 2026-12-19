@@ -1,25 +1,3 @@
-// sas_interpreter.h - public interface of the MMEffect SAS interpreter
-// (Standard Attachments and Semantics effect-script engine).
-//
-// Reconstruction of the MMEffect.dll (MikuMikuEffect 0.37, x64) SAS region
-// 0x18000C000-0x18001E000. Evidence:
-//   - FUN_18000c470 [0x18000c470] STANDARDSGLOBAL scan + parameter validation
-//   - FUN_18000f3a0 [0x18000f3a0] semantic -> resource-object dispatch
-//   - FUN_180011960 [0x180011960] resource object build (ResourceType/format/
-//     dimensions/clear annotations of RENDERCOLORTARGET /
-//     RENDERDEPTHSTENCILTARGET / OFFSCREENRENDERTARGET / ANIMATEDTEXTURE)
-//   - FUN_1800143d0 [0x1800143d0] texture creation + hardware capability checks
-//   - FUN_1800169d0 [0x1800169d0] per-technique scan (MmdPass/UseTexture/
-//     UseSpheremap/UseToon/Subset/Script annotations)
-//   - FUN_180017a80 [0x180017a80] per-pass scan (shader version mix, PSIZE15,
-//     pass Script annotation)
-//   - FUN_180018200 [0x180018200] script compiler / command executor
-//     (implemented in sas_exec.cpp; see sas_exec.h)
-//
-// This header is self-contained: it needs only <d3d9.h>, <d3dx9.h>, <string>.
-// The parent (effect_engine.cpp) calls SasParse right after
-// D3DXCreateEffectFromFileW succeeds and SasUnload on unload; the pass planner
-// queries the technique/pass model and drives the step/resume walk.
 #ifndef MME_SAS_INTERPRETER_H_
 #define MME_SAS_INTERPRETER_H_
 
@@ -80,6 +58,7 @@ enum SasSemanticId {
     kSasMaterialTexture = 0x29,
     kSasMaterialSphereMap = 0x2A,
     kSasMaterialToonTexture = 0x2B,
+    kSasTexture = 0x2C,
     kSasAnimatedTexture = 0x2D,
     kSasOffScreenRenderTarget = 0x2E,
     kSasMousePosition = 0x2F,
@@ -93,10 +72,6 @@ enum SasSemanticId {
     kSasMultiplyingSphereTexture = 0x4D,
     kSasGroundShadowColor = 0x4E,
 };
-
-SasSemanticId SasParameterSemantic(const D3DXPARAMETER_DESC& parameter);
-const char* SasNamedParameter(const D3DXPARAMETER_DESC& parameter);
-  // opaque parsed representation (defined in sas_exec.h)
 
 // [0x18000c470 L12055-12139] STANDARDSGLOBAL "ScriptClass" annotation values.
 // Stored at sas+0x30 in the original (0=object, 1=scene, 2=sceneorobject).
@@ -124,28 +99,16 @@ enum SasMmdPass {
     kSasPassZplot = 4      // "zplot"     - z-plot draw
 };
 
-// Parse (validate + model) an effect after D3DXCreateEffectFromFileW
-// succeeded. Port of FUN_18000c470 (+ FUN_1800169d0/FUN_180017a80 scans that
-// build the technique/pass model). Every error/warning the original appends to
-// its per-effect log string (sas+0x70) is appended to the returned object's
-// log; retrieve it with SasGetLog. Returns nullptr when the effect is
-// unusable (invalid SAS version / bad ScriptClass / ScriptOrder / a hard
-// parameter error), mirroring the original's failure path at 0x18000ea41.
-//   effect    - the live ID3DXEffect (annotation reads go to the real object)
-//   pathAnsi  - effect file path as requested from the loader (log context)
-//   device    - device the effect was created against (texture creation)
+// The caller owns the effect. Failed loads return the accumulated diagnostics.
 SasEffect* SasParse(ID3DXEffect* effect, const std::string& pathAnsi,
                     IDirect3DDevice9* device, std::string* outFailureLog = nullptr);
 
-// [FUN_18000b210 unload path] release the parsed representation. Does NOT
-// release the ID3DXEffect (owned by effect_engine).
 void SasUnload(SasEffect* sas);
 
 // Restore default-pool resources after the effect has processed OnResetDevice.
 HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device);
 
-// FUN_18000B880 checks the viewport even when source hot reload is disabled.
-// Rebuild default-pool resources when its width or height changes.
+// Only resources whose size depends on the viewport are refreshed.
 void SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device);
 
 // Lost-device half for resources created in D3DPOOL_DEFAULT. Must run before

@@ -106,16 +106,6 @@ bool SasFindDepthSurface(IDirect3DBaseTexture9* texture,
     return true;
 }
 
-// [FUN_18000B210 case 39 -> sub_18001ED20] the record destructor's registry
-// erase (see the SasResource declaration note): only a 0x27 record that owns
-// a live texture erases; parse-time copies carry null textures by the
-// SasResource invariant documented in the header.
-SasResource::~SasResource() {
-    if (semanticId == 0x27 && texture != nullptr) {
-        SasUnregisterDepthSurface(texture);
-    }
-}
-
 // ===========================================================================
 // Logging
 // ===========================================================================

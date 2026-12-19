@@ -108,7 +108,7 @@ void Run() {
     for (const char* name : names) {
         mme::SasResource resource;
         resource.name = name;
-        resource.semanticId = 0x2E;
+        resource.semanticId = mme::kSasOffScreenRenderTarget;
         if (resource.name == "MaterialMap") {
             resource.defaultEffectMap = {{"self", "hide"},
                                          {"*.pmd", "C:\\effects\\materials\\material_2.0.fx"},
@@ -190,7 +190,7 @@ void Run() {
     manager.bindings[{0, other, -1}] = secondBinding;
     mme::SasResource nested;
     nested.name = "MaterialMap";
-    nested.semanticId = 0x2E;
+    nested.semanticId = mme::kSasOffScreenRenderTarget;
     nestedEffect.resources.push_back(nested);
     secondEffect.resources.push_back(nested);
     Check(mme::MmeEmmSave(output.c_str()) && saved.Load(output.c_str()), "save nested owners");
