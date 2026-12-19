@@ -206,26 +206,20 @@ void MmeEngineOnLostDevice()
 
 HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device)
 {
-    // [0x18002de40] the reacquire half. (void)device: the original's reacquire
-    // walks the effect objects only; the 16x16 target is re-created at the
-    // OnResetDevice call site (callbacks.cpp), matching the original order.
-    HRESULT hr = S_OK;
+    HRESULT result = S_OK;
     for (const auto& live : LiveEffects()) {
-        LoadedEffect& entry = *live;
-        if (entry.effect != nullptr) {
-            HRESULT step = entry.effect->OnResetDevice();
-            if (SUCCEEDED(hr) && FAILED(step)) {
-                hr = step;   // first failure wins, like OnResetDevice's chain
-            }
+        if (live->effect) {
+            HRESULT step = live->effect->OnResetDevice();
+            if (step != S_OK)
+                result = step;
         }
-        // D3DPOOL_DEFAULT SAS resources (offscreen render targets / depth
-        // stencils) do not survive the reset - drop and re-create them, then
-        // re-bind the texture parameters (PHASE3 note #7).
-        if (entry.sas != nullptr && device != nullptr) {
-            SasRecreateResources(entry.sas, device);
+        if (live->sas && device) {
+            HRESULT step = SasRecreateResources(live->sas, device);
+            if (step != S_OK)
+                result = step;
         }
     }
-    return hr;
+    return result;
 }
 
 std::uint64_t MmeEngineQueryFileStamp(const std::string& path)
@@ -424,22 +418,6 @@ FileTexture MmeEngineCacheTexture(const TextureFileKey& key, IDirect3DBaseTextur
     FileTexture owned(texture, [](IDirect3DBaseTexture9* value) { value->Release(); });
     TextureCacheRef().insert_or_assign(key, owned);
     return owned;
-}
-
-bool MmeEngineForEachSas(bool (*visit)(void* user, SasEffect* sas), void* user)
-{
-    if (visit == nullptr) {
-        return true;
-    }
-    for (const auto& live : LiveEffects()) {
-        if (live->sas == nullptr) {
-            continue;
-        }
-        if (!visit(user, live->sas)) {
-            return false;
-        }
-    }
-    return true;
 }
 
 } // namespace mme

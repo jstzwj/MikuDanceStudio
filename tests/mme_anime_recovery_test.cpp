@@ -1,7 +1,5 @@
-// Exercise the real SetFrame and device-loss/reset walks. Only the virtual
-// texture allocator is replaced, so allocation attempts are observable without
-// depending on GPU allocation failure or dereferencing a lost texture.
-#include "../third_party/mmeffect/src/mmeffect/anime_texture.cpp"
+#include "sas_exec.h"
+
 #include <cstdio>
 
 namespace {
@@ -10,62 +8,50 @@ void Check(bool condition, const char* message) {
     if (!condition) { std::fprintf(stderr, "%s\n", message); ++failures; }
 }
 
-template<class Animation>
-class AllocationProbe final : public Animation {
+class AllocationProbe final : public mme::AnimatedTexture {
 public:
-    AllocationProbe() : Animation(nullptr, "") {
-        this->frameCount = 2;
-        this->timeline = {{0.0, 0}, {0.5, 1}};
-        this->totalDuration = 1.0;
-    }
-    HRESULT RecreateTexture() override {
-        ++allocations;
-        this->currentFrame = -1;
-        return result;
-    }
+    AllocationProbe() { timeline_ = {{0, .5}, 1}; }
     int allocations = 0;
     HRESULT result = E_OUTOFMEMORY;
+
+private:
+    HRESULT createUpload(IDirect3DDevice9*, IDirect3DTexture9**) override {
+        ++allocations;
+        return result;
+    }
+    void drawFrame(unsigned, IDirect3DTexture9*) override {}
 };
-
-template<class Animation>
-void CheckRecovery() {
-    AllocationProbe<Animation> animation;
-    mme::AnimeEntry entry;
-    entry.object = &animation;
-    mme::AnimeSetImpl impl;
-    impl.entries.push_back(&entry);
-    mme::MmeAnimatedTextureSet set;
-    set.impl = &impl;
-
-    // Texture loss does not transfer ownership of recovery to frame updates.
-    mme::MmeAnimeOnDeviceLost(&set);
-    animation.SetFrame(0.0);
-    animation.SetFrame(0.5);
-    Check(animation.allocations == 0, "SetFrame attempted implicit recovery");
-    Check(animation.CurrentFrame() == 1, "frame selection lost after texture loss");
-
-    Check(mme::MmeAnimeOnDeviceReset(&set) == E_OUTOFMEMORY,
-          "explicit reset did not propagate texture allocation failure");
-    Check(animation.allocations == 1, "reset must call allocator exactly once");
-    animation.SetFrame(0.5);
-    animation.SetFrame(0.0);
-    Check(animation.allocations == 1, "frame updates retried failed reset");
-
-    animation.result = S_OK;
-    Check(mme::MmeAnimeOnDeviceReset(&set) == S_OK,
-          "explicit reset retry failed");
-    Check(animation.allocations == 2, "explicit retry did not allocate once");
-    Check(animation.CurrentFrame() == -1, "reset did not invalidate selected frame");
-    animation.SetFrame(0.0);
-    Check(animation.CurrentFrame() == 0, "same-time frame not selected after reset");
-    Check(animation.allocations == 2, "same-time replay allocated a texture");
-    set.impl = nullptr; // fixture entries and animation are stack-owned
-}
 }
 
-int main() {
-    CheckRecovery<mme::AnimeGif>();
-    CheckRecovery<mme::AnimePng>();
-    std::printf("animated texture recovery: %d failure(s)\n", failures);
+int main()
+{
+    mme::SasEffect effect{};
+    auto addAnimation = [&]() -> AllocationProbe& {
+        auto owned = std::make_unique<AllocationProbe>();
+        auto& animation = *owned;
+        effect.animations.push_back({nullptr, nullptr, 0, 1, std::move(owned)});
+        return animation;
+    };
+    auto& first = addAnimation();
+    auto& second = addAnimation();
+    second.result = D3DERR_OUTOFVIDEOMEMORY;
+    mme::SasReleaseDeviceResources(&effect);
+    first.setFrame(0);
+    first.setFrame(.5);
+    Check(first.allocations == 0, "setFrame attempted implicit recovery");
+    Check(first.currentFrame() == 1, "frame selection lost after texture loss");
+    Check(mme::SasRecreateResources(&effect, nullptr) == second.result,
+          "reset did not return the last failure");
+    Check(first.allocations == 1 && second.allocations == 1, "reset skipped an animation");
+    first.setFrame(0);
+    Check(first.allocations == 1, "frame update retried failed reset");
+    second.result = S_OK;
+    Check(mme::SasRecreateResources(&effect, nullptr) == first.result, "success masked failure");
+    first.result = S_OK;
+    Check(mme::SasRecreateResources(&effect, nullptr) == S_OK, "explicit reset retry failed");
+    Check(first.currentFrame() == -1, "reset did not invalidate selected frame");
+    first.setFrame(0);
+    Check(first.currentFrame() == 0, "same-time frame not selected after reset");
+    Check(first.allocations == 3 && second.allocations == 3, "unexpected upload allocation");
     return failures ? 1 : 0;
 }

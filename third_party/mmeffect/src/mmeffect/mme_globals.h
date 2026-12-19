@@ -127,8 +127,6 @@ void MmeUpdateFrameTime();
 // GetSamplerState(1,7) query result.
 void MmeInitEffectEngine(IDirect3DDevice9* device, bool mipFilterAvailable);
 
-void MmeTickAnimatedTextures(MmeContext* ctx);
-
 // [0x180055b10/0x180055800/0x180055890 cluster] host UI install: menu install,
 // main-window subclass, WH_CBT hook, GdiplusStartup (GdiplusStartup lives in
 // this address cluster per subsystems.md). PHASE 2 seam (mme_ui). Returns

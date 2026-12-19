@@ -320,6 +320,7 @@ add_library(MMEffect STATIC
     third_party/mmeffect/src/mmhack/mmhack_lightmatrix.cpp
     third_party/mmeffect/src/mmhack/mmhack_getters.cpp
     third_party/mmeffect/src/mmeffect/anime_texture.cpp
+    third_party/mmeffect/src/mmeffect/texture_value.cpp
     third_party/mmeffect/src/mmeffect/callbacks.cpp
     third_party/mmeffect/src/mmeffect/effect_engine.cpp
     third_party/mmeffect/src/mmeffect/emm_manager.cpp
@@ -336,6 +337,7 @@ add_library(MMEffect STATIC
     third_party/mmeffect/src/mmeffect/render_snapshot.cpp
     third_party/mmeffect/src/mmeffect/sas_exec.cpp
     third_party/mmeffect/src/mmeffect/sas_interpreter.cpp
+    third_party/mmeffect/src/mmeffect/sas_parameters.cpp
 )
 target_include_directories(MMEffect PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/mmeffect/include
@@ -900,16 +902,15 @@ if(BUILD_TESTING)
         target_link_libraries(accessory_playback_reference_test PRIVATE
             mikudancestudio_core MMEffect dsound bcrypt)
     endif()
-    add_executable(mme_anime_timeline_test tests/mme_anime_timeline_test.cpp)
-    target_include_directories(mme_anime_timeline_test PRIVATE
-        third_party/mmeffect/include third_party/mmeffect/src/mmhack)
-    target_link_libraries(mme_anime_timeline_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME mme_anime_timeline COMMAND mme_anime_timeline_test)
-    add_executable(mme_anime_recovery_test tests/mme_anime_recovery_test.cpp)
-    target_include_directories(mme_anime_recovery_test PRIVATE
-        third_party/mmeffect/include third_party/mmeffect/src/mmhack)
-    target_link_libraries(mme_anime_recovery_test PRIVATE mikudancestudio_core MMEffect dsound)
-    add_test(NAME mme_anime_recovery COMMAND mme_anime_recovery_test)
+    foreach(name IN ITEMS mme_anime_timeline mme_anime_recovery mme_animated_texture_gpu)
+        add_executable(${name}_test tests/${name}_test.cpp)
+        target_include_directories(${name}_test PRIVATE
+            third_party/mmeffect/include third_party/mmeffect/src/mmeffect third_party/mmeffect/src/mmhack)
+        target_link_libraries(${name}_test PRIVATE mikudancestudio_core MMEffect dsound)
+        add_test(NAME ${name} COMMAND ${name}_test)
+    endforeach()
+    target_compile_definitions(mme_animated_texture_gpu_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+    set_tests_properties(mme_animated_texture_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     add_executable(mme_posteffect_message_test tests/mme_posteffect_message_test.cpp)
     target_include_directories(mme_posteffect_message_test PRIVATE
         third_party/mmeffect/include third_party/mmeffect/src/mmhack)

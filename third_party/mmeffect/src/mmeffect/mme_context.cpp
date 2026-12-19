@@ -13,7 +13,6 @@
 #include "effect_engine.h"
 #include "model_data.h"
 #include "mme_globals.h"
-#include "anime_texture.h"   // [Phase 4] MmeAnimeCreate/MmeAnimeDestroy
 
 namespace mme {
 
@@ -147,7 +146,6 @@ MmeContext::MmeContext(IDirect3DDevice9* device)
     , postClearColor(0)                   // ctx+0x3c staged clear color
     , currentBindingObject(nullptr)
     , currentBindingOffscreen(nullptr)
-    , animatedTextures(nullptr)
     , thirdDeviceRef(nullptr)
     , ownerManager(nullptr)
     , offscreenDefaultEffect(nullptr)    // offscreen DefaultEffect staging
@@ -173,13 +171,6 @@ MmeContext::MmeContext(IDirect3DDevice9* device)
         device->AddRef();
     }
     memset(&lastPlanViewport, 0, sizeof(lastPlanViewport));
-    // The original's ctx+0x240 is the turn-boundary snapshot manager (its
-    // ctor FUN_180001000 builds the two saved target sets and the snapshot
-    // cache families - modeled by the target sets and snapshotCache).
-    // The animated-texture registry is a PORT ADDITION (Phase 4,
-    // MmeAnimeCreate; see the header note).
-    animatedTextures = MmeAnimeCreate();
-    // [ctor L46] ctx+0x190 / [ctor L70] ctx+0x448 containers - Phase 2 seams.
 }
 
 void MmeContext::SetCurrentTurn(const MmeRenderPassItem* item)
@@ -225,13 +216,6 @@ MmeContext::~MmeContext()
     // the saved main target set - was already released inside
     // ReleaseBindingContextPool above, whose internal
     // ReleaseMainSnapshotCache also serves the device-reset path.)
-    // [L3406] FUN_1800011d0(ctx+0x240): animated-texture teardown
-    // (Phase 4: MmeAnimeDestroy releases the GDI+ images and D3D textures).
-    if (animatedTextures != nullptr) {
-        MmeAnimeDestroy(static_cast<MmeAnimatedTextureSet*>(animatedTextures));
-        animatedTextures = nullptr;
-    }
-
     // The ctx+0x190 background-fixup cache (device-dependent vertex buffers).
     for (std::map<IDirect3DVertexBuffer9*, IDirect3DVertexBuffer9*>::iterator it =
              backgroundFixedVbs.begin();

@@ -14,7 +14,7 @@
 //   FUN_180017a80 [0x180017a80]  pass scan (shader version mix, PSIZE15)
 #include "sas_exec.h"
 
-#include "anime_texture.h"   // MmeAnimeConstruct*/RegisterParsed (0x2D parse)
+#include "sas_parameters.h"
 #include "mme_globals.h"   // g_skipValidation (DAT_1800d99d9 - the selector's
                            // validity-byte switch at 0x18001dcb3)
 #include "mme_util.h"
@@ -367,213 +367,6 @@ static int SasBuildResourceObject(SasEffect* sas, int semanticId,
         res.textureType = 8;
     } else if (pd.Type == D3DXPT_TEXTURECUBE) {
         res.textureType = 9;
-    }
-
-    // =========================================================================
-    // [sub_18000F3A0 case 45, 0x1800100C5] ANIMATEDTEXTURE. 0x2D NEVER
-    // reaches sub_180011960 in the original (the semantic dispatch handles
-    // it fully inline), so it must NOT consume the ResourceType/Dimensions/
-    // ViewportRatio/Miplevels/Format machinery below - only ResourceName /
-    // Offset / Speed / SeekVariable are read. The CAnimeGIF / CAnimePNG
-    // object is constructed AT PARSE TIME so its error string can reject
-    // the effect load, then registered into the ctx+0x48 set (the original
-    // stores {param, param, {0x2D,count}, obj, seekParam} through
-    // sub_18001F090; the anime module owns the object from here on).
-    // Gates: `annotation absent && desc.Flags bit 0 (literal)` skips
-    // silently (0x1800100DC); sas+0x3A (a load-mode flag the port never
-    // sets - see the notes in anime_texture.h) skips everything.
-    // =========================================================================
-    if (semanticId == 0x2D) {
-        if (SasFindAnnotation(effect, param, "ResourceName") == nullptr &&
-            (pd.Flags & 1) != 0) {
-            return 2;   // literal parameter without the annotation: skip
-        }
-        std::string resourceName;
-        if (!SasGetAnnotationString(effect, param, "ResourceName", 1,
-                                    &resourceName, sas)) {
-            return 1;   // mode-1 line logged + hasErrors by the getter
-        }
-        // [sub_18000EA80 via 0x1800100D2..] the shared resolver: fullpath
-        // against the loader CWD (the effect directory) + openability check.
-        // Failure logs "Error: failed to open file: %s (parameter: %s)\n"
-        // and the empty result is a silent hard error (no second line).
-        std::string resolved;
-        {
-            char absolute[MAX_PATH] = { 0 };
-            if (_fullpath(absolute, resourceName.c_str(),
-                          sizeof(absolute)) != nullptr &&
-                GetFileAttributesA(absolute) != INVALID_FILE_ATTRIBUTES) {
-                resolved = absolute;
-            } else {
-                SasLogFormat(sas,
-                             "Error: failed to open file: %s (parameter: %s)\n",
-                             resourceName.c_str(), pd.Name);
-                sas->hasErrors = true;
-                return 1;
-            }
-        }
-        // [0x180010119 / 0x1800B4048] length < 4 or an extension other than
-        // ".png"/".gif" (lowercased last 4 chars of the RAW annotation):
-        // "Error: unsupported file type: %s (parameter: '%s')\n".
-        std::string ext;
-        if (resourceName.size() >= 4) {
-            ext = ToLowerAscii(resourceName.substr(resourceName.size() - 4));
-        }
-        if (resourceName.size() < 4 || (ext != ".png" && ext != ".gif")) {
-            SasLogFormat(sas,
-                         "Error: unsupported file type: %s (parameter: '%s')\n",
-                         resourceName.c_str(), pd.Name);
-            sas->hasErrors = true;
-            return 1;
-        }
-        // [0x1800B4008] "Loading texture file: " (the original writes the
-        // notice to the log-window sink; the port funnels it through the
-        // effect log like the 0x2C load notice - documented divergence).
-        SasLogFormat(sas, "Loading texture file: %s\n", resolved.c_str());
-        std::string ctorError;
-        void* animeObject =
-            (ext == ".png") ? MmeAnimeConstructPng(sas->device,
-                                                   resolved.c_str(), &ctorError)
-                            : MmeAnimeConstructGif(sas->device,
-                                                   resolved.c_str(), &ctorError);
-        if (animeObject == nullptr || !ctorError.empty()) {
-            // [sub_180023440] the ctor's error string is appended verbatim
-            // ("failed to open '<path>'\n" family) and the load FAILS.
-            if (!ctorError.empty()) {
-                SasLogFormat(sas, "%s", ctorError.c_str());
-            } else {
-                SasLogFormat(sas, "failed to load '%s'\n", resolved.c_str());
-            }
-            if (animeObject != nullptr) {
-                MmeAnimeDestroyObject(animeObject);
-            }
-            sas->hasErrors = true;
-            return 1;
-        }
-        // [0x1800B4068 + 0x1800B4050/0x1800B4080 + 0x1800B4058] Offset /
-        // Speed: a present-but-unreadable annotation is a hard error
-        // ("Error: failed to get 'Offset' (parameter: 'X')\n").
-        double animeOffset = 0.0;
-        double animeSpeed = 1.0;
-        {
-            D3DXHANDLE oAnn = SasFindAnnotation(effect, param, "Offset");
-            if (oAnn != nullptr) {
-                float value = 0.0f;
-                if (effect->GetFloat(oAnn, &value) != S_OK) {
-                    SasLogFormat(sas,
-                                 "Error: failed to get 'Offset' (parameter: '%s')\n",
-                                 pd.Name);
-                    sas->hasErrors = true;
-                    MmeAnimeDestroyObject(animeObject);
-                    return 1;
-                }
-                animeOffset = value;
-            }
-            D3DXHANDLE sAnn = SasFindAnnotation(effect, param, "Speed");
-            if (sAnn != nullptr) {
-                float value = 0.0f;
-                if (effect->GetFloat(sAnn, &value) != S_OK) {
-                    SasLogFormat(sas,
-                                 "Error: failed to get 'Speed' (parameter: '%s')\n",
-                                 pd.Name);
-                    sas->hasErrors = true;
-                    MmeAnimeDestroyObject(animeObject);
-                    return 1;
-                }
-                animeSpeed = value;
-            }
-        }
-        // [0x1800B4088 + 0x1800B40A0/0x1800B40C8 + 0x1800B4098] SeekVariable:
-        // parse-time GetParameterByName; the named parameter must exist and
-        // be BOOL/INT/FLOAT (the original accepts 1/2/3 while the message
-        // says "must be 'float'").
-        D3DXHANDLE seekParam = 0;
-        std::string seekName;
-        if (SasGetAnnotationString(effect, param, "SeekVariable", 0,
-                                   &seekName, sas)) {
-            seekParam = effect->GetParameterByName(nullptr, seekName.c_str());
-            if (seekParam == nullptr) {
-                SasLogFormat(sas,
-                             "Error: unknown parameter name: %s (parameter: '%s')\n",
-                             seekName.c_str(), pd.Name);
-                sas->hasErrors = true;
-                MmeAnimeDestroyObject(animeObject);
-                return 1;
-            }
-            D3DXPARAMETER_DESC sd;
-            if (effect->GetParameterDesc(seekParam, &sd) != S_OK ||
-                (sd.Type != D3DXPT_BOOL && sd.Type != D3DXPT_INT &&
-                 sd.Type != D3DXPT_FLOAT)) {
-                SasLogFormat(sas,
-                             "Error: type of SeekVariable must be 'float': %s "
-                             "(parameter: '%s')\n",
-                             seekName.c_str(), pd.Name);
-                sas->hasErrors = true;
-                MmeAnimeDestroyObject(animeObject);
-                return 1;
-            }
-        }
-        res.resourceName = resolved;
-        res.offset = static_cast<float>(animeOffset);
-        res.speed = static_cast<float>(animeSpeed);
-        res.seekVariable = seekName;
-        res.seekParam = seekParam;
-        // [sub_18001F090] the parse-time registration into the ctx+0x48 set
-        // (the object ownership passes to the anime module).
-        MmeAnimeRegisterParsed(g_context, animeObject, effect, param,
-                               sas->path.c_str(), animeOffset, animeSpeed,
-                               seekParam);
-        sas->resources.push_back(res);
-        return 0;
-    }
-
-    // =========================================================================
-    // [sub_18000F3A0 case 51, 0x1800114xx] TEXTUREVALUE. Also fully inline:
-    // TextureName (mode 1 after the literal skip) must name a parameter of
-    // type TEXTURE(5)/TEXTURE2D(7) in this effect; the record only carries
-    // {target texture param, the TextureValue parameter's Elements count}.
-    // No D3D texture is created for the 0x33 record - the per-frame consumer
-    // (sub_18001B0A0 case 51 -> sub_180063AA0) reads the CURRENT texture of
-    // the named parameter back into a float4 array and SetVectorArray's it.
-    // =========================================================================
-    if (semanticId == 0x33) {
-        if (SasFindAnnotation(effect, param, "TextureName") == nullptr &&
-            (pd.Flags & 1) != 0) {
-            return 2;   // literal parameter without the annotation: skip
-        }
-        std::string textureName;
-        if (!SasGetAnnotationString(effect, param, "TextureName", 1,
-                                    &textureName, sas)) {
-            return 1;   // mode-1 line logged + hasErrors by the getter
-        }
-        // [0x1800B4150 + 0x1800B4098] "Error: unknown texture name: %s
-        // (parameter: '%s')\n" when GetParameterByName misses.
-        D3DXHANDLE texParam =
-            effect->GetParameterByName(nullptr, textureName.c_str());
-        if (texParam == nullptr) {
-            SasLogFormat(sas,
-                         "Error: unknown texture name: %s (parameter: '%s')\n",
-                         textureName.c_str(), pd.Name);
-            sas->hasErrors = true;
-            return 1;
-        }
-        // [0x1800B4178 + 0x1800B4098] "Error: invalid texture type: %s
-        // (parameter: '%s')\n" unless the target is TEXTURE/TEXTURE2D.
-        D3DXPARAMETER_DESC td;
-        if (effect->GetParameterDesc(texParam, &td) != S_OK ||
-            (td.Type != D3DXPT_TEXTURE && td.Type != D3DXPT_TEXTURE2D)) {
-            SasLogFormat(sas,
-                         "Error: invalid texture type: %s (parameter: '%s')\n",
-                         textureName.c_str(), pd.Name);
-            sas->hasErrors = true;
-            return 1;
-        }
-        res.textureValueName = textureName;
-        res.textureValueParam = texParam;
-        res.textureValueElements =
-            static_cast<int>(pd.Elements);   // [f3a0 v152 = desc.Elements]
-        sas->resources.push_back(res);
-        return 0;
     }
 
     // [L15251-15452] "ResourceType" annotation ("2d"/"3d"/"cube", lowercased)
@@ -1133,12 +926,19 @@ static int SasBuildResourceObject(SasEffect* sas, int semanticId,
 // values are bound by material_bind (Phase 2), not by the SAS interpreter.
 static int SasRegisterSemantic(SasEffect* sas, int semanticId, D3DXHANDLE param) {
     switch (semanticId) {
+        case kSasAnimatedTexture:
+        case kSasTextureValue: {
+            D3DXPARAMETER_DESC desc{};
+            if (sas->effect->GetParameterDesc(param, &desc) != S_OK)
+                return 1;
+            SasParameter parameter(*sas, param, desc);
+            return !(semanticId == kSasAnimatedTexture ? RegisterAnimation(parameter)
+                                                       : RegisterTextureValue(parameter));
+        }
         case 0x26:  // RenderColorTarget
         case 0x27:  // RenderDepthStencilTarget
-        case 0x2C:  // (pseudo-id) plain texture parameter
-        case 0x2D:  // AnimatedTexture (original: inline in FUN_18000f3a0)
+        case 0x2C:  // plain texture
         case 0x2E:  // OffScreenRenderTarget
-        case 0x33:  // TextureValue (original: inline in FUN_18000f3a0)
             // [sub_18000F3A0] only 0x26/0x27/0x2C/0x2E route into the
             // resource build (sub_180011960); status 2 (skipped, no error
             // flag) reports success to the caller like the original's
@@ -1632,18 +1432,6 @@ static bool SasEnsureResourceTexture(SasEffect* sas, SasResource* res) {
     // sub_18000EA80 port in SasBuildResourceObject), so the load needs no
     // CWD here - and MANAGED file textures are not rebuilt on device reset
     // [sub_180014270].
-    // [sub_1800143D0 switch on the semantic] the FromFile load lives INSIDE
-    // case ',' (0x2C) only: a 0x26/0x27/0x2E with a ResourceName still
-    // creates its render target / depth surface (the parse resolved and
-    // validated the file, but the loaded image is never used). 0x2D
-    // (ANIMATEDTEXTURE) and 0x33 (TEXTUREVALUE) have NO branch in
-    // sub_1800143D0 at all: the anime object owns its own upload texture
-    // (constructed at parse time - see SasBuildResourceObject) and the 0x33
-    // record creates nothing (its per-frame consumer only READS the texture
-    // of the parameter named by TextureName).
-    if (res->semanticId == 0x2D || res->semanticId == 0x33) {
-        return true;
-    }
     if (res->semanticId == 0x2C && !res->resourceName.empty()) {
         const int depth = res->textureType == D3DXPT_TEXTURE3D
                               ? SasRawDepthAnnotation(sas->effect, res->param) : 1;
@@ -2620,6 +2408,12 @@ SasEffect* SasParse(ID3DXEffect* effect, const std::string& pathAnsi,
 
     // Parameter validation walk [LAB_18000e43a].
     SasValidateParameters(sas);
+    if (sas->hasErrors) {
+        if (outFailureLog)
+            *outFailureLog = sas->log;
+        SasUnload(sas);
+        return nullptr;
+    }
 
     // Technique/pass model build [FUN_1800169d0 / FUN_180017a80]. The
     // techniqueOrder (every technique in declaration order, or ONLY the
@@ -2697,7 +2491,7 @@ static bool SasNeedsResetRebuild(const SasResource& res) {
             res.semanticId == 0x2C || res.semanticId == 0x2E);
 }
 
-void SasReleaseDeviceResources(SasEffect* sas) {
+static void ReleaseTargets(SasEffect* sas) {
     if (sas == nullptr) {
         return;
     }
@@ -2739,14 +2533,25 @@ void SasReleaseDeviceResources(SasEffect* sas) {
     }
 }
 
-void SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device) {
+void SasReleaseDeviceResources(SasEffect* sas) {
+    if (!sas)
+        return;
+    ReleaseTargets(sas);
+    for (auto& binding : sas->animations) {
+        if (sas->effect)
+            sas->effect->SetTexture(binding.param, nullptr);
+        binding.animation->onLostDevice();
+    }
+}
+
+static void RecreateTargets(SasEffect* sas, IDirect3DDevice9* device) {
     // Shared viewport-change / device-reset path [sub_180014270]: drop
     // D3DPOOL_DEFAULT resources, recompute relative dimensions, recreate
     // them and rebind effect parameters. MANAGED resources stay as-is.
     if (sas == nullptr || device == nullptr) {
         return;
     }
-    SasReleaseDeviceResources(sas);
+    ReleaseTargets(sas);
     sas->device = device;
     D3DVIEWPORT9 viewport{};
     if (SUCCEEDED(device->GetViewport(&viewport))) {
@@ -2774,12 +2579,26 @@ void SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device) {
     }
 }
 
+HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device)
+{
+    if (!sas)
+        return S_OK;
+    HRESULT result = S_OK;
+    RecreateTargets(sas, device);
+    for (auto& binding : sas->animations) {
+        HRESULT step = binding.animation->onResetDevice(device);
+        if (step != S_OK)
+            result = step;
+    }
+    return result;
+}
+
 void SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device) {
     if (sas == nullptr || device == nullptr) return;
     D3DVIEWPORT9 viewport{};
     if (SUCCEEDED(device->GetViewport(&viewport)) &&
         (sas->viewportWidth != viewport.Width || sas->viewportHeight != viewport.Height)) {
-        SasRecreateResources(sas, device);
+        RecreateTargets(sas, device);
     }
 }
 

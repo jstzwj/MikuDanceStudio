@@ -141,10 +141,8 @@ SasEffect* SasParse(ID3DXEffect* effect, const std::string& pathAnsi,
 // release the ID3DXEffect (owned by effect_engine).
 void SasUnload(SasEffect* sas);
 
-// Device-reset hook (PHASE3 note #7): drop every D3DPOOL_DEFAULT resource
-// (offscreen render targets / depth stencils) and re-create it against the
-// reset device, re-binding the texture parameters.
-void SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device);
+// Restore default-pool resources after the effect has processed OnResetDevice.
+HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device);
 
 // FUN_18000B880 checks the viewport even when source hot reload is disabled.
 // Rebuild default-pool resources when its width or height changes.

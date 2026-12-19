@@ -29,7 +29,7 @@
 #include "effect_engine.h"
 #include "emm_manager.h"
 #include "material_bind.h"
-#include "anime_texture.h"  // MmeAnimeOnDeviceLost / MmeAnimeOnDeviceReset
+#include "mme_dlg.h"
 #include "ini_file.h"
 #include "mme_context.h"
 #include "mme_globals.h"
@@ -512,7 +512,8 @@ void __cdecl OnEndScene(IDirect3DDevice9* /*device*/)
     // [L17] snapshot-manager frame tail (FUN_180001320).
     if (ctx != nullptr) {
         ctx->FinishSnapshotFrame(IsEditMode() != 0);
-        MmeTickAnimatedTextures(ctx);
+        MmeUiTickAutoReload();
+        MmeDlgRefreshAssignments();
     }
     // [L18] log flush.
     MmeLogFlush(0);
@@ -603,24 +604,6 @@ void __cdecl OnLostDevice(IDirect3DDevice9* /*device*/)
         }
     }
 
-    //   4.5) [sub_1800164C0 case 45 @0x18001654d-0x18001656a] the 0x2D
-    //        ANIMATEDTEXTURE records: per record the original FIRST clears
-    //        the texture parameter (effect->SetTexture(param, NULL)
-    //        @0x18001655d) and THEN calls the anime object's vtbl+0x18 slot
-    //        (@0x18001656a; CAnimeGIF sub_1800054D0 / CAnimePNG
-    //        sub_180008290: release the DYNAMIC/D3DPOOL_DEFAULT upload
-    //        texture, create nothing). That walk runs INSIDE sub_18002DD40
-    //        before each effect's OnLostDevice (sub_1800164C0 tail vtbl+552),
-    //        so the whole animated set must drop before step 5 below - the
-    //        port's registry lives on the context (mme_context.h ctx+0x48),
-    //        the per-effect interleave is structurally impossible and this
-    //        whole-set pass preserves the observable ordering (every
-    //        SetTexture(param, NULL) precedes every effect OnLostDevice).
-    if (g_context != nullptr && g_context->animatedTextures != nullptr) {
-        MmeAnimeOnDeviceLost(static_cast<MmeAnimatedTextureSet*>(
-            g_context->animatedTextures));
-    }
-
     //   5) sub_18002dd40 - the loaded effects' OnLostDevice (the engine-side
     //      walk over the effect cache).
     MmeEngineOnLostDevice();
@@ -648,28 +631,7 @@ void __cdecl OnLostDevice(IDirect3DDevice9* /*device*/)
 // [0x180058a20] OnResetDevice.
 void __cdecl OnResetDevice(IDirect3DDevice9* device)
 {
-    // [L44] FUN_18002de40 - reacquire effect engine state: the loaded
-    // effects' OnResetDevice (first failure wins, like the original chain).
     HRESULT reacquire = MmeEngineOnResetDevice(device);
-
-    // [sub_180016660 case 45 @0x1800166cb-0x1800166d8] the 0x2D
-    // ANIMATEDTEXTURE records re-create their upload textures IMMEDIATELY:
-    // each entry's vtbl+0x20 slot (CAnimeGIF sub_180005500 / CAnimePNG
-    // sub_1800082C0: release the remnant, D3DXCreateTexture(dev, w, h, 1,
-    // DYNAMIC, A8R8G8B8, DEFAULT)). Inside sub_18002de40 this walk runs AFTER
-    // the effects' OnResetDevice (sub_180016660 head vtbl+560) and BEFORE the
-    // 16x16 probe, and a failed re-create overrides the walk's earlier
-    // result (last non-zero wins: sub_180016660 `if (v8) v3 = v8` ->
-    // sub_18002de40 `if (v5) v1 = v5`) into the failure chain below. No lazy
-    // rebuild: the original's SetFrame never creates a texture, so a paused
-    // animation must find a live one here.
-    if (g_context != nullptr && g_context->animatedTextures != nullptr) {
-        HRESULT animeStep = MmeAnimeOnDeviceReset(
-            static_cast<MmeAnimatedTextureSet*>(g_context->animatedTextures));
-        if (animeStep != S_OK) {
-            reacquire = animeStep;
-        }
-    }
 
     // [L54] re-create the 16x16 device-pool render target (slot 0xe0).
     HRESULT recreate = E_FAIL;

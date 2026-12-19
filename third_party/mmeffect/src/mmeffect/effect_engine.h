@@ -64,19 +64,7 @@ struct LoadedEffect {
                                       // file (v11 && *a1), not on cache hits (the
                                       // stamp-unchanged path keeps v11 clear).
 
-    // [0x18000b210] FUN_18000B210 - complete entry unload semantics. The original executes this when a cache entry's
-    // final holder (boost::shared_ptr control block at binding +0x08/+0x10,
-    // InterlockedDecrement chain at 0x18000b5e9-0x18000b611) dies:
-    //   1. [0x18000b24b-0x18000b316] If effect(+0x00) is non-null, first log
-    //      "Unload effect file: <path>\n\n" (before releasing any resource; failed entries with
-    //      effect==null unload silently);
-    //   2. [0x18000b31b-0x18000b5de] Release semantic resources (0x26/0x27/0x28/0x2C/
-    //      0x2D/0x2E/0x33: resource objects, offscreen depth, animated textures via vtable,
-    //      erase containers node by node); port equivalent = SasUnload(sas);
-    //   3. [0x18000b614-0x18000b623] ID3DXEffect::Release()（IUnknown
-    //      vtable+0x10) and clear the pointer.
-    // The port places these semantics in the destructor invoked when the final shared_ptr reference dies; reference
-    // timing exactly matches the original control block (cache and MaterialBinding each hold one reference).
+    // Release parsed resources before dropping the effect that owns their handles.
     void ReleaseEffect();
     ~LoadedEffect();
 };
@@ -151,10 +139,5 @@ struct TextureFileKey {
 using FileTexture = std::shared_ptr<IDirect3DBaseTexture9>;
 FileTexture MmeEngineFindCachedTexture(const TextureFileKey& key);
 FileTexture MmeEngineCacheTexture(const TextureFileKey& key, IDirect3DBaseTexture9* texture);
-
-// Visit the parsed SAS model of each live source/assignment that has
-// one (post-effect chains, pass_planner). Return false from `visit` to stop
-// early. Returns false when the iteration was stopped, true otherwise.
-bool MmeEngineForEachSas(bool (*visit)(void* user, SasEffect* sas), void* user);
 
 } // namespace mme

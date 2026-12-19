@@ -335,10 +335,6 @@ public:
     // fixup attempt (0x18005d762 / 0x18005d9a7).
     unsigned char backgroundQuadViewportDirty;
 
-    // Animated-texture registry; independent of the original ctx+0x240
-    // snapshot manager. The registry is ticked from OnEndScene.
-    void* animatedTextures;
-
     // ctx+0x440 third device reference (AddRef'd [ctor L66-69]).
     IDirect3DDevice9* thirdDeviceRef;
 

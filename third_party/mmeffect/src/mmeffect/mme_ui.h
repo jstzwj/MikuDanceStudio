@@ -50,7 +50,7 @@ void MmeUiReloadAllEffects();
 
 // [40001 watch half] the 100 ms GetTickCount-gated file-stamp poll of
 // FUN_18000b880: reload an assigned effect when its stamp changes. Driven
-// from the per-frame animated-texture tick (OnEndScene cadence).
+// from OnEndScene after the snapshot cache is updated.
 void MmeUiTickAutoReload();
 
 } // namespace mme

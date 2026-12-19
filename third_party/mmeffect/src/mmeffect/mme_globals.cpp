@@ -8,8 +8,6 @@
 #include "mme_context.h"
 #include "mme_log.h"
 #include "mmhack_api.h"  // GetCurrentFrameTime / IsEditMode
-#include "anime_texture.h"  // [Phase 4] MmeAnimeTick
-#include "mme_dlg.h"
 #include "mme_ui.h"         // [Phase 4] MmeUiInstallHooks / MmeUiTickAutoReload
 
 namespace mme {
@@ -151,16 +149,6 @@ void MmeInitEffectEngine(IDirect3DDevice9* device, bool mipFilterAvailable)
     // [0x18000a8e0] forwarded to effect_engine (pool + 16x16 target + mip
     // latch + cache teardown).
     MmeEngineInit(device, mipFilterAvailable);
-}
-
-void MmeTickAnimatedTextures(MmeContext* ctx)
-{
-    // [0x180001320] Phase 4: the ctx+0x240 animated-texture tick
-    // (GDI+ frame decode + SetTexture; checks IsEditMode inside) plus the
-    // mme_ui auto-reload poll (FUN_18000b880's 100 ms stamp check).
-    MmeAnimeTick(ctx);
-    MmeUiTickAutoReload();
-    MmeDlgRefreshAssignments();
 }
 
 bool MmeInstallUiHooks(unsigned char arg)

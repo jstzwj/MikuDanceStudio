@@ -46,6 +46,8 @@
 #include <vector>
 
 #include "sas_interpreter.h"
+#include "anime_texture.h"
+#include "texture_value.h"
 #include "render_targets.h"
 
 namespace mme {
@@ -199,26 +201,7 @@ struct SasResource : OffscreenOverrides {
     // destroys the offscreen record and returns failure).
     std::vector<std::pair<std::string, std::string>> defaultEffectMap;
     std::shared_ptr<IDirect3DBaseTexture9> fileTexture;
-    std::string resourceName;   // ANIMATEDTEXTURE "ResourceName" (Phase 3b)
-    float       offset = 0.0f;  // ANIMATEDTEXTURE "Offset"
-    float       speed = 1.0f;   // ANIMATEDTEXTURE "Speed"
-    std::string seekVariable;   // ANIMATEDTEXTURE "SeekVariable"
-    // [sub_18000F3A0 case 45, 0x1800105xx] the parse-time-resolved handle of
-    // the parameter named by "SeekVariable" (GetParameterByName; its Type
-    // must be BOOL/INT/FLOAT). The per-frame consumer (sub_18001B5B0 case 45)
-    // reads this parameter's live value through GetFloatArray(handle, &v, 1)
-    // and feeds it as the animation TIME in place of the host clock.
-    D3DXHANDLE  seekParam = 0;
-    std::string textureValueName;  // TEXTUREVALUE "TextureName" (Phase 3b)
-    // [sub_18000F3A0 case 51, 0x1800114xx] the parse-time-resolved handle of
-    // the TEXTURE(5)/TEXTURE2D(7) parameter named by "TextureName", plus the
-    // TextureValue parameter's Elements count. The per-frame consumer
-    // (sub_18001B0A0 case 51 -> sub_180063AA0) reads the texture's first
-    // min(elements, w*h) texels back into a float4 array and applies them
-    // with SetVectorArray(param, values, elements). No D3D texture is ever
-    // created for the 0x33 record itself (0x33 never reaches sub_1800143D0).
-    D3DXHANDLE  textureValueParam = 0;
-    int         textureValueElements = 0;
+    std::string resourceName;
     // [FUN_180011960 0x180012F43/0x180012F7D, record +0x70/+0x98] the 0x2C
     // texture-generation path: "Function" names the shader entry point that
     // is compiled FROM THE EFFECT'S OWN .fx FILE (pSrcFile = the loader's
@@ -351,6 +334,8 @@ struct SasEffect {
     std::vector<D3DXHANDLE>  techniqueOrder;
     std::vector<SasTechnique> techniques;
     std::vector<SasResource>  resources;       // sas+0x1b8
+    std::vector<AnimationBinding> animations;
+    std::vector<TextureValue> textureValues;
     std::vector<SasControlObject> controls;    // CONTROLOBJECT parameters
 };
 

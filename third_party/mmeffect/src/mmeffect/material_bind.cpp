@@ -975,6 +975,10 @@ void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const Ren
     if (auto h = binding->named("use_toon"))
         effect->SetBool(h, snap.toon_used);
     BindSemanticParameters(model, effect, snap, binding->passParameters);
+    if (binding->sas) {
+        for (const auto& animation : binding->sas->animations)
+            animation.bind(effect, g_effectTime.timeline);
+    }
 }
 
 namespace {
@@ -1356,6 +1360,8 @@ void MmeUpdateControlObjects(ModelData* model, MaterialBinding* binding,
         return;
     for (const auto& control : binding->sas->controls)
         ResolveOneControl(binding->sas->effect, control, model, offscreenOwner);
+    for (auto& value : binding->sas->textureValues)
+        value.update(binding->sas->device, binding->sas->effect);
 }
 
 } // namespace mme
