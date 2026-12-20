@@ -33,18 +33,23 @@ struct ID3DXEffect; // d3dx9.h - forward decl, pointer-only use here
 
 namespace mikudancestudio {
 
-// One slot of the 10000-entry resource pool that dominates the object.
-// ctor (x86 0x406D40) zeroes every slot; dtor (x86 0x406BE0) walks them
-// doing free(heapBuffer) + comObject->Release() (vtbl+8).
 struct ResourcePoolEntry {
-    void* heapBuffer;    // freed with free() in the dtor
-    IUnknown* comObject; // released via vtbl+8 (IUnknown::Release)
-    std::int32_t tag;    // untouched by ctor/dtor; the texture loaders
-                         // stash BGR overflow bytes here
+    wchar_t* path;
+    IDirect3DTexture9* texture;
+    BYTE rgb[3]; // Bottom-left texel in RGB order.
 };
+
+static_assert(offsetof(ResourcePoolEntry, rgb) == 2 * sizeof(void*));
+static_assert(sizeof(ResourcePoolEntry) == 3 * sizeof(void*));
 
 class D3DRenderer {
 public:
+    const ResourcePoolEntry* FindTextureEntry(const wchar_t* path) const;
+    IDirect3DTexture9* FindTexture(const wchar_t* path) const {
+        const auto* entry = FindTextureEntry(path);
+        return entry ? entry->texture : nullptr;
+    }
+
     // -- window / locale --------------------------------------------------
     HWND hwnd; // +0        main window handle
 

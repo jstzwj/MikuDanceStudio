@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <d3d9.h>
 #include <d3dx9.h>
+#include <wrl/client.h>
 #include <string>
 #include <vector>
 #include <map>
@@ -105,13 +106,21 @@ struct MmhState {
     std::map<unsigned long long, MmhObjData> objData;
     MmhObjData objDataDefault;               // Header-node value (empty entry)
 
-    // --- Texture cache: filename -> entry (hash-map family DAT_18006ccd0) ----------------
-    struct TexCacheEntry {
-        IDirect3DBaseTexture9* tex = nullptr;     // First texture for this filename
-        IDirect3DBaseTexture9* toonTex = nullptr; // Lazy = tex (node +0x50)
-    };
-    std::unordered_map<std::wstring, TexCacheEntry> texCache;
+    // A missing shared toon follows its host slot until the first non-null read.
+    struct TextureEntry {
+        TextureEntry(IDirect3DBaseTexture9* value, IDirect3DTexture9* const* source)
+            : texture(value), slot(source) {}
 
+        IDirect3DBaseTexture9* resolve() {
+            if (!texture && slot)
+                texture = *slot;
+            return texture.Get();
+        }
+
+        Microsoft::WRL::ComPtr<IDirect3DBaseTexture9> texture;
+        IDirect3DTexture9* const* slot;
+    };
+    std::unordered_map<std::wstring, TextureEntry> texCache;
     std::unordered_map<D3DXHANDLE, const MmhTecDesc*> techniques;
 
     // --- Light matrices (GetLightViewProjMatrix recomputes on every call) ---------------------
@@ -124,7 +133,8 @@ extern MmhState g_mmh;
 MmhObjData* MmhGetObjectData(unsigned long long id);          // [FUN_18000f2b0]
 bool  MmhIsKnownObjectId(unsigned long long id);              // [FUN_18000fb60 approximation]
 IDirect3DBaseTexture9* MmhGetCurrentToonTexture(unsigned long long modelDataId); // [FUN_18000f810]
-void  MmhRecordTextureFile(const std::wstring& name, IDirect3DBaseTexture9* tex); // [FUN_18000f3d0]
+void MmhRecordTextureFile(std::wstring path, IDirect3DBaseTexture9* texture,
+                          IDirect3DTexture9* const* toonSlots);
 
 // --- Implemented in mmhack_material.cpp ---------------------------------------------
 const wchar_t* MmhGetMaterialName(unsigned long long object_id,

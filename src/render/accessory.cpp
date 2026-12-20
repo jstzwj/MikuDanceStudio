@@ -73,19 +73,6 @@ inline void TraceAccessoryLoadStage(const char*, const void*) {
 }
 #endif
 
-IDirect3DTexture9* CachedTexture(D3DRenderer* sub, const wchar_t* path) {
-    if (path == nullptr || path[0] == L'\0')
-        return nullptr;
-    for (int i = 0; i < 10000; ++i) {
-        const wchar_t* name = static_cast<const wchar_t*>(sub->resourcePool[i].heapBuffer);
-        if (name == nullptr)
-            return nullptr;
-        if (wcscmp(name, path) == 0)
-            return reinterpret_cast<IDirect3DTexture9*>(sub->resourcePool[i].comObject);
-    }
-    return nullptr;
-}
-
 void AccessoryPlacement(MMDApp* app, mdl::AccessoryRecord* accessory, Matrix* world) {
     Matrix part;
     const float scale = accessory->scale * 10.0f;
@@ -146,29 +133,29 @@ void ConfigureFixedTexture(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
         device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
         device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
         device->SetTransform(D3DTS_TEXTURE0, &sphereTexel);
-        device->SetTexture(0, CachedTexture(sub, first));
+        device->SetTexture(0, sub->FindTexture(first));
         break;
     case 2: // 0x4C4E2A: sphere add
         device->SetTransform(D3DTS_TEXTURE0, &sphereTexel);
         device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_ADD);
         device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
         device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(0, CachedTexture(sub, first));
+        device->SetTexture(0, sub->FindTexture(first));
         break;
     case 3: // 0x4C4EBC: screen texture
         device->SetTexture(0, screenTexture);
         break;
     case 4: // 0x4C4EE0: sub texture, stage-1 modulate
     case 5: // 0x4C4F25: sub texture, stage-1 add
-        device->SetTexture(0, CachedTexture(sub, first));
+        device->SetTexture(0, sub->FindTexture(first));
         device->SetTransform(D3DTS_TEXTURE1, &sphereTexel);
         device->SetTextureStageState(1, D3DTSS_COLOROP, type == 5 ? D3DTOP_ADD : D3DTOP_MODULATE);
         device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(1, CachedTexture(sub, second));
+        device->SetTexture(1, sub->FindTexture(second));
         break;
     default: // 0x4C4FE6: plain texture
-        device->SetTexture(0, CachedTexture(sub, first));
+        device->SetTexture(0, sub->FindTexture(first));
         break;
     }
 }
@@ -286,7 +273,7 @@ void SelectEffectTechnique(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
         fx::SetTechnique(effect, "DiffuseBSTextureTec");
         return;
     }
-    IDirect3DTexture9* firstTexture = CachedTexture(sub, first);
+    IDirect3DTexture9* firstTexture = sub->FindTexture(first);
     if (firstTexture == nullptr) {
         fx::SetTechnique(effect, "DiffuseBufferShadowTec");
         return;
@@ -298,7 +285,7 @@ void SelectEffectTechnique(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
         return;
     }
     if (type == 4 || type == 5) {
-        IDirect3DTexture9* secondTexture = CachedTexture(sub, second);
+        IDirect3DTexture9* secondTexture = sub->FindTexture(second);
         if (secondTexture != nullptr) {
             device->SetTexture(2, secondTexture);
             fx::SetTechnique(effect, "DiffuseBSSphiaTexTec");

@@ -260,10 +260,10 @@ struct Fixture {
         effectTable[67] = reinterpret_cast<void*>(&End);
         bufferTable[11] = reinterpret_cast<void*>(&Lock);
         bufferTable[12] = reinterpret_cast<void*>(&Unlock);
-        renderer->resourcePool[0].heapBuffer = mainPath;
-        renderer->resourcePool[0].comObject = reinterpret_cast<IUnknown*>(&buffer);
-        renderer->resourcePool[1].heapBuffer = spherePath;
-        renderer->resourcePool[1].comObject = reinterpret_cast<IUnknown*>(&effect);
+        renderer->resourcePool[0].path = mainPath;
+        renderer->resourcePool[0].texture = reinterpret_cast<IDirect3DTexture9*>(&buffer);
+        renderer->resourcePool[1].path = spherePath;
+        renderer->resourcePool[1].texture = reinterpret_cast<IDirect3DTexture9*>(&effect);
     }
     ~Fixture() { g_Block = nullptr; }
     void Body() {
@@ -349,6 +349,29 @@ void TestTextureStages() {
     Check(f.device.textures[0] == reinterpret_cast<IDirect3DBaseTexture9*>(&f.effect) &&
               f.device.samplers[0][D3DSAMP_ADDRESSU] == D3DTADDRESS_CLAMP,
           "standard toon names use the shared table's one-based texture slot");
+}
+void TestCustomToon() {
+    Fixture f;
+    f.model->physicsMode = 2;
+    auto& mat = f.materials[0];
+    mat.toonReference = 0;
+    for (float& channel : f.mul[0].channels.toonTint)
+        channel = 1.0f;
+    wcscpy_s(mat.toonPath, f.mainPath);
+    auto& entry = f.renderer->resourcePool[0];
+    entry.rgb[0] = 12;
+    entry.rgb[1] = 60;
+    entry.rgb[2] = 145;
+    f.Body();
+    Check(f.device.textures[0] == entry.texture, "PMX custom toon binds the shared texture");
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"] ==
+              std::array<float, 4>{12 / 256.f, 60 / 256.f, 145 / 256.f, 1.f},
+          "effect color uses the same PMX texture as fixed-function drawing");
+    wcscpy_s(mat.toonPath, L"missing.bmp");
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"] == std::array<float, 4>{1.f, 1.f, 1.f, 1.f},
+          "an absent custom toon leaves the white default");
 }
 void TestEffectAndShadows() {
     Fixture f;
@@ -514,6 +537,7 @@ int main() {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     TestDraws();
     TestTextureStages();
+    TestCustomToon();
     TestEffectAndShadows();
     TestSkinningBuffers();
     TestColorAndOrder();

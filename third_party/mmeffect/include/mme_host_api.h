@@ -107,10 +107,10 @@ void __cdecl MmeHostDestroyDevice(IDirect3DDevice9* device);
 void __cdecl MmeHostNotifyPmmLoaded(const wchar_t* path);
 void __cdecl MmeHostNotifyPmmSaved(const wchar_t* path);
 
-// Texture creation records (original Hooked_D3DXCreateTextureFromFileEx* tracking; bare toon01..10
-// aliases are registered automatically).
-void __cdecl MmeHostRecordTextureFile(const wchar_t* path,
-                                        IDirect3DBaseTexture9* texture);
+// A failed file load still registers the name. The optional shared table
+// contains the host's toon slots 0..10.
+void __cdecl MmeHostRecordTextureFile(const wchar_t* path, IDirect3DBaseTexture9* texture,
+                                     IDirect3DTexture9* const* toonSlots);
 
 // True when the effect engine is initialized and enabled (used by the host for accessory manual DrawSubset and other
 // decisions to bypass ID3DXMesh's internal drawing). Can be 1 only after registering the standard effect.

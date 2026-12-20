@@ -167,6 +167,9 @@ void OnDeviceDestroyed(MMDApp* app) {
     D3DRenderer* renderer = app->Renderer();
     MmeHostDestroyDevice(renderer != nullptr ? renderer->device : nullptr);
     g_deviceRegistered = false;
+    g_registeredWindow = nullptr;
+    g_editModeControl = nullptr;
+    g_recWindowSticky = false;
 }
 
 void OnLostDevice(MMDApp* app) {
@@ -318,10 +321,10 @@ void NotifyPmmSaved(MMDApp* app) {
     MmeHostNotifyPmmSaved(app->EnvFileName());
 }
 
-void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture) {
-    if (!g_deviceRegistered || path == nullptr || texture == nullptr)
-        return;
-    MmeHostRecordTextureFile(path, texture);
+void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture,
+                   IDirect3DTexture9* const* toonSlots) {
+    if (g_deviceRegistered)
+        MmeHostRecordTextureFile(path, texture, toonSlots);
 }
 
 } // namespace mme

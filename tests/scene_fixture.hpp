@@ -81,7 +81,8 @@ struct Bytes {
 };
 // Independent disk fixture: a triangle, a root/child pair, and one vertex morph.
 // No runtime structure size determines a file field width.
-void WriteModel(const std::filesystem::path& path, const char* childBoneName = "child") {
+void WriteModel(const std::filesystem::path& path, const char* childBoneName = "child",
+                const char* toon = "") {
     Bytes b;
     b.Text("Pmd", 3);
     b.F(1);
@@ -111,7 +112,7 @@ void WriteModel(const std::filesystem::path& path, const char* childBoneName = "
         b.F(1);
     for (int i = 0; i < 7; ++i)
         b.F(0);
-    b.U(255, 1);
+    b.U(*toon ? 0 : 255, 1);
     b.U(0, 1);
     b.U(3);
     b.Text("", 20);
@@ -147,7 +148,7 @@ void WriteModel(const std::filesystem::path& path, const char* childBoneName = "
     b.U(1, 2);
     b.U(1, 1);
     b.U(0, 1); // no English extension
-    b.Text("", 1000);
+    b.Text(toon, 1000);
     b.U(0);
     b.U(0); // Toon names, rigid bodies, joints
     b.Save(path);

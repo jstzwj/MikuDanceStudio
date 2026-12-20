@@ -323,6 +323,9 @@ void __cdecl Cleanup(IDirect3DDevice9* /*device*/)
 
     // [L48] effect-engine teardown (FUN_18001eeb0: the effect/texture caches).
     MmeEngineTerm();
+    g_currentEffect = nullptr;
+    for (auto& handle : g_paramHandles)
+        handle = nullptr;
 
     // [L49-56] release the cached COM pointers.
     if (g_effectPool != nullptr) {

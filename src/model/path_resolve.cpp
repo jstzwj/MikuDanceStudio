@@ -1,7 +1,6 @@
 // ===========================================================================
 // VA 0x004089F0 - ResolveUserFilePath (original: sub_4089F0, 0x47D bytes)
 // VA 0x00407DA0 - ConvertMaterialName (original: sub_407DA0, 0x280 bytes)
-// VA 0x00407490 - LoadTextureShared  (original: sub_407490, 0x1CD bytes)
 // ===========================================================================
 // Path helpers of the model-load chain.
 //
@@ -23,11 +22,6 @@
 //   buffers to _sopen_s - the CRT entry is actually _wsopen_s (wide);
 //   documented as an IDA FLIRT mislabel in docs/ARCHITECTURE.md.
 //
-// 0x407490: __thiscall(renderSub, widePath).  Shared texture cache: up to
-//   10000 entries of (texture*, name*, pixel-colour) at renderSub dword 1
-//   (byte 4), stride 12.  Loads via D3DXCreateTextureFromFileExW (mipmaps
-//   1024 with a no-mipmap retry), stores the bottom-left pixel colour at
-//   entry+12..14, returns 1 on success.
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -44,16 +38,12 @@
 #include <share.h>
 #include <sys/stat.h>
 
-#include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
-#include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
 namespace {
-
-constexpr UINT kD3dxDefault = 0xFFFFFFFFu;
 
 bool WsOpenOk(const wchar_t* path) {
     int fh = -1;
@@ -173,83 +163,6 @@ errno_t ConvertMaterialName(D3DRenderer* renderer, const char* mbName, wchar_t* 
                           renderer->localeTable[li]);
     }
     return result;
-}
-
-int LoadTextureShared(D3DRenderer* renderer, wchar_t* path) { // 0x407490
-    if (path[0] == L'\0')
-        return 0;
-    D3DRenderer* r = renderer;
-    IDirect3DDevice9* dev = r->device;
-    // Cache = the wrapper's 10000-entry resourcePool (12-byte stride,
-    // original write base sub+0 at 0x40750A): heapBuffer holds the name*,
-    // comObject the texture*; the rgb triple is written into the tag dword
-    // (original +0xC..+0xE), which lands in the NEXT entry's first dword
-    // in the flat view (never scanned).  The original scan base is sub+4
-    // (0x4074AF), i.e. it reads {name, tex} pairs.
-    // (Port fix: an earlier layout read the texture pointer as the name,
-    // crashing the wcscmp scan on the second texture - found by desktop
-    // runtime testing with Luka_Megurine.pmd, docs/ARCHITECTURE.md §8.)
-    int used = 0;
-    while (used < 10000) {
-        wchar_t* nm = static_cast<wchar_t*>(r->resourcePool[used].heapBuffer);
-        if (nm == nullptr)
-            break;
-        if (wcscmp(nm, path) == 0)
-            return 1;
-        ++used;
-    }
-    // Pool exhausted: the original fell through and wrote entry[10000],
-    // spilling name/texture pointers into localeTable[0..2] (the entries
-    // right behind the pool).  10000 distinct textures are unreachable in
-    // practice; refuse the cache instead of corrupting the locale pointers.
-    if (used >= 10000)
-        return 0;
-    // The RGB sample occupies the low three bytes of this entry's tag.
-    // Do not retain the original x86 wrapper-relative +0xC/+0xE offsets:
-    // x64 pointer widening would otherwise overwrite the next cache entry.
-    unsigned char* tagBytes = reinterpret_cast<unsigned char*>(&r->resourcePool[used].tag);
-    auto* entryTex = reinterpret_cast<IDirect3DTexture9**>(&r->resourcePool[used].comObject);
-    auto* entryName = reinterpret_cast<wchar_t**>(&r->resourcePool[used].heapBuffer);
-    D3DXIMAGE_INFO info{};
-    HRESULT hr;
-    hr =
-        d3dx::Api::fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 1024, D3DFMT_A8R8G8B8,
-                          D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr, entryTex);
-    if (info.Width == 1 && info.Height == 1 && hr == 0) {
-        if (*entryTex != nullptr) {
-            (*entryTex)->Release();
-            *entryTex = nullptr;
-        }
-        hr = d3dx::Api::fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 0, D3DFMT_A8R8G8B8,
-                               D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr,
-                               entryTex);
-    }
-    if (FAILED(hr) && FAILED(d3dx::Api::fromFileExW(dev, path, kD3dxDefault, kD3dxDefault, 1, 0,
-                                               D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
-                                               kD3dxDefault, 0, &info, nullptr, entryTex))) {
-        *entryTex = nullptr;
-        return 0;
-    }
-    const size_t plen = wcslen(path) + 1;
-    *entryName = static_cast<wchar_t*>(malloc(2 * plen));
-    wcscpy_s(*entryName, plen, path);
-
-    // Embedded MMEffect: register new textures by path (corresponding to original
-    // D3DXCreateTextureFromFileExW hook records; bare toonNN.bmp aliases are
-    // registered automatically by MME).
-    mme::RecordTexture(path, *entryTex);
-
-    D3DLOCKED_RECT lr;
-    // bottom-row probe locks read-only (x64 0x7FF7CB428E31 passes 0x10)
-    if (SUCCEEDED((*entryTex)->LockRect(0, &lr, nullptr, D3DLOCK_READONLY))) {
-        const unsigned char* px = static_cast<const unsigned char*>(lr.pBits) +
-                                  lr.Pitch * (info.Height ? info.Height - 1 : 0);
-        tagBytes[2] = px[0]; // blue
-        tagBytes[1] = px[1]; // green
-        tagBytes[0] = px[2]; // red
-        (*entryTex)->UnlockRect(0);
-    }
-    return 1;
 }
 
 } // namespace mikudancestudio

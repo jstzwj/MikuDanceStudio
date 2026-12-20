@@ -178,7 +178,7 @@ bool ResolveAnsiUserFile(D3DRenderer* renderer, const char* mbName, wchar_t* wid
 errno_t ConvertMaterialName(D3DRenderer* renderer, const char* mbName, wchar_t* wideOut,
                             rsize_t sizeWords,
                             const wchar_t* dirW);            // VA 0x407DA0
-int LoadTextureShared(D3DRenderer* renderer, wchar_t* path); // VA 0x407490
+int LoadTextureShared(D3DRenderer* renderer, const wchar_t* path); // VA 0x407490
 void FillPanelBottom(HDC, int x, int y, int w, int h, std::uint32_t color, std::uint32_t edge,
                      int flag);         // VA 0x40DF10
 void PostModelReload2(MMDApp*);         // VA 0x0040D940 (ported)

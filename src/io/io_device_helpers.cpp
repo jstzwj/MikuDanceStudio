@@ -2,8 +2,7 @@
 // io_device_helpers.cpp - assorted gap functions from the 0x403030..0x409700 window
 // ===========================================================================
 // Historical x86 address map for the IO helpers implemented here and nearby:
-//   ported here:  0x00407660  texture-name table find (texture slot)
-//                 0x00407830  texture-name table find (average color)
+//   ported here:
 //                 0x00407470  NVAPI stereo activation toggle (0x4CC0F0 call)
 //                 0x00408EF0  DirectShowInit (CoInitialize wrapper)
 //   already present elsewhere (see the banners below for pointers):
@@ -19,85 +18,10 @@
 #include <objbase.h> // CoInitialize (0x408EF0 DirectShowInit)
 
 #include <cstdint>
-#include <cwchar>
 
 #include "mikudancestudio/d3d_wrapper.hpp"
 
 namespace mikudancestudio {
-
-// ---------------------------------------------------------------------------
-// Shared layout note for 0x407660 / 0x407830 / 0x407470 (also 0x4076E0 and
-// 0x406BE0): `this` (ecx) is the 0x1D574 render/locale wrapper object kept
-// at app+0xA06C4, restored as mikudancestudio::D3DRenderer.
-// Its first 120000 bytes are the 10000-entry resourcePool with a 12-byte
-// stride (entry i @ wrapper + 4 + 12*i):
-//     .heapBuffer  wchar_t* name (null slot terminates the table)
-//     .comObject   IDirect3DTexture9* texture (written by 0x4076E0)
-//     .tag         spill BGR of entry i itself - the loader 0x4076E0
-//                  stores the bottom-left pixel of the loaded texture at
-//                  texture-slot bytes +4/+5/+6, i.e. 12*i+0x0C..0x0E,
-//                  which physically overlaps entry i+1's first dword
-// Slots past the table: wrapper+120004..+120016 locale table (30001..30004,
-// see ConvertAnsiToWide) = localeTable[0..3], wrapper+120020 NVAPI stereo
-// handle (30005) = stereoHandle, wrapper+120032 D3D device (30008) = device.
-// ---------------------------------------------------------------------------
-
-// VA 0x00407660 - texture-name table find: texture slot.
-// thiscall(this = 0x1D574 wrapper, const wchar_t* name).
-// Null/empty name or an unmatched name returns nullptr; a match returns the
-// entry's texture pointer (.comObject, null there when the load in 0x4076E0
-// failed).  Callers: 0x4912F0, 0x492AC0, 0x4C4A10, 0x4C55C0 (the model and
-// accessory renderers, which immediately hand the result to SetTexture).
-void* TextureTableFind(D3DRenderer* wrapper, const wchar_t* name) {
-    if (name[0] == L'\0') // 0x407665
-        return nullptr;
-    for (int index = 0;;) {
-        const wchar_t* entryName =
-            static_cast<const wchar_t*>(wrapper->resourcePool[index].heapBuffer);
-        if (entryName == nullptr) // 0x407684
-            return nullptr;
-        if (wcscmp(entryName, name) == 0) // 0x40768E
-            return wrapper->resourcePool[index].comObject;
-        if (++index >= 10000) // 0x4076BD
-            return nullptr;
-    }
-}
-
-// VA 0x00407830 - texture-name table find: spill color.
-// thiscall(this = 0x1D574 wrapper, float outRgb[3], const wchar_t* name)
-// -> returns outRgb.  outRgb is seeded with (1,1,1); an empty/unmatched
-// name leaves that white.  A match converts the entry's spill BGR bytes
-// (the texture's bottom-left pixel, stored by 0x4076E0 at +0x0C..0x0E, now
-// the .tag dword) to three floats.  The original fild's each byte and
-// multiplies by the double 0.00390625 (dbl_529680 = 0x3F70000000000000)
-// before the fstp dword truncation, so the products are computed in double
-// precision.
-float* TextureTableLookupColor(D3DRenderer* wrapper, float* outRgb, const wchar_t* name) {
-    outRgb[2] = 1.0f;     // 0x407838
-    outRgb[1] = 1.0f;     // 0x40783D
-    outRgb[0] = 1.0f;     // 0x407844
-    if (name[0] == L'\0') // 0x407846
-        return outRgb;
-    for (int index = 0;;) {
-        const wchar_t* entryName =
-            static_cast<const wchar_t*>(wrapper->resourcePool[index].heapBuffer);
-        if (entryName == nullptr) // 0x407863
-            return outRgb;
-        if (wcscmp(entryName, name) == 0) { // 0x40789D
-            const unsigned char* spill =    // 0x4078BC
-                reinterpret_cast<const unsigned char*>(&wrapper->resourcePool[index].tag);
-            outRgb[0] = static_cast<float>( // 0x4078E1
-                static_cast<double>(spill[0]) * 0.00390625);
-            outRgb[1] = static_cast<float>( // 0x4078ED
-                static_cast<double>(spill[1]) * 0.00390625);
-            outRgb[2] = static_cast<float>( // 0x4078F6
-                static_cast<double>(spill[2]) * 0.00390625);
-            return outRgb;
-        }
-        if (++index >= 10000) // 0x4078A5
-            return outRgb;
-    }
-}
 
 namespace {
 

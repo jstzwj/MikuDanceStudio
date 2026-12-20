@@ -21,6 +21,7 @@
 #include "../model/vertex_layout.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "shadow_resources.hpp"
+#include "texture_sample.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -257,71 +258,38 @@ void Multiply(Matrix* out, const Matrix* a, const Matrix* b) {
     d3dx::Api::multiply(out, a, b);
 }
 
-IDirect3DTexture9* FindCachedTexture(D3DRenderer* sub, const wchar_t* path) {
-    if (path == nullptr || path[0] == L'\0')
-        return nullptr;
-    for (int i = 0; i < 10000; ++i) {
-        wchar_t* name = static_cast<wchar_t*>(sub->resourcePool[i].heapBuffer);
-        if (name == nullptr)
-            return nullptr;
-        if (wcscmp(name, path) == 0)
-            return reinterpret_cast<IDirect3DTexture9*>(sub->resourcePool[i].comObject);
-    }
-    return nullptr;
-}
-
-void CachedTextureColor(D3DRenderer* sub, const wchar_t* path, float out[4]) {
-    out[0] = out[1] = out[2] = out[3] = 1.0f;
-    if (path == nullptr || path[0] == L'\0')
-        return;
-    for (int i = 0; i < 10000; ++i) {
-        const wchar_t* name = static_cast<const wchar_t*>(sub->resourcePool[i].heapBuffer);
-        if (name == nullptr)
-            return;
-        if (wcscmp(name, path) == 0) {
-            // pool entry tag (wrapper + 12 + 12*i): low three bytes carry
-            // the cached average colour
-            const unsigned char* tag =
-                reinterpret_cast<const unsigned char*>(&sub->resourcePool[i].tag);
-            out[0] = tag[0] * (1.0f / 256.0f);
-            out[1] = tag[1] * (1.0f / 256.0f);
-            out[2] = tag[2] * (1.0f / 256.0f);
-            return;
-        }
-    }
-}
-
-IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* sub, const mdl::ModelRecord* model,
-                               const mdl::ModelMaterialRecord& record) {
-    // 0x491E8B..0x492163: toonReference == -1 -> shared table slot 0; a
-    // model whose indexed toon file name IS "toonNN.bmp" -> slot N+1; any
-    // other name resolves the texture itself (PMX: the material toon path
-    // at +0x4C0; PMD: modelDirectory + converted file name).
-    const int index = static_cast<std::int8_t>(record.toonReference);
+IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* renderer, const mdl::ModelRecord* model,
+                               const mdl::ModelMaterialRecord& material, float* color = nullptr) {
+    static constexpr const char* shared[] = {
+        "toon01.bmp", "toon02.bmp", "toon03.bmp", "toon04.bmp", "toon05.bmp",
+        "toon06.bmp", "toon07.bmp", "toon08.bmp", "toon09.bmp", "toon10.bmp",
+    };
+    const int index = static_cast<std::int8_t>(material.toonReference);
     if (index == -1)
         return app->ToonTexture(0);
-    if (index >= 0 && index < 10) {
-        static const char* names[10] = {"toon01.bmp", "toon02.bmp", "toon03.bmp", "toon04.bmp",
-                                        "toon05.bmp", "toon06.bmp", "toon07.bmp", "toon08.bmp",
-                                        "toon09.bmp", "toon10.bmp"};
-        if (strcmp(model->pmdToonFileNames[index], names[index]) == 0)
-            return app->ToonTexture(index + 1);
+    const bool indexed = index >= 0 && index < 10;
+    if (indexed && strcmp(model->pmdToonFileNames[index], shared[index]) == 0) {
+        if (color)
+            std::copy_n(app->state.toonEdgeTable + 3 * index, 3, color);
+        return app->ToonTexture(index + 1);
     }
-    if (model->physicsMode == 2) {
-        // PMX custom toon (0x4920D7): cached texture for material+0x4C0.
-        return FindCachedTexture(sub, record.toonPath);
+
+    const wchar_t* path = material.toonPath;
+    wchar_t fullPath[256];
+    if (model->physicsMode != 2) {
+        if (!indexed)
+            return app->ToonTexture(0);
+        wchar_t name[256]{};
+        ConvertAnsiToWide(renderer, model->pmdToonFileNames[index], name, 256);
+        swprintf_s(fullPath, L"%s%s", model->modelDirectory, name);
+        path = fullPath;
     }
-    if (index >= 0 && index < 10) {
-        // PMD custom toon (0x492111..0x492157): model directory + the
-        // converted (SJIS -> wide) toon file name.
-        wchar_t converted[256] = {};
-        wchar_t path[256] = {};
-        ConvertAnsiToWide(reinterpret_cast<D3DRenderer*>(sub), model->pmdToonFileNames[index],
-                          converted, 0x100);
-        swprintf_s(path, 0x100, L"%s%s", model->modelDirectory, converted);
-        return FindCachedTexture(sub, path);
-    }
-    return app->ToonTexture(0);
+    const auto* entry = renderer->FindTextureEntry(path);
+    if (!entry)
+        return nullptr;
+    if (color)
+        SetToonColor(color, entry->rgb);
+    return entry->texture;
 }
 
 bool ContainsTextureMarker(const wchar_t* value, const wchar_t* lower, const wchar_t* upper);
@@ -431,7 +399,7 @@ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
             device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
             device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
             device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-            device->SetTexture(1, FindCachedTexture(sub, mainPath));
+            device->SetTexture(1, sub->FindTexture(mainPath));
             // PMX sphere map on stage 2: 0x491530..0x4916B3
             const unsigned char sphereMode = record.sphereMode;
             if (spherePath[0] != L'\0' && sphereMode != 0) {
@@ -457,7 +425,7 @@ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
                 default:
                     break; // 0x491558 default: bind only, no stage change
                 }
-                device->SetTexture(2, FindCachedTexture(sub, spherePath));
+                device->SetTexture(2, sub->FindTexture(spherePath));
             }
         } else if (spherePath[0] != L'\0' && record.sphereMode != 0) {
             // PMX sphere map promoted to stage 1: 0x4916DC..0x491835
@@ -484,7 +452,7 @@ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
             default:
                 break;
             }
-            device->SetTexture(1, FindCachedTexture(sub, spherePath));
+            device->SetTexture(1, sub->FindTexture(spherePath));
         } else {
             device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
         }
@@ -497,19 +465,19 @@ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
         device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
         device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(1, FindCachedTexture(sub, mainPath));
+        device->SetTexture(1, sub->FindTexture(mainPath));
     } else if (ContainsTextureMarker(mainPath, L".spa", L".SPA")) {
         device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_ADD);
         device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(1, FindCachedTexture(sub, mainPath));
+        device->SetTexture(1, sub->FindTexture(mainPath));
     } else {
         // Generic texture (incl. the ".tga"/toon check that lands here too):
         // 0x49189C..0x4918FC
         device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
         device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-        device->SetTexture(1, FindCachedTexture(sub, mainPath));
+        device->SetTexture(1, sub->FindTexture(mainPath));
     }
 
     // Sphere field (PMD): 0x7FF7CB4D74CB..0x7FF7CB4D755C + shared tail
@@ -529,7 +497,7 @@ void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
             device->SetTransform(D3DTS_TEXTURE2, reinterpret_cast<const D3DMATRIX*>(&halfTexel));
             device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
             device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 0x10000);
-            device->SetTexture(2, FindCachedTexture(sub, spherePath));
+            device->SetTexture(2, sub->FindTexture(spherePath));
         }
     }
 
@@ -568,14 +536,14 @@ void SelectPmxTechnique(D3DRenderer* sub, IDirect3DDevice9* device, ID3DXEffect*
                         const mdl::ModelMaterialRecord& record) {
     const wchar_t* mainPath = record.texturePath;
     const wchar_t* spherePath = record.spherePath;
-    IDirect3DTexture9* mainTexture = FindCachedTexture(sub, mainPath);
+    IDirect3DTexture9* mainTexture = sub->FindTexture(mainPath);
     const unsigned char sphereMode = record.sphereMode;
 
     device->SetTexture(1, mainTexture);
     device->SetTexture(2, nullptr);
     if (mainTexture != nullptr) {
         IDirect3DTexture9* sphereTexture = sphereMode != 0 && spherePath[0] != L'\0'
-                                               ? FindCachedTexture(sub, spherePath)
+                                               ? sub->FindTexture(spherePath)
                                                : nullptr;
         if (sphereTexture != nullptr) {
             device->SetTexture(2, sphereTexture);
@@ -594,7 +562,7 @@ void SelectPmxTechnique(D3DRenderer* sub, IDirect3DDevice9* device, ID3DXEffect*
     }
 
     IDirect3DTexture9* sphereTexture =
-        sphereMode != 0 && spherePath[0] != L'\0' ? FindCachedTexture(sub, spherePath) : nullptr;
+        sphereMode != 0 && spherePath[0] != L'\0' ? sub->FindTexture(spherePath) : nullptr;
     if (sphereTexture == nullptr) {
         fx::SetTechnique(effect, "BufferShadowTec");
         return;
@@ -623,7 +591,7 @@ void SelectPmdTechnique(D3DRenderer* sub, IDirect3DDevice9* device, ID3DXEffect*
 
     if (ContainsTextureMarker(mainPath, L".sph", L".SPH") ||
         ContainsTextureMarker(mainPath, L".spa", L".SPA")) {
-        IDirect3DTexture9* sphereTexture = FindCachedTexture(sub, mainPath);
+        IDirect3DTexture9* sphereTexture = sub->FindTexture(mainPath);
         device->SetTexture(1, sphereTexture);
         device->SetTexture(2, nullptr);
         if (sphereTexture != nullptr) {
@@ -635,7 +603,7 @@ void SelectPmdTechnique(D3DRenderer* sub, IDirect3DDevice9* device, ID3DXEffect*
         return;
     }
 
-    IDirect3DTexture9* mainTexture = FindCachedTexture(sub, mainPath);
+    IDirect3DTexture9* mainTexture = sub->FindTexture(mainPath);
     device->SetTexture(1, mainTexture);
     device->SetTexture(2, nullptr);
     if (mainTexture == nullptr) {
@@ -643,7 +611,7 @@ void SelectPmdTechnique(D3DRenderer* sub, IDirect3DDevice9* device, ID3DXEffect*
         return;
     }
     IDirect3DTexture9* sphereTexture =
-        spherePath[0] != L'\0' ? FindCachedTexture(sub, spherePath) : nullptr;
+        spherePath[0] != L'\0' ? sub->FindTexture(spherePath) : nullptr;
     if (sphereTexture != nullptr) {
         device->SetTexture(2, sphereTexture);
         fx::SetTechnique(effect, "BShadowSphiaTextureTec");
@@ -673,34 +641,7 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
     SetEffectColor(effect, "MatSpcColor", specular);
 
     float toon[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    const int toonIndex = static_cast<std::int8_t>(record.toonReference);
-    if (toonIndex != -1) {
-        bool standard = false;
-        if (toonIndex >= 0 && toonIndex < 10) {
-            static const char* names[10] = {"toon01.bmp", "toon02.bmp", "toon03.bmp", "toon04.bmp",
-                                            "toon05.bmp", "toon06.bmp", "toon07.bmp", "toon08.bmp",
-                                            "toon09.bmp", "toon10.bmp"};
-            standard = strcmp(model->pmdToonFileNames[toonIndex], names[toonIndex]) == 0;
-            if (standard) {
-                const float* table = app->state.toonEdgeTable;
-                toon[0] = table[3 * toonIndex + 0];
-                toon[1] = table[3 * toonIndex + 1];
-                toon[2] = table[3 * toonIndex + 2];
-            }
-        }
-        if (!standard) {
-            if (model->physicsMode == 2) {
-                CachedTextureColor(sub, record.toonPath, toon);
-            } else if (toonIndex >= 0 && toonIndex < 10) {
-                wchar_t converted[256] = {};
-                wchar_t path[256] = {};
-                ConvertAnsiToWide(reinterpret_cast<D3DRenderer*>(sub),
-                                  model->pmdToonFileNames[toonIndex], converted, 0x100);
-                swprintf_s(path, 0x100, L"%s%s", model->modelDirectory, converted);
-                CachedTextureColor(sub, path, toon);
-            }
-        }
-    }
+    ToonTexture(app, sub, model, record, toon);
     if (model->physicsMode == 2) {
         const mdl::MaterialMorphChannels& add =
             model->materialMorphPools.additive[materialIndex].channels;

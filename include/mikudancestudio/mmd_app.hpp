@@ -381,7 +381,7 @@ public:
     HWND& FloatingWindow() { return state.floatingWindow; }
     HWND& RecordingWindow() { return state.recordingWindow; }
     IDirect3DTexture9*& ToonTexture(int index) {
-        return reinterpret_cast<IDirect3DTexture9*&>(state.toonTextures[index]);
+        return state.toonTextures[index];
     }
     IDirect3DTexture9*& SceneFontTexture() {
         return reinterpret_cast<IDirect3DTexture9*&>(state.sceneFontTexture);

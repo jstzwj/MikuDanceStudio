@@ -34,6 +34,8 @@
 #define NOMINMAX
 #include <Windows.h>
 
+struct IDirect3DTexture9;
+
 namespace mikudancestudio {
 
 namespace mdl {
@@ -348,7 +350,7 @@ struct MMDAppState {
     unsigned char recordPlaybackStartPending; // +0x9EDD8
     RawPad<3> pad182;
     std::int32_t recordSavedFrame;
-    void* toonTextures[11];
+    IDirect3DTexture9* toonTextures[11];
     void* spriteOverlayVertices;
     std::uint32_t spriteOverlayPrimitiveCount;
 #if defined(_M_X64)

@@ -50,9 +50,9 @@ struct NativeAccessories {
         for (int i = 0; i < 2; ++i)
             Clear(i);
         for (auto& resource : original.renderer->resourcePool) {
-            if (resource.comObject)
-                resource.comObject->Release();
-            Free(resource.heapBuffer);
+            if (resource.texture)
+                resource.texture->Release();
+            Free(resource.path);
             resource = {};
         }
     }

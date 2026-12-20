@@ -195,6 +195,7 @@ add_library(mikudancestudio_core STATIC
     src/features/dialog_helpers.cpp
     src/features/audio_pose_helpers.cpp
     src/render/draw_glyph.cpp
+    src/render/texture_cache.cpp
     src/render/toon_textures.cpp
     src/render/scene_font.cpp
     src/exports/effect_api.cpp
@@ -483,13 +484,21 @@ if(BUILD_TESTING)
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_link_options(native_host_query_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
     endif()
-    add_executable(mmh_host_parity_test tests/mmh_host_parity_test.cpp tests/mmh_oracle_host.cpp)
+    add_executable(mmh_host_parity_test tests/mmh_host_parity_test.cpp tests/mmh_oracle_host.cpp
+        tests/mmh_texture_registry.cpp)
+    add_test(NAME mmh_texture_registry COMMAND mmh_host_parity_test --registry)
     target_include_directories(mmh_host_parity_test PRIVATE third_party/mmeffect/include third_party/mmeffect/src third_party/mmeffect/src/mmhack third_party/mmeffect/src/mmeffect)
     target_link_libraries(mmh_host_parity_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
     target_compile_definitions(mmh_host_parity_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
     if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
         target_link_options(mmh_host_parity_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
     endif()
+    target_link_options(mmh_host_parity_test PRIVATE /MANIFEST:NO
+        "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}")
+    foreach(scenario late early file)
+        add_test(NAME mmh_toon_${scenario} COMMAND mmh_host_parity_test --toon ${scenario})
+        set_tests_properties(mmh_toon_${scenario} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+    endforeach()
     add_test(NAME mmh_host_parity COMMAND mmh_host_parity_test)
     add_test(NAME mmh_host_pmx_parity COMMAND mmh_host_parity_test --pmx 1)
     set_tests_properties(mmh_host_parity mmh_host_pmx_parity PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
@@ -585,6 +594,13 @@ if(BUILD_TESTING)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
             list(APPEND native_scene_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
         endif()
+        foreach(scenario late early file)
+            add_test(NAME native_mmh_toon_${scenario}
+                COMMAND ${native_scene_launcher} $<TARGET_FILE:mmh_host_parity_test>
+                    --original ${MDS_ORIGINAL_MMD_EXE}
+                    --mmhack ${MDS_ORIGINAL_MME_DIR}/MMHack.dll --toon ${scenario})
+            set_tests_properties(native_mmh_toon_${scenario} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+        endforeach()
         add_test(NAME native_scene_render
             COMMAND ${native_scene_launcher} $<TARGET_FILE:native_scene_render_test>
                 --original ${MDS_ORIGINAL_MMD_EXE}

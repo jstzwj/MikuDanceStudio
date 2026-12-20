@@ -172,8 +172,7 @@ int NvapiStereoDestroyHandle(void* stereoHandle) {
 //     shadowDepthSurface(+120148), depthStencilSurface(+120124),
 //     backbufferSurface(+120120), captureSurface(+120116), lineVertexBuffer(+120052),
 //     device(+120032), d3d9(+120028) - the same slots the render-wrapper init function seeds;
-//   * the 10000-entry resource pool at +4 (12-byte entries): free the
-//     heapBuffer (+4) member, Release() the comObject (+8) member;
+//   * free the path and release the texture in every shared cache entry;
 //   * if stereo was activated (byte +120166, probed by 0x406E18..0x406E42),
 //     destroy the NVAPI stereo handle stored at +120020 (0x4CB4F0).
 // =========================================================================//
@@ -190,16 +189,10 @@ void DisposeRenderSubsystem(D3DRenderer* sub) {
     ReleaseSlot(sub->device);              // +120032
     ReleaseSlot(sub->d3d9);                // +120028  0x406CE8
 
-    for (int k = 0; k < 10000; ++k) { // 0x406CF3
-        ResourcePoolEntry& entry = sub->resourcePool[k];
-        if (entry.heapBuffer != nullptr) { // +4        0x406D00
-            std::free(entry.heapBuffer);
-            entry.heapBuffer = nullptr;
-        }
-        if (entry.comObject != nullptr) { // +8        0x406D17
-            entry.comObject->Release();   // vtable+8
-            entry.comObject = nullptr;
-        }
+    for (auto& entry : sub->resourcePool) {
+        std::free(entry.path);
+        entry.path = nullptr;
+        ReleaseSlot(entry.texture);
     }
 
     if (sub->stereoEnabled != 0)                     // +120166  0x406D23

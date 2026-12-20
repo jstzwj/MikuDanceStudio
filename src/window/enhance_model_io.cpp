@@ -28,7 +28,6 @@
 #include <share.h>
 #include <sys/stat.h>
 
-#include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -36,11 +35,6 @@
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
-namespace {
-
-constexpr UINT kD3dxDefault = 0xFFFFFFFFu;
-
-} // namespace
 
 // ===========================================================================
 // 0x41EA20 (x64 sub_7FF7CB4AD5D0) - OK collector of the enhance-model toon
@@ -504,68 +498,5 @@ void RefreshMenuLanguage(MMDApp* app) { // VA 0x0040B5A0
 
     DrawMenuBar(hwnd);
 }
-// VA 0x0042AE20 - path copy: real port moved to src/media/media_load.cpp.
-
-// ===========================================================================
-// 0x4076E0 (x64 sub_7FF7CB428F30) - ReloadTextureCache:
-// renderer refresh after the toon reload (menu 278, thiscall on the
-// renderer object).  Walks the shared 10000-entry texture cache and
-// reloads every named entry from disk via D3DXCreateTextureFromFileExW
-// (1024 mipmaps with the 1x1 no-mipmap retry), re-sampling the
-// bottom-left pixel colour into the entry's tag bytes; entries that fail
-// to reload keep a null texture with zeroed colour.
-// ===========================================================================
-void ReloadTextureCache(D3DRenderer* renderer) {
-
-    IDirect3DDevice9* device = renderer->device;
-
-    for (int i = 0; i < 10000; ++i) {
-        ResourcePoolEntry& entry = renderer->resourcePool[i];
-        if (entry.heapBuffer == nullptr)
-            break; // end of the used region
-        auto* name = static_cast<wchar_t*>(entry.heapBuffer);
-        auto*& texture = reinterpret_cast<IDirect3DTexture9*&>(entry.comObject);
-        if (texture != nullptr) {
-            texture->Release();
-            texture = nullptr;
-        }
-        unsigned char* rgb = reinterpret_cast<unsigned char*>(&entry.tag);
-        D3DXIMAGE_INFO info{};
-        HRESULT hr = d3dx::Api::fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 1024,
-                                       D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault,
-                                       0, &info, nullptr, &texture);
-        if (info.Width == 1 && info.Height == 1 && SUCCEEDED(hr)) {
-            if (texture != nullptr) {
-                texture->Release();
-                texture = nullptr;
-            }
-            hr = d3dx::Api::fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0, D3DFMT_A8R8G8B8,
-                                   D3DPOOL_MANAGED, kD3dxDefault, kD3dxDefault, 0, &info, nullptr,
-                                   &texture);
-        }
-        if (FAILED(hr) && FAILED(d3dx::Api::fromFileExW(device, name, kD3dxDefault, kD3dxDefault, 1, 0,
-                                                   D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, kD3dxDefault,
-                                                   kD3dxDefault, 0, &info, nullptr, &texture))) {
-            texture = nullptr;
-            rgb[0] = rgb[1] = rgb[2] = 0;
-            continue;
-        }
-        D3DLOCKED_RECT rect;
-        if (texture != nullptr && SUCCEEDED(texture->LockRect(0, &rect, nullptr, 0))) {
-            const unsigned char* row = static_cast<const unsigned char*>(rect.pBits) +
-                                       rect.Pitch * (info.Height ? info.Height - 1 : 0);
-            rgb[2] = row[0]; // blue
-            rgb[1] = row[1]; // green
-            rgb[0] = row[2]; // red
-            texture->UnlockRect(0);
-        }
-    }
-}
-
-// ---- helpers ported in other translation units (declared here with their
-//      original VAs; not yet registered in ported_funcs.hpp) --------------
-
-// VA 0x004629D0 - fullscreen enter/restore window manager; the real body
-// now lives in src/app/avi_record_start.cpp (declared in ported_funcs.hpp).
 
 } // namespace mikudancestudio

@@ -65,8 +65,10 @@ HRESULT DrawAccessorySubset(MMDApp* app, mdl::AccessoryRecord* accessory, unsign
 void NotifyPmmLoaded(MMDApp* app);
 void NotifyPmmSaved(MMDApp* app);
 
-// Register textures by path after successful model/accessory/toon creation (for GetToonTexture queries).
-void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture);
+// Record each file attempt before embedded fallback. Only shared toon slots
+// remain valid for deferred lookup until device teardown.
+void RecordTexture(const wchar_t* path, IDirect3DBaseTexture9* texture,
+                   IDirect3DTexture9* const* toonSlots = nullptr);
 
 } // namespace mme
 } // namespace mikudancestudio

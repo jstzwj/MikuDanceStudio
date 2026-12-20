@@ -13,7 +13,7 @@ void OnResetDevice(MMDApp*) {}
 void PreRenderTargetCopy(MMDApp*, IDirect3DDevice9*, IDirect3DSurface9*) {}
 void NotifyPmmLoaded(MMDApp*) {}
 void NotifyPmmSaved(MMDApp*) {}
-void RecordTexture(const wchar_t*, IDirect3DBaseTexture9*) {}
+void RecordTexture(const wchar_t*, IDirect3DBaseTexture9*, IDirect3DTexture9* const*) {}
 
 HRESULT ClearScene(MMDApp*, IDirect3DDevice9* device, unsigned long flags, D3DCOLOR color,
                    float depth, unsigned long stencil) {

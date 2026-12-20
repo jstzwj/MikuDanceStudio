@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <optional>
-#include <unordered_map>
 #include <wrl/client.h>
 
 #include "MMDExport.h"
@@ -220,11 +219,20 @@ D3DXVECTOR4 FixedFunctionToonColor(IDirect3DDevice9* device)
     ComPtr<IDirect3DBaseTexture9> texture;
     if (device)
         device->GetTexture(0, &texture);
-    static std::unordered_map<IDirect3DBaseTexture9*, D3DXVECTOR4> colors;
-    auto [it, inserted] = colors.try_emplace(texture.Get());
-    if (inserted)
-        it->second = ReadToonColor(texture.Get());
-    return it->second;
+    if (!texture)
+        return {1, 1, 1, 1};
+
+    // Managed textures keep the sample across Reset. Private data disappears
+    // with the resource, so a recycled COM address cannot inherit an old color.
+    static constexpr GUID sampleId = {0x5b73c59f, 0xa4ff, 0x41b2,
+                                      {0x80, 0x3a, 0xd0, 0x97, 0xea, 0xaa, 0xc7, 0x11}};
+    D3DXVECTOR4 color;
+    DWORD size = sizeof(color);
+    if (FAILED(texture->GetPrivateData(sampleId, &color, &size)) || size != sizeof(color)) {
+        color = ReadToonColor(texture.Get());
+        texture->SetPrivateData(sampleId, &color, sizeof(color), 0);
+    }
+    return color;
 }
 
 constexpr D3DCOLORVALUE white{1, 1, 1, 1};

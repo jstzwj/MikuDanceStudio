@@ -1,0 +1,143 @@
+#include "mmhack_state.h"
+#include "mme_host_api.h"
+#include "mikudancestudio/globals.hpp"
+#include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/model.hpp"
+#include "../src/render/texture_sample.hpp"
+
+#include <memory>
+#include <stdexcept>
+
+namespace {
+
+void Check(bool ok, const char* message) {
+    if (!ok)
+        throw std::runtime_error(message);
+}
+
+// The registry can be exercised without creating a graphics device. The last
+// two rows differ so the readback check also covers source height and pitch.
+struct Texture final : IDirect3DTexture9 {
+    ULONG references = 1;
+    DWORD pixels[6] = {0, 0, 0xff112233, 0, 0xff445566, 0};
+    bool locked = false;
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+    ULONG STDMETHODCALLTYPE Release() override { return --references; }
+    HRESULT STDMETHODCALLTYPE LockRect(UINT level, D3DLOCKED_RECT* output, const RECT* rect,
+                                       DWORD flags) override {
+        Check(!level && !rect && !locked && flags == D3DLOCK_READONLY, "read-only sample");
+        *output = {8, pixels};
+        locked = true;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE UnlockRect(UINT level) override {
+        Check(!level && locked, "balanced sample lock");
+        locked = false;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+    HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, const void*, DWORD, DWORD) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, void*, DWORD*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE FreePrivateData(REFGUID) override { return E_NOTIMPL; }
+    DWORD STDMETHODCALLTYPE SetPriority(DWORD) override { return 0; }
+    DWORD STDMETHODCALLTYPE GetPriority() override { return 0; }
+    void STDMETHODCALLTYPE PreLoad() override {}
+    D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_TEXTURE; }
+    DWORD STDMETHODCALLTYPE SetLOD(DWORD) override { return 0; }
+    DWORD STDMETHODCALLTYPE GetLOD() override { return 0; }
+    DWORD STDMETHODCALLTYPE GetLevelCount() override { return 1; }
+    HRESULT STDMETHODCALLTYPE SetAutoGenFilterType(D3DTEXTUREFILTERTYPE) override { return E_NOTIMPL; }
+    D3DTEXTUREFILTERTYPE STDMETHODCALLTYPE GetAutoGenFilterType() override { return D3DTEXF_NONE; }
+    void STDMETHODCALLTYPE GenerateMipSubLevels() override {}
+    HRESULT STDMETHODCALLTYPE GetLevelDesc(UINT, D3DSURFACE_DESC* desc) override {
+        desc->Width = 2;
+        desc->Height = 3;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSurfaceLevel(UINT, IDirect3DSurface9**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE AddDirtyRect(const RECT*) override { return E_NOTIMPL; }
+};
+
+} // namespace
+
+void TestTextureRegistry() {
+    using namespace mikudancestudio;
+    auto app = std::make_unique<MMDApp>();
+    auto model = std::make_unique<mdl::ModelRecord>();
+    Texture original, replacement, fallback, empty;
+    g_Block = app.get();
+    app->ModelSlot(0) = model.get();
+    const auto id = reinterpret_cast<uintptr_t>(model.get());
+    auto& slots = app->state.toonTextures;
+    struct Cleanup {
+        ~Cleanup() {
+            MmeHostDestroyDevice(nullptr);
+            g_Block = nullptr;
+        }
+    } cleanup;
+
+    BYTE sample[3]{};
+    float color[3]{};
+    Check(ReadTextureSample(original, 2, sample) && !original.locked, "read bottom source row");
+    Check(!ReadTextureSample(original, 0, sample) && !ReadTextureSample(original, 4, sample),
+          "reject invalid source heights before locking");
+    SetToonColor(color, sample);
+    Check(color[0] == 17 / 256.0f && color[1] == 34 / 256.0f && color[2] == 51 / 256.0f,
+          "host RGB conversion");
+
+    const auto query = [id](const wchar_t* name) {
+        auto& data = g_mmh.objData[id];
+        data.mats.resize(1);
+        data.mats[0].texName = name;
+        g_mmh.currentObjectKind = 1;
+        g_mmh.currentModelID = id;
+        g_mmh.currentSubsetIndex = 0;
+        return GetToonTexture();
+    };
+    MmeHostRecordTextureFile(L"DATA\\toon01.bmp", nullptr, slots);
+    MmeHostRecordTextureFile(L"data/toon10.bmp", nullptr, slots);
+    slots[0] = &empty;
+    slots[10] = &fallback;
+    Check(query(L"missing") == &empty && query(L"") == &empty, "empty-key fallback");
+    Check(query(L"toon01.bmp") == &fallback, "known unresolved name uses toon10");
+    Check(query(L"data/toon01.bmp") == &empty, "shared alias has no full-path entry");
+    slots[1] = &original;
+    Check(query(L"toon01.bmp") == &original, "retry an unresolved shared slot");
+    slots[1] = &replacement;
+    MmeHostRecordTextureFile(L"data\\toon01.bmp", &replacement, slots);
+    Check(query(L"toon01.bmp") == &original, "first resolved shared texture wins");
+
+    MmeHostRecordTextureFile(L"data\\toon02.bmp", nullptr, slots);
+    slots[2] = &original;
+    Check(original.references == 2, "no reference taken until first lookup");
+    slots[2] = &replacement;
+    MmeHostRecordTextureFile(L"data\\toon02.bmp", &replacement, slots);
+    Check(query(L"toon02.bmp") == &replacement, "deferred lookup observes restored slot");
+    MmeHostRecordTextureFile(L"data\\toon03.bmp", &original, slots);
+    slots[3] = &replacement;
+    Check(query(L"toon03.bmp") == &original, "successful file claims name before lookup");
+
+    MmeHostRecordTextureFile(L"textures\\skin.bmp", &original, nullptr);
+    MmeHostRecordTextureFile(L"textures/skin.bmp", &replacement, nullptr);
+    Check(query(L"textures/skin.bmp") == &original && query(L"textures\\skin.bmp") == &empty,
+          "normalize only the registered path");
+    MmeHostRecordTextureFile(L"textures\\failed.bmp", nullptr, nullptr);
+    MmeHostRecordTextureFile(L"textures\\failed.bmp", &replacement, nullptr);
+    Check(query(L"textures/failed.bmp") == &fallback, "custom failures have no deferred slot");
+    for (const auto* name : {L"toon00.bmp", L"toon11.bmp", L"Toon02.bmp", L"toon02.BMP"}) {
+        const auto full = std::wstring(L"data/") + name;
+        MmeHostRecordTextureFile(full.c_str(), &replacement, slots);
+        Check(query(name) == &empty && query(full.c_str()) == &replacement, "shared name bounds");
+    }
+    Check(original.references == 4, "one retained reference per resolved name");
+    g_mmh.textures.base = &original;
+    MmeHostDestroyDevice(nullptr);
+    Check(original.references == 1 && replacement.references == 1 && fallback.references == 1 &&
+              empty.references == 1 && g_mmh.texCache.empty() && g_mmh.objData.empty() &&
+              !GetTexture() && !GetToonTexture(),
+          "device teardown releases all cached references");
+    MmeHostRecordTextureFile(L"data\\toon01.bmp", &replacement, slots);
+    Check(query(L"toon01.bmp") == &replacement, "new device can claim the same name");
+}

@@ -398,7 +398,7 @@ int main() {
     {
         const char colorSource[] =
             "int VertexCount; float4 Outline : EDGECOLOR; float4 Shadow : GROUNDSHADOWCOLOR;\n"
-            "float4 EgColor; float4 SpcColor; float4 DifColor;\n"
+            "float4 EgColor; float4 SpcColor; float4 DifColor; float4 ToonColor;\n"
             "technique T { pass P {} }\n";
         Com<ID3DXEffect> effect;
         REQUIRE_HR(createEffect(device.p, colorSource, sizeof(colorSource) - 1,
@@ -483,6 +483,36 @@ int main() {
               "Ground shadow uses ambient light and indexed vertex alpha");
         REQUIRE_HR(device->SetStreamSource(0, nullptr, 0, 0));
         check(model.vertexCount() == 3, "Valid model vertex count was lost after a stream change");
+
+        snap.draw_type = MMH_DRAW_NORMAL_NOSELFSHADOW;
+        snap.effect_file_used = false;
+        for (int i = 0; i < 8; ++i) {
+            Com<IDirect3DTexture9> toon;
+            REQUIRE_HR(device->CreateTexture(2, 2, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED,
+                                             &toon.p, nullptr));
+            D3DLOCKED_RECT lock{};
+            REQUIRE_HR(toon->LockRect(0, &lock, nullptr, 0));
+            *static_cast<DWORD*>(lock.pBits) = 0;
+            auto* bottom = static_cast<BYTE*>(lock.pBits) + lock.Pitch;
+            *reinterpret_cast<DWORD*>(bottom) = 0x8000ff00 | (i << 16);
+            REQUIRE_HR(toon->UnlockRect(0));
+            REQUIRE_HR(device->SetTexture(0, toon.p));
+            mme::MmeBindPassParameters(&model, &binding, snap);
+            REQUIRE_HR(effect->GetFloatArray("ToonColor", color, 4));
+            check(color[0] == i / 255.0f && color[1] == 1 && color[2] == 0 &&
+                      color[3] == 128 / 255.0f, "New toon must have its own bottom-left sample");
+            REQUIRE_HR(toon->LockRect(0, &lock, nullptr, 0));
+            *reinterpret_cast<DWORD*>(static_cast<BYTE*>(lock.pBits) + lock.Pitch) = 0;
+            REQUIRE_HR(toon->UnlockRect(0));
+            mme::MmeBindPassParameters(&model, &binding, snap);
+            REQUIRE_HR(effect->GetFloatArray("ToonColor", color, 4));
+            check(color[1] == 1, "The first sample stays cached on the same texture");
+            REQUIRE_HR(device->SetTexture(0, nullptr));
+        }
+        mme::MmeBindPassParameters(&model, &binding, snap);
+        REQUIRE_HR(effect->GetFloatArray("ToonColor", color, 4));
+        check(color[0] == 1 && color[1] == 1 && color[2] == 1 && color[3] == 1,
+              "No bound toon returns white");
     }
     if (!failures) std::puts("MME Draw=Buffer HAL regression passed");
     return failures ? 1 : 0;

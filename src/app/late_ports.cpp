@@ -136,12 +136,8 @@ void RendererInit(D3DRenderer* r) {
     r->screenHeight = 0;
     r->multisampleAvailable = 0;
     r->postProcessEnabled = 0;
-    // 0x406D94: the 10000-entry resource pool keeps two of every three
-    // dwords zeroed (the tag is left untouched).
-    for (auto& entry : r->resourcePool) {
-        entry.heapBuffer = nullptr;
-        entry.comObject = nullptr;
-    }
+    for (auto& entry : r->resourcePool)
+        entry = {};
     r->d3dInitialized = 1;
     r->shaderModelCaps = 1;
     r->runtimeToggle = 1;
