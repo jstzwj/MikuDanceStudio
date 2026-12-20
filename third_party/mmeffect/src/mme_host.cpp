@@ -15,6 +15,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <wrl/client.h>
 
 #include "mmhack_state.h"
 #include "mme_abi.h"
@@ -83,13 +84,6 @@ void MmhPopulateObjectData(unsigned long long id, bool isPmd, int hostIndex,
         // as the output.
         MmhMaterialTableLoadFromFile(d.modelName.c_str(), &d.mats);
     }
-    // Attachment information (+0x240/+0x244): original ObjData never writes these fields, nor does host population
-    // snapshot them. GetAcsAttachedPmd [0x1800012d0] directly reads the host accessory object on each call through sub_18000F2B0's
-    // borrowed-data branch [0x18000f331] (equivalent implementation in this project:
-    // mmhack_getters.cpp, AccessoryRecord::parentModel/parentBone), keeping keyframe-driven
-    // attachment changes immediately visible. Retain construction defaults -1/0 here only as layout anchors.
-    d.attachPmdIndex = -1;
-    d.attachBoneIndex = 0;
 }
 
 }  // namespace
@@ -137,25 +131,15 @@ void __cdecl MmeHostSetMainWindow(HWND window)
 
 void __cdecl MmeHostSetStandardEffect(void* effect)
 {
-    // [0x180004440 Hooked_D3DXCreateEffectFromResourceA] Register once only if
-    // qword_18006E7A0 (currentEffect) is unset and the newly created effect is non-null
-    // [condition !qword_18006E7A0 && v8 && *v8 at 0x1800044b6]. Later calls return directly,
-    // without replacing the cached effect or re-registering the 12 technique handles. The host calls this at the end of device initialization.
-    if (effect == nullptr)
+    if (!effect || g_mmh.currentEffect)
         return;
-    if (g_mmh.currentEffect != nullptr)
-        return;
-    // [0x1800044c7 sub_180006350] Clear the technique cache map before registration (original hash-map
-    // node releases for the qword_18006CCD0/DAT_18006ccf0 family).
-    g_mmh.tecCache.clear();
-    ID3DXEffect* fx = static_cast<ID3DXEffect*>(effect);
-    for (int i = 0; i < MMH_TEC_COUNT; ++i) {
-        D3DXHANDLE handle = fx->GetTechniqueByName(g_tecTable[i].name);
-        if (handle != nullptr)
-            MmhRecordTecHandle(handle, i);
+    auto* fx = static_cast<ID3DXEffect*>(effect);
+    g_mmh.techniques.clear();
+    for (const auto& technique : g_tecTable) {
+        if (const auto handle = fx->GetTechniqueByName(technique.name))
+            g_mmh.techniques[handle] = &technique;
     }
-    // [0x18000451d] Cache the current effect only after registering all 12 handles.
-    g_mmh.currentEffect = effect;
+    g_mmh.currentEffect = fx;
 }
 
 void __cdecl MmeHostSetDrawnWindow(HWND window)
@@ -411,100 +395,104 @@ HRESULT __cdecl MmeHostEndScene(IDirect3DDevice9* device)
 
 namespace {
 
-// [DIP lines 4238-4281] Fixed-function texture capture.
-void MmhCaptureFixedFunctionTextureState(IDirect3DDevice9* device)
-{
-    (void)device;
-    g_mmh.effectFileUsed = false;         // DAT_18006e795 = 0
-    // Reset flag dword: bytes 0..2 = 0, byte 3 = (kind != 1)
-    g_mmh.texUsed = 0;
-    g_mmh.sphereUsed = 0;
-    g_mmh.subTexUsed = 0;
-    g_mmh.diffuseFlag = (g_mmh.currentObjectKind != 1) ? 1 : 0;
-    g_mmh.sphereAdd = 0;                  // DAT_18006e797 = 0
-    g_mmh.baseTexture = nullptr;          // DAT_18006e7a8 = 0
-    g_mmh.sphereTexture = nullptr;        // DAT_18006e7b0 = 0
+using Microsoft::WRL::ComPtr;
 
-    int startSampler = (g_mmh.currentObjectKind == 1) ? 1 : 0;
-    for (int s = startSampler; s < 3; s++) {
-        DWORD colorOp = 1;
-        device->GetTextureStageState(s, D3DTSS_COLOROP, &colorOp);
-        if (colorOp == D3DTOP_DISABLE)
-            break;                        // Texture-stage cascade has ended
-        IDirect3DBaseTexture9* tex = nullptr;
-        device->GetTexture(s, &tex);
-        if (tex == nullptr)
-            continue;
-        tex->Release();                   // Borrowed capture
-        DWORD ttf = 0;
-        device->GetTextureStageState(s, D3DTSS_TEXTURETRANSFORMFLAGS, &ttf);
-        if (ttf == 2) {                   // D3DTTFF_COUNT2 -> sphere-map stage
-            g_mmh.sphereTexture = tex;    // DAT_18006e7b0
-            g_mmh.sphereUsed = 1;         // byte @0x18006e789 = 1
-            DWORD tci = 0;
-            device->GetTextureStageState(s, D3DTSS_TEXCOORDINDEX, &tci);
-            if (tci == 0x10000)
-                g_mmh.sphereAdd = (colorOp == 7 /* D3DTOP_ADD */) ? 1 : 0;
-            else {
-                // [0x180002C8D] Register the regular-UV-driven sphere-map stage as the subtexture (cd2) flag
-                // -> GetSphereMapMode returns 3.
-                g_mmh.subTexUsed = 1;     // byte @0x18006e78a = 1
-                g_mmh.sphereAdd = 0;      // DAT_18006e797 = 0
-            }
-        } else {
-            g_mmh.texUsed = 1;            // byte @0x18006e788 = 1
-            g_mmh.baseTexture = tex;      // DAT_18006e7a8
-        }
-    }
+IDirect3DBaseTexture9* BoundTexture(IDirect3DDevice9& device, DWORD stage)
+{
+    ComPtr<IDirect3DBaseTexture9> texture;
+    device.GetTexture(stage, &texture);
+    return texture.Get();
 }
 
-// [DIP lines 4282-4341] Effect (shader) texture capture.
-void MmhCaptureEffectTextureState(IDirect3DDevice9* device)
+MmhDrawTextures FixedFunctionTextures(IDirect3DDevice9& device, bool model)
 {
-    g_mmh.baseTexture = nullptr;          // DAT_18006e7a8 = 0
-    g_mmh.sphereTexture = nullptr;        // DAT_18006e7b0 = 0
-    ID3DXEffect* effect = static_cast<ID3DXEffect*>(g_mmh.currentEffect);
-    if (effect != nullptr) {
-        // [0x1d8 = ID3DXEffect::GetCurrentTechnique()]
-        D3DXHANDLE hTec = effect->GetCurrentTechnique();
-        // [FUN_1800061a0] Handle -> table index; unknown handles map to 0 (ColorRenderTec),
-        // matching newly inserted cache-node behavior.
-        int idx = MmhTecCacheIndex((const char*)hTec);
-        if (idx < 0)
-            idx = 0;
-        if (idx < MMH_TEC_COUNT) {
-            DWORD flags = g_tecTable[idx].flags;
-            g_mmh.texUsed = (unsigned char)(flags & 0xFF);
-            g_mmh.sphereUsed = (unsigned char)((flags >> 8) & 0xFF);
-            g_mmh.subTexUsed = (unsigned char)((flags >> 16) & 0xFF);
-            g_mmh.diffuseFlag = (unsigned char)((flags >> 24) & 0xFF);
-            if (g_mmh.texUsed != 0) {
-                // [0x180004310] GetTexture(1, &baseTexture)
-                device->GetTexture(1, &g_mmh.baseTexture);
-                if (g_mmh.baseTexture != nullptr)
-                    g_mmh.baseTexture->Release();    // Borrowed
-            }
-            if (g_mmh.sphereUsed != 0) {
-                // [0x180004316] GetTexture(texUsed ? 2 : 1, &sphereTexture)
-                device->GetTexture(g_mmh.texUsed != 0 ? 2 : 1, &g_mmh.sphereTexture);
-                if (g_mmh.sphereTexture != nullptr)
-                    g_mmh.sphereTexture->Release();  // Borrowed
-            }
-        } else {
-            // [0x1800027f0 line 4334] Technique absent from cache: clear flags
-            g_mmh.texUsed = 0;
-            g_mmh.sphereUsed = 0;
-            g_mmh.subTexUsed = 0;
-            g_mmh.diffuseFlag = 0;
+    MmhDrawTextures textures;
+    textures.diffuse = !model;
+    // Stage zero is reserved for toon shading on PMD/PMX meshes.
+    for (DWORD stage = model ? 1 : 0; stage < 3; ++stage) {
+        DWORD operation = D3DTOP_DISABLE;
+        device.GetTextureStageState(stage, D3DTSS_COLOROP, &operation);
+        if (operation == D3DTOP_DISABLE)
+            break;
+        auto* texture = BoundTexture(device, stage);
+        if (!texture)
+            continue;
+
+        DWORD transform = 0;
+        device.GetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS, &transform);
+        if (transform != D3DTTFF_COUNT2) {
+            textures.base = texture;
+            continue;
         }
-        g_mmh.sphereAdd = 0;
-        // [0xb8 = ID3DXBaseEffect::GetBool] Read the "spadd" annotation;
-        // DAT_18006e797 = (result != 0)。
-        BOOL spadd = 0;
-        if (effect->GetBool("spadd", &spadd) == 0 && spadd != 0)
-            g_mmh.sphereAdd = 1;
-        g_mmh.effectFileUsed = true;      // DAT_18006e795 = 1
+        textures.sphere = texture;
+        DWORD coordinates = 0;
+        device.GetTextureStageState(stage, D3DTSS_TEXCOORDINDEX, &coordinates);
+        // A subtexture on any active stage takes priority, even when a
+        // later stage supplies the sphere texture.
+        if (coordinates != D3DTSS_TCI_CAMERASPACENORMAL)
+            textures.mode = MMH_SPHERE_SUBTEXTURE;
+        else if (textures.mode != MMH_SPHERE_SUBTEXTURE)
+            textures.mode = operation == D3DTOP_ADD ? MMH_SPHERE_ADD : MMH_SPHERE_MULTIPLY;
     }
+    return textures;
+}
+
+MmhDrawTextures EffectTextures(IDirect3DDevice9& device, ID3DXEffect& effect)
+{
+    MmhDrawTextures textures;
+    textures.effectFile = true;
+    const auto it = g_mmh.techniques.find(effect.GetCurrentTechnique());
+    if (it != g_mmh.techniques.end()) {
+        const auto& technique = *it->second;
+        textures.diffuse = technique.diffuse;
+        if (technique.base)
+            textures.base = BoundTexture(device, 1);
+        if (technique.sphere != SphereSampler::None) {
+            textures.sphere = BoundTexture(device, technique.base ? 2 : 1);
+            textures.mode = technique.sphere == SphereSampler::Subtexture
+                ? MMH_SPHERE_SUBTEXTURE : MMH_SPHERE_MULTIPLY;
+        }
+    }
+    BOOL additive = FALSE;
+    effect.GetBool("spadd", &additive);
+    if (textures.mode == MMH_SPHERE_MULTIPLY && additive)
+        textures.mode = MMH_SPHERE_ADD;
+    return textures;
+}
+
+MmhDrawTextures CaptureTextures(IDirect3DDevice9& device)
+{
+    ComPtr<IDirect3DVertexShader9> shader;
+    device.GetVertexShader(&shader);
+    if (!shader)
+        return FixedFunctionTextures(device, g_mmh.currentObjectKind == 1);
+    return g_mmh.currentEffect ? EffectTextures(device, *g_mmh.currentEffect) : MmhDrawTextures{};
+}
+
+void ClearDrawObject()
+{
+    g_host.currentObject = 0;
+    g_mmh.currentModelID = 0;
+    g_mmh.currentObjectKind = 0;
+    g_mmh.currentDrawType = MMH_DRAW_NONE;
+    g_mmh.currentSubsetIndex = -1;
+}
+
+void SelectDrawObject(int order)
+{
+    if (!order) {
+        ClearDrawObject();
+        return;
+    }
+    if (g_host.currentObject != order) {
+        g_host.currentObject = order;
+        const auto it = g_host.objectByOrder.find(order);
+        const auto* object = it == g_host.objectByOrder.end() ? nullptr : it->second;
+        g_mmh.currentModelID = object ? object->id : 0;
+        g_mmh.currentObjectKind = object ? object->isPmd : 0;
+    }
+    g_mmh.currentSubsetIndex = ExpGetCurrentMaterial();
+    g_mmh.currentDrawType = ExpGetCurrentTechnic();
 }
 
 }  // namespace
@@ -519,12 +507,8 @@ HRESULT __cdecl MmeHostDrawPrimitive(IDirect3DDevice9* device,
     if (g_mmh.effectsDisabled || g_host.endSceneFired != 0) {
         return device->DrawPrimitive(type, start_vertex, primitive_count);   // Forward unchanged
     }
-    g_mmh.currentSubsetIndex = -1;        // DAT_18006ccc0 = -1
-    g_host.currentObject = 0;             // +0x28 = 0
-    g_mmh.currentModelID = 0;             // DAT_18006e868 = 0
-    g_mmh.currentObjectKind = 0;          // DAT_18006e870 = 0
-    g_mmh.currentDrawType = 0;            // DAT_18006e798 = 0
-    g_mmh.effectFileUsed = false;         // DAT_18006e795 = 0
+    ClearDrawObject();
+    g_mmh.textures.effectFile = false;
     OnDrawPrimitive(device, type, start_vertex, primitive_count);
     return 0;
 }
@@ -543,48 +527,11 @@ HRESULT __cdecl MmeHostDrawIndexedPrimitive(IDirect3DDevice9* device,
                                             vertex_count, start_index, primitive_count);
     }
 
-    // Get (and immediately release) the current vertex shader to identify the shader path.
-    // [0x1800027f0: GetVertexShader through real slot 93 (+0x2e8)]
-    IDirect3DVertexShader9* vs = nullptr;
-    device->GetVertexShader(&vs);
-    if (vs != nullptr)
-        vs->Release();
-
-    int objIdx = ExpGetCurrentObject();
-    if (objIdx == 0) {
-        g_host.currentObject = 0;
-        g_mmh.currentDrawType = 0;        // DAT_18006e798
-        g_mmh.currentSubsetIndex = -1;    // DAT_18006ccc0 = -1
-        g_mmh.currentModelID = 0;         // DAT_18006e868
-        g_mmh.currentObjectKind = 0;      // DAT_18006e870
-    } else {
-        if (g_host.currentObject != objIdx) {
-            g_host.currentObject = objIdx;
-            // Look up the object in the draw-order map (missing entries retain null defaults).
-            std::map<int, MmhCachedObject*>::iterator f =
-                g_host.objectByOrder.find(objIdx);
-            MmhCachedObject* obj = (f != g_host.objectByOrder.end()) ? f->second : nullptr;
-            g_mmh.currentModelID = obj ? obj->id : 0;               // DAT_18006e868
-            g_mmh.currentObjectKind = obj ? obj->isPmd : 0;         // DAT_18006e870
-        }
-        g_mmh.currentSubsetIndex = ExpGetCurrentMaterial();         // DAT_18006ccc0
-        g_mmh.currentDrawType = ExpGetCurrentTechnic();             // DAT_18006e798
-    }
-
-    // Blend-mode flag: GetRenderState(D3DRS_DESTBLEND = 0x14); set 1 when destination blending is
-    // D3DBLEND_ONE(2). [GetRenderState through real slot 58 (+0x1d0)]
-    {
-        DWORD destBlend = 0;
-        g_mmh.blendMode = 0;              // DAT_18006e7b8 = 0
-        device->GetRenderState(D3DRS_DESTBLEND, &destBlend);
-        if (destBlend == 2)
-            g_mmh.blendMode = 1;
-    }
-
-    if (vs == nullptr)
-        MmhCaptureFixedFunctionTextureState(device);
-    else
-        MmhCaptureEffectTextureState(device);
+    SelectDrawObject(ExpGetCurrentObject());
+    DWORD blend = 0;
+    device->GetRenderState(D3DRS_DESTBLEND, &blend);
+    g_mmh.blendMode = blend == D3DBLEND_ONE;
+    g_mmh.textures = CaptureTextures(*device);
 
     OnDrawIndexedPrimitive(device, type, base_vertex_index, min_vertex_index,
                            vertex_count, start_index, primitive_count);

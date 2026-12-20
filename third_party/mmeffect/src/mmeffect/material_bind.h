@@ -1,64 +1,10 @@
-// material_bind.h - the material/effect parameter binding of MMEffect.dll.
-//
-// Evidence:
-//   - MME_ApplyModelRenderSnapshot [0x18005a1e0] (kit decompile):
-//       memcpy(ModelData+0x138, snapshot, 0x220);
-//       if (ModelData+0xe8 != snapshot+0x30 draw_type_index) {
-//           ModelData+0xe8 = draw_type_index;
-//           MME_SelectMaterialEffectBinding(model, bindingContext, ModelData+0x138);
-//       }
-//       count = bindingContext ? *(u32*)(bindingContext+0x38) : 0;
-//       binding = FUN_18002d910(manager, count, model, snapshot+0x28 subset, 1);
-//       if (binding) FUN_18001b940(binding, draw_type_index, subset,
-//                                  snapshot+0x55 effect_file_used,
-//                                  0 < snapshot+0x50 sphere_mode,
-//                                  snapshot+0x54 toon_used, model+0x08);
-//   - MME_SelectMaterialEffectBinding [0x18005a020]: sets ModelData+0xe0 =
-//     &ModelData+0x138, looks up the (count, model, subset) node of the
-//     manager's std::map (+0xa0) and re-applies it (FUN_18001b340); then for
-//     renderClass == 0 with materialCount > 0 walks subsets 0..count-1
-//     re-applying each existing (count, model, i) node.
-//   - FUN_18002d910: the std::map lower_bound over the key
-//     (u32 turnId, ModelData*, int subset); when the exact subset is
-//     missing and the flag is set, retries once with subset = -1 (the
-//     "whole object" binding).
-//   - MME_BindMaterialParameter [0x18005eff0]: semantic ids
-//       0x18 Diffuse / 0x19 Ambient / 0x1A Emissive / 0x1B Specular
-//       ([0x18005eff0 tail switch] 0x1A selects the material +0x30 block
-//       (Emissive), 0x1B the +0x20 block (Specular) - swapped relative to
-//       the D3DMATERIAL9 field order; [0x18005f550] 0x1B also slices the
-//       light Specular. From device GetMaterial for draw types 1/3, zeroed
-//       material for 4, ExpGetAcsMaterial/ExpGetPmdMaterial
-//       otherwise), 0x1C ToonColor (snapshot+0x1a8 on the effect path),
-//       0x1D EdgeColor (snapshot+0x198 on the effect path, edge pass only),
-//       0x1E SpecularPower (Power, 0.0f -> 0.1f), 0x4E GroundShadowColor
-//       (shadow pass only, material x light composition).
-//   - MME_BindBooleanParameter [0x18005fb40]: semantic ids
-//       0x3C parthf (read back from the current effect), 0x3D spadd
-//       (sphere_mode == 2), 0x3E transp (snapshot+0x218), 0x3F use_texture
-//       (snapshot+0x56), 0x40 use_spheremap (0 < sphere_mode), 0x41
-//       use_subtexture (sphere_mode == 3), 0x42 use_toon (snapshot+0x54),
-//       0x45 opadd (GetBlendMode() == 1).
-//   - The effect-owner manager std::map (+0xa0): key (u32 count, ModelData*,
-//     int subset), value = the binding object (globals_structures.md section 4).
-//
-// Phase 2 boundary: the SAS script/technique machinery (Phase 3) owns the
-// render-turn records (one per OFFSCREENRENDERTARGET resource of the
-// binding's effect - the original's binding+0x1B8 vector, filled by the SAS
-// parser for semanticId 0x2E only; see MmeCollectSceneOffscreens in
-// pass_planner.cpp); the binding application here performs the
-// standard-parameter set through the name-table handles (the original's
-// 0x1800B36A0 table: the 17 matWorld..SphCMul names plus use_*/opadd/
-// VertexCount/SubsetCount) resolved by enumeration + _stricmp.
-// MATERIALTEXTURE/MATERIALSPHEREMAP/MATERIALTOONTEXTURE bind by semantic.
-// CONTROLOBJECT parameters are resolved from the live host by
-// MmeUpdateControlObjects during assignment traversal.
 #pragma once
 
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -96,14 +42,9 @@ struct MaterialBinding {
 
 MaterialBinding* MmePrepareModelDraw(ModelData* model, const RenderSnapshot& snap);
 
+void MmeBindFrameParameters(ModelData* model, MaterialBinding* binding, ModelData* offscreenOwner);
 void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap);
 void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap);
-
-// Accessory attach resolution (MMHack GetAcsAttachedPmd). Called by the pass
-// planner for kind != 1 objects with the accessory ID; records the attached
-// model id + bone index on the ModelData (the CONTROLOBJECT
-// "(AttachedModel)"/"(AttachedBone)" naming consumes it in Phase 3).
-void MmeResolveAccessoryAttach(ModelData* model, unsigned long long accessoryId);
 
 // Assignment lookup: (turn ID, object, subset), with optional whole-object
 // inheritance. owner retains the compiled-file cache; each assignment owns
@@ -185,9 +126,5 @@ bool MmeHasOffscreenDefaultEffectRow(ModelData* model, int subsetIndex = -1);
 // True when the model's matched offscreen DefaultEffect row is "hide" - the
 // model must not be drawn into the offscreen target at all.
 bool MmeOffscreenDefaultEffectHides(ModelData* model, int subsetIndex = -1);
-
-// Update object controls and TEXTUREVALUE parameters once per assignment each frame.
-void MmeUpdateControlObjects(ModelData* model, MaterialBinding* binding,
-                             ModelData* offscreenOwner);
 
 } // namespace mme

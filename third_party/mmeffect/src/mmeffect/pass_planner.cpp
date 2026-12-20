@@ -240,7 +240,7 @@ HRESULT DrawGeometryPass(MmeContext& ctx, ID3DXEffect* effect, int passIndex)
     if (draw.technique && passIndex >= 0 &&
         static_cast<size_t>(passIndex) < draw.technique->passes.size() &&
         draw.technique->passes[passIndex].needsPsize15)
-        indices.bind(ctx.vertexIndices, MmeCachePerVertexValue(draw.model));
+        indices.bind(ctx.vertexIndices, draw.model->vertexCount());
 
     UINT passes = 0;
     HRESULT hr = effect->Begin(&passes, 0);

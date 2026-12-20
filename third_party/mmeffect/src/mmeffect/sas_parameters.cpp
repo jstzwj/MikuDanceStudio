@@ -78,7 +78,9 @@ struct Semantic {
 struct NamedParameter {
     const char* name;
     Shape shape;
+    SasSemanticId id;
     bool strict = false;
+    bool light = false;
 };
 
 constexpr Semantic semantics[] = {
@@ -141,30 +143,30 @@ constexpr Semantic semantics[] = {
 };
 
 constexpr NamedParameter names[] = {
-    {"matWorld", Shape::Matrix},
-    {"matWorldViewProj", Shape::Matrix},
-    {"matLightViewProj", Shape::Matrix},
-    {"matRotate", Shape::Matrix},
-    {"EgColor", Shape::Vector},
-    {"ToonColor", Shape::Vector},
-    {"LightDir", Shape::Vector},
-    {"SpcColor", Shape::Vector},
-    {"Place", Shape::Vector},
-    {"DifColor", Shape::Vector},
-    {"parthf", Shape::Boolean},
-    {"spadd", Shape::Boolean},
-    {"transp", Shape::Boolean},
-    {"use_texture", Shape::Boolean, true},
-    {"use_spheremap", Shape::Boolean, true},
-    {"use_subtexture", Shape::Boolean, true},
-    {"use_toon", Shape::Boolean, true},
-    {"VertexCount", Shape::Integer},
-    {"SubsetCount", Shape::Integer},
-    {"opadd", Shape::Boolean},
-    {"TexCAdd", Shape::Vector},
-    {"TexCMul", Shape::Vector},
-    {"SphCAdd", Shape::Vector},
-    {"SphCMul", Shape::Vector},
+    {"matWorld", Shape::Matrix, kSasEffectWorld},
+    {"matWorldViewProj", Shape::Matrix, kSasWorldViewProjection},
+    {"matLightViewProj", Shape::Matrix, kSasWorldViewProjection, false, true},
+    {"matRotate", Shape::Matrix, kSasRotation},
+    {"EgColor", Shape::Vector, kSasEdgeLighting},
+    {"ToonColor", Shape::Vector, kSasToonColor},
+    {"LightDir", Shape::Vector, kSasDirection, false, true},
+    {"SpcColor", Shape::Vector, kSasSpecularLighting},
+    {"Place", Shape::Vector, kSasPosition},
+    {"DifColor", Shape::Vector, kSasDiffuseLighting},
+    {"parthf", Shape::Boolean, kSasParthf},
+    {"spadd", Shape::Boolean, kSasSphereAdd},
+    {"transp", Shape::Boolean, kSasTransparent},
+    {"use_texture", Shape::Boolean, kSasUseTexture, true},
+    {"use_spheremap", Shape::Boolean, kSasUseSphereMap, true},
+    {"use_subtexture", Shape::Boolean, kSasUseSubtexture, true},
+    {"use_toon", Shape::Boolean, kSasUseToon, true},
+    {"VertexCount", Shape::Integer, kSasVertexCount},
+    {"SubsetCount", Shape::Integer, kSasSubsetCount},
+    {"opadd", Shape::Boolean, kSasAdditiveBlend},
+    {"TexCAdd", Shape::Vector, kSasAddingTexture},
+    {"TexCMul", Shape::Vector, kSasMultiplyingTexture},
+    {"SphCAdd", Shape::Vector, kSasAddingSphereTexture},
+    {"SphCMul", Shape::Vector, kSasMultiplyingSphereTexture},
 };
 
 bool MatchesShape(Shape shape, const D3DXPARAMETER_DESC& desc, UINT components)
@@ -252,6 +254,8 @@ bool RegisterControl(const SasParameter& param)
         control.output = ControlOutput::Matrix;
     else if (desc.Columns > 1)
         control.output = desc.Columns == 4 ? ControlOutput::Vector4 : ControlOutput::Vector3;
+    param.owner.bindings.frame.push_back(
+        {param.handle, kSasControlObject, param.desc.Columns, false, param.owner.controls.size()});
     param.owner.controls.push_back(std::move(control));
     return true;
 }
@@ -307,6 +311,8 @@ bool RegisterAnimation(const SasParameter& param)
             return false;
         }
     }
+    param.owner.bindings.material.push_back(
+        {param.handle, kSasAnimatedTexture, param.desc.Columns, false, param.owner.animations.size()});
     param.owner.animations.push_back(std::move(binding));
     return true;
 }
@@ -331,6 +337,8 @@ bool RegisterTextureValue(const SasParameter& param)
                      name.c_str(), param.desc.Name);
         return false;
     }
+    param.owner.bindings.frame.push_back(
+        {param.handle, kSasTextureValue, param.desc.Columns, false, param.owner.textureValues.size()});
     param.owner.textureValues.emplace_back(param.handle, texture, param.desc.Elements);
     return true;
 }
@@ -362,6 +370,35 @@ bool ResolveObject(const SasParameter& param, SasSemanticId id, bool& light)
     return false;
 }
 
+void RegisterBinding(const SasParameter& param, SasSemanticId id, bool light)
+{
+    auto& bindings = param.owner.bindings;
+    const SasRuntimeParameter binding{param.handle, id, param.desc.Columns, light};
+    if (light && (id == kSasDiffuse || id == kSasAmbient || id == kSasSpecular)) {
+        // Each draw can override the light captured at the start of the frame.
+        bindings.frame.push_back(binding);
+        bindings.model.push_back(binding);
+        return;
+    }
+
+    const bool cameraMatrix = !light &&
+        ((id >= kSasView && id <= kSasProjectionInverseTranspose) ||
+         (id >= kSasViewProjection && id <= kSasViewProjectionInverseTranspose));
+    if (cameraMatrix || id == kSasPosition || id == kSasDirection ||
+        (id >= kSasTime && id <= kSasElapsedTime2) ||
+        (id >= kSasMousePosition && id <= kSasRightMouseDown)) {
+        bindings.frame.push_back(binding);
+    } else if ((id >= kSasDiffuse && id <= kSasSpecularPower) ||
+               (id >= kSasMaterialTexture && id <= kSasMaterialToonTexture) ||
+               (id >= kSasAddingTexture && id <= kSasGroundShadowColor) ||
+               id == kSasEdgeLighting || id == kSasSpecularLighting || id == kSasDiffuseLighting ||
+               id == kSasSphereAdd || (id >= kSasUseTexture && id <= kSasUseToon)) {
+        bindings.material.push_back(binding);
+    } else {
+        bindings.model.push_back(binding);
+    }
+}
+
 bool RegisterRuntime(const SasParameter& param, SasSemanticId id)
 {
     bool light = false;
@@ -378,12 +415,7 @@ bool RegisterRuntime(const SasParameter& param, SasSemanticId id)
                 id = sync ? kSasElapsedTime2 : kSasElapsedTime;
         }
     }
-    const bool material = (!light && id >= kSasDiffuse && id <= kSasSpecularPower) ||
-                          (id >= kSasMaterialTexture && id <= kSasMaterialToonTexture) ||
-                          (id >= kSasAddingTexture && id <= kSasGroundShadowColor);
-    auto& bindings = param.owner.bindings;
-    auto& list = material ? bindings.material : bindings.model;
-    list.push_back({param.handle, id, param.desc.Columns, light});
+    RegisterBinding(param, id, light);
     return true;
 }
 
@@ -412,7 +444,7 @@ bool RegisterParameter(const SasParameter& param, bool runtimeOnly)
         if (_stricmp(entry.name, desc.Name))
             continue;
         if (MatchesShape(entry.shape, desc, 4)) {
-            param.owner.bindings.names[entry.name] = param.handle;
+            RegisterBinding(param, entry.id, entry.light);
             return true;
         }
         if (entry.strict) {

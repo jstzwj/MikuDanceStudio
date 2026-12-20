@@ -78,7 +78,7 @@ void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device, unsigned int type, 
 
     RenderSnapshot snap{};
     snap.indexed = true;
-    snap.primitive_type = type;
+    snap.primitive_type = static_cast<D3DPRIMITIVETYPE>(type);
     snap.base_vertex_index = baseVertexIndex;
     snap.min_vertex_index = minVertexIndex;
     snap.vertex_count = vertexCount;
@@ -101,7 +101,7 @@ void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device, unsigned int type, 
     if (!model)
         return;
 
-    MmeUpdateModelRenderSnapshot(model, &snap);
+    MmeUpdateModelRenderSnapshot(*model, snap);
     const bool geometry = model->scriptClass() != kSasClassScene && model->renderClass() == 0;
     if (!geometry && (ctx->lastDrawnModel == model || (drawType != 1 && drawType != 2)))
         return;
@@ -124,7 +124,7 @@ void MmeHandleDrawPrimitive(IDirect3DDevice9* device, unsigned int type,
         return;
     SyncRenderPass(*ctx);
     RenderSnapshot snap{};
-    snap.primitive_type = type;
+    snap.primitive_type = static_cast<D3DPRIMITIVETYPE>(type);
     snap.start_index = startVertex;
     snap.primitive_count = primitiveCount;
     DrawBackground(*ctx, device, snap);

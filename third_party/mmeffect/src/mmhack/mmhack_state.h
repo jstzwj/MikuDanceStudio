@@ -15,13 +15,27 @@
 #include <unordered_map>
 #include <list>
 
-// --- 12 MME technique descriptors, original .rdata static table [0x18005bdf0] -------------------
-// Flag bytes: [0]=base texture used, [1]=sphere(Sphia), [2]=cd2(subtexture), [3]=Diffuse.
-// Registered in the technique cache by MmeHostSetStandardEffect (the registration path of the original Hooked_D3DXCreateEffect-
-// FromResourceA [0x180004440]).
-struct MmhTecDesc { const char* name; DWORD flags; };
-extern const MmhTecDesc g_tecTable[12];
-const int MMH_TEC_COUNT = 12;
+#include "mmhack_api.h"
+
+enum class SphereSampler { None, Sphere, Subtexture };
+struct MmhTecDesc {
+    const char* name;
+    bool base = false;
+    SphereSampler sphere = SphereSampler::None;
+    bool diffuse = false;
+};
+
+constexpr int MMH_TEC_COUNT = 12;
+extern const MmhTecDesc g_tecTable[MMH_TEC_COUNT];
+
+// Textures are borrowed from the device for the intercepted draw.
+struct MmhDrawTextures {
+    IDirect3DBaseTexture9* base = nullptr;
+    IDirect3DBaseTexture9* sphere = nullptr;
+    MMH_SPHERE_MAP_MODE mode = MMH_SPHERE_NONE;
+    bool diffuse = false;
+    bool effectFile = false;
+};
 
 // Per-object data record (original: std::map<unsigned long long, ObjData>, keyed by host object
 // id, DAT_18006e958; accessor FUN_18000f2b0).
@@ -40,14 +54,6 @@ struct MmhObjData {
     bool isPmd = false;
     std::wstring modelName;              // FUN_18000f340: value+0x30 wstring
     std::vector<MmhMaterialEntry> mats;  // Original 0x78-byte entry
-    // Attachment fields (original ObjData +0x240/+0x244). The original library has no writers at all;
-    // the real data source for GetAcsAttachedPmd [0x1800012d0] is sub_18000F2B0's fallback return on a miss
-    // at [0x18000f331]: treat the id as a host accessory pointer and read its current
-    // +0x240 attachPmdIndex (-1 = unattached)/+0x244 attachBoneIndex. This project
-    // reads the same offsets directly from the host's AccessoryRecord in mmhack_getters.cpp (on x64,
-    // 576/580 match the original). These two members remain solely as layout anchors and have no readers.
-    int attachPmdIndex = -1;             // +0x240 (-1 = unattached)
-    int attachBoneIndex = 0;             // +0x244
 };
 
 // BeginScene cached object (original: 0x50-byte node table at wrapper +0x58, id map +0x30,
@@ -70,23 +76,11 @@ struct MmhState {
     unsigned long long currentModelID = 0;   // DAT_18006e868 (GetCurrentModelID)
     int    currentDrawType = 0;              // DAT_18006e798 (GetCurrentDrawType = ExpGetCurrentTechnic)
     int    currentObjectKind = 0;            // DAT_18006e870 (1 = PMD model, 0 = accessory)
-    int    currentObjectIndex = 0;           // Wrapper +0x28 (current object)
     int    currentSubsetIndex = -1;          // DAT_18006ccc0 (GetCurrentSubsetIndex, -1 = none)
     int    blendMode = 0;                    // DAT_18006e7b8 (GetBlendMode; D3DRS_DESTBLEND == D3DBLEND_ONE)
     bool   zbufferUsed = false;              // DAT_18006e7b8 twin (GetRenderState(D3DRS_DESTBLEND)==2 -> 1)
-    void*  currentEffect = nullptr;          // DAT_18006e7a0 (GetCurrentEffect, ID3DXEffect*)
-    bool   effectFileUsed = false;           // DAT_18006e795 (IsEffectFileUsed; shader path active)
-    bool   toonAvailable = false;            // DAT_18006e795 companion (fixed-function path)
-
-    // --- Texture capture (borrowed pointers, refreshed per draw) ------------------------------------
-    IDirect3DBaseTexture9* baseTexture = nullptr;    // DAT_18006e7a8 (GetTexture)
-    IDirect3DBaseTexture9* sphereTexture = nullptr;  // DAT_18006e7b0 (GetSphereMapTexture)
-    unsigned char sphereUsed = 0;            // byte @0x18006e789 (flag byte 1)
-    unsigned char subTexUsed = 0;            // byte @0x18006e78a (flag byte 2 = cd2)
-    unsigned char diffuseFlag = 0;           // byte @0x18006e78b (flag byte 3)
-    unsigned char texUsed = 0;               // byte @0x18006e788 (flag byte 0)
-    unsigned char sphereAdd = 0;             // DAT_18006e797 ("spadd" / additive sphere map)
-    bool   toonUsed = false;                 // Derived: IsToonUsed
+    ID3DXEffect* currentEffect = nullptr;
+    MmhDrawTextures textures;
 
     // --- Windows --------------------------------------------------------------
     HWND mainWindow = nullptr;               // DAT_18006e7e0 (GetMMDMainWindow; root owner)
@@ -118,8 +112,7 @@ struct MmhState {
     };
     std::unordered_map<std::wstring, TexCacheEntry> texCache;
 
-    // --- Technique cache: D3DXHANDLE -> table index (FUN_1800061a0 map) ------------------
-    std::map<const char*, int> tecCache;     // Original DAT_18006ccd0 map
+    std::unordered_map<D3DXHANDLE, const MmhTecDesc*> techniques;
 
     // --- Light matrices (GetLightViewProjMatrix recomputes on every call) ---------------------
     D3DMATRIX worldMatrix;                   // DAT_18006e8b0 (GetTransform(D3DTS_WORLDMATRIX(0)))
@@ -132,8 +125,6 @@ MmhObjData* MmhGetObjectData(unsigned long long id);          // [FUN_18000f2b0]
 bool  MmhIsKnownObjectId(unsigned long long id);              // [FUN_18000fb60 approximation]
 IDirect3DBaseTexture9* MmhGetCurrentToonTexture(unsigned long long modelDataId); // [FUN_18000f810]
 void  MmhRecordTextureFile(const std::wstring& name, IDirect3DBaseTexture9* tex); // [FUN_18000f3d0]
-void  MmhRecordTecHandle(D3DXHANDLE h, int index);            // Technique cache insertion
-int   MmhTecCacheIndex(const char* tecName);                  // [FUN_1800061a0 approximation]
 
 // --- Implemented in mmhack_material.cpp ---------------------------------------------
 const wchar_t* MmhGetMaterialName(unsigned long long object_id,

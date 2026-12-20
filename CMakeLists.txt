@@ -326,6 +326,8 @@ add_library(MMEffect STATIC
     third_party/mmeffect/src/mmeffect/emm_manager.cpp
     third_party/mmeffect/src/mmeffect/ini_file.cpp
     third_party/mmeffect/src/mmeffect/material_bind.cpp
+    third_party/mmeffect/src/mmeffect/effect_parameters.cpp
+    third_party/mmeffect/src/mmeffect/control_object.cpp
     third_party/mmeffect/src/mmeffect/mme_context.cpp
     third_party/mmeffect/src/mmeffect/mme_dlg.cpp
     third_party/mmeffect/src/mmeffect/mme_globals.cpp

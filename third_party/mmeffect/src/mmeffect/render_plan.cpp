@@ -41,8 +41,6 @@ void RegisterHostObject(MmeContext& ctx, SceneOrder& visible, unsigned long long
         plan.visible = ExpGetAcsDisp(index) != 0;
     }
     model.setPlan(plan);
-    if (model.kind() != 1)
-        MmeResolveAccessoryAttach(&model, id);
 
     ctx.modelsByName.Add(model.name(), plan.renderOrder, &model);
     if (plan.visible)
@@ -126,7 +124,7 @@ private:
             return;
 
         SasRefreshViewport(binding->sas, device_);
-        MmeUpdateControlObjects(model, binding, parent ? parent->item.carrier : nullptr);
+        MmeBindFrameParameters(model, binding, parent ? parent->item.carrier : nullptr);
         const bool visible = model->plan().visible && (!parent || parent->visible);
         for (auto& target : binding->sas->resources) {
             if (target.semanticId != kSasOffScreenRenderTarget ||

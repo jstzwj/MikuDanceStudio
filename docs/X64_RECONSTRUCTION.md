@@ -275,6 +275,26 @@ sdPBR 4.80 的 42 帧对照包含三次重载。第一轮与已有原版记录�
 
 `mme_assignment_graph_gpu` 检查同帧效果分类与依赖图。`mme_snapshot_cache_gpu` 覆盖轮次倒序、重复通知、无模型场景、背景顶点修正、目标恢复和设备重置。`mme_pass_readback_gpu` 在创建时主动写入非零图案，验证不同跟踪设置下首次取样前的像素相同。
 
+### 绘制状态与材质参数
+
+使用 IDA 核对 MMD v9.32 x64 目录中的 MMHack.dll 和 MMEffect.dll。下表的 RVA 分别相对于对应模块。
+
+| 模块 | RVA | 行为 |
+| --- | --- | --- |
+| MMHack | `0x27F0` | 固定管线从模型的第 1 层或附件的第 0 层开始，遇到禁用层停止。多个纹理层同时使用二维变换时，最后一层提供纹理，子纹理模式优先。着色器路径根据标准 Technique 决定采样器，纹理为空时仍保留模式。 |
+| MMEffect | `0x59BA0`、`0x59C60` | 固定管线以当前世界矩阵乘场景开始时的逆世界矩阵。仅清除 `matWorld` 的平移，光源投影仍包含平移。Effect 路径单独采集宿主的矩阵和调色参数。场景对象在第一次有效绘制时保留状态块。 |
+| MMEffect | `0x5AF70`、`0x5FCC0` | 顶点总数来自流 0 的缓冲区字节数除以步长。尚未绑定时返回 −1，下一次访问重试。着色器和顶点序号流共用该值。 |
+| MMEffect | `0x1B0A0`、`0x1B340`、`0x1B5B0` | 分配遍历时更新相机、时间、鼠标和对象控制值。绘制类型切换时更新模型矩阵、光照和视口。每次 Pass 使用当前材质和纹理，各组保持声明顺序。 |
+| MMEffect | `0x5EA40`、`0x5EBE0` | `matWorldViewProj` 与相机的 `WORLDVIEWPROJECTION` 共用模型世界矩阵和场景视图投影的乘积。`matLightViewProj` 使用快照中的光源投影。 |
+| MMEffect | `0x5EE60`、`0x5EFF0`、`0x5F830` | 描边从索引指定的顶点读取 ARGB。地面阴影取环境光乘积，模型透明度取顶点 alpha 乘 0.65。固定管线和附件使用零加色、单位乘色。 |
+| MMHack、MMEffect | `0x12D0`、`0x57BC0`、`0x59690` | 先按绘制顺序匹配对象名，再解析特殊名称。附件读取当前父模型和骨骼。仅在目标为该父模型时使用挂接骨骼。 |
+
+参数在 [sas_parameters.cpp](../third_party/mmeffect/src/mmeffect/sas_parameters.cpp) 注册，在 [effect_parameters.cpp](../third_party/mmeffect/src/mmeffect/effect_parameters.cpp) 分阶段绑定。[control_object.cpp](../third_party/mmeffect/src/mmeffect/control_object.cpp) 只在本次分配遍历中复用挂接信息。`mme_effect_path_compiler` 覆盖具名参数、语义优先级、更新时机和动态解绑。`mme_buffer_pass_gpu` 在 D3D9 HAL 上验证顶点流、变换、描边、地面阴影和固定管线光照。
+
+[mmh_host_parity_test](../tests/mmh_host_parity_test.cpp) 在 x64 和 x86 上分别加载同架构的原版 MMD 和 MMHack，验证多层子纹理优先级、禁用纹理层、12 种标准 Technique 的纹理解绑，以及切回固定管线后的状态。每种架构分别用 PMD 和 PMX 运行，每组 401 份绘制回调快照均与原版一致。另行检查的 x86 附件挂接查询仍有[已确认的 4 字节偏移差异](#已确认的兼容边界)。
+
+在同一 x64 宿主上分别加载原版 MMEffect.dll 和内置实现。专项 FX 用相机与光源向量、标准纹理调色名称及相应语义的差值控制输出颜色，并使用具名世界视图投影矩阵绘制。预览、播放、停止和重载共 19 张 512×512 RGBA 读回，修改前每张有 29,120 个像素不同，修改后逐像素一致。sdPBR 4.80 在相同的渲染目标初始化条件下重载三次，42 张读回逐像素一致。
+
 ## 数值兼容
 
 x64 的单精度运算和 x86 的 x87/双精度表达式分别维护。即使数学公式相同，也不能合并浮点写回阶段或重新结合求值顺序；直接定位与播放推进的四元数插值同样需要保留各自的除法、倒数乘法和舍入阶段。

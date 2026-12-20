@@ -240,7 +240,7 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     for (void* object :
          {static_cast<void*>(&model), static_cast<void*>(&accessory), static_cast<void*>(nullptr)})
         for (int pass : {5, 1, 2, 4, 3})
-            for (int mode = 0; mode < 5; ++mode) {
+            for (int mode = 0; mode < 6; ++mode) {
                 app.ActiveRenderObject() = object;
                 app.state.activeRenderPass = pass;
                 model.currentMaterial = accessory.currentMaterial = mode % 2;
@@ -256,17 +256,17 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
                 for (DWORD stage = 0; stage < 3; ++stage) {
                     Hr(f.device->SetTexture(stage, textures[stage == 2 ? 1 : 0]),
                        "bind tracked texture");
-                    Hr(f.device->SetTextureStageState(
-                           stage, D3DTSS_COLOROP,
-                           stage == 2 ? (mode == 2 ? D3DTOP_ADD : D3DTOP_MODULATE)
-                                      : D3DTOP_MODULATE),
+                    const bool subtexture = (mode == 3 && stage == 2) || (mode == 4 && stage == 1);
+                    const bool sphere = stage == 2 && mode != 0;
+                    const auto operation = (mode == 5 && stage == 1) ? D3DTOP_DISABLE :
+                        (sphere && (mode == 2 || mode == 4)) ? D3DTOP_ADD : D3DTOP_MODULATE;
+                    Hr(f.device->SetTextureStageState(stage, D3DTSS_COLOROP, operation),
                        "texture cascade");
                     Hr(f.device->SetTextureStageState(stage, D3DTSS_TEXTURETRANSFORMFLAGS,
-                                                      stage == 2 && mode ? D3DTTFF_COUNT2
-                                                                         : D3DTTFF_DISABLE),
+                            sphere || subtexture ? D3DTTFF_COUNT2 : D3DTTFF_DISABLE),
                        "sphere transform");
                     Hr(f.device->SetTextureStageState(stage, D3DTSS_TEXCOORDINDEX,
-                                                      mode == 3 ? 0 : D3DTSS_TCI_CAMERASPACENORMAL),
+                            subtexture ? 0 : D3DTSS_TCI_CAMERASPACENORMAL),
                        "sphere coordinates");
                 }
                 Hr(native
@@ -279,6 +279,7 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     Hr(native ? wrapped->DrawPrimitive(D3DPT_LINELIST, 0, 1)
               : MmeHostDrawPrimitive(f.device, D3DPT_LINELIST, 0, 1),
        "intercepted primitive");
+    model.currentMaterial = accessory.currentMaterial = 0;
     for (const auto& technique : g_tecTable) {
         const auto handle = effect.GetTechniqueByName(technique.name);
         Check(handle != nullptr, "standard technique exists");
@@ -306,12 +307,22 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
                                                             0, 1),
                        "shader intercepted draw");
                 }
+            for (DWORD stage = 1; stage <= 2; ++stage)
+                Hr(f.device->SetTexture(stage, nullptr), "unbind shader textures");
+            Hr(native ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+                      : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+               "technique with unbound textures");
             Hr(effect.EndPass(), "standard effect end pass");
             Hr(effect.End(), "standard effect end");
         }
     }
     // Real D3DX mesh dispatch, including the original CloneMeshFVF wrapper.
     Hr(f.device->SetVertexShader(nullptr), "mesh fixed function path");
+    for (DWORD stage = 0; stage < 3; ++stage)
+        Hr(f.device->SetTexture(stage, nullptr), "clear fixed function textures");
+    Hr(native ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+              : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+       "return to fixed function after effect draws");
     app.ActiveRenderObject() = &accessory;
     for (int pass : {5, 1, 2, 4, 3})
         for (unsigned subset = 0; subset < 2; ++subset) {

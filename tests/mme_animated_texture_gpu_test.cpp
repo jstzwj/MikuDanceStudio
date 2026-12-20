@@ -104,7 +104,7 @@ void checkReadback(IDirect3DDevice9* device, mme::ModelData* model, mme::Materia
     auto* effect = binding->effect;
     auto read = [&](IDirect3DTexture9* input, unsigned count) {
         check(SUCCEEDED(effect->SetTexture("Input", input)), "assign render target");
-        mme::MmeUpdateControlObjects(model, binding, nullptr);
+        mme::MmeBindFrameParameters(model, binding, nullptr);
         D3DXVECTOR4 values[3];
         check(SUCCEEDED(effect->GetVectorArray("Values", values, 3)), "GetVectorArray");
         for (unsigned i = 0; i < 3; ++i) {
@@ -146,7 +146,7 @@ void checkPlayback(mme::ModelData* model, mme::MaterialBinding* binding)
         float time = i / 30.f;
         mme::g_effectTime.timeline = 5 * time;
         check(SUCCEEDED(effect->SetFloat("Seek", 2 + 2 * time)), "advance seek");
-        mme::MmeUpdateControlObjects(model, binding, nullptr);
+        mme::MmeBindFrameParameters(model, binding, nullptr);
         mme::MmeBindPassParameters(model, binding, {});
 
         D3DXVECTOR4 previous[2];

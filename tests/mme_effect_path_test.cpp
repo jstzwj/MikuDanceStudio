@@ -263,6 +263,15 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     Write(path, R"fx(
         float4x4 W : WORLD;
         float4x4 MatWorld;
+        float4x4 matWorldViewProj;
+        float4x4 matLightViewProj;
+        float4 Place;
+        float4 LightDir;
+        float2 Pointer : MOUSEPOSITION;
+        float4 TexCMul;
+        float4 SphCMul;
+        float4 TexCAdd;
+        int VertexCount;
         float4x4 matRotate : VIEWPROJECTION;
         float4x4 Inv : WORLDINVERSETRANSPOSE;
         float4x4 VP : VIEWPROJECTION;
@@ -339,6 +348,10 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     mme::g_viewProjMatrix = projection;
     mme::g_lightViewProjMatrix = shadow;
     mme::g_cachedLight.Diffuse = {0.5f, 0.25f, 0.0f, 0.125f};
+    mme::g_invWorldAtBegin = mme::ObjectPlanState::Identity();
+    mme::g_cachedLight.Direction = {0, -3, 0};
+    mme::g_mouseX = 0.375f;
+    mme::g_mouseY = -0.625f;
     auto matrix = [&](const char* name) {
         D3DXMATRIX result;
         Check(effect->GetMatrix(name, &result) == S_OK, name);
@@ -346,6 +359,7 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     };
     auto advance = [&](DWORD tick, float cursor, bool edit, float time, float delta, float dt2) {
         mme::g_effectTime.advance(tick, cursor, edit);
+        mme::MmeBindFrameParameters(&model, &binding, nullptr);
         mme::MmeBindModelParameters(&model, &binding, snap);
         mme::MmeBindPassParameters(&model, &binding, snap);
         Check(Read(effect, "T") == time && Read(effect, "DT") == delta &&
@@ -369,6 +383,23 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
               matrix("Shadow")._43 == 9 && matrix("ShadowWVP")._41 == 10,
           "camera and light matrix sources");
     float v[4]{};
+    Check(matrix("matWorldViewProj")._42 == 5 && matrix("matLightViewProj")._41 == 10,
+          "named transforms use camera composition and the captured light transform");
+    int count = 0;
+    Check(effect->GetInt("VertexCount", &count) == S_OK && count == -1,
+          "missing vertex stream is reported as unknown");
+    float eye[3]{};
+    Check(effect->GetFloatArray("Eye", eye, 3) == S_OK &&
+              effect->GetFloatArray("Place", v, 4) == S_OK &&
+              v[0] == eye[0] && v[1] == eye[1] && v[2] == eye[2] && v[3] == 1,
+          "Place uses the camera position");
+    Check(effect->GetFloatArray("LightDir", v, 4) == S_OK &&
+              std::abs(v[1] + 1.0f) < 1e-5f && v[3] == 0,
+          "LightDir uses a normalized direction");
+    Check(effect->GetFloatArray("TexCMul", v, 4) == S_OK && v[2] == 0.75f,
+          "named texture modulation matches the semantic");
+    mme::g_mouseX = 0.5f;
+    mme::g_effectTime.time = 7;
     for (auto name : {"MissingObject", "InvalidObject"})
         Check(effect->GetFloatArray(name, v, 3) == S_OK && v[1] == 0.4f,
               "unsupported Object must preserve the original parameter");
@@ -397,11 +428,24 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     Check(effect->GetFloatArray("Tint", v, 4) == S_OK && v[2] == 0.125f &&
               matrix("WVP")._41 == originalWorld._41 + 5.0f,
           "Model parameters refresh the transform independently from material values");
+    Check(effect->GetFloatArray("Pointer", v, 2) == S_OK &&
+              v[0] == 0.375f && v[1] == -0.625f && Read(effect, "T") == 0,
+          "draw and material updates preserve the frame input");
+    snap.effect_file_used = false;
+    snap.texture_add = {1, 1, 1, 1};
+    mme::MmeBindPassParameters(&model, &binding, snap);
+    Check(effect->GetFloatArray("TexCMul", v, 4) == S_OK && v[0] == 1 && v[2] == 1 &&
+          effect->GetFloatArray("TexCAdd", v, 4) == S_OK && v[0] == 0 && v[3] == 0,
+          "fixed-function draws ignore the previous effect colors");
+    snap.effect_file_used = true;
     snap.model_world = world;
 
     model.setPlan({0, 0, true, world});
     owner.setPlan({0, -1, true, shadow});
-    mme::MmeUpdateControlObjects(&model, &binding, &owner);
+    mme::MmeBindFrameParameters(&model, &binding, &owner);
+    Check(effect->GetFloatArray("Pointer", v, 2) == S_OK &&
+              v[0] == 0.5f && Read(effect, "T") == 7,
+          "frame parameters refresh the cached cursor and clock");
     BOOL visible = FALSE;
     Check(effect->GetBool("Visible", &visible) == S_OK && visible &&
               Read(effect, "Scale") == 2 && Read(effect, "Fallback") == 10,
@@ -412,7 +456,7 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
           "control items resolve bone transforms and morph weights");
     morph.value = 0.875f;
     model.setPlan({0, 0, false, world});
-    mme::MmeUpdateControlObjects(&model, &binding, nullptr);
+    mme::MmeBindFrameParameters(&model, &binding, nullptr);
     Check(Read(effect, "Morph") == 0.875f, "same binding reads the new morph value");
     Check(effect->GetBool("Visible", &visible) == S_OK && !visible &&
               effect->GetFloatArray("Location", v, 3) == S_OK && v[0] == 0 && v[2] == 0,
@@ -425,10 +469,16 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     accessory.parentBone = 0;
     mme::ModelData child(nullptr, reinterpret_cast<uintptr_t>(&accessory), "prop.x", 0, 0, nullptr);
     mme::g_context = &context;
-    mme::MmeUpdateControlObjects(&child, &binding, nullptr);
+    mme::MmeBindFrameParameters(&child, &binding, nullptr);
+    auto accessorySnapshot = snap;
+    accessorySnapshot.draw_type = 1;
+    mme::MmeBindPassParameters(&child, &binding, accessorySnapshot);
+    Check(effect->GetFloatArray("SphCMul", v, 4) == S_OK && v[0] == 1 && v[3] == 1 &&
+          effect->GetFloatArray("TexCAdd", v, 4) == S_OK && v[1] == 0 && v[3] == 0,
+          "accessories also use neutral texture modulation with an effect");
     Check(matrix("ParentBone")._41 == 7, "attached model and bone resolve together");
     accessory.parentModel = -1;
-    mme::MmeUpdateControlObjects(&child, &binding, nullptr);
+    mme::MmeBindFrameParameters(&child, &binding, nullptr);
     Check(matrix("ParentBone")._41 == 0, "detach clears the previous bone transform");
     mme::g_context = nullptr;
     mikudancestudio::g_Block = nullptr;

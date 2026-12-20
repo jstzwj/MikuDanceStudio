@@ -115,17 +115,13 @@ struct SasRuntimeParameter {
     SasSemanticId semantic;
     UINT columns;
     bool light;
+    std::size_t resourceIndex = 0;
 };
 
 struct SasBindings {
+    std::vector<SasRuntimeParameter> frame;
     std::vector<SasRuntimeParameter> model;
     std::vector<SasRuntimeParameter> material;
-    std::map<std::string, D3DXHANDLE, std::less<>> names;
-
-    D3DXHANDLE named(const char* name) const {
-        auto it = names.find(name);
-        return it == names.end() ? nullptr : it->second;
-    }
 };
 
 enum class ControlOutput { Visibility, Scalar, Vector3, Vector4, Matrix };

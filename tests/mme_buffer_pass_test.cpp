@@ -4,6 +4,10 @@
 #include "mme_globals.h"
 #include "model_data.h"
 #include "sas_exec.h"
+#include "mmhack_api.h"
+#include "mikudancestudio/globals.hpp"
+#include "mikudancestudio/mmd_app.hpp"
+#include <memory>
 #include "d3d9_device_fixture.hpp"
 #include <d3dx9.h>
 #include <cstdio>
@@ -389,6 +393,96 @@ int main() {
         context.currentBindingOffscreen = nullptr;
         std::printf("VIEWPORTPIXELSIZE offscreen binding: %.0fx%.0f (expected 640x360)\n",
                     size[0], size[1]);
+    }
+
+    {
+        const char colorSource[] =
+            "int VertexCount; float4 Outline : EDGECOLOR; float4 Shadow : GROUNDSHADOWCOLOR;\n"
+            "float4 EgColor; float4 SpcColor; float4 DifColor;\n"
+            "technique T { pass P {} }\n";
+        Com<ID3DXEffect> effect;
+        REQUIRE_HR(createEffect(device.p, colorSource, sizeof(colorSource) - 1,
+                                nullptr, nullptr, 0, nullptr, &effect.p, nullptr));
+        auto app = std::make_unique<mikudancestudio::MMDApp>();
+        std::memset(&app->state, 0, sizeof app->state);
+        mikudancestudio::g_Block = app.get();
+        mme::ModelData model(device.p, 0, "color-test.pmx", 1, 0, nullptr);
+        mikudancestudio::g_Block = nullptr;
+        mme::MaterialBinding binding;
+        binding.effect = effect.p;
+        mme::RenderSnapshot snap{};
+        snap.draw_type = MMH_DRAW_EDGE;
+
+        REQUIRE_HR(device->SetStreamSource(0, nullptr, 0, 0));
+        mme::MmeBindModelParameters(&model, &binding, snap);
+        int count = 0;
+        REQUIRE_HR(effect->GetInt("VertexCount", &count));
+        check(count == -1, "Unbound stream was cached as a zero-length mesh");
+
+        struct Vertex { float x, y, z; DWORD color; };
+        constexpr DWORD fvf = D3DFVF_XYZ | D3DFVF_DIFFUSE;
+        const Vertex triangle[] = {{}, {}, {1, 1, 0, 0x80123456}};
+        const WORD order[] = {1, 2, 0};
+        Com<IDirect3DVertexBuffer9> vb;
+        Com<IDirect3DIndexBuffer9> ib;
+        REQUIRE_HR(device->CreateVertexBuffer(sizeof triangle, 0, fvf, D3DPOOL_MANAGED, &vb.p, nullptr));
+        REQUIRE_HR(device->CreateIndexBuffer(sizeof order, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib.p, nullptr));
+        void* data = nullptr;
+        REQUIRE_HR(vb->Lock(0, 0, &data, 0));
+        std::memcpy(data, triangle, sizeof triangle);
+        REQUIRE_HR(vb->Unlock());
+        REQUIRE_HR(ib->Lock(0, 0, &data, 0));
+        std::memcpy(data, order, sizeof order);
+        REQUIRE_HR(ib->Unlock());
+        REQUIRE_HR(device->SetFVF(fvf));
+        REQUIRE_HR(device->SetStreamSource(0, vb.p, 0, sizeof(Vertex)));
+        REQUIRE_HR(device->SetIndices(ib.p));
+        snap.start_index = 1;
+        mme::g_invWorldAtBegin = mme::ObjectPlanState::Identity();
+        mme::g_lightViewProjMatrix = mme::ObjectPlanState::Identity();
+        auto world = mme::ObjectPlanState::Identity();
+        world._41 = 3;
+        REQUIRE_HR(device->SetTransform(D3DTS_WORLD, &world));
+        mme::MmeUpdateModelRenderSnapshot(model, snap);
+        check(snap.model_world._41 == 3 && snap.effect_world._41 == 0 &&
+              snap.light_view_projection._41 == 3 && snap.draw_type_index == 3,
+              "Fixed-function capture mixed model, effect and light transforms");
+        mme::MmeBindModelParameters(&model, &binding, snap);
+        REQUIRE_HR(effect->GetInt("VertexCount", &count));
+        check(count == 3, "Stream size was not retried after binding the mesh");
+
+        D3DMATERIAL9 material{};
+        material.Diffuse = {0.5f, 0.25f, 1, 0.75f};
+        material.Ambient = {1, 0.5f, 0.25f, 1};
+        material.Emissive.r = 0.25f;
+        REQUIRE_HR(device->SetMaterial(&material));
+        D3DLIGHT9 light{};
+        light.Type = D3DLIGHT_DIRECTIONAL;
+        light.Direction.z = 1;
+        light.Ambient = {0.5f, 1, 1, 1};
+        light.Diffuse = {1, 0.5f, 1, 1};
+        REQUIRE_HR(device->SetLight(0, &light));
+        mme::MmeBindPassParameters(&model, &binding, snap);
+        float color[4]{};
+        constexpr float unit = 1.0f / 255.0f;
+        REQUIRE_HR(effect->GetFloatArray("Outline", color, 4));
+        check(color[0] == 0x12 * unit && color[1] == 0x34 * unit &&
+              color[2] == 0x56 * unit && color[3] == 0x80 * unit,
+              "Edge color must use ARGB from the first indexed vertex");
+        REQUIRE_HR(effect->GetFloatArray("EgColor", color, 4));
+        check(color[0] == 0.5f && color[3] == 0.75f, "Fixed-function ambient and emission");
+        REQUIRE_HR(effect->GetFloatArray("SpcColor", color, 4));
+        check(color[3] == 0.1f, "Zero specular power fallback");
+        REQUIRE_HR(effect->GetFloatArray("DifColor", color, 4));
+        check(color[1] == 0.125f && color[3] == 1, "Fixed-function diffuse lighting");
+
+        snap.draw_type = MMH_DRAW_SHADOW;
+        mme::MmeBindPassParameters(&model, &binding, snap);
+        REQUIRE_HR(effect->GetFloatArray("Shadow", color, 4));
+        check(color[0] == 0.5f && color[2] == 0.25f && color[3] == 0x80 * unit * 0.65f,
+              "Ground shadow uses ambient light and indexed vertex alpha");
+        REQUIRE_HR(device->SetStreamSource(0, nullptr, 0, 0));
+        check(model.vertexCount() == 3, "Valid model vertex count was lost after a stream change");
     }
     if (!failures) std::puts("MME Draw=Buffer HAL regression passed");
     return failures ? 1 : 0;

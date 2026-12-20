@@ -158,33 +158,17 @@ IDirect3DBaseTexture9* MmhGetCurrentToonTexture(unsigned long long modelDataId)
     return nullptr;
 }
 
-// ---------------------------------------------------------------------------
-// 技术缓存  [FUN_1800061a0 D3DXHANDLE hash 图；存表索引]
-// ---------------------------------------------------------------------------
-void MmhRecordTecHandle(D3DXHANDLE h, int index)
-{
-    if (h != nullptr)
-        g_mmh.tecCache[(const char*)h] = index;
-}
-
-int MmhTecCacheIndex(const char* tecName)
-{
-    auto it = g_mmh.tecCache.find(tecName);
-    return it == g_mmh.tecCache.end() ? -1 : it->second;
-}
-
-// --- 12 MME technique descriptors [0x18005bdf0 static table] ----------------
 const MmhTecDesc g_tecTable[MMH_TEC_COUNT] = {
-    { "ColorRenderTec",            0x00000000u },
-    { "ZValuePlotTec",             0x00000000u },
-    { "BufferShadowTec",           0x00000000u },
-    { "BShadowTextureTec",         0x00000001u },
-    { "BShadowSphiaTec",           0x00000100u },
-    { "BShadowSphiaTextureTec",    0x00000101u },
-    { "BShadowTexCd2Tec",          0x00010100u },
-    { "BShadowTextureTexCd2Tec",   0x00010101u },
-    { "DiffuseBufferShadowTec",    0x01000000u },
-    { "DiffuseBSTextureTec",       0x01000001u },
-    { "DiffuseBSSphiaTec",         0x01000100u },
-    { "DiffuseBSSphiaTexTec",      0x01000101u },
+    {"ColorRenderTec"},
+    {"ZValuePlotTec"},
+    {"BufferShadowTec"},
+    {"BShadowTextureTec",       true},
+    {"BShadowSphiaTec",         false, SphereSampler::Sphere},
+    {"BShadowSphiaTextureTec",  true,  SphereSampler::Sphere},
+    {"BShadowTexCd2Tec",        false, SphereSampler::Subtexture},
+    {"BShadowTextureTexCd2Tec", true,  SphereSampler::Subtexture},
+    {"DiffuseBufferShadowTec",  false, SphereSampler::None,   true},
+    {"DiffuseBSTextureTec",     true,  SphereSampler::None,   true},
+    {"DiffuseBSSphiaTec",       false, SphereSampler::Sphere, true},
+    {"DiffuseBSSphiaTexTec",    true,  SphereSampler::Sphere, true},
 };

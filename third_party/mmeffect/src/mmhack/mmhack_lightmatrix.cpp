@@ -16,7 +16,7 @@ void MmhComputeLightViewProjMatrix(D3DMATRIX* outView, D3DMATRIX* outProj,
         if (outViewProj) memset(outViewProj, 0, sizeof(D3DMATRIX));
         return;
     }
-    ID3DXEffect* effect = (ID3DXEffect*)g_mmh.currentEffect;
+    auto* effect = g_mmh.currentEffect;
 
     // [0x180001330+0x20] D3DXHANDLE of "matLightViewProj" via GetMatrix
     // (slot 0x138/8 = 39; D3DX handles accept parameter name strings).
