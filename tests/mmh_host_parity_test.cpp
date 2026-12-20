@@ -51,6 +51,56 @@ template <class R> R Query(const char* name, R(__cdecl* port)()) {
 bool Flag(const char* name, BOOL(__cdecl* port)()) {
     return native ? oracle->Export<bool(WINAPI*)()>(name)() : port() != FALSE;
 }
+std::array<D3DMATRIX, 3> LightMatrices() {
+    std::array<D3DMATRIX, 3> matrices{};
+    if (native) {
+        using QueryMatrices = void(WINAPI*)(D3DMATRIX*, D3DMATRIX*, D3DMATRIX*);
+        oracle->Export<QueryMatrices>("GetLightViewProjMatrix")(
+            &matrices[0], &matrices[1], &matrices[2]);
+    } else {
+        GetLightViewProjMatrix(&matrices[0], &matrices[1], &matrices[2]);
+    }
+    return matrices;
+}
+
+void CheckSingularLight(IDirect3DDevice9& device, const D3DLIGHT9& original) {
+    D3DXMATRIX combined;
+    Hr(suppliedEffect->GetMatrix("matLightViewProj", &combined), "read light projection");
+    D3DMATRIX fallback{};
+    fallback._42 = -1.f;
+    fallback._44 = 1.f;
+    static std::array<D3DMATRIX, 3> portViews{};
+    size_t i = 0;
+    for (float z : {1.f, -1.f, 0.f}) {
+        D3DLIGHT9 light = original;
+        light.Direction = {0, 0, z};
+        Hr(device.SetLight(0, &light), "light parallel to up or zero");
+        const auto matrices = LightMatrices();
+        const D3DXMATRIX view(matrices[0]);
+        D3DXMATRIX inverse;
+        Check(!D3DXMatrixInverse(&inverse, nullptr, &view), "singular light basis");
+        Check(!std::memcmp(&matrices[2], &combined, sizeof(combined)),
+              "the effect's combined matrix survives a singular view");
+
+        // Original MMHack overwrites this particular output with a product
+        // using an unwritten inverse. Only its explicit fallback is repeatable.
+        if (native) {
+            Check(!std::memcmp(&matrices[0], &portViews[i], sizeof(D3DMATRIX)),
+                  "singular light view matches the original");
+        } else {
+            portViews[i] = matrices[0];
+            Check(!std::memcmp(&matrices[1], &fallback, sizeof(fallback)),
+                  "singular light projection uses the explicit fallback");
+            D3DMATRIX projection{};
+            GetLightViewProjMatrix(nullptr, &projection, nullptr);
+            Check(!std::memcmp(&projection, &fallback, sizeof(fallback)),
+                  "projection-only query keeps the same fallback");
+        }
+        ++i;
+    }
+    Hr(device.SetLight(0, &original), "restore tracked light");
+}
+
 void Snapshot(const char* event) {
     std::ostringstream line;
     const int object = Identity(Query("GetCurrentModelID", GetCurrentModelID));
@@ -69,12 +119,7 @@ void Snapshot(const char* event) {
          << " frame=" << Query("GetCurrentFrameTime", GetCurrentFrameTime)
          << " tex=" << TextureIdentity(Query("GetTexture", GetTexture))
          << " sph=" << TextureIdentity(Query("GetSphereMapTexture", GetSphereMapTexture));
-    D3DMATRIX matrices[3]{};
-    if (native)
-        oracle->Export<void(WINAPI*)(D3DMATRIX*, D3DMATRIX*, D3DMATRIX*)>("GetLightViewProjMatrix")(
-            matrices, matrices + 1, matrices + 2);
-    else
-        GetLightViewProjMatrix(matrices, matrices + 1, matrices + 2);
+    const auto matrices = LightMatrices();
     line << " matrices=" << std::hex << std::setfill('0');
     for (const auto& matrix : matrices) {
         std::array<DWORD, 16> bits;
@@ -357,6 +402,7 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     clear(D3DCLEAR_TARGET);
     clear(D3DCLEAR_ZBUFFER);
     CheckNames(model);
+    CheckSingularLight(*f.device, initialLight);
     Com<IDirect3DTexture9> initial;
     if (toonCase != ToonCase::None)
         ExerciseToon(f, model, image, queries, wrapped, initial);
@@ -461,6 +507,15 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
                       : mikudancestudio::mme::DrawAccessorySubset(&app, &accessory, subset),
                "real mesh subset draw");
             Check(events.size() == before + 1, "real subset reaches engine exactly once");
+            if (!native && pass == MMH_DRAW_ZPLOT && subset == 0) {
+                const auto scale = std::exchange(accessory.scale, 0.0f);
+                const auto matrices = LightMatrices();
+                accessory.scale = scale;
+                D3DXMATRIX combined;
+                Hr(effect.GetMatrix("matLightViewProj", &combined), "accessory projection");
+                Check(!std::memcmp(&matrices[2], &combined, sizeof(combined)),
+                      "zero-scale accessory skips the unavailable inverse");
+            }
         }
     end();
     for (int cycle = 0; cycle < 3; ++cycle) {
