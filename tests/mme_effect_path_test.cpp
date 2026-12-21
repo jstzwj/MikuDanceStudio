@@ -419,8 +419,8 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     mme::g_sceneTransforms.deviceLight.Diffuse = {0.5f, 0.25f, 0.0f, 0.125f};
     mme::g_sceneTransforms.world.inverse = mme::ObjectPlanState::Identity();
     mme::g_sceneTransforms.deviceLight.Direction = {0, -3, 0};
-    mme::g_mouseX = 0.375f;
-    mme::g_mouseY = -0.625f;
+    mme::g_mouse.x = 0.375f;
+    mme::g_mouse.y = -0.625f;
     auto matrix = [&](const char* name) {
         D3DXMATRIX result;
         Check(effect->GetMatrix(name, &result) == S_OK, name);
@@ -467,7 +467,7 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
           "LightDir uses a normalized direction");
     Check(effect->GetFloatArray("TexCMul", v, 4) == S_OK && v[2] == 0.75f,
           "named texture modulation matches the semantic");
-    mme::g_mouseX = 0.5f;
+    mme::g_mouse.x = 0.5f;
     mme::g_effectTime.time = 7;
     for (auto name : {"MissingObject", "InvalidObject"})
         Check(effect->GetFloatArray(name, v, 3) == S_OK && v[1] == 0.4f,

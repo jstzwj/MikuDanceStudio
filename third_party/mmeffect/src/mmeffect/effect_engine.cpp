@@ -2,6 +2,7 @@
 #include "effect_engine.h"
 
 #include <direct.h>
+#include <wrl/client.h>
 #include <map>
 #include <vector>
 #include <set>
@@ -17,6 +18,17 @@
 namespace mme {
 
 namespace {
+
+Microsoft::WRL::ComPtr<ID3DXEffectPool> effectPool;
+Microsoft::WRL::ComPtr<IDirect3DSurface9> fallbackTarget;
+
+HRESULT CreateFallbackTarget(IDirect3DDevice9* device)
+{
+    if (!device)
+        return E_FAIL;
+    return device->CreateRenderTarget(16, 16, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE,
+                                      0, FALSE, fallbackTarget.ReleaseAndGetAddressOf(), nullptr);
+}
 
 using EffectCache = std::map<std::string, std::shared_ptr<LoadedEffect>>;
 using TextureCache = std::map<TextureFileKey, std::weak_ptr<IDirect3DBaseTexture9>>;
@@ -134,30 +146,14 @@ const char* MmeDxErrDescription(unsigned long hr)
 
 void MmeEngineInit(IDirect3DDevice9* device, bool mipFilterAvailable)
 {
-    // [0x18000a8e0] FUN_18000a8e0.
-    MmeEngineTerm();                           // FUN_18001eeb0 [L10126]
+    MmeEngineTerm();
+    if (device && D3DXCreateEffectPool(&effectPool) == S_OK && CreateFallbackTarget(device) == S_OK)
+        g_engineMipFilterOk = mipFilterAvailable;
+}
 
-    if (g_effectPool != nullptr) {             // DAT_1800d9a30
-        g_effectPool->Release();
-        g_effectPool = nullptr;
-    }
-    if (g_offscreenSurface != nullptr) {       // DAT_1800d9a38
-        g_offscreenSurface->Release();
-        g_offscreenSurface = nullptr;
-    }
-
-    // [L10135] D3DXCreateEffectPool(&DAT_1800d9a30).
-    if (device != nullptr && D3DXCreateEffectPool(&g_effectPool) == D3D_OK) {
-        // [L10137] CreateRenderTarget(0x10, 0x10, 0x16, 0, 0, 0, &surface, 0).
-        // The arg shape matches the SDK signature; format 0x16 constant
-        // UNCERTAIN (globals_structures.md section 11; 22 = X8R8G8B8 vs
-        // 21 = A8R8G8B8).
-        if (device->CreateRenderTarget(0x10, 0x10, static_cast<D3DFORMAT>(0x16),
-                                       D3DMULTISAMPLE_NONE, 0, FALSE,
-                                       &g_offscreenSurface, nullptr) == D3D_OK) {
-            g_engineMipFilterOk = mipFilterAvailable ? 1 : 0;   // [L10139]
-        }
-    }
+IDirect3DSurface9* MmeEngineFallbackTarget()
+{
+    return fallbackTarget.Get();
 }
 
 void LoadedEffect::ReleaseEffect()
@@ -183,14 +179,12 @@ void MmeEngineTerm()
 {
     MmeEngineClearCaches();
     EffectInstances().clear();
+    effectPool.Reset();
+    fallbackTarget.Reset();
 }
 
 void MmeEngineOnLostDevice()
 {
-    // [0x18005e640] the device-dependent resource release half: only the
-    // ID3DXEffect objects expose OnLostDevice. Cached D3D textures survive a
-    // device loss as objects (D3DPOOL_DEFAULT contents become invalid and are
-    // re-created by the texture engine, Phase 3), so they are left in place.
     for (const auto& live : LiveEffects()) {
         LoadedEffect& entry = *live;
         if (entry.sas != nullptr) {
@@ -200,6 +194,8 @@ void MmeEngineOnLostDevice()
             entry.effect->OnLostDevice();
         }
     }
+    MmeEngineClearCaches();
+    fallbackTarget.Reset();
 }
 
 HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device)
@@ -217,7 +213,8 @@ HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device)
                 result = step;
         }
     }
-    return result;
+    const HRESULT target = CreateFallbackTarget(device);
+    return FAILED(target) ? target : result;
 }
 
 std::uint64_t MmeEngineQueryFileStamp(const std::string& path)
@@ -272,11 +269,11 @@ void CompileEffect(LoadedEffect& entry, IDirect3DDevice9* device)
     ID3DXBuffer* errors = nullptr;
 #if defined(_M_X64)
     HRESULT hr = D3DXCreateEffectFromFileW(device, MmeAnsiToWide(path).c_str(),
-                                           defines, nullptr, flags, g_effectPool,
+                                           defines, nullptr, flags, effectPool.Get(),
                                            &entry.effect, &errors);
 #else
     HRESULT hr = D3DXCreateEffectFromFileA(device, path, defines, nullptr, flags,
-                                           g_effectPool, &entry.effect, &errors);
+                                           effectPool.Get(), &entry.effect, &errors);
 #endif
     if (FAILED(hr)) {
         if (errors && errors->GetBufferSize() && errors->GetBufferPointer())

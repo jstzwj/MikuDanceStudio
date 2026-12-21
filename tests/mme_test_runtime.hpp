@@ -6,7 +6,6 @@
 #include "sas_interpreter.h"
 
 #include <memory>
-#include <utility>
 
 // Construct the engine without installing the application's window hooks.
 class MmeTestRuntime {
@@ -26,10 +25,6 @@ public:
         mme::SasSetHostCallbacks({});
         closeContext();
         mme::MmeEngineTerm();
-        if (auto* pool = std::exchange(mme::g_effectPool, nullptr))
-            pool->Release();
-        if (auto* surface = std::exchange(mme::g_offscreenSurface, nullptr))
-            surface->Release();
     }
 
 private:

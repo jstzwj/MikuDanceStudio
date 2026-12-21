@@ -385,14 +385,13 @@ void MmeBindFrameParameters(ModelData* model, MaterialBinding* binding, ModelDat
         case kSasTime2:        effect.SetFloat(h, g_effectTime.timeline); break;
         case kSasElapsedTime2: effect.SetFloat(h, g_effectTime.timelineDelta); break;
         case kSasMousePosition:
-            SetVector(effect, param, {g_mouseX, g_mouseY, 0, 0});
+            SetVector(effect, param, {g_mouse.x, g_mouse.y, 0, 0});
             break;
         case kSasLeftMouseDown:
         case kSasRightMouseDown:
         case kSasMiddleMouseDown: {
             const int button = id == kSasLeftMouseDown ? 0 : id == kSasRightMouseDown ? 1 : 2;
-            SetVector(effect, param, {g_mouseClickPos[button][0], g_mouseClickPos[button][1],
-                                      g_mouseClickZ[button], g_mouseClickTime[button]});
+            SetVector(effect, param, g_mouse.buttons[button]);
             break;
         }
         default: {
@@ -426,7 +425,7 @@ void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const Re
         case kSasParthf: {
             BOOL value = FALSE;
             if (auto* current = static_cast<ID3DXEffect*>(GetCurrentEffect()))
-                current->GetBool(g_paramHandles[kParamParthf], &value);
+                current->GetBool(g_standardEffect.handles[kParamParthf], &value);
             effect.SetBool(h, value);
             break;
         }

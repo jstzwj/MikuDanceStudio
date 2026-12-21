@@ -1,13 +1,14 @@
 #include "mme_abi.h"
 
 #include <d3dx9.h>
+#include <wrl/client.h>
 #include <io.h>
 #include <memory>
 #include <cstdio>
 #include <cstring>
 
-#include "MMDExport.h"   // ExpGetRenderRepeatCount / ExpSetRenderRepeatCount
-#include "mmhack_api.h"  // the 22 MMHack state queries
+#include "MMDExport.h"
+#include "mmhack_api.h"
 
 #include "effect_engine.h"
 #include "emm_manager.h"
@@ -17,12 +18,12 @@
 #include "mme_context.h"
 #include "mme_globals.h"
 #include "mme_log.h"
-#include "mme_ui.h"     // MmeUiInstallOffscreenSubclass (the 0x180055b10 proc)
+#include "mme_ui.h"
 #include "mme_util.h"
 #include "model_data.h"
 #include "pass_planner.h"
 #include "render_snapshot.h"
-#include "sas_exec.h"     // SasExecuteTechnique + the host geometry-draw record
+#include "sas_exec.h"
 
 namespace {
 
@@ -115,231 +116,108 @@ void MmeHandleDrawPrimitive(IDirect3DDevice9* device, unsigned int type,
     DrawBackground(*ctx, device, snap);
 }
 
-// [0x180056220] FUN_180056220 - device/shader info string for the banner.
-std::string MmeBuildDeviceInfoString(IDirect3DDevice9* device)
+void LoadSettings()
 {
-    // "Device: " + type + (HAL: ": " + description + driver version)
-    // + "\n" + "ShaderVersion: <vs>, <ps>" + "\n\n"
-    // (strings byte-verified: 0x1800b5758 "Device: ", 0x1800b5764 "REF",
-    //  0x1800b5768 "HAL", 0x1800b5770 ": ", 0x1800b576c "SW",
-    //  0x1800b5778 " (driver: %d.%d.%d.%d)", 0x1800b26fc "\n",
-    //  0x1800b5790 "ShaderVersion: ", 0x1800b57a0 "%s, %s", 0x1800b3ac0 "\n\n").
-    std::string out = "Device: ";
-    if (device != nullptr) {
-        D3DCAPS9 caps;
-        memset(&caps, 0, sizeof(caps));
-        device->GetDeviceCaps(&caps);              // [L69834 slot 0x38]
+    g_debugMode = IsDebugMode() != 0;
+    g_emmAutoSave = true;
 
-        if (caps.DeviceType == D3DDEVTYPE_REF) {   // [L69840]
-            out += "REF";
-        } else if (caps.DeviceType == D3DDEVTYPE_HAL) {  // [L69845]
-            out += "HAL";
-            out += ": ";
-            IDirect3D9* d3d = nullptr;
-            if (SUCCEEDED(device->GetDirect3D(&d3d)) && d3d != nullptr) {  // [L69849 slot 0x30]
-                D3DADAPTER_IDENTIFIER9 ident;
-                memset(&ident, 0, sizeof(ident));
-                if (SUCCEEDED(d3d->GetAdapterIdentifier(caps.AdapterOrdinal, 0, &ident))) {  // [L69851 slot 0x28]
-                    out += ident.Description;
-                    // [L69863] " (driver: %d.%d.%d.%d)" from the packed
-                    // DriverVersion; word order UNCERTAIN (high part first,
-                    // matching the visible decompile args).
-                    out += MmeFormat(" (driver: %d.%d.%d.%d)",
-                                     HIWORD(static_cast<unsigned int>(
-                                         ident.DriverVersion.HighPart)),
-                                     LOWORD(static_cast<unsigned int>(
-                                         ident.DriverVersion.HighPart)),
-                                     HIWORD(static_cast<unsigned int>(
-                                         ident.DriverVersion.LowPart)),
-                                     LOWORD(static_cast<unsigned int>(
-                                         ident.DriverVersion.LowPart)));
-                }
-                d3d->Release();                    // [L69874-69876]
-            }
-        } else if (caps.DeviceType == D3DDEVTYPE_SW) {   // [L69879]
-            out += "SW";
-        }
+    char module[MAX_PATH]{};
+    char drive[_MAX_DRIVE]{};
+    char directory[_MAX_DIR]{};
+    GetModuleFileNameA(nullptr, module, MAX_PATH);
+    _splitpath_s(module, drive, sizeof(drive), directory, sizeof(directory),
+                 nullptr, 0, nullptr, 0);
+    g_exeDir = std::string(drive) + directory;
+    g_iniPath = g_exeDir + "MMEffect.ini";
+
+    IniFile ini;
+    if (_access_s(g_iniPath.c_str(), 4) == 0 && ini.Load(g_iniPath.c_str())) {
+        g_emmAutoSave = MmeIniValueIsTrue(ini.GetString("System", "EMMAutoSave"));
+        if (MmeIniValueIsTrue(ini.GetString("System", "SkipValidation")))
+            g_skipValidation = true;
     }
-
-    out += "\n";                                   // 0x1800b26fc
-    out += "ShaderVersion: ";                      // 0x1800b5790
-    const char* vsProfile = D3DXGetVertexShaderProfile(device);  // [L69888]
-    const char* psProfile = D3DXGetPixelShaderProfile(device);   // [L69887]
-    out += vsProfile != nullptr ? vsProfile : "";
-    out += ", ";
-    out += psProfile != nullptr ? psProfile : "";
-    out += "\n\n";                                 // 0x1800b3ac0
-    return out;
 }
 
-// [0x180058530 L78-81] the 96-dash separator line logged by Cleanup.
-std::string MmeBuildSeparatorLine()
+std::string DeviceInfo(IDirect3DDevice9* device)
 {
-    return std::string(96, '-') + "\n";
+    std::string info = "Device: ";
+    D3DCAPS9 caps{};
+    if (device)
+        device->GetDeviceCaps(&caps);
+    switch (caps.DeviceType) {
+    case D3DDEVTYPE_REF: info += "REF"; break;
+    case D3DDEVTYPE_SW: info += "SW"; break;
+    case D3DDEVTYPE_HAL: {
+        info += "HAL: ";
+        Microsoft::WRL::ComPtr<IDirect3D9> d3d;
+        D3DADAPTER_IDENTIFIER9 adapter{};
+        if (SUCCEEDED(device->GetDirect3D(&d3d)) && d3d &&
+            SUCCEEDED(d3d->GetAdapterIdentifier(caps.AdapterOrdinal, 0, &adapter))) {
+            const auto& version = adapter.DriverVersion;
+            info += adapter.Description;
+            info += MmeFormat(" (driver: %d.%d.%d.%d)", HIWORD(version.HighPart),
+                              LOWORD(version.HighPart), HIWORD(version.LowPart), LOWORD(version.LowPart));
+        }
+        break;
+    }
+    default: break;
+    }
+
+    const char* vs = device ? D3DXGetVertexShaderProfile(device) : nullptr;
+    const char* ps = device ? D3DXGetPixelShaderProfile(device) : nullptr;
+    return info + "\nShaderVersion: " + (vs ? vs : "") + ", " + (ps ? ps : "") + "\n\n\n";
+}
+
+void ReleaseContext()
+{
+    MmeUiCloseDialogs();
+    g_context = nullptr;
+    deviceContext.reset();
+    g_standardEffect = {};
 }
 
 } // namespace
 
 extern "C" {
 
-// The host expects zero on success.
 int __cdecl Initialize(IDirect3DDevice9* device)
 {
-    // [L45-46] debug flag + EMMAutoSave default.
-    g_debugMode = IsDebugMode() ? 1 : 0;           // DAT_1800d99de
-    g_emmAutoSave = 1;                             // DAT_1800d72e0
-
-    // [L49-73] build the exe directory and the MMEffect.ini path via
-    // GetModuleFileNameA(NULL) + _splitpath_s + _makepath_s.
-    char modulePath[0x104];
-    modulePath[0] = '\0';
-    GetModuleFileNameA(nullptr, modulePath, 0x104);
-    char drive[3] = { 0 };
-    char dir[0x100] = { 0 };
-    if (_splitpath_s(modulePath, drive, sizeof(drive), dir, sizeof(dir),
-                     nullptr, 0, nullptr, 0) == 0) {
-        char exeDir[0x104];
-        if (_makepath_s(exeDir, sizeof(exeDir), drive, dir, nullptr, nullptr) == 0) {
-            g_exeDir = exeDir;
-        }
-        char iniPath[0x104];
-        if (_makepath_s(iniPath, sizeof(iniPath), drive, dir, "MMEffect", ".ini") == 0) {
-            g_iniPath = iniPath;
-        }
-    }
-
-    // [L74-155] read MMEffect.ini when it exists.
-    if (_access_s(g_iniPath.c_str(), 4) == 0) {
-        IniFile ini;                               // global IniFile object [L76]
-        if (ini.Load(g_iniPath.c_str())) {
-            // [L80-101] [System] EMMAutoSave: default 1, cleared unless the
-            // value is exactly "true" (DAT_1800b5208 compare).
-            if (!MmeIniValueIsTrue(ini.GetString("System", "EMMAutoSave"))) {
-                g_emmAutoSave = 0;
-            }
-            // [L120-154] [System] SkipValidation == "true" -> DAT_1800d99d9 = 1.
-            if (MmeIniValueIsTrue(ini.GetString("System", "SkipValidation"))) {
-                g_skipValidation = 1;
-            }
-        }
-    }
-
-    // [L156-157] ExpGetEnglishMode is resolved dynamically from the host exe.
-    g_englishModeFn = reinterpret_cast<ExpGetEnglishModeFn>(
+    // A missing standard effect leaves the host pending until the next BeginScene.
+    if (deviceContext)
+        ReleaseContext();
+    LoadSettings();
+    auto language = reinterpret_cast<EnglishModeFn>(
         GetProcAddress(GetModuleHandleA(nullptr), "ExpGetEnglishMode"));
-
-    // [L158-165] host UI install (menu swap + subclass + WH_CBT hook) and the
-    // timeGetTime frame base. Phase 2 seam returns true so the flow continues.
-    g_mainWindow = GetMMDMainWindow();             // [L158] DAT_1800d9b00
-    if (!MmeInstallUiHooks(0)) {                   // [L161-162] FUN_180055890
+    if (!MmeUiAttach(GetMMDMainWindow(), language))
         return 1;
-    }
-    g_cbtHook = nullptr;                           // [L164] installed by mme_ui in Phase 2
+
     g_effectTime = {};
-
-    // [L170-171] device sampler query + effect-pool/engine init.
-    DWORD mipFilter = 0;
-    if (device != nullptr) {
-        // device slot 0x220 = GetSamplerState(1, 7 /*D3DSAMP_MIPFILTER*/).
-        device->GetSamplerState(1, static_cast<D3DSAMPLERSTATETYPE>(7), &mipFilter);
-    }
-    MmeInitEffectEngine(device, mipFilter != 0);   // FUN_18000a8e0
-
+    g_mouse.buttons.fill({0, 0, 0, 0});
+    DWORD mipFilter = D3DTEXF_NONE;
+    if (device)
+        device->GetSamplerState(1, D3DSAMP_MIPFILTER, &mipFilter);
+    MmeEngineInit(device, mipFilter != D3DTEXF_NONE);
     deviceContext = std::make_unique<MmeContext>(device);
     g_context = deviceContext.get();
 
-    // [L186-190] banner.
     MmeLogWrite("MikuMikuEffect  ver.0.37\n\n", 0);
+    MmeLogWrite(DeviceInfo(device).c_str(), 0);
 
-    // [L191-199] device/shader info line (info + "\n").
-    std::string info = MmeBuildDeviceInfoString(device);
-    info += "\n";
-    MmeLogWrite(info.c_str(), 0);
-
-    // [L203-222] resolve and cache the 17 effect parameter handles from the
-    // current host effect via GetParameterByName(NULL, name) (slot 0x48).
-    ID3DXEffect* effect = static_cast<ID3DXEffect*>(GetCurrentEffect());
-    if (effect == nullptr) {
-        return 1;                                  // [L233]
-    }
-    for (int i = 0; i < kParamCount; ++i) {
-        g_paramHandles[i] = effect->GetParameterByName(nullptr, g_paramNames[i]);
-    }
-    g_currentEffect = effect;                      // [L222] DAT_1800d9918
-
-    // [0x180056bba-0x180056bf9] cache the viewport (vtable+0x180
-    // GetViewport into DAT_1800d9878) and coerce zero Width/Height to 1
-    // (the FUN_180055b10 mouse tail and the ViewportPixelSize binding
-    // sub_18005edd0 divide by the extents).
-    if (device != nullptr) {
-        device->GetViewport(&g_beginViewport);
-        if (g_beginViewport.Width == 0) {
-            g_beginViewport.Width = 1;              // DAT_1800d9880
-        }
-        if (g_beginViewport.Height == 0) {
-            g_beginViewport.Height = 1;             // DAT_1800d9884
-        }
-    }
-
-    return 0;                                      // [L230]
+    auto* effect = static_cast<ID3DXEffect*>(GetCurrentEffect());
+    if (!effect)
+        return 1;
+    g_standardEffect.bind(*effect);
+    MmeCaptureViewport(device);
+    return 0;
 }
 
-// [0x180058530] Cleanup.
 void __cdecl Cleanup(IDirect3DDevice9* /*device*/)
 {
-    MmeLogWrite("Terminating MME...\n", 0);        // [L28-29]
-
-    // The assignment dialog keeps model pointers and a snapshot for Cancel.
-    MmeDlgCloseAssignmentDialog();
-    g_context = nullptr;
-    deviceContext.reset();
-
-    // [L48] effect-engine teardown (FUN_18001eeb0: the effect/texture caches).
+    MmeLogWrite("Terminating MME...\n", 0);
+    ReleaseContext();
     MmeEngineTerm();
-    g_currentEffect = nullptr;
-    for (auto& handle : g_paramHandles)
-        handle = nullptr;
-
-    // [L49-56] release the cached COM pointers.
-    if (g_effectPool != nullptr) {
-        g_effectPool->Release();
-        g_effectPool = nullptr;
-    }
-    if (g_offscreenSurface != nullptr) {
-        g_offscreenSurface->Release();
-        g_offscreenSurface = nullptr;
-    }
-
-    // [L57-60] remove the CBT hook.
-    if (g_cbtHook != nullptr) {
-        UnhookWindowsHookEx(g_cbtHook);
-        g_cbtHook = nullptr;
-    }
-
-    // Initialization may have failed before the window hooks were installed.
-    if (g_mainWindow != nullptr) {
-        HMENU menu = GetMenu(g_mainWindow);
-        if (menu != nullptr) {
-            DeleteMenu(menu, 0x65, 0);             // [L63]
-            DeleteMenu(menu, 0x6b, 0);             // [L64]
-        }
-        g_menuState = 0;                           // [L65]
-        DrawMenuBar(g_mainWindow);                 // [L66]
-        if (g_mainOriginalWndProc != 0) {
-            SetWindowLongPtrA(g_mainWindow, GWLP_WNDPROC, g_mainOriginalWndProc);  // [L67]
-        }
-    }
-    if (g_offscreenWindow != nullptr && g_offscreenOriginalWndProc != 0) {
-        SetWindowLongPtrA(g_offscreenWindow, GWLP_WNDPROC, g_offscreenOriginalWndProc);  // [L68-70]
-    }
-    g_offscreenWindow = nullptr;                   // [L71]
-    g_offscreenOriginalWndProc = 0;                // [L72]
-    g_mainOriginalWndProc = 0;                     // [L73]
-    g_mainWindow = nullptr;                        // [L74]
-
-    // [L75-84] the 96-dash separator line.
-    std::string separator = MmeBuildSeparatorLine();
-    MmeLogWrite(separator.c_str(), 0);
+    MmeUiDetach();
+    MmeLogWrite((std::string(96, '-') + "\n").c_str(), 0);
 }
 
 // Consume save notifications before the object list or render plan changes.
@@ -364,46 +242,13 @@ void __cdecl OnDeleteModel(IDirect3DDevice9* /*device*/, unsigned long long obje
     MmeUnregisterModelData(objectId);
 }
 
-// [0x1800574e0] OnBeginScene.
 void __cdecl OnBeginScene(IDirect3DDevice9* device)
 {
     FlushSavedProjects();
 
-    MmeUpdateFrameTime();                          // [L38] FUN_180056f80
-
-    // [0x180057532-0x180057568] cache the BeginScene viewport (vtable+0x180
-    // GetViewport into DAT_1800d9878); the FUN_180055b10 mouse tail divides
-    // by its extents, so a zero extent is coerced to 1.
-    if (device != nullptr) {
-        device->GetViewport(&g_beginViewport);
-        if (g_beginViewport.Width == 0) {
-            g_beginViewport.Width = 1;
-        }
-        if (g_beginViewport.Height == 0) {
-            g_beginViewport.Height = 1;
-        }
-    }
-
-    // [L50-61] offscreen (drawn) window subclassing: the same 0x180055b10
-    // proc as the main window (its mouse tail needs it); the previous proc is
-    // restored first when one was installed.
-    HWND drawn = GetDrawnWindow();
-    if (drawn == g_mainWindow) {
-        drawn = nullptr;
-    }
-    if (drawn != g_offscreenWindow) {
-        if (g_offscreenWindow != nullptr) {
-            // [L51-55] restore the previous offscreen proc.
-            if (g_offscreenOriginalWndProc != 0) {
-                SetWindowLongPtrA(g_offscreenWindow, GWLP_WNDPROC, g_offscreenOriginalWndProc);
-            }
-            g_offscreenOriginalWndProc = 0;
-            g_offscreenWindow = nullptr;
-        }
-        if (drawn != nullptr) {
-            MmeUiInstallOffscreenSubclass(drawn);
-        }
-    }
+    MmeUpdateFrameTime();
+    MmeCaptureViewport(device);
+    MmeUiSetDrawnWindow(GetDrawnWindow());
 
     if (device)
         g_sceneTransforms.captureCamera(*device);
@@ -411,42 +256,28 @@ void __cdecl OnBeginScene(IDirect3DDevice9* device)
     g_sceneTransforms.lightCaptured = false;
 }
 
-// [0x180058400] OnEndScene.
 void __cdecl OnEndScene(IDirect3DDevice9* /*device*/)
 {
-    MmeContext* ctx = g_context;
-    // [L14-16] post-effect runner gated on ctx+0x13.
-    if (ctx != nullptr && ctx->effectEnabled != 0) {
-        MmeRunPostEffect(ctx);                     // FUN_18005e210
-    }
-    // [L17] snapshot-manager frame tail (FUN_180001320).
-    if (ctx != nullptr) {
+    if (auto* ctx = g_context) {
+        if (ctx->effectEnabled)
+            MmeRunPostEffect(ctx);
         ctx->FinishSnapshotFrame(IsEditMode() != 0);
         MmeUiTickAutoReload();
         MmeDlgRefreshAssignments();
     }
-    // [L18] log flush.
     MmeLogFlush(0);
 }
 
-// [0x180058440] OnClear.
 HRESULT __cdecl OnClear(IDirect3DDevice9* device, unsigned long rectCount,
                         const D3DRECT* rects, unsigned long flags, D3DCOLOR color,
                         float z, unsigned long stencil, int isMainTarget)
 {
-    // [L13-16] when effect rendering is enabled AND the clear targets the
-    // main render target, the clear is suppressed (the post-effect runner
-    // issues its own Clear(0, 0, 7) with the host clear color [18005e210
-    // L75479-75501]); otherwise the call is forwarded to the device as-is.
-    MmeContext* ctx = g_context;
-    bool suppress = (ctx != nullptr && ctx->effectEnabled != 0 && isMainTarget != 0);
-    if (!suppress && device != nullptr) {
+    // The post-effect runner clears the main scene when effects are enabled.
+    if (device && !(g_context && g_context->effectEnabled && isMainTarget))
         device->Clear(rectCount, rects, flags, color, z, stencil);
-    }
     return 0;
 }
 
-// [0x180058490] OnDrawPrimitive.
 HRESULT __cdecl OnDrawPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE primitiveType,
                                 unsigned int startVertex, unsigned int primitiveCount)
 {
@@ -455,7 +286,6 @@ HRESULT __cdecl OnDrawPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE primi
     return 0;
 }
 
-// [0x1800584b0] OnDrawIndexedPrimitive.
 HRESULT __cdecl OnDrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE primitiveType,
                                        int baseVertexIndex, unsigned int minVertexIndex,
                                        unsigned int vertexCount, unsigned int startIndex,
@@ -468,77 +298,26 @@ HRESULT __cdecl OnDrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYP
     return 0;
 }
 
-// [0x180058970] OnLostDevice.
 void __cdecl OnLostDevice(IDirect3DDevice9* /*device*/)
 {
-    MmeLogWrite("Resetting MME...", 0);            // [L29-32]
+    MmeLogWrite("Resetting MME...", 0);
 
     if (g_context)
         g_context->ReleaseDeviceResources();
     MmeEngineOnLostDevice();
-
-    // [L41] FUN_18000a990 clears the effect and texture caches. Running
-    // pass bookkeeping here would reacquire saved targets during reset.
-    MmeEngineClearCaches();
-
-    // [L42-45] release the offscreen render-target surface.
-    if (g_offscreenSurface != nullptr) {
-        g_offscreenSurface->Release();
-        g_offscreenSurface = nullptr;
-    }
 }
 
-// [0x180058a20] OnResetDevice.
 void __cdecl OnResetDevice(IDirect3DDevice9* device)
 {
-    HRESULT reacquire = MmeEngineOnResetDevice(device);
-
-    // [L54] re-create the 16x16 device-pool render target (slot 0xe0).
-    HRESULT recreate = E_FAIL;
-    if (device != nullptr) {
-        if (g_offscreenSurface != nullptr) {
-            g_offscreenSurface->Release();
-            g_offscreenSurface = nullptr;
-        }
-        recreate = device->CreateRenderTarget(0x10, 0x10, static_cast<D3DFORMAT>(0x16),
-                                              D3DMULTISAMPLE_NONE, 0, FALSE,
-                                              &g_offscreenSurface, nullptr);
-    }
-
-    // [L49-61] the failure chain: first non-zero result wins.
-    HRESULT failure = S_OK;
-    if (FAILED(reacquire)) {
-        failure = reacquire;
-    }
-    if (FAILED(recreate)) {
-        failure = recreate;
-    }
-
-    if (SUCCEEDED(failure)) {
-        // [L61-68] "done."
+    if (SUCCEEDED(MmeEngineOnResetDevice(device))) {
         MmeLogWrite("done.", 0);
         return;
     }
-
-    // [L70-74] "failed."
     MmeLogWrite("failed.", 0);
-
-    // [L78-136] localized message + dedup + MessageBoxA(main, msg,
-    // "MikuMikuEffect", MB_ICONERROR). The Japanese string is byte-verified
-    // SJIS at 0x1800b58d8: B3F5 CABBCBAF + ASCII "MikuMikuEffect" + CAA7B0DC.
     const char* message = MmeIsEnglishUiMode()
-        ? "Failed to reset MikuMikuEffect"                 // 0x1800b5900
-        : "\xB3\xF5\xCA\xBB\xCB\xAF" "MikuMikuEffect" "\xCA\xA7\xB0\xDC";  // 0x1800b58d8
+        ? "Failed to reset MikuMikuEffect"
+        : "\xB3\xF5\xCA\xBB\xCB\xAF" "MikuMikuEffect" "\xCA\xA7\xB0\xDC";
 
-    // [0x180058b4a-0x180058bf7] the dedup gate keyed by the message text:
-    // while the flush phase byte (DAT_1800d99d8) is set - inside a scene -
-    // the text is matched against the shared shown-message set
-    // (sub_180009c20 equal_range + count; hit skips the box, miss inserts
-    // via sub_180009750) and the set drains at every scene boundary
-    // (FUN_1800094e0); outside a scene the box shows unconditionally. The
-    // set/phase are shared with MmeLogWrite, like the original's single
-    // global set. (A completed Reset can only happen outside a scene, so in
-    // practice the box shows every time.)
     if (MmeLogShouldShowMessageBox(message)) {
         MessageBoxA(g_mainWindow, message, "MikuMikuEffect", MB_ICONERROR);
     }

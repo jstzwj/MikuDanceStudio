@@ -1,83 +1,62 @@
-// mme_globals.h - the file-scope state of MMEffect.dll and the Phase 2+ seams.
-//
-// Every DAT_1800xxxxx global cited by exports_callmap.md /
-// globals_structures.md lives here with its original address. The container
-// shapes are std equivalents (behavioral equivalence, documented divergence).
 #pragma once
+
+#include <array>
+#include <string>
 
 #include <windows.h>
 #include <d3d9.h>
 #include <d3dx9.h>
-
-#include <string>
 
 #include "../scene_transforms.h"
 
 namespace mme {
 
 class MmeContext;
-class ModelData;
-struct RenderSnapshot;
 
-// --- parameter handle indexes (resolution order of 0x1800564a0 L203-221) ---
 enum MmeParamIndex {
-    kParamMatWorld = 0,          // DAT_1800d9b30
-    kParamMatWorldViewProj,      // DAT_1800d9b38
-    kParamMatLightViewProj,      // DAT_1800d9b40
-    kParamMatRotate,             // DAT_1800d9b48
-    kParamEgColor,               // DAT_1800d9b50
-    kParamToonColor,             // DAT_1800d9b58
-    kParamLightDir,              // DAT_1800d9b60
-    kParamSpcColor,              // DAT_1800d9b68
-    kParamPlace,                 // DAT_1800d9b70
-    kParamDifColor,              // DAT_1800d9b78
-    kParamParthf,                // DAT_1800d9b80
-    kParamSpadd,                 // DAT_1800d9b88
-    kParamTransp,                // DAT_1800d9b90
-    kParamTexCAdd,               // DAT_1800d9b98
-    kParamTexCMul,               // DAT_1800d9ba0
-    kParamSphCAdd,               // DAT_1800d9ba8
-    kParamSphCMul,               // DAT_1800d9bb0
-    kParamCount                  // 17 handles
+    kParamMatWorld,
+    kParamMatWorldViewProj,
+    kParamMatLightViewProj,
+    kParamMatRotate,
+    kParamEgColor,
+    kParamToonColor,
+    kParamLightDir,
+    kParamSpcColor,
+    kParamPlace,
+    kParamDifColor,
+    kParamParthf,
+    kParamSpadd,
+    kParamTransp,
+    kParamTexCAdd,
+    kParamTexCMul,
+    kParamSphCAdd,
+    kParamSphCMul,
+    kParamCount,
 };
-extern const char* const g_paramNames[kParamCount];  // strings_evidence.md section 4
 
-// --- module / file paths (globals_structures.md section 8) ---
-extern std::string g_exeDir;             // DAT_1800d7550 (<exedir> of MikuMikuDance.exe)
-extern std::string g_iniPath;            // DAT_1800d7578 (<exedir>\MMEffect.ini)
+// The host owns the standard effect. Its handles are valid for that instance only.
+struct StandardEffect {
+    ID3DXEffect* effect = nullptr;
+    std::array<D3DXHANDLE, kParamCount> handles{};
 
-// --- ini-derived / host flags ---
-extern unsigned char g_emmAutoSave;      // DAT_1800d72e0 [System] EMMAutoSave (default 1)
-extern unsigned char g_skipValidation;   // DAT_1800d99d9 [System] SkipValidation
-extern unsigned char g_debugMode;        // DAT_1800d99de IsDebugMode()
+    void bind(ID3DXEffect& source);
+};
 
-// --- host UI state (Phase 2 mme_ui owns the real installation) ---
-extern HWND         g_mainWindow;               // DAT_1800d9b00
-extern LONG_PTR     g_mainOriginalWndProc;      // DAT_1800d9b08
-extern HWND         g_offscreenWindow;          // DAT_1800d9b10
-extern LONG_PTR     g_offscreenOriginalWndProc; // DAT_1800d9b18
-extern HMENU        g_menuState;                // DAT_1800d9b20 (the installed "MMEffect" popup menu)
-extern HHOOK        g_cbtHook;                  // DAT_1800d9b28 (WH_CBT, FUN_180055800)
-extern unsigned int g_autoReload;               // DAT_1800d72e1 auto-reload toggle; file-backed .data init 0x01 (RVA 0xD72E1 -> file off 0xD56E1), so default ON - not a BSS zero
-
-typedef int (__cdecl *ExpGetEnglishModeFn)(void);
-extern ExpGetEnglishModeFn g_englishModeFn;     // DAT_1800d9bf8 GetProcAddress(GetModuleHandleA(NULL), "ExpGetEnglishMode")
-extern unsigned char g_uiJapaneseFlag;          // DAT_1800d99dd (inverted English mode; default 1 = Japanese)
-bool MmeIsEnglishUiMode();                      // [0x180058a20 L78-82] resolution order used by OnResetDevice/IniFile
-
-// --- singletons ---
-extern MmeContext*         g_context;           // DAT_1800d9bb8
-
-// --- effect engine COM state (FUN_18000a8e0) ---
-extern ID3DXEffectPool*    g_effectPool;        // DAT_1800d9a30 (D3DXCreateEffectPool)
-extern IDirect3DSurface9*  g_offscreenSurface;  // DAT_1800d9a38 (CreateRenderTarget 16x16)
-extern unsigned char       g_engineMipFilterOk; // DAT_1800d99da (GetSamplerState(1,7) result)
-
-// --- current effect + 17 parameter handles ---
-extern ID3DXEffect* g_currentEffect;                    // DAT_1800d9918 (GetCurrentEffect cache)
-extern D3DXHANDLE   g_paramHandles[kParamCount];        // DAT_1800d9b30..DAT_1800d9bb0
-
+extern StandardEffect g_standardEffect;
+extern MmeContext* g_context;
 extern SceneTransforms g_sceneTransforms;
+
+extern std::string g_exeDir;
+extern std::string g_iniPath;
+extern bool g_emmAutoSave;
+extern bool g_skipValidation;
+extern bool g_debugMode;
+extern bool g_autoReload;
+extern bool g_engineMipFilterOk;
+
+extern HWND g_mainWindow;
+extern bool g_uiJapaneseFlag;
+bool MmeIsEnglishUiMode();
 
 // TIME follows the edit clock or playback. TIME2 always follows the timeline.
 struct EffectTime {
@@ -97,28 +76,18 @@ private:
 
 extern EffectTime g_effectTime;
 
-// --- begin-scene viewport + mouse capture (the FUN_180055b10 subclass tail;
-//     captured NDC coordinates feed the MME mouse standard parameters) ---
-extern D3DVIEWPORT9 g_beginViewport;     // DAT_1800d9878 (GetViewport at BeginScene)
-extern float g_mouseX;                   // DAT_1800d9bc0 (NDC x of the cursor)
-extern float g_mouseY;                   // DAT_1800d9bc4 (NDC y, y-up)
-extern float g_mouseClickPos[3][2];      // DAT_1800d9bc8/bcc (left), bd8/bdc (right), be8/bec (middle)
-extern float g_mouseClickZ[3];           // DAT_1800d9bd0/be0/bf0 (1.0 while down, 0 after up)
-extern float g_mouseClickTime[3];        // DAT_1800d9bd4/be4/bf4
+// SAS mouse parameters use viewport coordinates and the time of the last press.
+struct EffectMouse {
+    float x = 0;
+    float y = 0;
+    std::array<D3DXVECTOR4, 3> buttons{{{0, 0, 0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}}};
 
-// [0x180056f80] per-frame time bookkeeping (full port; OnBeginScene).
+    void update(UINT message, LPARAM position);
+};
+
+extern EffectMouse g_mouse;
+extern D3DVIEWPORT9 g_beginViewport;
+void MmeCaptureViewport(IDirect3DDevice9* device);
 void MmeUpdateFrameTime();
-
-// [0x18000a8e0] effect-pool/engine init: forwards to effect_engine's
-// MmeEngineInit (teardown, D3DXCreateEffectPool, CreateRenderTarget(16,16,
-// fmt 0x16), mip-filter latch). Called by Initialize with the
-// GetSamplerState(1,7) query result.
-void MmeInitEffectEngine(IDirect3DDevice9* device, bool mipFilterAvailable);
-
-// [0x180055b10/0x180055800/0x180055890 cluster] host UI install: menu install,
-// main-window subclass, WH_CBT hook, GdiplusStartup (GdiplusStartup lives in
-// this address cluster per subsystems.md). PHASE 2 seam (mme_ui). Returns
-// true (success) so Initialize proceeds.
-bool MmeInstallUiHooks(unsigned char arg);
 
 } // namespace mme

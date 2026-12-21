@@ -13,7 +13,7 @@ namespace {
 D3DMATRIX EffectMatrix(ID3DXEffect& effect, MmeParamIndex index)
 {
     D3DXMATRIX value;
-    if (effect.GetMatrix(g_paramHandles[index], &value) != S_OK)
+    if (effect.GetMatrix(g_standardEffect.handles[index], &value) != S_OK)
         return {};
     return value;
 }
@@ -21,7 +21,7 @@ D3DMATRIX EffectMatrix(ID3DXEffect& effect, MmeParamIndex index)
 D3DCOLORVALUE EffectColor(ID3DXEffect& effect, MmeParamIndex index)
 {
     float rgba[4]{};
-    effect.GetFloatArray(g_paramHandles[index], rgba, 4);
+    effect.GetFloatArray(g_standardEffect.handles[index], rgba, 4);
     return {rgba[0], rgba[1], rgba[2], rgba[3]};
 }
 
@@ -41,7 +41,7 @@ void CaptureEffect(const ModelData& model, ID3DXEffect& effect, RenderSnapshot& 
     snap.specular_color = EffectColor(effect, kParamSpcColor);
     snap.diffuse_color = EffectColor(effect, kParamDifColor);
     BOOL transparent = FALSE;
-    effect.GetBool(g_paramHandles[kParamTransp], &transparent);
+    effect.GetBool(g_standardEffect.handles[kParamTransp], &transparent);
     snap.transparent = transparent;
     snap.texture_add = EffectColor(effect, kParamTexCAdd);
     snap.texture_multiply = EffectColor(effect, kParamTexCMul);

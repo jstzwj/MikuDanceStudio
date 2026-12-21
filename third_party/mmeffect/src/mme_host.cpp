@@ -431,6 +431,8 @@ void __cdecl MmeHostDestroyDevice(IDirect3DDevice9* device)
     g_mmh.texCache.clear();
     g_mmh.techniques.clear();
     g_mmh.currentEffect = nullptr;
+    g_mmh.mainWindow = nullptr;
+    g_mmh.presentWindow = nullptr;
     g_mmh.effectsDisabled = false;
     g_mmh.blendMode = 0;
     g_mmh.zbufferUsed = false;

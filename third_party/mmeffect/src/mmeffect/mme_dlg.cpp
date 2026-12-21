@@ -77,8 +77,7 @@ std::shared_ptr<MmeAssignmentSnapshot> g_appliedAssignments;
 
 // The WH_GETMESSAGE keyboard router state (DAT_1800d9a50 / DAT_1800d9a48 /
 // DAT_1800d99dc).
-HHOOK g_getMessageHook = nullptr;
-HWND g_hookDialogHwnd = nullptr;
+ThreadHook g_getMessageHook;
 unsigned char g_sizingFlag = 0;  // DAT_1800d99dc (WM_ENTERSIZEMOVE/EXIT)
 
 // DAT_1800d9f50..DAT_1800d9f5c - the saved window rect restored on open.
@@ -1056,23 +1055,9 @@ void DlgApplyAnchors(HWND dlg)
     g_hasSavedWindowRect = true;
 }
 
-// --- the WH_GETMESSAGE keyboard router [FUN_18003fb70] ----------------------
-
 LRESULT CALLBACK MmeAssignmentGetMessageProc(int code, WPARAM wParam, LPARAM lParam)
 {
-    if (code >= 0 && wParam == 1 /*PM_REMOVE*/ && g_hookDialogHwnd != nullptr &&
-        g_sizingFlag == 0) {
-        MSG* message = reinterpret_cast<MSG*>(lParam);
-        if (message != nullptr && message->message >= 0x100 &&
-            message->message <= 0x109) {
-            if (IsDialogMessageA(g_hookDialogHwnd, message)) {
-                message->message = 0;
-                message->lParam = 0;
-                message->wParam = 0;
-            }
-        }
-    }
-    return CallNextHookEx(g_getMessageHook, code, wParam, lParam);
+    return g_getMessageHook.routeDialog(g_sizingFlag ? nullptr : g_dlgWindow, code, wParam, lParam);
 }
 
 // --- WndProc [FUN_180044080] ------------------------------------------------
@@ -1082,10 +1067,7 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
     switch (msg) {
     case WM_INITDIALOG: {
         g_dlgWindow = dlg;
-        g_hookDialogHwnd = dlg;
-        g_getMessageHook = SetWindowsHookExA(WH_GETMESSAGE,
-                                             MmeAssignmentGetMessageProc,
-                                             nullptr, GetCurrentThreadId());
+        g_getMessageHook.install(WH_GETMESSAGE, MmeAssignmentGetMessageProc);
         DragAcceptFiles(dlg, TRUE);
         bool japanese = !MmeIsEnglishUiMode();
         if (!japanese) {
@@ -1394,11 +1376,7 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
     }
     case WM_DESTROY: {
         DragAcceptFiles(dlg, FALSE);
-        if (g_getMessageHook != nullptr) {
-            UnhookWindowsHookEx(g_getMessageHook);
-            g_getMessageHook = nullptr;
-        }
-        g_hookDialogHwnd = nullptr;
+        g_getMessageHook.reset();
         if (g_dlgWindow == dlg) {
             g_dlgWindow = nullptr;
         }
@@ -1442,11 +1420,13 @@ HWND MmeDlgCreateAssignmentDialog(HINSTANCE instance, HWND owner)
 
 void MmeDlgOpenAssignmentDialog()
 {
-    if (HWND dialog = MmeDlgCreateAssignmentDialog(g_hInst, GetMMDMainWindow())) {
-        ShowWindow(dialog, SW_SHOW);
-        UpdateWindow(dialog);
-        SetFocus(dialog);
+    if (!g_dlgWindow) {
+        if (!MmeDlgCreateAssignmentDialog(g_hInst, g_mainWindow))
+            return;
+        ShowWindow(g_dlgWindow, SW_SHOW);
+        UpdateWindow(g_dlgWindow);
     }
+    SetFocus(g_dlgWindow);
 }
 
 void MmeDlgCloseAssignmentDialog()
@@ -1454,7 +1434,6 @@ void MmeDlgCloseAssignmentDialog()
     if (g_dlgWindow != nullptr) {
         HWND dlg = g_dlgWindow;
         g_dlgWindow = nullptr;
-        g_hookDialogHwnd = nullptr;
         DestroyWindow(dlg);
     }
 }

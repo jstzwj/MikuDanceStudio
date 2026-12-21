@@ -72,24 +72,11 @@ struct LoadedEffect {
 // Shared by the effect loader and the script and post-effect error dialogs.
 const char* MmeDxErrDescription(unsigned long hr);
 
-// [0x18000a8e0] FUN_18000a8e0: tear the engine down, (re)create the effect pool
-// and the 16x16 offscreen target, latch the mip-filter flag. Called by
-// Initialize with the GetSamplerState(1,7) query result.
+// Device resources are shared by all effect instances in the scene.
 void MmeEngineInit(IDirect3DDevice9* device, bool mipFilterAvailable);
-
-// [0x18001eeb0] FUN_18001eeb0: release every cached effect/texture and drop the
-// engine containers (the pool/surface COM releases stay at the call sites,
-// matching the original's Cleanup/Initialize order).
 void MmeEngineTerm();
-
-// [0x18005e640] FUN_18005e640: device-dependent resource release (the
-// OnLostDevice half): ID3DXEffect::OnLostDevice for every cached effect and
-// texture-cache OnLostDevice.
+IDirect3DSurface9* MmeEngineFallbackTarget();
 void MmeEngineOnLostDevice();
-
-// [0x18002de40] FUN_18002de40: device-dependent resource reacquire (the
-// OnResetDevice half): ID3DXEffect::OnResetDevice for every cached effect.
-// Returns S_OK when every effect reacquired.
 HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device);
 
 // Last write time as a Windows FILETIME, or zero when the file is unavailable.

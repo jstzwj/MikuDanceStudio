@@ -257,9 +257,9 @@ HRESULT DrawGeometryPass(MmeContext& ctx, ID3DXEffect* effect, int passIndex)
     if (hr != S_OK)
         return hr;
     hr = effect->End();
-    if (hr == S_OK && snap.draw_type == 4 && snap.effect_file_used && g_currentEffect) {
-        g_currentEffect->EndPass();
-        g_currentEffect->BeginPass(0);
+    if (hr == S_OK && snap.draw_type == 4 && snap.effect_file_used && g_standardEffect.effect) {
+        g_standardEffect.effect->EndPass();
+        g_standardEffect.effect->BeginPass(0);
     }
     return hr;
 }

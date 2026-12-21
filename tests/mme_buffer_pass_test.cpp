@@ -298,10 +298,10 @@ int main() {
         UINT passCount = 0;
         REQUIRE_HR(host->Begin(&passCount, 0));
         REQUIRE_HR(host->BeginPass(1));
-        auto* previousEffect = mme::g_currentEffect;
-        mme::g_currentEffect = host.p;
+        auto* previousEffect = mme::g_standardEffect.effect;
+        mme::g_standardEffect.effect = host.p;
         draw(mme::kSasPassEdge);
-        mme::g_currentEffect = previousEffect;
+        mme::g_standardEffect.effect = previousEffect;
         DWORD fill = 0;
         REQUIRE_HR(device->GetRenderState(D3DRS_FILLMODE, &fill));
         check(fill == D3DFILL_SOLID && recording.draws == 2 && restored(),

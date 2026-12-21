@@ -104,7 +104,7 @@ HRESULT BindScriptTarget(ID3DXEffect* effect, const SasInstruction& cmd,
             return hr;
         if (!texture) {
             if (!depth && slot == 0)
-                surface = g_offscreenSurface;
+                surface = MmeEngineFallbackTarget();
         } else if (depth) {
             IDirect3DSurface9* registered = nullptr;
             if (!SasFindDepthSurface(texture.Get(), &registered))
