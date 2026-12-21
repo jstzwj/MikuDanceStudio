@@ -6,6 +6,7 @@
 #include "mme_dlg.h"
 #include "mme_log.h"
 #include <fstream>
+#include <combaseapi.h>
 #include "../third_party/mmeffect/src/mmhack/mmhack_state.h"
 
 #include "mikudancestudio/globals.hpp"
@@ -70,14 +71,19 @@ void Run() {
         return data;
     };
     const auto modelId = reinterpret_cast<unsigned long long>(model.get());
-    auto& metadata = g_mmh.objData[modelId];
-    metadata.isPmd = true;
-    metadata.mats.resize(2);
-    metadata.mats[0].name0 = L"\u6750\u8cea\u540d";
-    metadata.mats[1].name0 = L"Japanese";
-    metadata.mats[1].name1 = L"English";
+    Microsoft::WRL::ComPtr<IStream> geometry;
+    Check(SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &geometry)), "test geometry lifetime");
+    g_mmh.objects.synchronize({{modelId, mme::HostObjectKind::Model, 0, geometry.Get()}},
+        [](auto) {},
+        [](auto& object, int) {
+            object.materials.resize(2);
+            object.materials[0].name0 = L"\u6750\u8cea\u540d";
+            object.materials[1].name0 = L"Japanese";
+            object.materials[1].name1 = L"English";
+        },
+        [](const auto&) { return 1; });
     auto* pmd = add(model.get(), "C:\\fixture\\first.pmd", 1);
-    g_mmh.objData.erase(modelId);
+    g_mmh.objects.clear();
     auto* carrier = add(&accessories[0], "C:\\fixture\\multi.x", 0);
     auto* other = add(&accessories[1], "C:\\fixture\\multi.x", 0);
     Check(mme::MmeDlgSubsetRowLabel(*pmd, 0, true) == L"  |-- 0: subset0" &&

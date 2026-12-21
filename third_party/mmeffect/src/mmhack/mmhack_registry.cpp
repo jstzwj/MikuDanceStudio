@@ -3,30 +3,6 @@
 #include <algorithm>
 #include <utility>
 
-MmhObjData* MmhGetObjectData(unsigned long long id)
-{
-    if (!MmhIsKnownObjectId(id))
-        return &g_mmh.objDataDefault;            // [FUN_18000f2b0 header-node fallback]
-    auto it = g_mmh.objData.find(id);
-    if (it == g_mmh.objData.end())
-        return &g_mmh.objDataDefault;
-    return &it->second;
-}
-
-// [FUN_18000fb60 approximation]: an id is valid iff it appears in the host's current PMD/accessory id lists.
-bool MmhIsKnownObjectId(unsigned long long id)
-{
-    int n = ExpGetPmdNum();
-    for (int i = 0; i < n; i++)
-        if ((unsigned long long)(uintptr_t)ExpGetPmdID(i) == id)
-            return true;
-    n = ExpGetAcsNum();
-    for (int i = 0; i < n; i++)
-        if ((unsigned long long)(uintptr_t)ExpGetAcsID(i) == id)
-            return true;
-    return false;
-}
-
 namespace {
 
 int SharedToonIndex(const std::wstring& path)
@@ -64,12 +40,11 @@ void MmhRecordTextureFile(std::wstring path, IDirect3DBaseTexture9* texture,
     g_mmh.texCache.try_emplace(std::move(path), texture, source);
 }
 
-IDirect3DBaseTexture9* MmhGetCurrentToonTexture(unsigned long long modelDataId)
+IDirect3DBaseTexture9* MmhGetCurrentToonTexture()
 {
-    const auto& materials = MmhGetObjectData(modelDataId)->mats;
-    const auto subset = static_cast<size_t>(g_mmh.currentSubsetIndex);
-    if (subset < materials.size() && !materials[subset].texName.empty()) {
-        auto it = g_mmh.texCache.find(materials[subset].texName);
+    const auto* material = g_mmh.objects.material(g_mmh.draw.id, g_mmh.draw.subset);
+    if (material && !material->texName.empty()) {
+        auto it = g_mmh.texCache.find(material->texName);
         if (it != g_mmh.texCache.end()) {
             if (auto* texture = it->second.resolve())
                 return texture;

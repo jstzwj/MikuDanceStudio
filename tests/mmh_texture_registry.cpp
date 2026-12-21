@@ -66,7 +66,7 @@ void TestTextureRegistry() {
     using namespace mikudancestudio;
     auto app = std::make_unique<MMDApp>();
     auto model = std::make_unique<mdl::ModelRecord>();
-    Texture original, replacement, fallback, empty;
+    Texture original, replacement, fallback, empty, geometry;
     g_Block = app.get();
     app->ModelSlot(0) = model.get();
     const auto id = reinterpret_cast<uintptr_t>(model.get());
@@ -87,13 +87,15 @@ void TestTextureRegistry() {
     Check(color[0] == 17 / 256.0f && color[1] == 34 / 256.0f && color[2] == 51 / 256.0f,
           "host RGB conversion");
 
-    const auto query = [id](const wchar_t* name) {
-        auto& data = g_mmh.objData[id];
-        data.mats.resize(1);
-        data.mats[0].texName = name;
-        g_mmh.currentObjectKind = 1;
-        g_mmh.currentModelID = id;
-        g_mmh.currentSubsetIndex = 0;
+    const auto query = [&](const wchar_t* name) {
+        if (g_mmh.objects.empty()) {
+            g_mmh.objects.synchronize({{id, mme::HostObjectKind::Model, 0, &geometry}},
+                [](auto) {}, [](auto& object, int) { object.materials.resize(1); },
+                [](const auto&) { return 1; });
+        }
+        auto* object = g_mmh.objects.find(id);
+        object->materials.front().texName = name;
+        g_mmh.draw = {1, id, object->kind, 0};
         return GetToonTexture();
     };
     MmeHostRecordTextureFile(L"DATA\\toon01.bmp", nullptr, slots);
@@ -135,8 +137,8 @@ void TestTextureRegistry() {
     g_mmh.textures.base = &original;
     MmeHostDestroyDevice(nullptr);
     Check(original.references == 1 && replacement.references == 1 && fallback.references == 1 &&
-              empty.references == 1 && g_mmh.texCache.empty() && g_mmh.objData.empty() &&
-              !GetTexture() && !GetToonTexture(),
+              empty.references == 1 && geometry.references == 1 && g_mmh.texCache.empty() &&
+              g_mmh.objects.empty() && !GetTexture() && !GetToonTexture(),
           "device teardown releases all cached references");
     MmeHostRecordTextureFile(L"data\\toon01.bmp", &replacement, slots);
     Check(query(L"toon01.bmp") == &replacement, "new device can claim the same name");

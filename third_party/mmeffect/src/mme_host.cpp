@@ -1,20 +1,10 @@
-// mme_host.cpp - MmeHost* integration layer: rehost the original MMHack.dll device interception logic
-// without hooks.
-//
-// The original intercepts MMD device calls through a d3d9.dll proxy + IAT/vtable wrappers. This file ports
-// each interception point's logic ([0x180002de0] BeginScene state machine, [0x180003cb0] EndScene,
-// [0x180003a20] Clear、[0x180002780] DrawPrimitive、[0x1800027f0]
-// DrawIndexedPrimitive, [FUN_180001db0] device destruction, plus hook-side standard-effect registration,
-// PMM tracking and texture records) unchanged into exports the host can call directly. State capture still uses
-// device-state inspection + Exp* host queries, matching the original.
+// Device callbacks shared by the renderer and the embedded effect engine.
 #include "mme_host_api.h"
 
 #include <cstdio>
 #include <cstring>
-#include <list>
-#include <map>
 #include <string>
-#include <unordered_map>
+#include <vector>
 #include <wrl/client.h>
 
 #include "mmhack_state.h"
@@ -36,66 +26,89 @@ extern "C" void __cdecl MmeHostShutdownRuntime() {
     mme::MmeUiShutdownRuntime();
 }
 
-// Internal direct access from src/exports/effect_api.cpp (not exported, C linkage): original model/accessory
-// wide-character paths (model+0x24BC / acc+0x29C, the paths used by D3DXLoadMeshFromXW).
-// Original MMHack preserves these wide paths throughout: hook [0x1800043b0] registers them unchanged in
-// ObjData+0x30 (wstring, copied directly by sub_18000f150); [sub_18000f340] reads them and passes them to
-// [FUN_18000e020] (wfopen_s parses materials/toon files without an ANSI round trip). The embedded version also accesses them
-// directly: round-tripping ExpGetPmdFilename's wide->SJIS output back through CP_ACP loses non-SJIS characters
-// and corrupts material/toon parsing. MMEffect.dll cannot resolve non-exported symbols through the EXE's import
-// library, so the host bridge injects function pointers with MmeHostSetPathProviders (equivalent to the original
-// in-process direct connection between MMHack and the EXE).
-static const wchar_t* (__cdecl* g_mmdModelPathW)(int) = nullptr;
-static const wchar_t* (__cdecl* g_mmdAcsPathW)(int) = nullptr;
-
 namespace {
 
-// Original MyDirect3DDevice9 wrapper's own fields (+0x1c/+0x20/+0x28/+0x2c and three object-cache
-// maps); this project shares the original's single-device assumption.
+using Microsoft::WRL::ComPtr;
+using mme::HostObjectKind;
+using PathProvider = const wchar_t* (__cdecl*)(int);
+
 struct MmeHostDeviceState {
-    mme::DeviceInitialization initialization;     // Wrapper +0x1c lifecycle
-    IDirect3DSurface9* trackedRT = nullptr;       // Wrapper +0x20 (borrowed pointer)
-    int currentObject = 0;                        // Wrapper +0x28
-    int endSceneFired = 0;                        // Wrapper +0x2c
-    std::list<MmhCachedObject*> objectList;       // Wrapper +0x58 node table
-    std::unordered_map<unsigned long long, MmhCachedObject*> objectById;   // +0x30
-    std::map<int, MmhCachedObject*> objectByOrder;                          // +0x60
+    mme::DeviceInitialization initialization;
+    IDirect3DSurface9* trackedRT = nullptr; // Borrowed identity of the main target.
+    bool endSceneFired = false;
 };
 
 MmeHostDeviceState g_host;
+PathProvider g_modelPath = nullptr;
+PathProvider g_accessoryPath = nullptr;
 
-// [FUN_180002de0 creation path, lines 4936-4943] Per-object data for newly detected objects. Materials are
-// parsed directly from the model file by FUN_18000e020 (embedded PMX names / PMD "<model>.txt" lines and
-// toon references). Accessories retain empty tables: GetMaterialName [0x180001130] serves only
-// objects with isPmd == 1.
-void MmhPopulateObjectData(unsigned long long id, bool isPmd, int hostIndex,
-                           const wchar_t* modelPath)
+std::vector<mme::HostObjectSource> SceneObjects()
 {
-    (void)hostIndex;
-    MmhObjData& d = g_mmh.objData[id];
-    d.id = id;
-    d.isPmd = isPmd;
-    // Wide-character model path (original: ObjData+0x30 wstring, read by FUN_18000f340 and passed to
-    // FUN_18000e020): obtain the host's original wide path directly, without a narrow-character round trip.
-    d.modelName = (modelPath != nullptr) ? modelPath : L"";
-    d.mats.clear();
-    if (isPmd) {
-        // [FUN_18000e020] The original calls this before OnCreateModel, passing &ObjData.materials
-        // as the output.
-        MmhMaterialTableLoadFromFile(d.modelName.c_str(), &d.mats);
+    const int models = ExpGetPmdNum();
+    const int accessories = ExpGetAcsNum();
+    std::vector<mme::HostObjectSource> objects;
+    objects.reserve(models + accessories);
+    for (int i = 0; i < models; ++i) {
+        auto* model = static_cast<mikudancestudio::mdl::ModelRecord*>(ExpGetPmdID(i));
+        if (model)
+            objects.push_back({reinterpret_cast<uintptr_t>(model), HostObjectKind::Model,
+                               i, model->indexBuffer});
+    }
+    for (int i = 0; i < accessories; ++i) {
+        auto* accessory = static_cast<mikudancestudio::mdl::AccessoryRecord*>(ExpGetAcsID(i));
+        if (accessory)
+            objects.push_back({reinterpret_cast<uintptr_t>(accessory), HostObjectKind::Accessory,
+                               i, accessory->mesh});
+    }
+    return objects;
+}
+
+void RegisterObject(IDirect3DDevice9* device, mme::HostObject& object, int index)
+{
+    const bool model = object.kind == HostObjectKind::Model;
+    const auto path = model ? g_modelPath : g_accessoryPath;
+    const wchar_t* widePath = path ? path(index) : nullptr;
+    // Keep the original path for file access and UI, even for non-SJIS names.
+    if (widePath)
+        object.filename = mme::MmeWideToAnsi(widePath);
+    else if (const char* name = model ? ExpGetPmdFilename(index) : ExpGetAcsFilename(index))
+        object.filename = name;
+
+    const int count = model ? ExpGetPmdMatNum(index) : ExpGetAcsMatNum(index);
+    if (model && widePath)
+        MmhMaterialTableLoadFromFile(widePath, &object.materials);
+    OnCreateModel(device, object.id, object.filename.c_str(), model, count, nullptr, nullptr);
+    if (widePath) {
+        if (auto* entry = mme::MmeFindOrCreateModelEntry(object.id))
+            entry->setDisplayFilename(widePath);
     }
 }
 
-}  // namespace
+IDirect3DSurface9* CurrentRenderTarget(IDirect3DDevice9& device)
+{
+    ComPtr<IDirect3DSurface9> target;
+    device.GetRenderTarget(0, &target);
+    return target.Get();
+}
 
-// ---------------------------------------------------------------------------
-// Window / standard effect / file notifications (original hook-side recording paths)
-// ---------------------------------------------------------------------------
+void SyncSceneObjects(IDirect3DDevice9* device)
+{
+    g_mmh.objects.synchronize(SceneObjects(),
+        [device](mme::HostObjectId id) { OnDeleteModel(device, id); },
+        [device](mme::HostObject& object, int index) { RegisterObject(device, object, index); },
+        [](const mme::HostObjectSource& source) {
+            return source.kind == HostObjectKind::Model
+                ? ExpGetPmdOrder(source.index) : ExpGetAcsOrder(source.index);
+        });
+}
+
+} // namespace
+
 void __cdecl MmeHostSetPathProviders(const wchar_t* (__cdecl* model_path)(int),
                                      const wchar_t* (__cdecl* acs_path)(int))
 {
-    g_mmdModelPathW = model_path;
-    g_mmdAcsPathW = acs_path;
+    g_modelPath = model_path;
+    g_accessoryPath = acs_path;
 }
 
 void __cdecl MmeHostSetMainWindow(HWND window)
@@ -183,10 +196,7 @@ HRESULT __cdecl MmeHostClear(IDirect3DDevice9* device, unsigned long rect_count,
                                const D3DRECT* rects, unsigned long flags,
                                D3DCOLOR color, float z, unsigned long stencil)
 {
-    IDirect3DSurface9* surf = nullptr;
-    device->GetRenderTarget(0, &surf);
-    if (surf != nullptr)
-        surf->Release();                         // Borrowed only for comparison
+    auto* surf = CurrentRenderTarget(*device);
     if (g_host.trackedRT == nullptr || !g_host.initialization.IsReady() ||
         g_mmh.effectsDisabled) {
         return device->Clear(rect_count, rects, flags, color, z, stencil);
@@ -201,16 +211,12 @@ HRESULT __cdecl MmeHostClear(IDirect3DDevice9* device, unsigned long rect_count,
     return OnClear(device, rect_count, rects, flags, color, z, stencil, mainTarget);
 }
 
-// [0x180002de0] Device BeginScene slot 41 - frame-start state machine.
 HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
 {
-    g_host.endSceneFired = 0;                    // +0x2c = 0
-    g_mmh.notEditMode = not_edit_mode;           // DAT_18006e796 (semantics supplied by host,
-                                                 // replacing MmhProbeEditMode's
-                                                 // 0x13D/0x1A1 control probing)
-    g_mmh.frameTime = ExpGetFrameTime();         // DAT_18006e79c
+    g_host.endSceneFired = false;
+    g_mmh.notEditMode = not_edit_mode;
+    g_mmh.frameTime = ExpGetFrameTime();
 
-    // Lazy MMEffect initialization: the first BeginScene calls Initialize.
     if (!g_host.initialization.EnsureReady(
         [device] { return Initialize(device); },
         [] {
@@ -219,145 +225,22 @@ HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
                 : "Initialize Error: failed to load default effect file. "
                   "Please check video card capability.";
             MessageBoxA(g_mmh.mainWindow, msg, "MikuMikuEffect", MB_ICONERROR);
-            g_mmh.effectsDisabled = 1;           // DAT_18006e794
+            g_mmh.effectsDisabled = true;
         }))
         return S_OK; // Original failure returns 0 without real BeginScene.
 
-    HRESULT hr = device->BeginScene();           // Real slot 41 (+0x148)
-    if (hr != 0)
-        return hr;
+    const HRESULT result = device->BeginScene();
+    if (result != S_OK)
+        return result;
 
-    // Keep an owned geometry reference in each cache record so an unloaded
-    // resource's address cannot be reused while that record still exists.
-    int pmdNum = ExpGetPmdNum();
-    int acsNum = ExpGetAcsNum();
-    std::map<unsigned long long, IUnknown*> liveGeometry;
-    for (int i = 0; i < pmdNum; i++) {
-        auto* model = static_cast<mikudancestudio::mdl::ModelRecord*>(ExpGetPmdID(i));
-        liveGeometry[(unsigned long long)(uintptr_t)model] =
-            model ? static_cast<IUnknown*>(model->vertexBuffer) : nullptr;
-    }
-    for (int i = 0; i < acsNum; i++) {
-        auto* accessory = static_cast<mikudancestudio::mdl::AccessoryRecord*>(ExpGetAcsID(i));
-        liveGeometry[(unsigned long long)(uintptr_t)accessory] =
-            accessory ? static_cast<IUnknown*>(accessory->mesh) : nullptr;
-    }
-
-    // Original MMHack RVA 0x31B3..0x31E1 also checks geometry lifetime: a PMM
-    // reload may replace a model/accessory at the same address between frames.
-    // MMHack probes its wrapper's reference count; we compare the current
-    // geometry directly because unwrapped D3D resources may also be retained
-    // by the device's previous stream binding or a captured state block.
-    mme::RemoveStaleHostObjects(g_host.objectList, g_host.objectById,
-        liveGeometry, [](MmhCachedObject* obj, IUnknown* geometry) {
-            return obj->geometryRef == geometry;
-        }, [device](MmhCachedObject* obj) {
-            OnDeleteModel(device, obj->id);
-            if (obj->geometryRef != nullptr)
-                obj->geometryRef->Release();
-            g_mmh.objData.erase(obj->id);
-            delete obj;
-        });
-
-    // --- Stage 3: cache new objects (OnCreateModel) ----------------------------------------------
-    for (int i = 0; i < pmdNum; i++) {
-        unsigned long long id = (unsigned long long)(uintptr_t)ExpGetPmdID(i);
-        if (g_host.objectById.find(id) != g_host.objectById.end())
-            continue;
-        MmhCachedObject* obj = new MmhCachedObject();
-        obj->id = id;
-        obj->isPmd = 1;
-        // Original RVA 0x35C0/0x35D7 captures the first registered geometry
-        // wrapper in the host record and retains it until deletion.
-        obj->geometryRef = liveGeometry.at(id);
-        if (obj->geometryRef)
-            obj->geometryRef->AddRef();
-        // The embedded engine uses the Windows ANSI code page for paths,
-        // not the exported API's fixed-size Shift-JIS buffer. Convert directly
-        // from the loaded wide path so non-SJIS names cannot become empty.
-        const wchar_t* widePath = g_mmdModelPathW ? g_mmdModelPathW(i) : nullptr;
-        if (widePath) {
-            obj->fileName = mme::MmeWideToAnsi(widePath);
-        } else {
-            const char* fname = ExpGetPmdFilename(i);
-            if (fname) obj->fileName = fname;
-        }
-        MmhPopulateObjectData(id, true, i,
-                              (g_mmdModelPathW != nullptr) ? g_mmdModelPathW(i) : nullptr);
-        obj->data = MmhGetObjectData(id);
-        g_host.objectList.push_back(obj);
-        g_host.objectById[id] = obj;
-        OnCreateModel(device, id, obj->fileName.c_str(), obj->isPmd,
-                      (unsigned int)ExpGetPmdMatNum(i), nullptr, nullptr);
-        if (widePath) {
-            if (auto* model = mme::MmeFindOrCreateModelEntry(id))
-                model->setDisplayFilename(widePath);
-        }
-    }
-    for (int i = 0; i < acsNum; i++) {
-        unsigned long long id = (unsigned long long)(uintptr_t)ExpGetAcsID(i);
-        if (g_host.objectById.find(id) != g_host.objectById.end())
-            continue;
-        MmhCachedObject* obj = new MmhCachedObject();
-        obj->id = id;
-        obj->isPmd = 0;
-        // Accessory counterpart: original RVA 0x377D/0x3795.
-        obj->geometryRef = liveGeometry.at(id);
-        if (obj->geometryRef)
-            obj->geometryRef->AddRef();
-        // The embedded engine uses the Windows ANSI code page for paths,
-        // not the exported API's fixed-size Shift-JIS buffer. Convert directly
-        // from the loaded wide path so non-SJIS names cannot become empty.
-        const wchar_t* widePath = g_mmdAcsPathW ? g_mmdAcsPathW(i) : nullptr;
-        if (widePath) {
-            obj->fileName = mme::MmeWideToAnsi(widePath);
-        } else {
-            const char* fname = ExpGetAcsFilename(i);
-            if (fname) obj->fileName = fname;
-        }
-        MmhPopulateObjectData(id, false, i,
-                              (g_mmdAcsPathW != nullptr) ? g_mmdAcsPathW(i) : nullptr);
-        obj->data = MmhGetObjectData(id);
-        g_host.objectList.push_back(obj);
-        g_host.objectById[id] = obj;
-        OnCreateModel(device, id, obj->fileName.c_str(), obj->isPmd,
-                      (unsigned int)ExpGetAcsMatNum(i), nullptr, nullptr);
-        if (widePath) {
-            if (auto* model = mme::MmeFindOrCreateModelEntry(id))
-                model->setDisplayFilename(widePath);
-        }
-    }
-
-    // --- Stage 4: rebuild the draw-order map ----------------------------------------------------
-    g_host.objectByOrder.clear();
-    for (int i = 0; i < pmdNum; i++) {
-        unsigned long long id = (unsigned long long)(uintptr_t)ExpGetPmdID(i);
-        std::unordered_map<unsigned long long, MmhCachedObject*>::iterator f =
-            g_host.objectById.find(id);
-        if (f != g_host.objectById.end())
-            g_host.objectByOrder[ExpGetPmdOrder(i)] = f->second;
-    }
-    for (int i = 0; i < acsNum; i++) {
-        unsigned long long id = (unsigned long long)(uintptr_t)ExpGetAcsID(i);
-        std::unordered_map<unsigned long long, MmhCachedObject*>::iterator f =
-            g_host.objectById.find(id);
-        if (f != g_host.objectById.end())
-            g_host.objectByOrder[ExpGetAcsOrder(i)] = f->second;
-    }
-
+    SyncSceneObjects(device);
     g_mmh.world.capture(*device);
+    g_host.trackedRT = CurrentRenderTarget(*device);
 
-    // Track the current render target (borrowed; not released on destruction, matching the original).
-    g_host.trackedRT = nullptr;                  // +0x20 = 0
-    device->GetRenderTarget(0, &g_host.trackedRT);
-    if (g_host.trackedRT != nullptr)
-        g_host.trackedRT->Release();
-
-    g_mmh.currentSubsetIndex = -1;               // DAT_18006ccc0 = -1
-    g_host.currentObject = 0;                    // +0x28 = 0
-
-    OnBeginScene(device);                        // DAT_18006e800
-    return 0;
+    g_mmh.draw.subset = -1;
+    g_mmh.draw.order = 0;
+    OnBeginScene(device);
+    return S_OK;
 }
 
 // [0x180003b50/0x180003bd0/0x180003c50] Slots 34/30/32: reading the tracked render target before EndScene
@@ -369,18 +252,18 @@ void __cdecl MmeHostPreRenderTargetCopy(IDirect3DDevice9* device,
         return;
     // MMHack's copy interceptors only fire when the copy reads the render
     // target captured at BeginScene (wrapper+0x20).
-    if (g_host.endSceneFired == 0 && source == g_host.trackedRT) {
+    if (!g_host.endSceneFired && source == g_host.trackedRT) {
         OnEndScene(device);
-        g_host.endSceneFired = 1;
+        g_host.endSceneFired = true;
     }
 }
 
 // [0x180003cb0] Device EndScene slot 42.
 HRESULT __cdecl MmeHostEndScene(IDirect3DDevice9* device)
 {
-    if (g_host.endSceneFired == 0) {
+    if (!g_host.endSceneFired) {
         OnEndScene(device);
-        g_host.endSceneFired = 1;
+        g_host.endSceneFired = true;
     }
     return device->EndScene();
 }
@@ -390,8 +273,6 @@ HRESULT __cdecl MmeHostEndScene(IDirect3DDevice9* device)
 // ---------------------------------------------------------------------------
 
 namespace {
-
-using Microsoft::WRL::ComPtr;
 
 IDirect3DBaseTexture9* BoundTexture(IDirect3DDevice9& device, DWORD stage)
 {
@@ -461,55 +342,44 @@ MmhDrawTextures CaptureTextures(IDirect3DDevice9& device)
     ComPtr<IDirect3DVertexShader9> shader;
     device.GetVertexShader(&shader);
     if (!shader)
-        return FixedFunctionTextures(device, g_mmh.currentObjectKind == 1);
+        return FixedFunctionTextures(device, g_mmh.draw.isModel());
     return g_mmh.currentEffect ? EffectTextures(device, *g_mmh.currentEffect) : MmhDrawTextures{};
-}
-
-void ClearDrawObject()
-{
-    g_host.currentObject = 0;
-    g_mmh.currentModelID = 0;
-    g_mmh.currentObjectKind = 0;
-    g_mmh.currentDrawType = MMH_DRAW_NONE;
-    g_mmh.currentSubsetIndex = -1;
 }
 
 void SelectDrawObject(int order)
 {
-    if (!order) {
-        ClearDrawObject();
-        return;
+    auto& draw = g_mmh.draw;
+    if (!order || draw.order != order) {
+        const auto* object = order ? g_mmh.objects.atOrder(order) : nullptr;
+        if (!object) {
+            draw = {};
+            return;
+        }
+        draw.order = order;
+        draw.id = object->id;
+        draw.kind = object->kind;
     }
-    if (g_host.currentObject != order) {
-        g_host.currentObject = order;
-        const auto it = g_host.objectByOrder.find(order);
-        const auto* object = it == g_host.objectByOrder.end() ? nullptr : it->second;
-        g_mmh.currentModelID = object ? object->id : 0;
-        g_mmh.currentObjectKind = object ? object->isPmd : 0;
-    }
-    g_mmh.currentSubsetIndex = ExpGetCurrentMaterial();
-    g_mmh.currentDrawType = ExpGetCurrentTechnic();
+    draw.subset = ExpGetCurrentMaterial();
+    draw.pass = ExpGetCurrentTechnic();
 }
 
 }  // namespace
 
-// [0x180002780] Device DrawPrimitive slot 81. When effects are active, do not forward: reset host state and
-// call MMEffect!OnDrawPrimitive instead (it reissues the draw).
+// While effects are active the engine reissues the draw.
 HRESULT __cdecl MmeHostDrawPrimitive(IDirect3DDevice9* device,
                                        D3DPRIMITIVETYPE type,
                                        unsigned int start_vertex,
                                        unsigned int primitive_count)
 {
-    if (g_mmh.effectsDisabled || g_host.endSceneFired != 0) {
-        return device->DrawPrimitive(type, start_vertex, primitive_count);   // Forward unchanged
+    if (g_mmh.effectsDisabled || g_host.endSceneFired) {
+        return device->DrawPrimitive(type, start_vertex, primitive_count);
     }
-    ClearDrawObject();
+    g_mmh.draw = {};
     g_mmh.textures.effectFile = false;
     OnDrawPrimitive(device, type, start_vertex, primitive_count);
     return 0;
 }
 
-// [0x1800027f0] Device DrawIndexedPrimitive slot 82.
 HRESULT __cdecl MmeHostDrawIndexedPrimitive(IDirect3DDevice9* device,
                                               D3DPRIMITIVETYPE type,
                                               int base_vertex_index,
@@ -518,7 +388,7 @@ HRESULT __cdecl MmeHostDrawIndexedPrimitive(IDirect3DDevice9* device,
                                               unsigned int start_index,
                                               unsigned int primitive_count)
 {
-    if (g_mmh.effectsDisabled || g_host.endSceneFired != 0) {
+    if (g_mmh.effectsDisabled || g_host.endSceneFired) {
         return device->DrawIndexedPrimitive(type, base_vertex_index, min_vertex_index,
                                             vertex_count, start_index, primitive_count);
     }
@@ -551,26 +421,14 @@ void __cdecl MmeHostOnResetDevice(IDirect3DDevice9* device)
     OnResetDevice(device);
 }
 
-// [FUN_180001db0 + FUN_180001c90] Device destruction bookkeeping: MMEffect!Cleanup, release geometry references
-// captured by each cached object, clear object caches and the +0x1c flag. The tracked render target
-// (+0x20) is borrowed (already released inside BeginScene) and is deliberately not released again here.
 void __cdecl MmeHostDestroyDevice(IDirect3DDevice9* device)
 {
-    // Original Release (0x180001D50 -> 0x180001DB0) calls Cleanup even when
-    // Initialize failed: it may already have allocated the context/engine.
+    // Cleanup may still read model filenames and materials, even after a failed Initialize.
     Cleanup(device);
-    for (MmhCachedObject* obj : g_host.objectList) {
-        if (obj->geometryRef != nullptr)
-            obj->geometryRef->Release();
-        delete obj;
-    }
-    g_host.objectList.clear();
-    g_host.objectById.clear();
-    g_host.objectByOrder.clear();
-    ClearDrawObject();
+    g_mmh.objects.clear();
+    g_mmh.draw = {};
     g_mmh.textures = {};
     g_mmh.texCache.clear();
-    g_mmh.objData.clear();
     g_mmh.techniques.clear();
     g_mmh.currentEffect = nullptr;
     g_mmh.effectsDisabled = false;
@@ -578,6 +436,6 @@ void __cdecl MmeHostDestroyDevice(IDirect3DDevice9* device)
     g_mmh.zbufferUsed = false;
     g_mmh.clearColor = 0;
     g_host.initialization.Reset();
-    g_host.endSceneFired = 0;
+    g_host.endSceneFired = false;
     g_host.trackedRT = nullptr;
 }

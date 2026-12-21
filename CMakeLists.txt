@@ -594,12 +594,17 @@ if(BUILD_TESTING)
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
             list(APPEND native_scene_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
         endif()
-        foreach(scenario late early file)
-            add_test(NAME native_mmh_toon_${scenario}
+        function(add_native_mmh_case name)
+            add_test(NAME native_mmh_${name}
                 COMMAND ${native_scene_launcher} $<TARGET_FILE:mmh_host_parity_test>
                     --original ${MDS_ORIGINAL_MMD_EXE}
-                    --mmhack ${MDS_ORIGINAL_MME_DIR}/MMHack.dll --toon ${scenario})
-            set_tests_properties(native_mmh_toon_${scenario} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+                    --mmhack ${MDS_ORIGINAL_MME_DIR}/MMHack.dll ${ARGN})
+            set_tests_properties(native_mmh_${name} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
+        endfunction()
+        add_native_mmh_case(host_pmd)
+        add_native_mmh_case(host_pmx --pmx 1)
+        foreach(scenario late early file)
+            add_native_mmh_case(toon_${scenario} --toon ${scenario})
         endforeach()
         add_test(NAME native_scene_render
             COMMAND ${native_scene_launcher} $<TARGET_FILE:native_scene_render_test>

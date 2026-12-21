@@ -8,6 +8,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include <sstream>
 #include <iomanip>
+#include <utility>
 
 extern "C" const wchar_t* MmdModelPathW(int);
 extern "C" const wchar_t* MmdAcsPathW(int);
@@ -106,6 +107,10 @@ void Snapshot(const char* event) {
     const int object = Identity(Query("GetCurrentModelID", GetCurrentModelID));
     const int subset = Query("GetCurrentSubsetIndex", GetCurrentSubsetIndex);
     const int pass = Query("GetCurrentDrawType", GetCurrentDrawType);
+    if (object != expectedObject || subset != expectedSubset || pass != expectedPass)
+        std::fprintf(stderr, "%s event %zu: (%d, %d, %d), expected (%d, %d, %d)\n",
+                     native ? "native" : "port", events.size(), object, subset, pass,
+                     expectedObject, expectedSubset, expectedPass);
     Check(object == expectedObject && subset == expectedSubset && pass == expectedPass,
           "callback object/subset/pass contract");
     Check(Query("GetCurrentEffect", GetCurrentEffect) == suppliedEffect,
@@ -129,12 +134,21 @@ void Snapshot(const char* event) {
     }
     events.push_back(line.str());
 }
+const wchar_t* MaterialName(unsigned long long id, unsigned subset, int kind) {
+    if (!native)
+        return GetMaterialName(id, subset, kind);
+    using GetName = const wchar_t*(WINAPI*)(NativeId, unsigned, int);
+    return oracle->Export<GetName>("GetMaterialName")(static_cast<DWORD>(id), subset, kind);
+}
+
 void Created(unsigned long long id, const char* filename, int kind, unsigned long materials) {
     events.push_back("create " + std::to_string(Identity(id)) + " " +
                      std::filesystem::path(filename).filename().string() + " " +
-                     std::to_string(kind) + " " + std::to_string(materials));
+                     std::to_string(kind) + " " + std::to_string(materials) +
+                     (MaterialName(id, 0, 0) ? " named" : " unnamed"));
 }
 void Deleted(unsigned long long id) {
+    Check(!MaterialName(id, 0, 0), "retired materials are hidden during deletion");
     events.push_back("delete " + std::to_string(Identity(id)));
 }
 
@@ -143,7 +157,10 @@ int WINAPI NInitialize(IDirect3DDevice9*) {
     return 0;
 }
 void WINAPI NBegin(IDirect3DDevice9*) {
-    events.push_back("begin");
+    events.push_back("begin " +
+                     std::to_string(Identity(Query("GetCurrentModelID", GetCurrentModelID))) + " " +
+                     std::to_string(Query("GetCurrentSubsetIndex", GetCurrentSubsetIndex)) + " " +
+                     std::to_string(Query("GetCurrentDrawType", GetCurrentDrawType)));
 }
 void WINAPI NEnd(IDirect3DDevice9*) {
     events.push_back("end");
@@ -234,12 +251,7 @@ void ConfigureNative(NativeMmhOracle& mmh, HWND window) {
 void CheckNames(mdl::ModelRecord& model) {
     for (unsigned subset : {0u, 1u, 1000u})
         for (int kind : {0, 1, 3}) {
-            const wchar_t* name =
-                native ? oracle->Export<const wchar_t*(WINAPI*)(NativeId, unsigned, int)>(
-                             "GetMaterialName")(
-                             static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(&model)), subset,
-                             kind)
-                       : GetMaterialName(reinterpret_cast<std::uintptr_t>(&model), subset, kind);
+            const auto* name = MaterialName(reinterpret_cast<std::uintptr_t>(&model), subset, kind);
             std::string text = name ? "" : "null";
             if (name)
                 for (const wchar_t* p = name; *p; ++p)
@@ -296,7 +308,7 @@ void ExerciseCustomTextures(Fixture& f) {
     Check(entry.texture && Pixel(entry.texture) == 0x2255cc && entry.rgb[0] == 0x22 &&
               entry.rgb[1] == 0x55 && entry.rgb[2] == 0xcc, "1x1 custom texture restored");
     const auto key = file.generic_wstring();
-    auto& material = g_mmh.objData.at(g_mmh.currentModelID).mats.at(0);
+    auto& material = g_mmh.objects.find(GetCurrentModelID())->materials.at(0);
     const auto previous = std::exchange(material.texName, key);
     Check(GetToonTexture() == first, "custom toon keeps first registration after restore");
     material.texName = previous;
@@ -398,6 +410,30 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
               "host preserves clear callback HRESULT");
     };
     auto* textures = stableTextures;
+    // Slots can already be present while a file's geometry is still being built.
+    auto* mesh = std::exchange(accessory.mesh, nullptr);
+    auto* vertices = std::exchange(model.vertexBuffer, nullptr);
+    auto* edges = std::exchange(model.vertexBuffer2, nullptr);
+    auto* indices = std::exchange(model.indexBuffer, nullptr);
+    begin();
+    end();
+
+    // Neither vertex buffer is registered by MMHack. The index buffer alone
+    // is sufficient, even before restoring the vertex buffers.
+    model.vertexBuffer = vertices;
+    begin();
+    end();
+    model.vertexBuffer2 = edges;
+    begin();
+    end();
+    model.vertexBuffer = model.vertexBuffer2 = nullptr;
+    model.indexBuffer = indices;
+    begin();
+    end();
+    accessory.mesh = mesh;
+    model.vertexBuffer = vertices;
+    model.vertexBuffer2 = edges;
+
     begin();
     clear(D3DCLEAR_TARGET);
     clear(D3DCLEAR_ZBUFFER);
@@ -518,6 +554,48 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
             }
         }
     end();
+    // Change the split without replacing either object. Both orders change.
+    const int split = app.AccessoryRenderSplitOrder();
+    app.AccessoryRenderSplitOrder() = split == 0 ? 1 : 0;
+    begin();
+    for (void* object : {static_cast<void*>(&accessory), static_cast<void*>(&model)}) {
+        app.ActiveRenderObject() = object;
+        app.state.activeRenderPass = expectedPass = 1;
+        expectedObject = object == &model ? 1 : 2;
+        model.currentMaterial = accessory.currentMaterial = expectedSubset = 0;
+        if (queries)
+            queries->Sync(app);
+        Hr(native ? wrapped->DrawIndexedPrimitive(D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1)
+                  : MmeHostDrawIndexedPrimitive(f.device, D3DPT_TRIANGLELIST, 0, 0, 3, 0, 1),
+           "draw after reordering");
+    }
+    end();
+    app.AccessoryRenderSplitOrder() = split;
+    app.ActiveRenderObject() = nullptr;
+    app.ModelSlot(0) = nullptr;
+    app.AccessorySlot(0) = nullptr;
+    begin();
+    end();
+    // Replace both resources without an intervening frame of empty slots.
+    app.ModelSlot(0) = &model;
+    app.AccessorySlot(0) = &accessory;
+    {
+        auto* device = native ? wrapped : f.device;
+        Com<IDirect3DIndexBuffer9> temporaryIndices;
+        Hr(device->CreateIndexBuffer(6, 0, D3DFMT_INDEX16, D3DPOOL_MANAGED,
+                                     temporaryIndices.Out(), nullptr), "temporary model indices");
+        Com<ID3DXMesh> temporaryMesh;
+        Hr(mesh->CloneMeshFVF(mesh->GetOptions(), mesh->GetFVF(), device, temporaryMesh.Out()),
+           "temporary accessory mesh");
+        model.indexBuffer = temporaryIndices.p;
+        accessory.mesh = temporaryMesh.p;
+        begin();
+        end();
+        model.indexBuffer = indices;
+        accessory.mesh = mesh;
+    }
+    begin();
+    end();
     for (int cycle = 0; cycle < 3; ++cycle) {
         app.ModelSlot(0) = cycle == 0 ? nullptr : &model;
         app.AccessorySlot(0) = cycle == 1 ? nullptr : &accessory;
@@ -608,7 +686,7 @@ int Run(const std::filesystem::path& original, const std::filesystem::path& mmha
     const auto pmd = f.directory / "first.pmd";
     if (toonCase != ToonCase::None)
         WriteModel(pmd, "child", "toon01.bmp");
-    auto& model = toonCase == ToonCase::None ? f.LoadModel(0, 0) : f.LoadModelFile(pmd, 0, 0);
+    auto& model = toonCase == ToonCase::None ? f.LoadModel(0, 1) : f.LoadModelFile(pmd, 0, 1);
     modelIdentity = static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(&model));
     f.renderer->device = f.device;
     const auto meshPath = f.directory / "fixture.x";
@@ -700,7 +778,7 @@ int Run(const std::filesystem::path& original, const std::filesystem::path& mmha
     Exercise(f, model, accessory, *effect.p, nullptr, nullptr);
     mikudancestudio::mme::OnDeviceDestroyed(&app);
     Check(!GetCurrentEffect() && !GetToonTexture() && g_mmh.texCache.empty() &&
-              g_mmh.techniques.empty() && g_mmh.objData.empty(), "device state released");
+              g_mmh.techniques.empty() && g_mmh.objects.empty(), "device state released");
     const auto port = std::move(events);
     events.clear();
     if (mmh) {
@@ -733,13 +811,13 @@ int Run(const std::filesystem::path& original, const std::filesystem::path& mmha
         nativeMesh.p->Release();
         nativeMesh.p = nullptr;
         mmh.reset();
-        Check(port.size() == events.size(), "native host event count");
-        for (std::size_t i = 0; i < port.size(); ++i)
+        for (std::size_t i = 0; i < port.size() && i < events.size(); ++i)
             if (port[i] != events[i]) {
                 std::fprintf(stderr, "event %zu\nPORT %s\nMMD  %s\n", i, port[i].c_str(),
                              events[i].c_str());
                 Check(false, "native MMHack callback differs");
             }
+        Check(port.size() == events.size(), "native host event count");
         std::printf("Native MMD/MMHack: %zu callback snapshots matched\n", port.size());
     } else {
         Check(port.size() >= 90, "host scenario coverage");

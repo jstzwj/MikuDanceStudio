@@ -9,7 +9,7 @@ D3DXMATRIX LightViewProjection(ID3DXEffect& effect)
         return D3DMATRIX{};
 
     // The accessory Z pass includes the object's world transform.
-    if (g_mmh.currentDrawType != MMH_DRAW_ZPLOT || g_mmh.currentObjectKind != 0)
+    if (g_mmh.draw.pass != MMH_DRAW_ZPLOT || g_mmh.draw.isModel())
         return combined;
 
     const int order = ExpGetCurrentObject();

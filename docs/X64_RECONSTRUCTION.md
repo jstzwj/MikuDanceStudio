@@ -291,7 +291,7 @@ sdPBR 4.80 的 42 帧对照包含三次重载。第一轮与已有原版记录�
 
 参数在 [sas_parameters.cpp](../third_party/mmeffect/src/mmeffect/sas_parameters.cpp) 注册，在 [effect_parameters.cpp](../third_party/mmeffect/src/mmeffect/effect_parameters.cpp) 分阶段绑定。[control_object.cpp](../third_party/mmeffect/src/mmeffect/control_object.cpp) 只在本次分配遍历中复用挂接信息。`mme_effect_path_compiler` 覆盖具名参数、语义优先级、更新时机和动态解绑。`mme_buffer_pass_gpu` 在 D3D9 HAL 上验证顶点流、变换、描边、地面阴影和固定管线光照。
 
-[mmh_host_parity_test](../tests/mmh_host_parity_test.cpp) 在 x64 和 x86 上分别加载同架构的原版 MMD 和 MMHack，验证多层子纹理优先级、禁用纹理层、12 种标准 Technique 的纹理解绑，以及切回固定管线后的状态。每种架构分别用 PMD 和 PMX 运行，每组 401 份绘制回调快照均与原版一致。另行检查的 x86 附件挂接查询仍有[已确认的 4 字节偏移差异](#已确认的兼容边界)。
+[mmh_host_parity_test](../tests/mmh_host_parity_test.cpp) 在 x64 和 x86 上分别加载同架构的原版 MMD 和 MMHack，验证多层子纹理优先级、禁用纹理层、12 种标准 Technique 的纹理解绑，以及切回固定管线后的状态。每种架构分别用 PMD 和 PMX 运行，每组回调快照均与原版一致，覆盖范围见[对象登记与释放](#mmhack-对象登记与释放)。另行检查的 x86 附件挂接查询仍有[已确认的 4 字节偏移差异](#已确认的兼容边界)。
 
 在同一 x64 宿主上分别加载原版 MMEffect.dll 和内置实现。专项 FX 用相机与光源向量、标准纹理调色名称及相应语义的差值控制输出颜色，并使用具名世界视图投影矩阵绘制。预览、播放、停止和重载共 19 张 512×512 RGBA 读回，修改前每张有 29,120 个像素不同，修改后逐像素一致。sdPBR 4.80 在相同的渲染目标初始化条件下重载三次，42 张读回逐像素一致。
 
@@ -307,9 +307,17 @@ MMHack 的文件入口为 x64 `0x4540`、`0x4670` 和 x86 `0x4180`、`0x4240`。
 | 失败并回退 | 已读到回退纹理 | 首次内嵌纹理 |
 | 失败并回退 | 无 | 重载后的文件纹理 |
 
-[原版对照测试](../tests/mmh_host_parity_test.cpp) 在 x64、x86 上分别调用同架构的原版加载器和 MMHack，三个场景各比较 406 条记录，包含失败和成功的 Reset。为了区分两个对象，测试持有首张纹理的额外引用。原版登记表只存指针，移植版对已选定的对象保留 COM 引用到设备销毁，防止重载后访问已经释放的对象。普通 Reset 保留登记，销毁时释放纹理和标准效果句柄。固定管线颜色样本保存在 D3D9 资源的私有数据中，资源释放后不会命中同地址的新纹理。
+[原版对照测试](../tests/mmh_host_parity_test.cpp) 在 x64、x86 上分别调用同架构的原版加载器和 MMHack，三个场景各比较 432 条记录，包含失败和成功的 Reset。为了区分两个对象，测试持有首张纹理的额外引用。原版登记表只存指针，移植版对已选定的对象保留 COM 引用到设备销毁，防止重载后访问已经释放的对象。普通 Reset 保留登记，销毁时释放纹理和标准效果句柄。固定管线颜色样本保存在 D3D9 资源的私有数据中，资源释放后不会命中同地址的新纹理。
 
 [登记测试](../tests/mmh_texture_registry.cpp) 独立检查失败键、别名、槽位、引用计数和设备销毁。[材质测试](../tests/mme_buffer_pass_test.cpp) 在 D3D9 HAL 上重复更换纹理，检查同一对象复用样本、新对象重新采样及解绑后的白色默认值。
+
+### MMHack 对象登记与释放
+
+原版 MMHack 的 `BeginScene` 位于 x64 RVA `0x2DE0` 和 x86 RVA `0x2D80`。设备成功进入场景后，MMHack 先从登记表移除本帧失效的全部对象，再逐个调用 `OnDeleteModel`，每次回调返回后释放对应几何资源。新对象按模型、附件的顺序登记，最后重建绘制顺序表。设备销毁时先调用 `Cleanup`，随后释放登记表持有的引用，不再逐个发送删除通知。
+
+原版在宿主记录中查找已登记的资源包装对象。[原版对照测试](../tests/mmh_host_parity_test.cpp) 分阶段恢复缓冲区，确认 PMD 和 PMX 只有顶点缓冲区时都不会登记，单独恢复索引缓冲区即可触发登记。附件使用网格。移植版的[对象缓存](../third_party/mmeffect/include/mmeffect/host_object_cache.h) 保留完整宿主地址和一份几何资源引用。设备绑定也可能持有未包装的 D3D9 资源，因此重载时直接比较资源指针，避免把复用地址的新对象当成旧对象。
+
+配置同架构的 `MDS_ORIGINAL_MMD_EXE` 和 `MDS_ORIGINAL_MME_DIR` 后，运行 `ctest -C Release -R "^native_mmh_host_"` 可对照 PMD 和 PMX。x64、x86 四组各有 427 条回调记录，覆盖绘制顺序变化、批量移除、同址替换和 Reset 成败两条路径。[独立测试](../tests/mme_host_object_cache_test.cpp) 检查回调期间可查询的对象、COM 引用计数、重复清理和高位不同的对象 ID。
 
 ### 光照矩阵退化
 

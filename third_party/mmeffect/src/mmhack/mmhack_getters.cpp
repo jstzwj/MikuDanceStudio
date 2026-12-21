@@ -43,7 +43,7 @@ D3DCOLOR __cdecl GetClearColor(void)
 // --- ordinal 4 [0x180001050 GetCurrentDrawType; DAT_18006e798] --------------
 int __cdecl GetCurrentDrawType(void)
 {
-    return g_mmh.currentDrawType;
+    return g_mmh.draw.pass;
 }
 
 // --- ordinal 5 [0x180001290 GetCurrentEffect; DAT_18006e7a0] ----------------
@@ -61,13 +61,13 @@ float __cdecl GetCurrentFrameTime(void)
 // --- ordinal 7 [0x180001040 GetCurrentModelID; DAT_18006e868] ---------------
 unsigned long long __cdecl GetCurrentModelID(void)
 {
-    return g_mmh.currentModelID;
+    return g_mmh.draw.id;
 }
 
 // --- ordinal 8 [0x1800012b0 GetCurrentSubsetIndex; DAT_18006ccc0] -----------
 int __cdecl GetCurrentSubsetIndex(void)
 {
-    return g_mmh.currentSubsetIndex;
+    return g_mmh.draw.subset;
 }
 
 // --- ordinal 9 [0x180001070 GetDrawnWindow; DAT_18006e7c0] ------------------
@@ -118,11 +118,7 @@ IDirect3DBaseTexture9* __cdecl GetTexture(void)
 // --- ordinal 16 [0x1800010b0 GetToonTexture] ---------------------------------
 IDirect3DBaseTexture9* __cdecl GetToonTexture(void)
 {
-    // Only for PMD models (DAT_18006e870 == 1); texture comes from the
-    // toon cache for the current material. [FUN_18000f810]
-    if (g_mmh.currentObjectKind != 1)
-        return nullptr;
-    return MmhGetCurrentToonTexture(g_mmh.currentModelID);
+    return g_mmh.draw.isModel() ? MmhGetCurrentToonTexture() : nullptr;
 }
 
 // --- ordinal 17 [0x180001770 IsDebugMode; DAT_18006e7bc] --------------------
@@ -146,8 +142,8 @@ BOOL __cdecl IsEffectFileUsed(void)
 // --- ordinal 20 [0x180001110 IsToonUsed] -------------------------------------
 BOOL __cdecl IsToonUsed(void)
 {
-    return (g_mmh.currentDrawType == MMH_DRAW_NORMAL_NOSELFSHADOW ||
-            g_mmh.currentDrawType == MMH_DRAW_NORMAL_SELFSHADOW) && !g_mmh.textures.diffuse;
+    return (g_mmh.draw.pass == MMH_DRAW_NORMAL_NOSELFSHADOW ||
+            g_mmh.draw.pass == MMH_DRAW_NORMAL_SELFSHADOW) && !g_mmh.textures.diffuse;
 }
 
 // --- ordinal 21 [0x180001790 LoadedPMMFile] ----------------------------------
