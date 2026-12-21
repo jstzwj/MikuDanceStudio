@@ -112,7 +112,7 @@ D3DLIGHT9 DeviceLight(IDirect3DDevice9* device)
 
 D3DLIGHT9 DrawLight(const ModelData& model, int drawType)
 {
-    const bool accessory = model.kind() == 0;
+    const bool accessory = model.isAccessory();
     D3DLIGHT9 light = g_sceneTransforms.deviceLight;
     if (drawType == MMH_DRAW_NORMAL_NOSELFSHADOW || drawType == MMH_DRAW_SHADOW) {
         light = DeviceLight(model.device());
@@ -273,7 +273,7 @@ public:
             const int host = model_.plan().hostIndex;
             if (snap_.draw_type == MMH_DRAW_EDGE)
                 value.Diffuse.a = value.Ambient.a = 1.0f;
-            else if (model_.kind() == 0)
+            else if (model_.isAccessory())
                 value = ExpGetAcsMaterial(host, snap_.subset_index);
             else
                 value = ExpGetPmdMaterial(host, snap_.subset_index);
@@ -284,7 +284,7 @@ public:
     D3DXVECTOR4 diffuse()
     {
         auto value = Color(material().Diffuse);
-        if (model_.kind() == 0 && snap_.draw_type != MMH_DRAW_SHADOW && snap_.draw_type != MMH_DRAW_EDGE) {
+        if (model_.isAccessory() && snap_.draw_type != MMH_DRAW_SHADOW && snap_.draw_type != MMH_DRAW_EDGE) {
             value.x *= 10.0f;
             value.y *= 10.0f;
             value.z *= 10.0f;
@@ -302,7 +302,7 @@ public:
         const auto& mat = deviceMaterial();
         const auto& source = light();
         if (id == kSasEdgeLighting) {
-            const auto& ambient = model_.kind() == 1 ? mat.Diffuse : mat.Ambient;
+            const auto& ambient = model_.isModel() ? mat.Diffuse : mat.Ambient;
             return {ambient.r * source.Ambient.r + mat.Emissive.r,
                     ambient.g * source.Ambient.g + mat.Emissive.g,
                     ambient.b * source.Ambient.b + mat.Emissive.b, mat.Diffuse.a};
@@ -316,7 +316,7 @@ public:
 
     D3DXVECTOR4 toon() const
     {
-        if (model_.kind() == 1) {
+        if (model_.isModel()) {
             if (snap_.effect_file_used && snap_.draw_type == MMH_DRAW_NORMAL_SELFSHADOW)
                 return Color(snap_.toon_color);
             if (!snap_.effect_file_used && snap_.draw_type == MMH_DRAW_NORMAL_NOSELFSHADOW)
@@ -335,14 +335,14 @@ public:
     {
         const auto& mat = material();
         const auto& ambient = light().Ambient;
-        const float alpha = model_.kind() == 1 ? vertexColor().w * 0.65f : mat.Diffuse.a;
+        const float alpha = model_.isModel() ? vertexColor().w * 0.65f : mat.Diffuse.a;
         return {mat.Ambient.r * ambient.r, mat.Ambient.g * ambient.g,
                 mat.Ambient.b * ambient.b, alpha};
     }
 
     D3DXVECTOR4 textureColor(const D3DCOLORVALUE& value, const D3DCOLORVALUE& fallback) const
     {
-        return Color(snap_.effect_file_used && model_.kind() == 1 ? value : fallback);
+        return Color(snap_.effect_file_used && model_.isModel() ? value : fallback);
     }
 
 private:

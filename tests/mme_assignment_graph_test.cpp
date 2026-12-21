@@ -1,6 +1,6 @@
 #include "effect_engine.h"
 #include "emm_manager.h"
-#include "mme_context.h"
+#include "mme_test_runtime.hpp"
 #include "mme_globals.h"
 #include "mme_ui.h"
 #include "mme_dlg.h"
@@ -31,24 +31,6 @@ struct Window {
         0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     ~Window() { if (handle) DestroyWindow(handle); }
 };
-struct Runtime {
-    explicit Runtime(IDirect3DDevice9* device) {
-        mme::g_context = new mme::MmeContext(device);
-        mme::MmeEngineInit(device, true);
-    }
-    ~Runtime() {
-        mme::SasSetHostCallbacks({});
-        delete mme::g_ownerManager;
-        mme::g_ownerManager = nullptr;
-        mme::MmeEngineTerm();
-        if (mme::g_effectPool) { mme::g_effectPool->Release(); mme::g_effectPool = nullptr; }
-        if (mme::g_offscreenSurface) {
-            mme::g_offscreenSurface->Release(); mme::g_offscreenSurface = nullptr;
-        }
-        delete mme::g_context;
-        mme::g_context = nullptr;
-    }
-};
 }
 
 int main() {
@@ -68,8 +50,7 @@ int main() {
     Com<IDirect3DDevice9> device;
     if (FAILED(d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window.handle,
             D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &device.p))) return 77;
-    Runtime runtime(device.p);
-    mme::g_ownerManager = new mme::EffectOwnerManager();
+    MmeTestRuntime runtime(device.p);
     auto* ctx = mme::g_context;
     auto directory = std::filesystem::temp_directory_path() /
         ("mme_assignment_test_" + std::to_string(GetCurrentProcessId()));
@@ -102,8 +83,8 @@ int main() {
     for (int cycle = 0; cycle < 2; ++cycle) {
         mme::MmeRegisterModelData(5, file.c_str(), 0, 2, nullptr);
         mme::MmeRegisterModelData(6, file.c_str(), 0, 2, nullptr);
-        auto* first = ctx->modelRegistry.at(6);
-        auto* second = ctx->modelRegistry.at(5);
+        auto* first = ctx->findModel(6);
+        auto* second = ctx->findModel(5);
         first->setPlan({1});
         second->setPlan({2});
         check(!mme::MmeActiveModelBinding(first) && !mme::MmeActiveModelBinding(second),
@@ -134,7 +115,7 @@ int main() {
     }
 
     mme::MmeRegisterModelData(7, file.c_str(), 0, 2, nullptr);
-    auto* watched = ctx->modelRegistry.at(7);
+    auto* watched = ctx->findModel(7);
     watched->setPlan({1, 0, true});
     mme::MmeBuildRenderPlan(ctx, {{1, watched}});
     auto current = [&] { return mme::MmeActiveModelBinding(watched); };
@@ -210,6 +191,9 @@ int main() {
     tick();
     check(beforeEdit.expired() && current()->effect, "A change before the first poll reloads");
     check(retained(), "A changed file keeps both offscreen assignments and visibility");
+    check(ctx->renderPassList.size() == 1 && ctx->renderPassList.front().assignment == current() &&
+          ctx->renderPassList.front().offscreen == &current()->sas->resources.front(),
+          "The existing render plan refers to the replacement effect and target");
     check(TabCtrl_GetCurSel(tabs) == 1 && ListView_GetItemCount(list) == 4 &&
           !ListView_GetCheckState(list, 2), "Reload preserves the tab, expanded rows and visibility");
     std::filesystem::remove(childPath);
@@ -252,21 +236,20 @@ int main() {
     mme::MmeRegisterModelData(7, file.c_str(), 0, 2, nullptr);
     mme::MmeDlgRefreshAssignments();
     SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
-    check(!ctx->modelRegistry.at(7)->shownRecorded() && ctx->modelRegistry.at(7)->shown(),
+    check(!ctx->findModel(7)->shownRecorded() && ctx->findModel(7)->shown(),
           "Cancel cannot transfer a deleted model's state to a reused host ID");
     mikudancestudio::g_Block = oldApp;
     mme::g_autoReload = oldReload;
     mme::MmeUnregisterModelData(7);
 
     auto addModel = [&](unsigned id, const char* name, float x) {
-        auto* model = new mme::ModelData(device.p, id, name, 0, 2, nullptr);
+        auto* model = ctx->addModel(id, name, 0, 2);
         mme::ObjectPlanState plan{static_cast<int>(id), 0, true};
         plan.world.m[3][0] = x;
         model->setPlan(plan);
         model->resetPass();
         check(model->snapshot().model_world.m[3][0] == x && model->snapshot().subset_index == -1,
               "Scene parameters start with the carrier world before its first draw");
-        ctx->models.push_back(model);
         return model;
     };
     auto* a = addModel(1, "a.pmx", 11);
@@ -345,6 +328,8 @@ int main() {
     childTarget.effectOverrides.clear();
     c->clearSubsetEffects();
     mme::MmeDropMaterialBindings(c);
+    check(ctx->renderPassList.size() == 4 && !ctx->effects.find({originalIds[2], leaf, -1}),
+          "Dropping a subset releases its child binding without waiting for a rebuild");
     mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
     check(ctx->renderPassList.size() == 4, "Removing a subset retires its target and its recursive child");
     auto previousSource = bb->owner;
@@ -373,8 +358,7 @@ int main() {
     std::weak_ptr<mme::LoadedEffect> finalClone = bb->instance;
     previousSource.reset();
     mme::MmeEngineClearCaches();
-    delete mme::g_ownerManager;
-    mme::g_ownerManager = nullptr;
+    runtime.closeContext();
     check(finalSource.expired() && finalClone.expired(),
         "Source/instance ownership must not form a reference cycle");
     std::printf("Assignment graph/control isolation: %d failure(s)\n", failures);

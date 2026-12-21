@@ -17,7 +17,6 @@ namespace mme {
 
 class MmeContext;
 class ModelData;
-class EffectOwnerManager;
 struct RenderSnapshot;
 
 // --- parameter handle indexes (resolution order of 0x1800564a0 L203-221) ---
@@ -68,7 +67,6 @@ bool MmeIsEnglishUiMode();                      // [0x180058a20 L78-82] resoluti
 
 // --- singletons ---
 extern MmeContext*         g_context;           // DAT_1800d9bb8
-extern EffectOwnerManager* g_ownerManager;      // DAT_1800d9a40 (declared in mme_context.h; defined here)
 
 // --- effect engine COM state (FUN_18000a8e0) ---
 extern ID3DXEffectPool*    g_effectPool;        // DAT_1800d9a30 (D3DXCreateEffectPool)

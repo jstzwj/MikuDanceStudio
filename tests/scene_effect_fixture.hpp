@@ -437,7 +437,7 @@ void AssignOffscreenEffect(Fixture& f) {
 
 std::vector<DWORD> CheckOffscreen(Fixture& f) {
     auto* model =
-        ::mme::MmeFindOrCreateModelEntry(reinterpret_cast<std::uintptr_t>(f.app->ModelSlot(0)));
+        ::mme::MmeGetContext()->findModel(reinterpret_cast<std::uintptr_t>(f.app->ModelSlot(0)));
     auto* binding = ::mme::MmeActiveModelBinding(model);
     Check(binding && binding->sas && !::mme::SasHadErrors(binding->sas), "offscreen binding");
     unsigned targets = 0;

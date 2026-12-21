@@ -319,6 +319,16 @@ MMHack 的文件入口为 x64 `0x4540`、`0x4670` 和 x86 `0x4180`、`0x4240`。
 
 配置同架构的 `MDS_ORIGINAL_MMD_EXE` 和 `MDS_ORIGINAL_MME_DIR` 后，运行 `ctest -C Release -R "^native_mmh_host_"` 可对照 PMD 和 PMX。x64、x86 四组各有 427 条回调记录，覆盖绘制顺序变化、批量移除、同址替换和 Reset 成败两条路径。[独立测试](../tests/mme_host_object_cache_test.cpp) 检查回调期间可查询的对象、COM 引用计数、重复清理和高位不同的对象 ID。
 
+### MMEffect 模型与材质绑定的生命周期
+
+原版 MMEffect 0.37 的模型注册入口为 x64 RVA `0x5B7A0` 和 x86 RVA `0x53850`，注销入口为 `0x5B910` 和 `0x53930`。注册时按回调顺序保存模型，另用完整对象 ID 建立索引。绘制查找未命中时会留下空条目，枚举宿主对象时只查询已登记的模型。注销时先清理效果管理器中引用此模型的分配，再从索引和有序列表移除模型。对应实现见 [MmeContext](../third_party/mmeffect/src/mmeffect/mme_context.cpp)。
+
+模型构造函数（x64 `0x58C70`，x86 `0x51470`）先登记骨骼，再登记表情，同名时后者覆盖前者。骨骼保留原索引，表情 `i` 编为 `-1 - i`。附件使用固定的十个控制项。模型缓存日文和英文材质名，附件只保留空的材质名槽位。[EMM 测试](../tests/mme_emm_save_test.cpp) 检查同名控制项和宿主材质表释放后的显示名称。
+
+[材质绑定](../third_party/mmeffect/src/mmeffect/material_bind.cpp) 按父绘制轮次、模型和材质索引区分，主场景使用轮次 0，整体分配使用索引 -1。原版 x64 `0x2CA80` 在效果验证成功后才写入场景分类。移植版重载时先停止旧脚本，保留分类直到新效果通过验证。同路径重载按资源名迁移离屏分配和可见性，并更新绘制列表中的资源引用。编译完成后，消失的目标连同其他模型在该目标下的子级绑定一起清理。[生命周期测试](../tests/mme_model_lifetime_test.cpp) 覆盖同址替换、同名目标隔离、重载失败后恢复和跨模型嵌套引用。
+
+在 D3D9 HAL 上运行 `native_scene_render`、`native_scene_features` 和 `native_scene_cross`，x64 和 x86 各对照 58 组场景，覆盖材质重新分配、EMM 重载、模型和附件替换以及设备 Reset。两套架构与各自原版的最终颜色和阴影像素差异均为零，矩阵、几何、绘制状态和着色器常量均相同。[效果分配测试](../tests/mme_assignment_graph_test.cpp) 另行验证热重载后绘制列表引用新资源，以及删除某一材质分配后立即释放该分支的子级绑定。
+
 ### 光照矩阵退化
 
 原版 MMHack 的 `GetLightViewProjMatrix` 在附件的深度绘制中先用附件世界矩阵的逆矩阵左乘 `matLightViewProj`。随后读取 0 号光源与相机视图，按原版顺序计算光源视图和投影。正常输入仍逐位对照原版。

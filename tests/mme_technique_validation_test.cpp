@@ -105,11 +105,8 @@ void ScriptContinuation() {
 
 void AssignmentFailures() {
     mme::MmeContext context(nullptr);
-    mme::EffectOwnerManager manager;
     auto* oldContext = mme::g_context;
-    auto* oldManager = mme::g_ownerManager;
     mme::g_context = &context;
-    mme::g_ownerManager = &manager;
     mme::MmeLogFlush(1);
     std::vector<std::shared_ptr<mme::LoadedEffect>> sources;
     auto seed = [&](const char* path, bool valid, int subset = -1) {
@@ -129,10 +126,7 @@ void AssignmentFailures() {
         return source;
     };
     auto add = [&](unsigned long long id, int count) {
-        auto* model = new mme::ModelData(nullptr, id, "cpu.x", 0, count, nullptr);
-        context.models.push_back(model);
-        context.modelRegistry[id] = model;
-        return model;
+        return context.addModel(id, "cpu.x", 0, count);
     };
     auto binding = [&](mme::ModelData* model, int subset = -1) {
         return mme::MmeFindMaterialBinding(0, model, subset, false);
@@ -224,7 +218,6 @@ void AssignmentFailures() {
     mme::EffectCacheRef().clear();
     mme::MmeLogFlush(0);
     mme::g_context = oldContext;
-    mme::g_ownerManager = oldManager;
 }
 }
 

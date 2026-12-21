@@ -79,22 +79,6 @@ void MmeSnapshotCache::Prune()
     }
 }
 
-EffectOwnerManager::~EffectOwnerManager()
-{
-    for (auto& entry : bindings)
-        delete entry.second;
-}
-
-void EffectOwnerManager::UnregisterObject(ModelData* model)
-{
-    for (auto it = turnOwners.begin(); it != turnOwners.end();) {
-        if (it->second == model)
-            it = turnOwners.erase(it);
-        else
-            ++it;
-    }
-}
-
 IDirect3DStateBlock9* StateBlockPool::capture()
 {
     if (!device_)
@@ -117,27 +101,19 @@ void StateBlockPool::clear()
 }
 
 MmeContext::MmeContext(IDirect3DDevice9* device)
-    : device(device), stateBlocks(device), snapshotCache(device)
+    : device_(device), stateBlocks(device), snapshotCache(device), effects(*this)
 {
-    if (device)
-        device->AddRef();
 }
+
+MmeContext::~MmeContext() = default;
 
 void MmeContext::SetCurrentTurn(const MmeRenderPassItem* item)
 {
+    if (item && !item->offscreen)
+        item = nullptr;
     currentBindingObject = item ? item->carrier : nullptr;
     currentBindingOffscreen = item ? item->offscreen : nullptr;
     currentBindingTurnId = item ? item->turnId : 0;
-    offscreenDefaultEffect = currentBindingOffscreen && !currentBindingOffscreen->defaultEffectMap.empty()
-        ? &currentBindingOffscreen->defaultEffectMap : nullptr;
-}
-
-MmeContext::~MmeContext()
-{
-    for (auto* model : models)
-        delete model;
-    if (device)
-        device->Release();
 }
 
 void MmeContext::ReleaseDeviceResources()
@@ -147,11 +123,9 @@ void MmeContext::ReleaseDeviceResources()
     ReleaseMainSnapshotCache();
     pendingSnapshots.clear();
     sceneState = nullptr;
-    for (auto* model : models) {
-        if (model) {
-            model->snapshot().binding_context = nullptr;
-            model->endSceneRun();
-        }
+    for (auto& model : models_) {
+        model->snapshot().binding_context = nullptr;
+        model->endSceneRun();
     }
     stateBlocks.clear();
     backgroundFixedVbs.clear();
@@ -180,88 +154,90 @@ MmeContext* MmeGetContext()
     return g_context;
 }
 
-ModelData* MmeFindOrCreateModelEntry(unsigned long long id)
+ModelData* MmeContext::findModel(unsigned long long id) const
 {
-    return g_context ? g_context->modelRegistry[id] : nullptr;
+    const auto it = modelRegistry_.find(id);
+    return it == modelRegistry_.end() ? nullptr : it->second;
+}
+
+ModelData* MmeContext::lookupDrawModel(unsigned long long id)
+{
+    // The draw callback reserves a null slot on a miss. Enumeration does not.
+    return modelRegistry_[id];
+}
+
+ModelData* MmeContext::addModel(unsigned long long id, const char* filename, int kind,
+                                unsigned materialCount, IUnknown* reserved)
+{
+    auto& slot = modelRegistry_[id];
+    if (!slot) {
+        auto model = std::make_unique<ModelData>(device(), id, filename, kind,
+                                                 materialCount, reserved);
+        slot = models_.emplace_back(std::move(model)).get();
+    }
+    return slot;
+}
+
+void MmeContext::removeModel(unsigned long long id)
+{
+    const auto slot = modelRegistry_.find(id);
+    if (slot == modelRegistry_.end())
+        return;
+    auto* model = slot->second;
+    if (!model) {
+        modelRegistry_.erase(slot);
+        return;
+    }
+
+    effects.forget(model);
+    const auto remove = [model](auto& list) {
+        list.erase(std::remove(list.begin(), list.end(), model), list.end());
+    };
+    remove(preprocess);
+    remove(postprocess);
+    renderPassList.erase(std::remove_if(renderPassList.begin(), renderPassList.end(),
+        [model](const auto& turn) { return turn.carrier == model; }), renderPassList.end());
+    if (currentBindingObject == model)
+        SetCurrentTurn(nullptr);
+    if (lastDrawnModel == model)
+        lastDrawnModel = nullptr;
+    if (activeDraw.model == model)
+        activeDraw = {};
+    modelsByName.Remove(model);
+    modelRegistry_.erase(slot);
+
+    // The dialog rebuilds its rows from the remaining models during notification.
+    const auto it = std::find_if(models_.begin(), models_.end(),
+        [model](const auto& item) { return item.get() == model; });
+    auto retired = std::move(*it);
+    models_.erase(it);
+    MmeDlgForgetModel(retired.get());
+    MmeEngineRetireUnusedEffects();
 }
 
 void MmeRegisterModelData(unsigned long long objectId, const char* filename, int kind,
                           unsigned int materialCount, IUnknown* reservedObject)
 {
-    auto* ctx = g_context;
-    if (!ctx)
+    if (!g_context || g_context->findModel(objectId))
         return;
-    auto model = std::make_unique<ModelData>(ctx->device, objectId, filename, kind,
-                                             materialCount, reservedObject);
-    auto& entry = ctx->modelRegistry[objectId];
-    ctx->models.push_back(model.get());
-    entry = model.release();
-    entry->setEffectFile(MmeFindEffectFileForModel(entry));
+    auto* model = g_context->addModel(objectId, filename, kind, materialCount, reservedObject);
+    model->setEffectFile(MmeFindEffectFileForModel(model));
 }
 
 void MmeUnregisterModelData(unsigned long long objectId)
 {
-    auto* ctx = g_context;
-    if (!ctx)
-        return;
-    auto it = ctx->modelRegistry.find(objectId);
-    if (it == ctx->modelRegistry.end())
-        return;
-
-    auto* model = it->second;
-    if (!model) {
-        ctx->modelRegistry.erase(it);
-        return;
-    }
-    if (g_ownerManager) {
-        for (const auto& entry : g_ownerManager->bindings) {
-            MaterialBinding* binding = entry.second;
-            if (!binding)
-                continue;
-            for (auto& saved : binding->pendingOverrides)
-                saved.second.eraseObject(objectId);
-            if (binding->sas)
-                for (auto& resource : binding->sas->resources)
-                    resource.eraseObject(objectId);
-        }
-    }
-
-    // A scene reload can remove a carrier between BeginScene and EndScene.
-    if (model->runState())
-        model->runState()->restore(ctx->device);
-
-    auto removeModel = [model](std::vector<ModelData*>& list) {
-        list.erase(std::remove(list.begin(), list.end(), model), list.end());
-    };
-    removeModel(ctx->preprocess);
-    removeModel(ctx->postprocess);
-    auto& turns = ctx->renderPassList;
-    turns.erase(std::remove_if(turns.begin(), turns.end(),
-        [model](const MmeRenderPassItem& turn) { return turn.carrier == model; }), turns.end());
-    if (ctx->currentBindingObject == model)
-        ctx->SetCurrentTurn(nullptr);
-    if (ctx->lastDrawnModel == model)
-        ctx->lastDrawnModel = nullptr;
-    if (g_ownerManager)
-        g_ownerManager->UnregisterObject(model);
-    ctx->modelsByName.Remove(model);
-    ctx->modelRegistry.erase(it);
-    removeModel(ctx->models);
-
-    MmeDropMaterialBindings(model);
-    MmeDlgForgetModel(model);
-    MmeEngineRetireUnusedEffects();
-    delete model;
+    if (g_context)
+        g_context->removeModel(objectId);
 }
 
 template<class Visitor>
 static void VisitColorTargets(MmeContext* ctx, Visitor visit)
 {
-    if (!ctx || !ctx->device)
+    if (!ctx || !ctx->device())
         return;
     for (UINT i = 0; i < 4; ++i) {
         Microsoft::WRL::ComPtr<IDirect3DSurface9> target;
-        if (SUCCEEDED(ctx->device->GetRenderTarget(i, &target)) && target)
+        if (SUCCEEDED(ctx->device()->GetRenderTarget(i, &target)) && target)
             visit(target.Get());
     }
 }
@@ -273,10 +249,10 @@ void MmeStageClearColor(MmeContext* ctx, D3DCOLOR color)
 
 void MmeStageClearDepth(MmeContext* ctx, float clearDepth)
 {
-    if (!ctx || !ctx->device)
+    if (!ctx || !ctx->device())
         return;
     Microsoft::WRL::ComPtr<IDirect3DSurface9> depth;
-    if (SUCCEEDED(ctx->device->GetDepthStencilSurface(&depth)) && depth)
+    if (SUCCEEDED(ctx->device()->GetDepthStencilSurface(&depth)) && depth)
         ctx->clearDepthMap[depth.Get()] = clearDepth;
 }
 
@@ -290,7 +266,7 @@ void MmeStageSceneClearRuntime(unsigned long flags, unsigned long color,
 {
     MmeContext* ctx = g_context;
     ModelData* carrier = ctx ? ctx->activeDraw.model : nullptr;
-    if (carrier == nullptr || carrier->renderClass() != 2) {
+    if (carrier == nullptr || carrier->renderClass() != kSasOrderPostprocess) {
         return;
     }
     if ((flags & D3DCLEAR_TARGET) != 0) {

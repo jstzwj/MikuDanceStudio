@@ -1,5 +1,5 @@
 #include "effect_engine.h"
-#include "mme_context.h"
+#include "mme_test_runtime.hpp"
 #include "mme_globals.h"
 #include "pass_planner.h"
 #include "sas_exec.h"
@@ -20,24 +20,6 @@ struct Window {
     HWND handle = CreateWindowW(L"STATIC", L"MME Ray script smoke test", WS_OVERLAPPED,
         0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     ~Window() { if (handle) DestroyWindow(handle); }
-};
-struct Runtime {
-    explicit Runtime(IDirect3DDevice9* device) {
-        mme::g_context = new mme::MmeContext(device);
-        mme::MmeEngineInit(device, true);
-    }
-    ~Runtime() {
-        mme::SasSetHostCallbacks({});
-        delete mme::g_ownerManager;
-        mme::g_ownerManager = nullptr;
-        mme::MmeEngineTerm();
-        if (mme::g_effectPool) { mme::g_effectPool->Release(); mme::g_effectPool = nullptr; }
-        if (mme::g_offscreenSurface) {
-            mme::g_offscreenSurface->Release(); mme::g_offscreenSurface = nullptr;
-        }
-        delete mme::g_context;
-        mme::g_context = nullptr;
-    }
 };
 }
 
@@ -77,7 +59,7 @@ int main(int argc, char** argv) {
     }
 #define REQUIRE_HR(call) do { const HRESULT result = (call); if (FAILED(result)) { \
     std::fprintf(stderr, "%s failed: 0x%08lX\n", #call, static_cast<unsigned long>(result)); return 1; } } while (0)
-    Runtime runtime(device.p);
+    MmeTestRuntime runtime(device.p);
     std::printf("Compiling and parsing: %s\n", path);
     auto loaded = mme::MmeEngineLoadEffectFile(device.p, path);
     if (!loaded || !loaded->effect || !loaded->sas) {
@@ -89,11 +71,9 @@ int main(int argc, char** argv) {
     std::fputs(mme::SasGetLog(sas), stdout);
     if (mme::SasHadErrors(sas) || sas->techniqueOrder.empty()) return 1;
 
-    mme::g_ownerManager = new mme::EffectOwnerManager();
     auto* ctx = mme::g_context;
-    auto* carrier = new mme::ModelData(device.p, 1, "ray.x", 0, 0, nullptr);
+    auto* carrier = ctx->addModel(1, "ray.x", 0, 0);
     carrier->setEffectFile(path);
-    ctx->models.push_back(carrier);
     auto* binding = mme::MmeResolveModelEffectBinding(carrier);
     if (!binding || binding->sceneTechIndex < 0) {
         std::fprintf(stderr, "Ray carrier binding missing\n");
@@ -119,7 +99,7 @@ int main(int argc, char** argv) {
     mme::MmeAdvanceRenderPass(*ctx, 1);
     Com<IDirect3DSurface9> before;
     REQUIRE_HR(device->GetRenderTarget(0, &before.p));
-    const bool rowsBefore = ctx->offscreenDefaultEffect == &material->defaultEffectMap;
+    const bool rowsBefore = ctx->currentBindingOffscreen == material && !material->defaultEffectMap.empty();
     std::printf("After repeat boundary: MaterialMap RT=%d, MaterialMap rows=%d\n",
         before.p == material->surface.Get(), rowsBefore);
     if (before.p != material->surface.Get() || !rowsBefore) return 1;
@@ -129,15 +109,13 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Carrier incorrectly inherited root binding despite self=hide\n");
         return 1;
     }
-    auto* sky = new mme::ModelData(device.p, 2, "Time of day fast.pmx", 0, 0, nullptr);
-    ctx->models.push_back(sky);
+    auto* sky = ctx->addModel(2, "Time of day fast.pmx", 0, 0);
     auto* skyBinding = mme::MmeFindMaterialBinding(0, sky, -1, true);
     if (!skyBinding || skyBinding->effectPath.find("material_2.0.fx") == std::string::npos) {
         std::fprintf(stderr, "Sky filename failed to resolve MaterialMap *.pmx child effect\n");
         return 1;
     }
-    auto* namedSkybox = new mme::ModelData(device.p, 3, "Sky with box.pmx", 0, 0, nullptr);
-    ctx->models.push_back(namedSkybox);
+    auto* namedSkybox = ctx->addModel(3, "Sky with box.pmx", 0, 0);
     auto* namedSkyboxBinding = mme::MmeFindMaterialBinding(0, namedSkybox, -1, true);
     if (!namedSkyboxBinding || namedSkyboxBinding->effectPath.find("material_skybox.fx") == std::string::npos) {
         std::fprintf(stderr, "Named skybox failed to resolve its MaterialMap child effect\n");
@@ -166,7 +144,7 @@ int main(int argc, char** argv) {
     mme::MmeBeginSceneEffects(ctx);
     Com<IDirect3DSurface9> after;
     REQUIRE_HR(device->GetRenderTarget(0, &after.p));
-    const bool rowsAfter = ctx->offscreenDefaultEffect == &material->defaultEffectMap;
+    const bool rowsAfter = ctx->currentBindingOffscreen == material && !material->defaultEffectMap.empty();
     std::printf("After first-draw choreography: MaterialMap RT=%d, ScnMap RT=%d, MaterialMap rows=%d, runFailed=%d\n",
         after.p == material->surface.Get(), after.p == scene->surface.Get(), rowsAfter, sas->runFailed);
     std::fputs(mme::SasGetLog(sas), stdout);

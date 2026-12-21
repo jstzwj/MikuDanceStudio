@@ -223,17 +223,13 @@ int main() {
         GeometryDevice recording(device.p);
         mme::MmeContext context(&recording);
         mme::ModelData model(&recording, 101, "geometry.x", 0, 1, nullptr);
-        mme::EffectOwnerManager manager;
         struct RestoreGlobals {
             mme::MmeContext* context = mme::g_context;
-            mme::EffectOwnerManager* manager = mme::g_ownerManager;
             ~RestoreGlobals() {
                 mme::g_context = context;
-                mme::g_ownerManager = manager;
             }
         } restore;
         mme::g_context = &context;
-        mme::g_ownerManager = &manager;
         mme::SasEnsureHostCallbacksInstalled();
         auto* binding = mme::MmeEnsureMaterialBinding(0, &model, -1, geometry.p, "", nullptr);
         binding->sas = parsed.get();

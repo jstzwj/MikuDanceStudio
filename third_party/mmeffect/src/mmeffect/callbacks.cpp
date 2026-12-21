@@ -1,25 +1,8 @@
-// callbacks.cpp - effect callbacks declared in include/mme_abi.h.
-// The embedded engine calls them directly through mme_host.cpp.
-//
-// Ground truth: kit decompiled 1800564a0_Initialize.c, 180058530_Cleanup.c,
-// 180057430_OnCreateModel.c, 1800574a0_OnDeleteModel.c, 1800574e0_OnBeginScene.c,
-// 180058400_OnEndScene.c, 180058440_OnClear.c, 180058490_OnDrawPrimitive.c,
-// 1800584b0_OnDrawIndexedPrimitive.c, 180058970_OnLostDevice.c,
-// 180058a20_OnResetDevice.c, plus 18005d340_MME_HandleDrawIndexedPrimitive.c
-// and 18005d250 (big-C 74756) for the draw handlers.
-//
-// Documented divergence: the original talks to a device whose vtable is
-// shifted by +0x20 relative to the standard IDirect3DDevice9 (the original
-// MMHack wrapper adds 4 leading slots). The embedded host provides a standard
-// device, so every device interaction uses the standard interface with the
-// corresponding arguments.
-// (The former "GetMaterial at a +0x10 shift" special case was a misread of
-// 0x180056bd5/0x18005753c `call [vtable+0x180]`: on the standard interface
-// slot 0x180 IS GetViewport, which is what the original calls there.)
-#include "mme_abi.h"     // fixed ABI (include/)
+#include "mme_abi.h"
 
 #include <d3dx9.h>
 #include <io.h>
+#include <memory>
 #include <cstdio>
 #include <cstring>
 
@@ -44,6 +27,8 @@
 namespace {
 
 using namespace mme;
+
+std::unique_ptr<MmeContext> deviceContext;
 
 void SyncRenderPass(MmeContext& ctx)
 {
@@ -97,19 +82,19 @@ void MmeHandleDrawIndexedPrimitive(IDirect3DDevice9* device, unsigned int type, 
     const auto id = GetCurrentModelID();
     auto* model = ctx->lastDrawnModel;
     if (!model || model->objectId() != id)
-        model = MmeFindOrCreateModelEntry(id);
+        model = ctx->lookupDrawModel(id);
     if (!model)
         return;
 
     MmeUpdateModelRenderSnapshot(*model, snap);
-    const bool geometry = model->scriptClass() != kSasClassScene && model->renderClass() == 0;
+    const bool geometry = model->scriptClass() != kSasClassScene && model->renderClass() == kSasOrderStandard;
     if (!geometry && (ctx->lastDrawnModel == model || (drawType != 1 && drawType != 2)))
         return;
 
     ctx->lastDrawnModel = model;
     if (drawType != 5)
         ctx->modelDrawStarted = true;
-    if (model->renderClass() == 1 || model->renderClass() == 2)
+    if (model->renderClass() == kSasOrderPreprocess || model->renderClass() == kSasOrderPostprocess)
         return;
     if (ctx->modelDrawStarted)
         MmeBeginSceneEffects(ctx);
@@ -197,8 +182,7 @@ std::string MmeBuildSeparatorLine()
 
 extern "C" {
 
-// [0x1800564a0] Initialize - full port of the control flow that exists in
-// Phase 1. Returns 0 on success, 1 on failure.
+// The host expects zero on success.
 int __cdecl Initialize(IDirect3DDevice9* device)
 {
     // [L45-46] debug flag + EMMAutoSave default.
@@ -261,11 +245,8 @@ int __cdecl Initialize(IDirect3DDevice9* device)
     }
     MmeInitEffectEngine(device, mipFilter != 0);   // FUN_18000a8e0
 
-    // [L172-177] MME context singleton (operator new(0x480) + FUN_18005b030).
-    g_context = new MmeContext(device);            // DAT_1800d9bb8
-
-    // [L178-185] effect-owner manager (operator new(400) + FUN_18002a220).
-    g_ownerManager = new EffectOwnerManager();     // DAT_1800d9a40
+    deviceContext = std::make_unique<MmeContext>(device);
+    g_context = deviceContext.get();
 
     // [L186-190] banner.
     MmeLogWrite("MikuMikuEffect  ver.0.37\n\n", 0);
@@ -308,18 +289,10 @@ void __cdecl Cleanup(IDirect3DDevice9* /*device*/)
 {
     MmeLogWrite("Terminating MME...\n", 0);        // [L28-29]
 
-    // [L33-41] free the effect-owner manager.
-    if (g_ownerManager != nullptr) {
-        delete g_ownerManager;
-        g_ownerManager = nullptr;
-    }
-
-    // [L42-47] free the MME context (dtor runs MME_ModelData_Destructor for
-    // every remaining model).
-    if (g_context != nullptr) {
-        delete g_context;
-        g_context = nullptr;
-    }
+    // The assignment dialog keeps model pointers and a snapshot for Cancel.
+    MmeDlgCloseAssignmentDialog();
+    g_context = nullptr;
+    deviceContext.reset();
 
     // [L48] effect-engine teardown (FUN_18001eeb0: the effect/texture caches).
     MmeEngineTerm();
@@ -343,9 +316,7 @@ void __cdecl Cleanup(IDirect3DDevice9* /*device*/)
         g_cbtHook = nullptr;
     }
 
-    // [L61-74] restore the host UI. Phase 1 guards the window accesses (the
-    // original dereferences DAT_1800d9b00 unconditionally; with the Phase 2
-    // UI seam never having installed anything the handles are null here).
+    // Initialization may have failed before the window hooks were installed.
     if (g_mainWindow != nullptr) {
         HMENU menu = GetMenu(g_mainWindow);
         if (menu != nullptr) {
@@ -379,23 +350,17 @@ static void FlushSavedProjects()
     MmeLogFlush(1);
 }
 
-// [0x180057430] OnCreateModel.
 void __cdecl OnCreateModel(IDirect3DDevice9* /*device*/, unsigned long long objectId,
                            const char* filename, int kind, unsigned long materialCount,
                            void* /*reserved0*/, IUnknown* reserved1)
 {
     FlushSavedProjects();
-
-    // [L20] MME_RegisterModelData.
     MmeRegisterModelData(objectId, filename, kind, materialCount, reserved1);
 }
 
-// [0x1800574a0] OnDeleteModel.
 void __cdecl OnDeleteModel(IDirect3DDevice9* /*device*/, unsigned long long objectId)
 {
     FlushSavedProjects();
-
-    // [L19] MME_UnregisterModelData.
     MmeUnregisterModelData(objectId);
 }
 

@@ -25,26 +25,14 @@ using SceneOrder = std::map<int, ModelData*>;
 
 void RegisterHostObject(MmeContext& ctx, SceneOrder& visible, unsigned long long id, int index)
 {
-    auto found = ctx.modelRegistry.find(id);
-    if (found == ctx.modelRegistry.end() || !found->second)
+    auto* model = ctx.findModel(id);
+    if (!model)
         return;
-
-    auto& model = *found->second;
-    ObjectPlanState plan;
-    plan.hostIndex = index;
-    if (model.kind() == 1) {
-        plan.renderOrder = std::abs(ExpGetPmdOrder(index));
-        plan.visible = ExpGetPmdDisp(index) != 0;
-    } else {
-        plan.renderOrder = std::abs(ExpGetAcsOrder(index));
-        plan.world = ExpGetAcsWorldMat(index);
-        plan.visible = ExpGetAcsDisp(index) != 0;
-    }
-    model.setPlan(plan);
-
-    ctx.modelsByName.Add(model.name(), plan.renderOrder, &model);
+    model->updatePlan(index);
+    const auto& plan = model->plan();
+    ctx.modelsByName.Add(model->name(), plan.renderOrder, model);
     if (plan.visible)
-        visible[plan.renderOrder] = &model;
+        visible[plan.renderOrder] = model;
 }
 
 // A target can occur on several independent branches. Only an edge back to
@@ -87,21 +75,13 @@ public:
 
     std::vector<MmeRenderPassItem> build(const std::vector<ModelData*>& carriers)
     {
-        manager_.turnOwners.clear();
         visit(carriers, nullptr);
         // Appending to the deque keeps parent addresses stable. The host
         // consumes the resulting breadth-first list in reverse order.
         for (size_t i = 0; i < pending_.size(); ++i)
             visit(carriers, &pending_[i]);
 
-        for (auto it = manager_.bindings.begin(); it != manager_.bindings.end();) {
-            if (it->first.turnId && !assignments_.count(it->second)) {
-                delete it->second;
-                it = manager_.bindings.erase(it);
-            } else {
-                ++it;
-            }
-        }
+        manager_.pruneTurns(assignments_);
         return std::move(visible_);
     }
 
@@ -110,7 +90,7 @@ private:
     {
         for (auto* model : carriers) {
             collect(model, -1, parent);
-            if (model->renderClass() == 0) {
+            if (model->renderClass() == kSasOrderStandard) {
                 for (int subset = 0; subset < model->materialCount(); ++subset)
                     collect(model, subset, parent);
             }
@@ -131,10 +111,7 @@ private:
                 (parent && parent->contains(model, *binding, target)))
                 continue;
 
-            auto& id = binding->offscreenTurns[target.name];
-            if (!id)
-                id = ++manager_.nextTurnId;
-            manager_.turnOwners[id] = model;
+            const unsigned id = manager_.turnId(*binding, target.name);
             MmeRenderPassItem item(model, &target, id);
             item.assignment = binding;
             pending_.push_back({item, parent, visible});
@@ -153,7 +130,7 @@ private:
 void UpdateViewport(MmeContext& ctx)
 {
     D3DVIEWPORT9 viewport{};
-    if (!ctx.device || FAILED(ctx.device->GetViewport(&viewport)))
+    if (!ctx.device() || FAILED(ctx.device()->GetViewport(&viewport)))
         return;
     if (std::memcmp(&ctx.lastPlanViewport, &viewport, sizeof(viewport)) != 0) {
         ctx.backgroundFixedVbs.clear();
@@ -168,13 +145,14 @@ void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
 {
     ctx->preprocess.clear();
     ctx->postprocess.clear();
+    ctx->SetCurrentTurn(nullptr);
     ctx->renderPassList.clear();
 
     // Hidden carriers still participate in assignment and dependency discovery.
     std::vector<ModelData*> carriers;
-    carriers.reserve(ctx->models.size());
-    for (auto* model : ctx->models)
-        if (model) carriers.push_back(model);
+    carriers.reserve(ctx->models().size());
+    for (const auto& model : ctx->models())
+        carriers.push_back(model.get());
     std::sort(carriers.begin(), carriers.end(), [](const ModelData* a, const ModelData* b) {
         int lhs = a->plan().renderOrder;
         int rhs = b->plan().renderOrder;
@@ -182,16 +160,14 @@ void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
     });
     for (auto* model : carriers)
         MmeBindDiscoveredEffect(model);
-    if (g_ownerManager) {
-        ctx->renderPassList = OffscreenPlanner(*g_ownerManager, ctx->device).build(carriers);
-    }
+    ctx->renderPassList = OffscreenPlanner(ctx->effects, ctx->device()).build(carriers);
 
     // Resolving an effect can change its script order on the first frame.
     for (const auto& entry : visible) {
         auto* model = entry.second;
-        if (model->renderClass() == 1)
+        if (model->renderClass() == kSasOrderPreprocess)
             ctx->preprocess.push_back(model);
-        else if (model->renderClass() == 2)
+        else if (model->renderClass() == kSasOrderPostprocess)
             ctx->postprocess.push_back(model);
     }
 }
@@ -201,7 +177,7 @@ void MmeRebuildRenderPassPlan()
     if (!g_context)
         return;
     auto& ctx = *g_context;
-    for (auto* model : ctx.models)
+    for (const auto& model : ctx.models())
         model->resetFrame();
     ctx.stateBlocks.beginFrame();
     ctx.modelsByName.Clear();

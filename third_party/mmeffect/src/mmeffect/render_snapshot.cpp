@@ -29,7 +29,7 @@ void CaptureEffect(const ModelData& model, ID3DXEffect& effect, RenderSnapshot& 
 {
     snap.world_view_projection = EffectMatrix(effect, kParamMatWorldViewProj);
     snap.light_view_projection = EffectMatrix(effect, kParamMatLightViewProj);
-    if (model.kind() == 0) {
+    if (model.isAccessory()) {
         snap.model_world = model.plan().world;
         snap.effect_world = EffectMatrix(effect, kParamMatWorld);
     } else {
@@ -91,7 +91,7 @@ void MmeUpdateModelRenderSnapshot(ModelData& model, RenderSnapshot& snap)
     snap.draw_type_index = snap.draw_type - MMH_DRAW_NORMAL_NOSELFSHADOW;
 
     // Scene scripts replay the first subset's device state for this turn.
-    if (model.renderClass() != 0 && model.snapshot().subset_index < 0) {
+    if (model.renderClass() != kSasOrderStandard && model.snapshot().subset_index < 0) {
         model.snapshot() = snap;
         if (auto* ctx = MmeGetContext())
             model.snapshot().binding_context = ctx->stateBlocks.capture();

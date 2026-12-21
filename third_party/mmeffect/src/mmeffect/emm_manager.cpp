@@ -243,10 +243,8 @@ std::vector<SceneObject> SceneObjects()
     std::vector<SceneObject> objects;
     if (!g_context)
         return objects;
-    const auto& registry = g_context->modelRegistry;
     const auto append = [&](bool isModel, unsigned long long id, const char* file) {
-        const auto it = registry.find(id);
-        objects.push_back({isModel, it == registry.end() ? nullptr : it->second, file ? file : ""});
+        objects.push_back({isModel, g_context->findModel(id), file ? file : ""});
     };
     const int models = ExpGetPmdNum();
     for (int i = 0; i < models; ++i)
@@ -263,62 +261,45 @@ std::vector<SceneObject> SceneObjects()
 void ReportEffectLoadFailure(const std::string& effectPath,
                              const std::shared_ptr<LoadedEffect>& loaded);
 
-// Apply one assignment to a live model: record it in ModelData and load the
-// effect through the engine (the load logs "Loading effect file: ...").
+void LogDoneOnce(const std::shared_ptr<LoadedEffect>& loaded);
+
+bool LoadAssignment(ModelData* model, int subset, const std::string& path, bool logCompletion)
+{
+    if (!g_context)
+        return false;
+    auto source = MmeEngineLoadEffectFile(g_context->device(), path, model->materialCount());
+    if (!source || !source->effect) {
+        if (source && !source->errorText.empty())
+            ReportEffectLoadFailure(path, source);
+        return false;
+    }
+    auto* binding = MmeBindLoadedEffect(model, subset, path, source);
+    if (logCompletion)
+        LogDoneOnce(source);
+    return binding != nullptr;
+}
+
 void ApplyEffectToModel(ModelData* model, const std::string& effectPath)
 {
-    if (model == nullptr) {
+    if (!model)
         return;
-    }
     model->setEffectFile(effectPath);
     if (effectPath.empty()) {
         MmeDropMainBinding(model, -1);
         return;
     }
-    // Native 0x18002CC4C..0x18002CC61 releases the previous binding before
-    // loading its replacement. 0x18002D0F6..0x18002D10F returns on failure
-    // without erasing the working-map path.
+    // Keep the requested path on failure, but release the old instance first.
     MmeEnsureMaterialBinding(0, model, -1, nullptr, effectPath, nullptr);
-    MmeContext* ctx = g_context;
-    IDirect3DDevice9* device = ctx != nullptr ? ctx->device : nullptr;
-    std::shared_ptr<LoadedEffect> loaded = MmeEngineLoadEffectFile(device, effectPath, model->materialCount());
-    if (loaded != nullptr && loaded->effect == nullptr && !loaded->errorText.empty()) {
-        ReportEffectLoadFailure(effectPath, loaded);
-        return;
-    }
-    // Eager binding build (the original's FUN_18002ca80 runs at ASSIGNMENT
-    // time, not first draw): a scene-class effect writes its scriptClass/
-    // scriptOrder into the ModelData now, so a carrier that never draws as a
-    // plain object (hidden helper accessories like ray.x after a PMM load)
-    // still enters the scene plan and drives the repeat.
-    if (loaded != nullptr && loaded->effect != nullptr) {
-        MmeResolveModelEffectBinding(model);
-        // [0x18000bc10-0x18000bc53] "done.\n\n" (0x1800B3AE0) closes a fresh
-        // load/reload of this file: v11 is set only when this round actually
-        // ran the loader, so a stamp-unchanged (cache-hit) apply stays silent.
-        if (!loaded->doneLogged) {
-            loaded->doneLogged = true;
-            MmeLogWrite("done.\n\n", 0);
-        }
-    }
+    LoadAssignment(model, -1, effectPath, true);
 }
 
-// An explicit [n]=none selects the standard shader for that material. It is
-// distinct from an absent row, which inherits the whole-object assignment.
 void ApplySubsetEffectToModel(ModelData* model, int subsetIndex, const std::string& rawPath)
 {
-    const std::string effectPath = rawPath == kNone ? std::string() : rawPath;
-    model->setSubsetEffect(subsetIndex, effectPath);
-    MmeEnsureMaterialBinding(0, model, subsetIndex, nullptr, effectPath, nullptr);
-    if (!effectPath.empty()) {
-        auto loaded = MmeEngineLoadEffectFile(g_context ? g_context->device : nullptr,
-                                              effectPath, model->materialCount());
-        if (!loaded || !loaded->effect) {
-            if (loaded && !loaded->errorText.empty()) ReportEffectLoadFailure(effectPath, loaded);
-            return;
-        }
-    }
-    MmeResolveSubsetEffectBinding(model, subsetIndex, effectPath);
+    const std::string path = rawPath == kNone ? std::string() : rawPath;
+    model->setSubsetEffect(subsetIndex, path);
+    MmeEnsureMaterialBinding(0, model, subsetIndex, nullptr, path, nullptr);
+    if (!path.empty())
+        LoadAssignment(model, subsetIndex, path, false);
 }
 
 // --- EmmFile parse state (the EmmFile virtuals, file-local) -----------------
@@ -637,9 +618,9 @@ EmmEffectEntry CaptureEntry(MmeAssignmentTarget target, ModelData* model,
         const auto* rule = MmeFindDefaultEffectRow(res.defaultEffectMap, model, target.owner);
         entry.hasShow = res.shownOverrides.count({id, -1}) || (rule && rule->second == "hide");
     }
-    if (model->renderClass() == 0 || key == "Obj")
+    if (model->renderClass() == kSasOrderStandard || key == "Obj")
         entry.effectPath = savedPath(target.effectPath(model));
-    if (model->renderClass() != 0)
+    if (model->renderClass() != kSasOrderStandard)
         return entry;
 
     if (target.resource) {
@@ -690,7 +671,7 @@ void ApplyOwnerSections(const std::vector<EmmEffectSection> &sections,
             MaterialBinding *binding = nullptr;
             if (section.ownerMaterialName.empty())
             {
-                binding = MmeFindMaterialBinding(0, owner->second, section.ownerSubsetIndex, true);
+                binding = g_context->effects.find({0, owner->second, section.ownerSubsetIndex}, true);
             }
             else
             {
@@ -707,10 +688,7 @@ void ApplyOwnerSections(const std::vector<EmmEffectSection> &sections,
             {
                 if (resource.semanticId != kSasOffScreenRenderTarget || resource.name != section.baseName)
                     continue;
-                unsigned &turn = binding->offscreenTurns[resource.name];
-                if (!turn)
-                    turn = ++g_ownerManager->nextTurnId;
-                g_ownerManager->turnOwners[turn] = owner->second;
+                const unsigned turn = g_context->effects.turnId(*binding, resource.name);
                 owners[section.name.substr(7)] = {owner->second, &resource, turn};
                 applied.insert(&section);
                 progressed = true;
@@ -732,7 +710,7 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<SceneObject
     // their paths and visibility are scoped to the declaring assignment.
     std::vector<EmmEffectSection> ownerSections;
     std::map<std::string, unsigned> nameCounts;
-    if (!g_ownerManager)
+    if (!g_context)
         return ownerSections;
     std::set<unsigned> visitedTurns;
     const auto collect = [&](const auto &self, unsigned turnId, const std::string &parent) -> void {
@@ -744,10 +722,7 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<SceneObject
                 continue;
             for (int subset = -1; subset < owner.model->materialCount(); ++subset)
             {
-                const auto assignment = g_ownerManager->bindings.find({turnId, owner.model, subset});
-                if (assignment == g_ownerManager->bindings.end())
-                    continue;
-                auto *binding = assignment->second;
+                auto* binding = g_context->effects.find({turnId, owner.model, subset});
                 if (!binding || !binding->sas)
                     continue;
                 std::map<std::string, SasResource *> resources;
@@ -1149,9 +1124,7 @@ std::shared_ptr<MmeAssignmentSnapshot> MmeCaptureAssignments()
     snapshot->defaultEffect = MmeEmmDefaultEffect();
     if (!g_context)
         return snapshot;
-    for (const auto* model : g_context->models) {
-        if (!model)
-            continue;
+    for (const auto& model : g_context->models()) {
         auto& row = snapshot->objects[model->objectId()];
         row.effect = model->effectFile();
         row.materials = model->subsetEffects();
@@ -1161,13 +1134,7 @@ std::shared_ptr<MmeAssignmentSnapshot> MmeCaptureAssignments()
         row.visibility = model->subsetShows();
     }
 
-    if (!g_ownerManager)
-        return snapshot;
-    for (const auto& entry : g_ownerManager->bindings) {
-        const auto& key = entry.first;
-        const auto* binding = entry.second;
-        if (!binding || !key.model)
-            continue;
+    for (const auto& [key, binding] : g_context->effects.bindings()) {
         auto rows = binding->pendingOverrides;
         if (binding->sas) {
             for (const auto& resource : binding->sas->resources)
@@ -1184,9 +1151,18 @@ std::shared_ptr<MmeAssignmentSnapshot> MmeCaptureAssignments()
 void MmeForgetAssignments(MmeAssignmentSnapshot& snapshot, unsigned long long id)
 {
     snapshot.objects.erase(id);
-    for (auto& target : snapshot.targets)
+    std::set<unsigned> retired;
+    auto& targets = snapshot.targets;
+    targets.erase(std::remove_if(targets.begin(), targets.end(), [&](auto& target) {
+        if (target.owner == id || retired.count(target.parent)) {
+            for (const auto& turn : target.turns)
+                retired.insert(turn.second);
+            return true;
+        }
         for (auto& resource : target.overrides)
             resource.second.eraseObject(id);
+        return false;
+    }), targets.end());
 }
 
 void MmeRestoreAssignments(const MmeAssignmentSnapshot& snapshot)
@@ -1196,9 +1172,8 @@ void MmeRestoreAssignments(const MmeAssignmentSnapshot& snapshot)
         return;
 
     std::map<unsigned long long, ModelData*> models;
-    for (auto* model : g_context->models) {
-        if (!model)
-            continue;
+    for (const auto& item : g_context->models()) {
+        auto* model = item.get();
         const auto it = snapshot.objects.find(model->objectId());
         if (it == snapshot.objects.end())
             continue;
@@ -1233,15 +1208,13 @@ void MmeRestoreAssignments(const MmeAssignmentSnapshot& snapshot)
 
     // Binding keys are ordered by parent turn. A child is resolved only
     // after restoring the resource that originally assigned its effect.
-    if (!g_ownerManager)
-        return;
     std::map<unsigned, MmeAssignmentTarget> parents;
     for (const auto& row : snapshot.targets) {
         const auto owner = models.find(row.owner);
         if (owner == models.end())
             continue;
         auto* model = owner->second;
-        auto* binding = MmeFindMaterialBinding(row.parent, model, row.subset, false);
+        auto* binding = g_context->effects.find({row.parent, model, row.subset});
         if (row.parent && (!binding || binding->effectPath != row.effect)) {
             const auto parent = parents.find(row.parent);
             if (parent == parents.end())
@@ -1286,9 +1259,8 @@ bool MmeEmmLoad(const char* path)
         return true;
     }
 
-    for (auto* model : ctx->models)
-        if (model)
-            ClearAssignments({}, model);
+    for (const auto& model : ctx->models())
+        ClearAssignments({}, model.get());
 
     // --- live objects (the host enumeration FUN_18002E8D0 walks) -----------
     const auto live = SceneObjects();
@@ -1430,17 +1402,9 @@ void MmeBindDiscoveredEffect(ModelData* model)
 
 bool MmeAssignEffect(unsigned long long objectId, int subsetIndex, const std::string& path)
 {
-    // [FUN_180030590] per-object / per-subset assignment.
-    MmeContext* ctx = g_context;
-    if (ctx == nullptr) {
+    auto* model = g_context ? g_context->findModel(objectId) : nullptr;
+    if (!model)
         return false;
-    }
-    std::unordered_map<unsigned long long, ModelData*>::const_iterator it =
-        ctx->modelRegistry.find(objectId);
-    if (it == ctx->modelRegistry.end() || it->second == nullptr) {
-        return false;
-    }
-    ModelData* model = it->second;
     if (subsetIndex >= 0) {
         ApplySubsetEffectToModel(model, subsetIndex, path);
         return true;
@@ -1463,9 +1427,8 @@ void VisitEffectAssignments(const std::string& path, Visit visit)
 {
     if (!g_context)
         return;
-    for (auto* model : g_context->models) {
-        if (!model)
-            continue;
+    for (const auto& item : g_context->models()) {
+        auto* model = item.get();
         const auto match = [&](int subset, const std::string& file) {
             if (!file.empty() && (path.empty() || path == file))
                 visit(model, subset, file);
@@ -1505,24 +1468,6 @@ void ReportEffectLoadFailure(const std::string& effectPath,
     MmeLogWrite(message.c_str(), 1);   // dedup + MessageBoxA (FUN_180009080 flag)
 }
 
-// Load (failures have already been reported through sub_18000B880's failure path); return the cached entry on success.
-std::shared_ptr<LoadedEffect> ReloadEffectForRebind(IDirect3DDevice9* device,
-                                                    const std::string& effectPath, int materialCount)
-{
-    std::shared_ptr<LoadedEffect> loaded = MmeEngineLoadEffectFile(device, effectPath, materialCount);
-    if (loaded == nullptr || loaded->effect == nullptr) {
-        if (loaded != nullptr && !loaded->errorText.empty()) {
-            ReportEffectLoadFailure(effectPath, loaded);
-        }
-        // Empty errorText = missing file (stamp==0): sub_18000BC90 at 0x18000bd19
-        // returns early and silently, without a log or dialog.
-        return std::shared_ptr<LoadedEffect>();
-    }
-    return loaded;
-}
-
-// [0x18000bc10-0x18000bc53] v11 latch for "done.\n\n" (0x1800B3AE0): log only once for files
-// actually passed through the loader this round (LoadedEffect::doneLogged); cache hits are silent.
 void LogDoneOnce(const std::shared_ptr<LoadedEffect>& loaded)
 {
     if (loaded != nullptr && !loaded->doneLogged) {
@@ -1544,36 +1489,20 @@ bool MmeRebindEffectAssignments(const std::string& path)
 {
     bool any = false;
     VisitEffectAssignments(path, [&](ModelData* model, int subset, const std::string& file) {
-        auto fresh = ReloadEffectForRebind(g_context->device, file, model->materialCount());
-        if (!fresh)
-            return;
-        if (subset < 0)
-            MmeResolveModelEffectBinding(model);
-        else
-            MmeResolveSubsetEffectBinding(model, subset, file);
-        LogDoneOnce(fresh);
-        any = true;
+        if (LoadAssignment(model, subset, file, true))
+            any = true;
     });
     return any;
 }
 
 bool MmeAnyEffectBindingForPath(const std::string& path)
 {
-    // [0x18000b972 `if (!*(a1))`] File-level equivalent: whether any live binding still references this .fx and holds
-    // an effect. Traverse the manager binding tree directly (without MmeFindMaterialBinding's
-    // offscreen DefaultEffect shortcut; polling semantics are independent of the drawing window).
-    EffectOwnerManager* manager = g_ownerManager;
-    if (manager == nullptr) {
+    if (!g_context)
         return false;
-    }
-    for (std::map<EffectOwnerManager::BindingKey, MaterialBinding*>::const_iterator it =
-             manager->bindings.begin();
-         it != manager->bindings.end(); ++it) {
-        MaterialBinding* binding = it->second;
-        if (binding != nullptr && binding->effect != nullptr &&
-            binding->effectPath == path) {
+    for (const auto& entry : g_context->effects.bindings()) {
+        const auto& binding = *entry.second;
+        if (binding.effect && binding.effectPath == path)
             return true;
-        }
     }
     return false;
 }

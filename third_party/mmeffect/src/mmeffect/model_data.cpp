@@ -22,7 +22,7 @@ ModelData::ModelData(IDirect3DDevice9* device,
     : device_(device)
     , objectId_(objectId)
     , filename_(filename)
-    , kind_(kind)
+    , isModel_(kind == 1)
     , materialCount_(static_cast<int>(materialCount))
     , reserved_(reservedObject)
 {
@@ -31,9 +31,24 @@ ModelData::ModelData(IDirect3DDevice9* device,
     BuildMaterialNames();
 }
 
-void ModelData::ClearSasBinding()
+void ModelData::setSceneEffect(const SasEffect& effect)
 {
-    endSceneRun();
+    scriptClass_ = effect.scriptClass;
+    renderClass_ = effect.scriptOrder;
+    drawsGeometry_ = effect.drawsGeometry;
+}
+
+void ModelData::cancelSceneRun()
+{
+    if (runState_) {
+        runState_->restore(device());
+        endSceneRun();
+    }
+}
+
+void ModelData::clearSasBinding()
+{
+    cancelSceneRun();
     scriptClass_ = kSasClassObject;
     renderClass_ = kSasOrderStandard;
     drawsGeometry_ = true;
@@ -55,7 +70,7 @@ void ModelData::BuildName()
 
 void ModelData::BuildNameTable()
 {
-    if (kind_ == 0) {
+    if (isAccessory()) {
         static constexpr std::pair<const char*, AccessoryItem> items[] = {
             {"X", AccessoryItem::X}, {"Y", AccessoryItem::Y}, {"Z", AccessoryItem::Z},
             {"XYZ", AccessoryItem::XYZ},
@@ -89,11 +104,15 @@ void ModelData::BuildNameTable()
 
 void ModelData::BuildMaterialNames()
 {
+    materialNamesJp_.resize(materialCount_);
+    materialNamesEn_.resize(materialCount_);
+    if (isAccessory())
+        return;
     for (int i = 0; i < materialCount_; ++i) {
-        const auto* jp = kind_ == 1 ? GetMaterialName(objectId_, i, 0) : nullptr;
-        const auto* en = kind_ == 1 ? GetMaterialName(objectId_, i, 1) : nullptr;
-        materialNamesJp_.emplace_back(jp ? jp : L"");
-        materialNamesEn_.emplace_back(en ? en : L"");
+        if (const auto* name = GetMaterialName(objectId_, i, 0))
+            materialNamesJp_[i] = name;
+        if (const auto* name = GetMaterialName(objectId_, i, 1))
+            materialNamesEn_[i] = name;
     }
 }
 
@@ -115,6 +134,21 @@ int ModelData::vertexCount()
         vertices && stride && SUCCEEDED(vertices->GetDesc(&desc)))
         vertexCount_ = static_cast<int>(desc.Size / stride);
     return vertexCount_;
+}
+
+void ModelData::updatePlan(int hostIndex)
+{
+    ObjectPlanState plan;
+    plan.hostIndex = hostIndex;
+    if (isModel()) {
+        plan.renderOrder = std::abs(ExpGetPmdOrder(hostIndex));
+        plan.visible = ExpGetPmdDisp(hostIndex) != 0;
+    } else {
+        plan.renderOrder = std::abs(ExpGetAcsOrder(hostIndex));
+        plan.world = ExpGetAcsWorldMat(hostIndex);
+        plan.visible = ExpGetAcsDisp(hostIndex) != 0;
+    }
+    setPlan(plan);
 }
 
 void ModelData::resetFrame()

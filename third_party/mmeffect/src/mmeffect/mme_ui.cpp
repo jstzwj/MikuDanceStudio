@@ -603,7 +603,7 @@ void MmeUiReloadAllEffects()
 
 void MmeUiTickAutoReload()
 {
-    if (!g_autoReload || !g_ownerManager)
+    if (!g_autoReload || !g_context)
         return;
 
     struct FileCheck {
@@ -613,9 +613,9 @@ void MmeUiTickAutoReload()
     const DWORD now = GetTickCount();
     std::map<std::string, FileCheck> files;
     std::vector<std::string> changed;
-    for (const auto& entry : g_ownerManager->bindings) {
-        auto* binding = entry.second;
-        if (!binding || binding->effectPath.empty() || now - binding->lastFileCheck < 100)
+    for (const auto& entry : g_context->effects.bindings()) {
+        const auto& binding = entry.second;
+        if (binding->effectPath.empty() || now - binding->lastFileCheck < 100)
             continue;
         binding->lastFileCheck = now;
         const auto& path = binding->effectPath;

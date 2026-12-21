@@ -36,11 +36,9 @@ const mme::EmmEffectEntry& Entry(const mme::EmmEffectSection& section, const cha
 struct Globals {
     mikudancestudio::MMDApp* app = mikudancestudio::g_Block;
     mme::MmeContext* context = mme::g_context;
-    mme::EffectOwnerManager* manager = mme::g_ownerManager;
     ~Globals() {
         mikudancestudio::g_Block = app;
         mme::g_context = context;
-        mme::g_ownerManager = manager;
     }
 };
 
@@ -51,6 +49,16 @@ void Run() {
     std::array<mdl::AccessoryRecord, 2> accessories{};
     std::memset(&app->state, 0, sizeof app->state);
     wcscpy_s(model->path, L"C:\\fixture\\first.pmd");
+    std::array<mdl::BoneRecord, 2> bones{};
+    std::array<mdl::MorphRecord, 2> morphs{};
+    strcpy_s(bones[0].name, "shared");
+    strcpy_s(bones[1].name, "hand");
+    strcpy_s(morphs[0].name, "smile");
+    strcpy_s(morphs[1].name, "shared");
+    model->boneTable = bones.data();
+    model->morphs = morphs.data();
+    model->boneCount = model->morphCount = 2;
+    model->loadComplete = 1;
     app->ModelSlot(0) = model.get();
     for (int i = 0; i < 2; ++i) {
         wcscpy_s(accessories[i].sourcePath, L"C:\\fixture\\multi.x");
@@ -58,17 +66,12 @@ void Run() {
     }
     mme::MmeContext context(nullptr);
     mme::SasEffect effect, nestedEffect, secondEffect;
-    mme::EffectOwnerManager manager;
     Globals globals;
     g_Block = app.get();
     mme::g_context = &context;
-    mme::g_ownerManager = &manager;
     const auto add = [&](void* id, const char* path, int kind) {
         const auto key = reinterpret_cast<unsigned long long>(id);
-        auto* data = new mme::ModelData(nullptr, key, path, kind, 2, nullptr);
-        context.models.push_back(data);
-        context.modelRegistry[key] = data;
-        return data;
+        return context.addModel(key, path, kind, 2);
     };
     const auto modelId = reinterpret_cast<unsigned long long>(model.get());
     Microsoft::WRL::ComPtr<IStream> geometry;
@@ -84,6 +87,12 @@ void Run() {
         [](const auto&) { return 1; });
     auto* pmd = add(model.get(), "C:\\fixture\\first.pmd", 1);
     g_mmh.objects.clear();
+    const auto* hand = pmd->findNameIndex("hand");
+    const auto* smile = pmd->findNameIndex("smile");
+    const auto* shared = pmd->findNameIndex("shared");
+    Check(hand && *hand == 1 && smile && *smile == -1 && shared && *shared == -2 &&
+              !pmd->findNameIndex("missing"),
+          "morphs follow bones and replace earlier entries with the same name");
     auto* carrier = add(&accessories[0], "C:\\fixture\\multi.x", 0);
     auto* other = add(&accessories[1], "C:\\fixture\\multi.x", 0);
     Check(mme::MmeDlgSubsetRowLabel(*pmd, 0, true) == L"  |-- 0: subset0" &&
@@ -101,9 +110,8 @@ void Run() {
     other->setEffectFile(main);
     carrier->setEffectFile("C:\\effects\\ray.fx");
     carrier->setRenderClass(2);
-    auto* binding = new mme::MaterialBinding;
+    auto* binding = context.effects.replace({0, carrier, -1}, std::make_unique<mme::MaterialBinding>());
     binding->sas = &effect;
-    manager.bindings[{0, carrier, -1}] = binding;
 
     // These names, owner rows and visibility-presence expectations were
     // captured from MMEffect 0.37's real writer after drawing ray-mmd.
@@ -188,12 +196,10 @@ void Run() {
     carrier->setPlan({20});
     other->setPlan({30});
     binding->offscreenTurns["MaterialMap"] = 7;
-    auto* nestedBinding = new mme::MaterialBinding;
+    auto* nestedBinding = context.effects.replace({7, pmd, 0}, std::make_unique<mme::MaterialBinding>());
     nestedBinding->sas = &nestedEffect;
-    manager.bindings[{7, pmd, 0}] = nestedBinding;
-    auto* secondBinding = new mme::MaterialBinding;
+    auto* secondBinding = context.effects.replace({0, other, -1}, std::make_unique<mme::MaterialBinding>());
     secondBinding->sas = &secondEffect;
-    manager.bindings[{0, other, -1}] = secondBinding;
     mme::SasResource nested;
     nested.name = "MaterialMap";
     nested.semanticId = mme::kSasOffScreenRenderTarget;

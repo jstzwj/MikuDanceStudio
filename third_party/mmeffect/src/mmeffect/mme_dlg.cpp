@@ -120,34 +120,17 @@ RECT g_anchorRects[sizeof(kAnchors) / sizeof(kAnchors[0])];
 
 LONG_PTR DlgTabSelParamGate();
 
-// A pass list may still describe the last frame during a reload. Keep its
-// order, but obtain resources only from the current assignment instances.
+// Reload preserves the turn order. A missing effect leaves its target empty.
 std::vector<OffscreenTab> DlgCollectOffscreenTabs()
 {
     std::vector<OffscreenTab> tabs;
     const auto* ctx = MmeGetContext();
-    if (!ctx || !g_ownerManager || ctx->renderPassList.empty())
+    if (!ctx || ctx->renderPassList.empty())
         return tabs;
 
-    std::map<unsigned, std::string> names;
-    for (const auto& entry : g_ownerManager->bindings) {
-        auto* binding = entry.second;
-        if (!binding || !binding->sas || binding->offscreenTurns.empty())
-            continue;
-        for (const auto& resource : binding->sas->resources) {
-            if (resource.semanticId != kSasOffScreenRenderTarget)
-                continue;
-            const auto turn = binding->offscreenTurns.find(resource.name);
-            if (turn != binding->offscreenTurns.end() && turn->second)
-                names.emplace(turn->second, resource.name);
-        }
-    }
     for (const auto& pass : ctx->renderPassList) {
-        const auto it = names.find(pass.turnId);
-        if (it != names.end()) {
-            tabs.push_back({it->first, std::move(it->second)});
-            names.erase(it);
-        }
+        if (pass.offscreen)
+            tabs.push_back({pass.turnId, pass.offscreen->name});
     }
     return tabs;
 }
@@ -157,23 +140,11 @@ std::optional<MmeAssignmentTarget> DlgCurrentTarget()
     const auto turn = static_cast<unsigned>(DlgTabSelParamGate());
     if (!turn)
         return MmeAssignmentTarget{};
-    if (!g_ownerManager)
-        return std::nullopt;
-
-    const auto tab = std::find_if(g_offscreenTabs.begin(), g_offscreenTabs.end(),
-                                  [turn](const OffscreenTab& t) { return t.id == turn; });
-    if (tab == g_offscreenTabs.end())
-        return std::nullopt;
-    for (const auto& entry : g_ownerManager->bindings) {
-        auto* binding = entry.second;
-        if (!binding || !binding->sas)
-            continue;
-        const auto it = binding->offscreenTurns.find(tab->name);
-        if (it == binding->offscreenTurns.end() || it->second != turn)
-            continue;
-        for (auto& resource : binding->sas->resources)
-            if (resource.semanticId == kSasOffScreenRenderTarget && resource.name == tab->name)
-                return MmeAssignmentTarget{entry.first.model, &resource};
+    const auto* ctx = MmeGetContext();
+    if (ctx) {
+        for (const auto& pass : ctx->renderPassList)
+            if (pass.turnId == turn && pass.offscreen)
+                return MmeAssignmentTarget{pass.carrier, pass.offscreen};
     }
     return std::nullopt;
 }
@@ -299,7 +270,7 @@ bool DlgCollectSelected(bool onlyNormalObject, bool onlyWholeObjectRows,
             if (!row.model) {
                 if (defaultRowLive && !onlyWholeObjectRows)
                     out.push_back(row);
-            } else if ((!onlyNormalObject || row.model->renderClass() == 0) &&
+            } else if ((!onlyNormalObject || row.model->renderClass() == kSasOrderStandard) &&
                        (!onlyWholeObjectRows || row.subset < 0)) {
                 out.push_back(row);
             }
@@ -472,9 +443,9 @@ std::vector<ModelData*> DlgOrderedModels()
     }
 
     std::vector<ModelData*> models;
-    for (ModelData* model : ctx->models) {
-        if (model != nullptr) models.push_back(model);
-    }
+    models.reserve(ctx->models().size());
+    for (const auto& model : ctx->models())
+        models.push_back(model.get());
     std::stable_sort(models.begin(), models.end(), [&drawOrders](ModelData* left, ModelData* right) {
         if (left->renderClass() != right->renderClass()) {
             return left->renderClass() < right->renderClass();
@@ -693,7 +664,7 @@ bool DlgSaveFileDialog(const char* filter, const char* title, const char* defExt
 bool DlgValidateEffectPath(const char* path)
 {
     MmeContext* ctx = MmeGetContext();
-    IDirect3DDevice9* device = (ctx != nullptr) ? ctx->device : nullptr;
+    IDirect3DDevice9* device = (ctx != nullptr) ? ctx->device() : nullptr;
     std::shared_ptr<LoadedEffect> loaded = MmeEngineLoadEffectFile(device, path);
     if (loaded != nullptr && loaded->effect != nullptr) {
         int scriptOrder = SasGetScriptOrder(loaded->sas);
@@ -934,7 +905,7 @@ void DlgDisassembleFlow()
     std::string text;
     if (!path.empty()) {
         MmeContext* ctx = MmeGetContext();
-        IDirect3DDevice9* device = (ctx != nullptr) ? ctx->device : nullptr;
+        IDirect3DDevice9* device = (ctx != nullptr) ? ctx->device() : nullptr;
         std::shared_ptr<LoadedEffect> loaded = MmeEngineLoadEffectFile(device, path);
         if (loaded != nullptr && loaded->effect != nullptr) {
             ID3DXBuffer* disassembly = nullptr;
@@ -1452,7 +1423,7 @@ std::wstring MmeDlgSubsetRowLabel(const ModelData& model, int subset, bool engli
 {
     // FUN_18003FFF0: use the constructor's +0xa0/+0xc0 name
     // vectors, prepend the subset index, and insert with LVM_INSERTITEMW.
-    const auto& names = english ? model.materialNamesEn() : model.materialNamesJp();
+    const auto& names = model.materialNames(english);
     const std::wstring index = std::to_wstring(subset);
     const std::wstring& name = names.at(static_cast<size_t>(subset));
     std::wstring label = subset == model.materialCount() - 1 ? L"  `-- " : L"  |-- ";

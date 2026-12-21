@@ -17,7 +17,7 @@ bool IsAccessory(const std::string& name)
 {
     if (g_context) {
         if (auto* model = g_context->modelsByName.First(name))
-            return model->kind() == 0;
+            return model->isAccessory();
     }
     return name.size() >= 2 && !_stricmp(name.c_str() + name.size() - 2, ".x");
 }
@@ -86,7 +86,7 @@ ControlValue ReadControl(const SasControlObject& control, ModelData* model,
     const auto* item = model->findNameIndex(control.itemName);
     if (!item)
         return value;
-    if (model->kind() == 0)
+    if (model->isAccessory())
         ReadAccessoryItem(value.matrix, index, static_cast<AccessoryItem>(*item));
     else if (*item < 0)
         value.matrix._41 = ExpGetPmdMorphValue(index, -1 - *item);
@@ -105,9 +105,8 @@ const ControlObjects::Attachment& ControlObjects::attachment()
     unsigned long long id = 0;
     int bone = -1;
     if (g_context && GetAcsAttachedPmd(owner_.objectId(), &id, &bone) && id) {
-        const auto it = g_context->modelRegistry.find(id);
-        if (it != g_context->modelRegistry.end())
-            parent = {it->second, bone};
+        if (auto* model = g_context->findModel(id))
+            parent = {model, bone};
     }
     return parent;
 }
@@ -123,7 +122,7 @@ ModelData* ControlObjects::resolve(const SasControlObject& control)
         return &owner_;
     if (name == "(OffscreenOwner)")
         return offscreenOwner_;
-    if (name == "(AttachedModel)" && owner_.kind() == 0)
+    if (name == "(AttachedModel)" && owner_.isAccessory())
         return attachment().model;
     return nullptr;
 }
@@ -136,7 +135,7 @@ void ControlObjects::bind(ID3DXEffect& effect, const SasControlObject& control)
         return;
     }
     std::optional<int> bone;
-    if (owner_.kind() == 0 && control.itemName == "(AttachedBone)") {
+    if (owner_.isAccessory() && control.itemName == "(AttachedBone)") {
         const auto& parent = attachment();
         bone = model == parent.model ? parent.bone : -1;
     }

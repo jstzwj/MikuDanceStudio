@@ -8,7 +8,7 @@
 #include "mikudancestudio/model.hpp"
 #include <cmath>
 #include "d3d9_device_fixture.hpp"
-#include "mme_context.h"
+#include "mme_test_runtime.hpp"
 #include "sas_exec.h"
 #include "mme_globals.h"
 #include "mme_util.h"
@@ -39,25 +39,6 @@ struct Window {
     ~Window() {
         if (handle)
             DestroyWindow(handle);
-    }
-};
-struct Runtime {
-    explicit Runtime(IDirect3DDevice9* device) {
-        mme::g_context = new mme::MmeContext(device);
-        mme::MmeEngineInit(device, false);
-    }
-    ~Runtime() {
-        mme::MmeEngineTerm();
-        if (mme::g_effectPool) {
-            mme::g_effectPool->Release();
-            mme::g_effectPool = nullptr;
-        }
-        if (mme::g_offscreenSurface) {
-            mme::g_offscreenSurface->Release();
-            mme::g_offscreenSurface = nullptr;
-        }
-        delete mme::g_context;
-        mme::g_context = nullptr;
     }
 };
 struct Files {
@@ -413,7 +394,8 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     record->boneCount = record->morphCount = record->materialCount = 1;
     record->loadComplete = 1;
     app->ModelSlot(2) = record.get();
-    mme::ModelData model(nullptr, reinterpret_cast<uintptr_t>(record.get()), "model.pmx", 1, 0, nullptr);
+    mme::MmeContext context(nullptr);
+    auto& model = *context.addModel(reinterpret_cast<uintptr_t>(record.get()), "model.pmx", 1, 0);
     model.setPlan({0, 0});
     mme::ModelData owner(nullptr, 2, "owner.pmx", 1, 0, nullptr);
     auto& snap = model.snapshot();
@@ -549,12 +531,11 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
               effect->GetFloatArray("Location", v, 3) == S_OK && v[0] == 0 && v[2] == 0,
           "refresh visibility and clear a departed owner");
 
-    mme::MmeContext context(nullptr);
-    context.modelRegistry.emplace(model.objectId(), &model);
     mikudancestudio::mdl::AccessoryRecord accessory{};
     accessory.parentModel = 0;
     accessory.parentBone = 0;
     mme::ModelData child(nullptr, reinterpret_cast<uintptr_t>(&accessory), "prop.x", 0, 0, nullptr);
+    auto* previousContext = mme::g_context;
     mme::g_context = &context;
     mme::MmeBindFrameParameters(&child, &binding, nullptr);
     auto accessorySnapshot = snap;
@@ -568,7 +549,7 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     mme::MmeBindFrameParameters(&child, &binding, nullptr);
     Check(matrix("ParentBone")._41 == 0, "detach clears the previous bone transform");
     CheckMatrixBindings(*device, model, binding);
-    mme::g_context = nullptr;
+    mme::g_context = previousContext;
     mikudancestudio::g_Block = nullptr;
 }
 
@@ -866,7 +847,7 @@ int main(int argc, char** argv) {
             std::printf("SKIP: HAL device unavailable (%08lx)\n", result);
             return 77;
         }
-        Runtime runtime(device.p);
+        MmeTestRuntime runtime(device.p, false);
         Exercise(device.p);
         return 0;
     } catch (const std::exception& error) {

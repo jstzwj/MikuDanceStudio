@@ -44,7 +44,7 @@ HRESULT SasDefaultDrawBufferPass(ID3DXEffect* effect, IDirect3DDevice9* device, 
     }
     auto* walkCtx = g_context;
     auto* walkCarrier = walkCtx ? walkCtx->activeDraw.model : nullptr;
-    if (walkCarrier && walkCarrier->renderClass() == 2)
+    if (walkCarrier && walkCarrier->renderClass() == kSasOrderPostprocess)
         MmeEraseStagedClearColor(walkCtx);
 
     Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> savedDecl;
@@ -231,12 +231,12 @@ HRESULT DrawGeometryPass(MmeContext& ctx, ID3DXEffect* effect, int passIndex)
     const auto& snap = draw.model->snapshot();
     if (snap.subset_index < 0)
         return S_OK;
-    if (draw.model->renderClass() == 2)
+    if (draw.model->renderClass() == kSasOrderPostprocess)
         MmeEraseStagedClearColor(&ctx);
     if (!effect)
-        return snap.drawIndexed(ctx.device);
+        return snap.drawIndexed(ctx.device());
 
-    VertexIndexStream indices(ctx.device);
+    VertexIndexStream indices(ctx.device());
     if (draw.technique && passIndex >= 0 &&
         static_cast<size_t>(passIndex) < draw.technique->passes.size() &&
         draw.technique->passes[passIndex].needsPsize15)
@@ -250,7 +250,7 @@ HRESULT DrawGeometryPass(MmeContext& ctx, ID3DXEffect* effect, int passIndex)
     hr = effect->BeginPass(static_cast<UINT>(passIndex));
     if (hr != S_OK)
         return hr;
-    hr = snap.drawIndexed(ctx.device);
+    hr = snap.drawIndexed(ctx.device());
     if (hr != S_OK)
         return hr;
     hr = effect->EndPass();
@@ -267,11 +267,11 @@ HRESULT DrawGeometryPass(MmeContext& ctx, ID3DXEffect* effect, int passIndex)
 long SasHostRunPass(void*, SasEffect* sas, SasDraw kind, int passIndex)
 {
     auto* ctx = g_context;
-    if (!ctx || !ctx->device)
+    if (!ctx || !ctx->device())
         return E_POINTER;
     auto* effect = sas ? sas->effect : nullptr;
     if (kind == SasDraw::Buffer)
-        return SasDefaultDrawBufferPass(effect, ctx->device, passIndex);
+        return SasDefaultDrawBufferPass(effect, ctx->device(), passIndex);
     return DrawGeometryPass(*ctx, effect, passIndex);
 }
 
@@ -315,7 +315,7 @@ public:
     ~SceneStateScope()
     {
         if (block_) {
-            ApplyStateBlock(ctx_->device, block_);
+            ApplyStateBlock(ctx_->device(), block_);
             ctx_->sceneState = nullptr;
         }
     }
@@ -332,12 +332,12 @@ enum class ScenePhase { BeforeScene, AfterScene, Full };
 
 static void RunSceneEffect(MmeContext* ctx, ModelData* record, ScenePhase phase)
 {
-    if (!ctx || !ctx->device || !record)
+    if (!ctx || !ctx->device() || !record)
         return;
     if (phase == ScenePhase::AfterScene && !record->runState())
         return;
 
-    auto* device = ctx->device;
+    auto* device = ctx->device();
     auto* binding = SceneBinding(record);
     auto* sas = binding ? binding->sas : nullptr;
     const int techIndex = binding ? binding->sceneTechIndex : -1;
@@ -397,7 +397,7 @@ void SasEnsureHostCallbacksInstalled()
 void MmeDrawModel(ModelData* model, const RenderSnapshot& snap)
 {
     auto* ctx = g_context;
-    if (!model || !ctx || !ctx->device || snap.subset_index < 0)
+    if (!model || !ctx || !ctx->device() || snap.subset_index < 0)
         return;
 
     if (MmeInOffscreenRenderTurn()) {
@@ -413,21 +413,21 @@ void MmeDrawModel(ModelData* model, const RenderSnapshot& snap)
     const int index = sas ? binding->drawTechniques.select(snap.draw_type_index, snap.subset_index,
         snap.base_texture_present != 0, static_cast<int>(snap.sphere_mode) > 0, snap.toon_used != 0) : -1;
     if (!sas || !sas->effect || sas->runFailed || index < 0) {
-        snap.drawIndexed(ctx->device);
+        snap.drawIndexed(ctx->device());
         return;
     }
 
     auto& technique = sas->techniques[index];
     DrawScope scope(*ctx, model, binding, &technique);
-    SasRunState state(ctx->device);
-    SasRunTechnique(*sas, technique, ctx->device, state);
+    SasRunState state(ctx->device());
+    SasRunTechnique(*sas, technique, ctx->device(), state);
 }
 
 void MmeResetRenderPass(MmeContext* ctx)
 {
     if (!ctx)
         return;
-    for (auto* model : ctx->models)
+    for (const auto& model : ctx->models())
         model->resetPass();
     ctx->pendingSnapshots.clear();
     ctx->clearColorMap.clear();
@@ -438,8 +438,8 @@ void MmeResetRenderPass(MmeContext* ctx)
     ctx->sceneStage = SceneStage::Pending;
 
     if (ctx->lastRepeatCount == static_cast<int>(ctx->renderPassList.size())) {
-        ctx->cachedTargetSet.capture(ctx->device);
-        ctx->persistentTargetSet.capture(ctx->device);
+        ctx->cachedTargetSet.capture(ctx->device());
+        ctx->persistentTargetSet.capture(ctx->device());
         ctx->mainTargetSet.reset();
         ctx->persistentClearUsed = false;
         ctx->persistentLayerEligible = true;
@@ -573,7 +573,7 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
                                bool depthStaged, D3DCOLOR clearColor,
                                float clearDepth)
 {
-    auto* device = ctx ? ctx->device : nullptr;
+    auto* device = ctx ? ctx->device() : nullptr;
     if (!device)
         return E_POINTER;
 
@@ -635,7 +635,7 @@ HRESULT MmeSnapshotMainTargets(MmeContext* ctx, bool clearColorsValid,
 
 static void BeginOffscreenTurn(MmeContext* ctx)
 {
-    auto* device = ctx->device;
+    auto* device = ctx->device();
     auto* offscreen = ctx->currentBindingOffscreen;
     if (!device || !ctx->currentBindingObject || !offscreen)
         return;
@@ -677,7 +677,7 @@ static void FixupBackgroundQuad(MmeContext& ctx, const D3DVIEWPORT9& viewport)
         (!original.X && !original.Y && viewport.Width == original.Width && viewport.Height == original.Height))
         return;
 
-    auto* device = ctx.device;
+    auto* device = ctx.device();
     DWORD fvf = 0;
     if (FAILED(device->GetFVF(&fvf)) || !(fvf & D3DFVF_XYZRHW))
         return;
@@ -733,7 +733,7 @@ static void FixupBackgroundQuad(MmeContext& ctx, const D3DVIEWPORT9& viewport)
 
 static void ReplayBackground(MmeContext* ctx)
 {
-    auto* device = ctx->device;
+    auto* device = ctx->device();
     if (!device)
         return;
     D3DVIEWPORT9 viewport{};
@@ -764,7 +764,7 @@ void MmeAdvanceRenderPass(MmeContext& ctx, int remaining)
         if (completed && completed->texture)
             completed->texture->GenerateMipSubLevels();
         if (remaining == 0)
-            ctx.cachedTargetSet.restore(ctx.device);
+            ctx.cachedTargetSet.restore(ctx.device());
     }
 
     ctx.SetCurrentTurn(nullptr);
@@ -772,19 +772,19 @@ void MmeAdvanceRenderPass(MmeContext& ctx, int remaining)
     if (!offscreen)
         return;
 
-    if (ctx.device)
-        ctx.device->EndScene();
+    if (ctx.device())
+        ctx.device()->EndScene();
     if (remaining > 0) {
         ctx.SetCurrentTurn(&ctx.renderPassList[remaining - 1]);
         BeginOffscreenTurn(&ctx);
     }
-    if (ctx.device)
-        ctx.device->BeginScene();
+    if (ctx.device())
+        ctx.device()->BeginScene();
 }
 
 static void ResolveSceneTargets(MmeContext* ctx)
 {
-    auto* device = ctx->device;
+    auto* device = ctx->device();
     auto& saved = ctx->mainTargetSet;
     if (!device || !saved.mask)
         return;
@@ -809,12 +809,12 @@ static void ClearMainTargets(MmeContext* ctx)
     ctx->postClearColor = GetClearColor();
     const auto color = ctx->clearColorMap.find(ctx->cachedTargetSet.targets[0]);
     const auto depth = ctx->clearDepthMap.find(ctx->cachedTargetSet.depth);
-    MmeTargetSet current(ctx->device);
-    ctx->cachedTargetSet.restore(ctx->device);
-    ctx->device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
+    MmeTargetSet current(ctx->device());
+    ctx->cachedTargetSet.restore(ctx->device());
+    ctx->device()->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER | D3DCLEAR_STENCIL,
                        color == ctx->clearColorMap.end() ? ctx->postClearColor : color->second,
                        depth == ctx->clearDepthMap.end() ? 1.0f : depth->second, 0);
-    current.restore(ctx->device);
+    current.restore(ctx->device());
 }
 
 void MmeRunPostEffect(MmeContext* ctx)
@@ -826,7 +826,7 @@ void MmeRunPostEffect(MmeContext* ctx)
     MmeBeginSceneEffects(ctx);
     ctx->sceneStage = SceneStage::Finished;
 
-    auto* device = ctx->device;
+    auto* device = ctx->device();
     const bool main = !ctx->currentBindingObject;
     const bool resolve = main ? ctx->snapshotReady
                               : ctx->currentBindingOffscreen && ctx->currentBindingOffscreen->passSnapshotGate;
@@ -844,7 +844,7 @@ void MmeRunPostEffect(MmeContext* ctx)
 
 static void SnapshotSceneTargets(MmeContext& ctx, unsigned mask, SasResource* offscreen)
 {
-    auto* device = ctx.device;
+    auto* device = ctx.device();
     device->EndScene();
     MmeTargetSet current(device, mask);
     const auto clear = ReadStagedClear(ctx, current);
@@ -874,7 +874,7 @@ void MmeBeginSceneEffects(MmeContext* ctx)
         return;
     ctx->sceneStage = SceneStage::Drawing;
     SceneStateScope scene(ctx);
-    auto* device = ctx->device;
+    auto* device = ctx->device();
     DWORD multisample = FALSE;
     if (device)
         device->GetRenderState(D3DRS_MULTISAMPLEANTIALIAS, &multisample);

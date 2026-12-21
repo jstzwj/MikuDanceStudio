@@ -61,7 +61,6 @@ unsigned char g_uiJapaneseFlag = 1;                // DAT_1800d99dd (Japanese de
 
 // --- singletons ---
 MmeContext*         g_context = nullptr;      // DAT_1800d9bb8
-EffectOwnerManager* g_ownerManager = nullptr; // DAT_1800d9a40
 
 // --- effect engine COM state ---
 ID3DXEffectPool*   g_effectPool = nullptr;       // DAT_1800d9a30

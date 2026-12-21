@@ -31,7 +31,8 @@ public:
     ModelData& operator=(const ModelData&) = delete;
 
     unsigned long long objectId() const { return objectId_; }
-    int kind() const { return kind_; }
+    bool isModel() const { return isModel_; }
+    bool isAccessory() const { return !isModel_; }
     int materialCount() const { return materialCount_; }
     IDirect3DDevice9* device() const { return device_.Get(); }
     const std::string& name() const { return name_; }
@@ -45,7 +46,7 @@ public:
     void setRenderClass(int value) { renderClass_ = value; }
 
     int scriptClass() const { return scriptClass_; }
-    void setScriptClass(int value) { scriptClass_ = value; }
+    void setSceneEffect(const SasEffect& effect);
 
     // The two halves of a scene technique share state across ScriptExternal.
     SasRunState* runState() const { return runState_.get(); }
@@ -54,7 +55,8 @@ public:
     }
     void endSceneRun() { runState_.reset(); }
 
-    void ClearSasBinding();
+    void cancelSceneRun();
+    void clearSasBinding();
 
     int drawTypeIndex() const { return drawTypeIndex_; }
     void setDrawTypeIndex(int value) { drawTypeIndex_ = value; }
@@ -95,9 +97,9 @@ public:
     }
 
     bool drawsGeometry() const { return drawsGeometry_; }
-    void setDrawsGeometry(bool value) { drawsGeometry_ = value; }
 
     const ObjectPlanState& plan() const { return plan_; }
+    void updatePlan(int hostIndex);
     void setPlan(const ObjectPlanState& plan) {
         plan_ = plan;
         // A scene script can run before the host draws this carrier.
@@ -112,8 +114,9 @@ public:
     // Bones use nonnegative indices. Morph i is stored as -1 - i.
     const int* findNameIndex(const std::string& name) const;
 
-    const std::vector<std::wstring>& materialNamesJp() const { return materialNamesJp_; }
-    const std::vector<std::wstring>& materialNamesEn() const { return materialNamesEn_; }
+    const std::vector<std::wstring>& materialNames(bool english) const {
+        return english ? materialNamesEn_ : materialNamesJp_;
+    }
 
 private:
     void BuildName();
@@ -121,10 +124,10 @@ private:
     void BuildMaterialNames();
 
     Microsoft::WRL::ComPtr<IDirect3DDevice9> device_;
-    unsigned long long objectId_;
+    const unsigned long long objectId_;
     const char* filename_;
-    int kind_;
-    int materialCount_;
+    const bool isModel_;
+    const int materialCount_;
     Microsoft::WRL::ComPtr<IUnknown> reserved_;
     std::wstring displayFilename_;
     std::string name_;

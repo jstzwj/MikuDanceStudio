@@ -38,6 +38,8 @@ struct MaterialBinding {
     SasEffect* sas = nullptr;
     int sceneTechIndex = -1;
     SasTechniqueTable drawTechniques;
+
+    SasResource* target(unsigned turnId) const;
 };
 
 MaterialBinding* MmePrepareModelDraw(ModelData* model, const RenderSnapshot& snap);
@@ -58,15 +60,9 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
 void MmeDropMaterialBindings(ModelData* model);
 void MmeDropMainBinding(ModelData* model, int subset);
 
-// Resolve (and cache) the whole-object binding for the model's assigned
-// effect: load the file through the engine cache, create the (0, model, -1)
-// binding, build the per-MmdPass selection table (sub_18001DD20: MmdPass +
-// Subset + UseTexture/UseSpheremap/UseToon against the material state,
-// indexed per draw by FUN_18001b940) and, when the effect is a
-// scene/sceneorobject class, write the SAS class/order into the ModelData
-// (+0x360/+0x364/+0x368) so the pass planner picks the object up as a pass
-// record. Returns null when the model has no assigned effect or the effect
-// is unavailable.
+// Only a whole-object assignment can classify a scene carrier.
+MaterialBinding* MmeBindLoadedEffect(ModelData* model, int subset, const std::string& path,
+                                     const std::shared_ptr<LoadedEffect>& source);
 MaterialBinding* MmeResolveModelEffectBinding(ModelData* model);
 
 // Resolve one explicit per-material assignment. Unlike the whole-object
@@ -75,9 +71,7 @@ MaterialBinding* MmeResolveModelEffectBinding(ModelData* model);
 MaterialBinding* MmeResolveSubsetEffectBinding(ModelData* model, int subsetIndex,
                                                 const std::string& effectPath);
 
-// The whole-object binding lookup used by the draw path (the same (0, model,
-// -1) key MmeResolveModelEffectBinding creates). Returns null when the model
-// has no binding.
+// Query the main scene even while drawing an offscreen turn.
 MaterialBinding* MmeActiveModelBinding(ModelData* model);
 
 // --- offscreen DefaultEffect (sub_180011960 offscreen record +0x78) ---
@@ -104,15 +98,7 @@ MaterialBinding* MmeResolveTurnEffectBinding(unsigned int turnId,
     SasResource& resource, ModelData* offscreenOwner, ModelData* model,
     int subsetIndex = -1);
 
-// [sub_18005A1E0 0x18005a24c-0x18005a268] Offscreen render-turn
-// detection: the original considers the window active when ctx+0x168's 0x48-byte turn wrapper is non-null;
-// wrapper+0x38 is the current turn ID (MME_ApplyModelRenderSnapshot uses it as the first owner-key
-// field for binding lookup). A null wrapper means base turn (turn ID 0, scene-key-0 lookup).
-// The port uses ctx->currentBindingOffscreen (set by pass_planner when applying the turn from
-// renderPassList[lastRepeatCount-1], cleared for the base turn; the port counterpart of FUN_18005d130
-// [L74740]/[L74743-74745]) as the resource-identity equivalent of the wrapper:
-// non-null means an offscreen turn. Binding lookup within the window must never fall back to scene key 0 (the model's
-// own (0, model, -1) binding is invisible to turn-ID keys).
+// A turn is active even when its target has no default effect rows.
 bool MmeInOffscreenRenderTurn();
 
 // Distinguish an absent turn mapping (no draw) from an explicit "none"

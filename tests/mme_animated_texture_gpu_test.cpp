@@ -1,6 +1,6 @@
 #include "effect_engine.h"
 #include "emm_manager.h"
-#include "mme_context.h"
+#include "mme_test_runtime.hpp"
 #include "mme_globals.h"
 #include "mme_ui.h"
 #include "mme_abi.h"
@@ -30,26 +30,6 @@ struct Window {
     ~Window() { if (handle) DestroyWindow(handle); }
 };
 
-struct Runtime {
-    explicit Runtime(IDirect3DDevice9* device) {
-        mme::MmeUiInitializeRuntime(GetModuleHandleW(nullptr));
-        mme::g_context = new mme::MmeContext(device);
-        mme::MmeEngineInit(device, true);
-    }
-    ~Runtime() {
-        mme::SasSetHostCallbacks({});
-        delete mme::g_ownerManager;
-        mme::g_ownerManager = nullptr;
-        mme::MmeEngineTerm();
-        if (mme::g_effectPool) { mme::g_effectPool->Release(); mme::g_effectPool = nullptr; }
-        if (mme::g_offscreenSurface) {
-            mme::g_offscreenSurface->Release(); mme::g_offscreenSurface = nullptr;
-        }
-        delete mme::g_context;
-        mme::g_context = nullptr;
-        mme::MmeUiShutdownRuntime();
-    }
-};
 
 constexpr DWORD red = 0xffff0000, green = 0xff00ff00, blue = 0xff0000ff;
 
@@ -180,8 +160,11 @@ struct Files {
 void run(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& pp)
 {
     Files files;
-    Runtime runtime(device);
-    mme::g_ownerManager = new mme::EffectOwnerManager();
+    struct UiScope {
+        UiScope() { mme::MmeUiInitializeRuntime(GetModuleHandleW(nullptr)); }
+        ~UiScope() { mme::MmeUiShutdownRuntime(); }
+    } ui;
+    MmeTestRuntime runtime(device);
     checkAnimation(device, files.directory / "tiles.png", D3DPOOL_MANAGED);
     checkAnimation(device, files.directory / "streamed.png", D3DPOOL_DEFAULT);
 
@@ -200,8 +183,8 @@ void run(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& pp)
     const auto file = (files.directory / "model.pmx").string();
     for (int id : {1, 2})
         mme::MmeRegisterModelData(id, file.c_str(), 0, 1, nullptr);
-    auto* first = mme::g_context->modelRegistry.at(1);
-    auto* second = mme::g_context->modelRegistry.at(2);
+    auto* first = mme::g_context->findModel(1);
+    auto* second = mme::g_context->findModel(2);
     mme::MmeBuildRenderPlan(mme::g_context, {{1, first}, {2, second}});
     auto current = [](mme::ModelData* model) {
         auto* binding = mme::MmeActiveModelBinding(model);

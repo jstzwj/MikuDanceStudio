@@ -2,6 +2,7 @@
 
 #include "model_name_registry.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -19,6 +20,7 @@
 
 namespace mme {
 
+class MmeContext;
 class ModelData;
 struct MaterialBinding;
 struct SasEffect;
@@ -90,29 +92,38 @@ struct MmeRenderPassItem {
 class EffectOwnerManager {
 public:
     struct BindingKey {
-        unsigned int turnId;
-        ModelData*   model;
-        int          subset;
-        BindingKey(unsigned int turn, ModelData* m, int s)
-            : turnId(turn), model(m), subset(s) {}
-        bool operator<(const BindingKey& other) const
-        {
-            if (turnId != other.turnId) {
+        unsigned turnId;
+        ModelData* model;
+        int subset;
+
+        bool operator<(const BindingKey& other) const {
+            if (turnId != other.turnId)
                 return turnId < other.turnId;
-            }
-            if (model != other.model) {
-                return model < other.model;
-            }
+            if (model != other.model)
+                return std::less<ModelData*>{}(model, other.model);
             return subset < other.subset;
         }
     };
 
+    explicit EffectOwnerManager(MmeContext& context);
     ~EffectOwnerManager();
-    void UnregisterObject(ModelData* model);
 
-    std::map<BindingKey, MaterialBinding*> bindings;
-    unsigned int nextTurnId = 0;
-    std::map<unsigned int, ModelData*> turnOwners;
+    const auto& bindings() const { return bindings_; }
+    MaterialBinding* find(BindingKey key, bool inherit = false) const;
+    MaterialBinding* replace(BindingKey key, std::unique_ptr<MaterialBinding> binding);
+    void drop(BindingKey key);
+    void dropAll(ModelData* model);
+    void forget(ModelData* model);
+    void pruneTurns(const std::set<MaterialBinding*>& used);
+    unsigned turnId(MaterialBinding& binding, const std::string& name);
+
+private:
+    using Bindings = std::map<BindingKey, std::unique_ptr<MaterialBinding>>;
+    void retire(Bindings::iterator entry, MaterialBinding* replacement = nullptr);
+
+    MmeContext& context_;
+    Bindings bindings_;
+    unsigned nextTurnId_ = 0;
 };
 
 class StateBlockPool {
@@ -144,10 +155,21 @@ public:
     void FinishSnapshotFrame(bool editMode);
     void ReleaseMainSnapshotCache();
 
-    IDirect3DDevice9* const device;
-    std::vector<ModelData*> models;
+    IDirect3DDevice9* device() const { return device_.Get(); }
+    const auto& models() const { return models_; }
+    ModelData* findModel(unsigned long long id) const;
+    ModelData* lookupDrawModel(unsigned long long id);
+    ModelData* addModel(unsigned long long id, const char* filename, int kind,
+                        unsigned materialCount, IUnknown* reserved = nullptr);
+    void removeModel(unsigned long long id);
+
+private:
+    Microsoft::WRL::ComPtr<IDirect3DDevice9> device_;
+    std::vector<std::unique_ptr<ModelData>> models_;
+    std::unordered_map<unsigned long long, ModelData*> modelRegistry_;
+
+public:
     ModelNameRegistry<ModelData> modelsByName;
-    std::unordered_map<unsigned long long, ModelData*> modelRegistry;
     MmeDrawContext activeDraw;
     MmeVertexIndices vertexIndices;
 
@@ -157,7 +179,6 @@ public:
     std::vector<MmeRenderPassItem> renderPassList;
     unsigned char effectEnabled = 1;
     int lastRepeatCount = 0;
-    const std::vector<std::pair<std::string, std::string>>* offscreenDefaultEffect = nullptr;
     ModelData* currentBindingObject = nullptr;
     SasResource* currentBindingOffscreen = nullptr;
     unsigned int currentBindingTurnId = 0;
@@ -185,10 +206,12 @@ public:
     D3DCOLOR postClearColor = 0;
     std::map<IDirect3DSurface9*, D3DCOLOR> clearColorMap;
     std::map<IDirect3DSurface9*, float> clearDepthMap;
+
+    // Bindings must be destroyed before the models they reference.
+    EffectOwnerManager effects;
 };
 
 MmeContext* MmeGetContext();
-ModelData* MmeFindOrCreateModelEntry(unsigned long long id);
 void MmeRegisterModelData(unsigned long long objectId, const char* filename, int kind,
                           unsigned int materialCount, IUnknown* reservedObject);
 void MmeUnregisterModelData(unsigned long long objectId);

@@ -1,5 +1,5 @@
 #include "effect_engine.h"
-#include "mme_context.h"
+#include "mme_test_runtime.hpp"
 #include "mme_globals.h"
 #include "pass_planner.h"
 #include "sas_exec.h"
@@ -18,22 +18,6 @@ struct Window {
     HWND handle = CreateWindowW(L"STATIC", L"MME Ray script smoke test", WS_OVERLAPPED,
         0, 0, 128, 128, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     ~Window() { if (handle) DestroyWindow(handle); }
-};
-struct Runtime {
-    explicit Runtime(IDirect3DDevice9* device) {
-        mme::g_context = new mme::MmeContext(device);
-        mme::MmeEngineInit(device, true);
-    }
-    ~Runtime() {
-        mme::SasSetHostCallbacks({});
-        mme::MmeEngineTerm();
-        if (mme::g_effectPool) { mme::g_effectPool->Release(); mme::g_effectPool = nullptr; }
-        if (mme::g_offscreenSurface) {
-            mme::g_offscreenSurface->Release(); mme::g_offscreenSurface = nullptr;
-        }
-        delete mme::g_context;
-        mme::g_context = nullptr;
-    }
 };
 struct DrawStats {
     IDirect3DDevice9* device;
@@ -95,7 +79,7 @@ int main(int argc, char** argv) {
     }
 #define REQUIRE_HR(call) do { const HRESULT result = (call); if (FAILED(result)) { \
     std::fprintf(stderr, "%s failed: 0x%08lX\n", #call, static_cast<unsigned long>(result)); return 1; } } while (0)
-    Runtime runtime(device.p);
+    MmeTestRuntime runtime(device.p);
     std::printf("Compiling and parsing: %s\n", path);
     auto loaded = mme::MmeEngineLoadEffectFile(device.p, path);
     if (!loaded || !loaded->effect || !loaded->sas) {

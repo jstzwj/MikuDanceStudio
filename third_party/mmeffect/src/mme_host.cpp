@@ -78,8 +78,8 @@ void RegisterObject(IDirect3DDevice9* device, mme::HostObject& object, int index
     if (model && widePath)
         MmhMaterialTableLoadFromFile(widePath, &object.materials);
     OnCreateModel(device, object.id, object.filename.c_str(), model, count, nullptr, nullptr);
-    if (widePath) {
-        if (auto* entry = mme::MmeFindOrCreateModelEntry(object.id))
+    if (auto* context = mme::MmeGetContext(); widePath && context) {
+        if (auto* entry = context->findModel(object.id))
             entry->setDisplayFilename(widePath);
     }
 }
