@@ -18,7 +18,18 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
         HHOOK hook;
         ~HookLifetime() { UnhookWindowsHookEx(hook); }
     } hookLifetime{hook};
-    Check(selectedScenario >= 0 && selectedScenario <= 6, "effect scenario 0..6");
+    struct Scenario {
+        int mode;
+        float lightZ;
+        bool composite = false;
+    };
+    // Both signs of the transition band (0.8 < |slope| < 0.9) in each mode.
+    constexpr Scenario scenarios[] = {
+        {1, 0}, {2, 0}, {1, -20}, {2, 20}, {2, 0, true}, {2, 0, true},
+        {1, 2.25f}, {2, 2.25f}, {1, -2.25f}, {2, -2.25f},
+    };
+    constexpr int scenarioCount = static_cast<int>(std::size(scenarios));
+    Check(selectedScenario >= 0 && selectedScenario <= scenarioCount, "invalid effect scenario");
     Fixture f(false, hardwareVp ? D3DCREATE_HARDWARE_VERTEXPROCESSING
                                 : D3DCREATE_SOFTWARE_VERTEXPROCESSING);
     if (!f.ready)
@@ -140,18 +151,18 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
         std::unique_ptr<StandardEffect> oracleEffect;
         if (original)
             oracleEffect = std::make_unique<StandardEffect>(*original->renderer, f.device, shader);
-        for (int scenario : {1, 2, 3, 4, 5, 6}) {
+        for (int scenario = 1; scenario <= scenarioCount; ++scenario) {
             if (selectedScenario && scenario != selectedScenario)
                 continue;
-            const int mode = scenario == 1 || scenario == 3 ? 1 : 2;
-            app.SelfShadowMode() = mode;
+            const auto& setup = scenarios[scenario - 1];
+            app.SelfShadowMode() = setup.mode;
             app.ResetSceneLight();
-            if (scenario == 3 || scenario == 4) {
-                const D3DVECTOR direction{1, -1, scenario == 3 ? -20.0f : 20.0f};
+            if (setup.lightZ != 0) {
+                const D3DVECTOR direction{1, -1, setup.lightZ};
                 app.SceneLight().Direction = direction;
                 std::memcpy(app.LightDirection(), &direction, sizeof direction);
             }
-            const bool combined = scenario >= 5;
+            const bool combined = setup.composite;
             app.GroundGridEnabled() = app.GroundShadowEnabled() = combined;
             for (int i = 0; i < 2; ++i)
                 app.AccessorySlot(i)->visible = combined;
@@ -205,6 +216,12 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
         // populated shadow target, before and after production resource recovery.
         {
             StandardEffect effect(*f.renderer, f.device, 3);
+            // Start the hosted scene independently of the last shadow scenario.
+            app.ResetSceneLight();
+            app.SelfShadowMode() = 2;
+            model.materials[0].diffuse[3] = alpha;
+            for (int i = 0; i < 2; ++i)
+                app.AccessorySlot(i)->visible = 1;
             app.ModelNonDisplayMode() = 1;
             app.GroundGridEnabled() = app.GroundShadowEnabled() = 0;
             Draw(f, effect, view, projection, world, output, "accessories_only");

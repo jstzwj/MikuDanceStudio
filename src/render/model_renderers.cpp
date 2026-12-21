@@ -254,10 +254,6 @@ Matrix HalfTexelMatrix() {
     return m;
 }
 
-void Multiply(Matrix* out, const Matrix* a, const Matrix* b) {
-    d3dx::Api::multiply(out, a, b);
-}
-
 IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* renderer, const mdl::ModelRecord* model,
                                const mdl::ModelMaterialRecord& material, float* color = nullptr) {
     static constexpr const char* shared[] = {
@@ -888,60 +884,25 @@ void DrawModelsProjectedShadow(MMDApp* app) {
     }
 }
 
-bool BeginProjectedGroundShadow(MMDApp* app, IDirect3DDevice9* device, Matrix* base) {
-    const bool cameraGate = app->PlaybackActive() != 0 || app->UsesViewportTool();
-    if (app->GroundShadowEnabled() == 0 || !cameraGate || app->LightDirection()[1] >= 0.0f)
-        return false;
-    // Bit-level verdict (2026-09-14): this matrix reproduces the x64 binary
-    // word for word; an earlier audit note claiming row2=(0,1,0,1) /
-    // row3=(0,0,0,0.1) had misread the constant pools.  Fixed-frame twin
-    // sub_7FF7CB4BFB20 head 0x7FF7CB4BFB5F..0x7FF7CB4BFBE3 and effect-frame
-    // twin sub_7FF7CB4C1E60 head 0x7FF7CB4C1E9E..0x7FF7CB4C1F30 build the
-    // same stack matrix M (row-major, D3DX row-vector convention):
-    //   row0 <- xmmword_7FF7CB54A540          = (1, 0, 0, 0)
-    //   row1  = (-(Lx/Ly), 0, -(Lz/Ly), 0)    (divss by [rcx+0x9F044]=Ly,
-    //          then xorps sign mask xmmword_7FF7CB552B80 = 0x80000000 x4 -
-    //          divide first, negate second; Lx=[rcx+0x9F040], Lz=[rcx+0x9F048])
-    //   row2 <- xmmword_7FF7CB54A560          = (0, 0, 1, 0)
-    //   row3 <- xmmword_7FF7CB54A550          = (0, 0.1f, 0, 1)
-    // (0.1f = 0x3DCCCCCD = 0.10000000149011612f below).  Then
-    // D3DXMatrixMultiply(&M, &M, a2): a2 is the caller's stack copy of the
-    // base WORLD matrix - sub_7FF7CB4474F0 sets it once via
-    // SetTransform(D3DTS_WORLD, var_12B0) @0x7FF7CB447EA0 and both call
-    // sites (0x7FF7CB44A587..5B8 fixed, 0x7FF7CB44A54F..580 effect) splice
-    // {var_12B0, var_12A0, var_1290, var_1280} into rdx.  Consumption:
-    // SetTransform(D3DTS_WORLD, &M) @0x7FF7CB4C04A0 (fixed) /
-    // 0x7FF7CB4C3080 (effect), silhouette walk sub_7FF7CB4D82A0 flag=1
-    // contains no SetTransform, then WORLD is restored to a2 @0x7FF7CB4C0795
-    // / 0x7FF7CB4C33A8; VIEW/PROJECTION are never touched inside the twins.
-    // The port reads the same base via GetTransform(D3DTS_WORLD), so the
-    // Multiply below matches D3DXMatrixMultiply(pOut, pM1=P, pM2=frame)
-    // element for element; (-Lx)/Ly is bit-identical to -(Lx/Ly) because
-    // IEEE negate only flips the sign bit and rounding is sign-symmetric.
-    Matrix projection{};
-    Matrix projected;
-    device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(base));
-    projection.m[0][0] = 1.0f;
-    projection.m[1][0] = -app->LightDirection()[0] / app->LightDirection()[1];
-    projection.m[1][2] = -app->LightDirection()[2] / app->LightDirection()[1];
-    projection.m[2][2] = 1.0f;
-    projection.m[3][1] = 0.10000000149011612f;
-    projection.m[3][3] = 1.0f;
-    Multiply(&projected, &projection, base);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&projected));
-    // CULL/ZFUNC/texture-clear already issued by the caller
-    // (0x426384..0x4263BC); the original does not repeat them here.
-    app->ActiveRenderPass() = AccessoryRenderPass::ProjectedGroundShadow;
-    return true;
-}
-
-void RenderProjectedGroundShadowPass(MMDApp* app, IDirect3DDevice9* device) {
-    Matrix base;
-    if (!BeginProjectedGroundShadow(app, device, &base))
+void RenderProjectedGroundShadowPass(MMDApp* app, IDirect3DDevice9* device,
+                                     const D3DXMATRIX& frameWorld) {
+    const float* light = app->LightDirection();
+    if (!app->GroundShadowEnabled() || (!app->PlaybackActive() && !app->UsesViewportTool()) ||
+        light[1] >= 0.0f)
         return;
+
+    // Project onto y = 0.1 in scene coordinates before applying the camera.
+    D3DXMATRIX projected(D3DMATRIX{});
+    projected._11 = projected._33 = projected._44 = 1.0f;
+    projected._21 = -(light[0] / light[1]);
+    projected._23 = -(light[2] / light[1]);
+    projected._42 = 0.1f;
+    D3DXMatrixMultiply(&projected, &projected, &frameWorld);
+    device->SetTransform(D3DTS_WORLD, &projected);
+    app->ActiveRenderPass() = AccessoryRenderPass::ProjectedGroundShadow;
     RenderAccessoriesProjectedGroundShadowGeometry(app);
     DrawModelsProjectedShadow(app);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&base));
+    device->SetTransform(D3DTS_WORLD, &frameWorld);
 }
 
 void SetProjectedStencil(D3DRenderer* sub, IDirect3DDevice9* device, bool projectedPass) {
@@ -1079,7 +1040,7 @@ bool UseEffectModelRenderer(MMDApp* app) {
            app->state.selfShadowMode > 0 && app->state.selfShadowEnabled;
 }
 
-void RenderModelsFixed(MMDApp* app) { // 0x425D20
+void RenderModelsFixed(MMDApp* app, const D3DMATRIX& frameWorld) {
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     // x64 frame head 0x7FF7CB4BFC08 issues only SetTextureStageState(2, TEXCOORDINDEX,
@@ -1106,7 +1067,7 @@ void RenderModelsFixed(MMDApp* app) { // 0x425D20
     const int accessorySplit = std::max(0, std::min(app->AccessoryRenderSplitOrder(), 255));
     RenderAccessoriesFixedRange(app, 0, accessorySplit);
     BeginProjectedShadowPass(sub, device);
-    RenderProjectedGroundShadowPass(app, device);
+    RenderProjectedGroundShadowPass(app, device, frameWorld);
     RestoreModelMaterialPass(app, sub, device);
 
     const bool materialCapture = BeginMaterialStateCapture();
@@ -1157,40 +1118,45 @@ void RenderModelsFixed(MMDApp* app) { // 0x425D20
     app->ActiveRenderPass() = AccessoryRenderPass::None;
 }
 
-void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
+namespace {
+
+void BindModelProjections(ID3DXEffect& effect, const MMDApp& app) {
+    effect.SetMatrix("matWorldViewProj", &app.WorldViewProjection());
+    effect.SetMatrix("matLightViewProj", &app.LightViewProjection());
+}
+
+void BindSceneParameters(ID3DXEffect& effect, MMDApp& app, const D3DXMATRIX& frameWorld) {
+    const float* direction = app.LightDirection();
+    D3DXVECTOR3 light(direction[0], direction[1], direction[2]);
+    D3DXVec3Normalize(&light, &light);
+    const float lightDir[] = {light.x, light.y, light.z, 1.0f};
+
+    D3DXMATRIX inverse(frameWorld);
+    D3DXMatrixInverse(&inverse, nullptr, &inverse);
+    const D3DXVECTOR3 eye(app.ViewOffsetX(), app.ViewOffsetY(), app.CameraDistance());
+    D3DXVECTOR4 place;
+    D3DXVec3Transform(&place, &eye, &inverse);
+    place.w = 1.0f;
+    effect.SetFloatArray("LightDir", lightDir, 4);
+    effect.SetFloatArray("Place", &place.x, 4);
+    BindModelProjections(effect, app);
+    effect.SetMatrix("matRotate", &app.ViewRotationTransform());
+}
+
+} // namespace
+
+void RenderModelsEffect(MMDApp* app, const D3DMATRIX& frameWorld) {
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     ID3DXEffect* effect = sub->effect;
-    if (effect == nullptr) {
-        RenderModelsFixed(app);
+    if (!effect) {
+        RenderModelsFixed(app, frameWorld);
         return;
     }
 
-    Matrix frame;
-    std::memcpy(&frame, frameMatrix, sizeof(frame));
     DrawPreModelQuads(app, device);
     DrawGroundGeometry(app, device);
-
-    float light[4] = {app->LightDirection()[0], app->LightDirection()[1], app->LightDirection()[2],
-                      1.0f};
-    d3dx::Api::vec3Normalize(light, light);
-    light[3] = 1.0f;
-    Matrix inverse;
-    float target[3] = {app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};
-    float place[4] = {};
-    d3dx::Api::inverse(&inverse, nullptr, &frame);
-    d3dx::Api::vec3Transform(place, target, &inverse);
-    // x86 427B3C..427B71 and x64 4C226C..4C228E copy XYZ into the
-    // preceding LightDir vector, retaining its exact homogeneous W = 1.
-    place[3] = 1.0f;
-    fx::SetFloatArray(effect, "LightDir", light, 4);
-    fx::SetFloatArray(effect, "Place", place, 4);
-    fx::SetMatrix(effect, "matWorldViewProj",
-                  reinterpret_cast<const Matrix*>(&app->WorldViewProjection()));
-    fx::SetMatrix(effect, "matLightViewProj",
-                  reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
-    fx::SetMatrix(effect, "matRotate",
-                  reinterpret_cast<const Matrix*>(&app->ViewRotationTransform()));
+    BindSceneParameters(*effect, *app, frameWorld);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     device->SetRenderState(
         D3DRS_FILLMODE, app->WireframeRenderingEnabled() == 0 ? D3DFILL_SOLID : D3DFILL_WIREFRAME);
@@ -1199,27 +1165,14 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
     const int accessorySplit = std::max(0, std::min(app->AccessoryRenderSplitOrder(), 255));
     RenderAccessoriesEffectRange(app, 0, accessorySplit);
     BeginProjectedShadowPass(sub, device);
-    RenderProjectedGroundShadowPass(app, device);
-    // Post-projected restore + model preamble, x64 0x7FF7CB4C33B1..0x7FF7CB4C3566
-    // (unconditional - the ground-shadow gate re-enters at 0x7FF7CB4C33B1):
-    // stencil trio -> FILLMODE -> TSS(1, TEXCOORDINDEX, 1) -> SetTexture(0,
-    // hdr) -> matWorldViewProj/matLightViewProj re-set -> transp -> ZFUNC ->
-    // CULLMODE -> ALPHABLENDENABLE, immediately before the walk.  The matrix
-    // re-set is load-bearing: the accessory effect range leaves the last
-    // accessory's matWorldViewProj/matLightViewProj in the effect, and the
-    // model materials would sample those without it.  matRotate stays
-    // clobbered - the original does not restore it here either.  transp is
-    // first set at 0x7FF7CB4C34E9 (not at the frame head), so the leading
-    // accessory range runs with the previous frame's trailing zero.
+    RenderProjectedGroundShadowPass(app, device, frameWorld);
     SetProjectedStencil(sub, device, false);
     device->SetRenderState(
         D3DRS_FILLMODE, app->WireframeRenderingEnabled() == 0 ? D3DFILL_SOLID : D3DFILL_WIREFRAME);
     device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
     device->SetTexture(0, sub->hdrTexture);
-    fx::SetMatrix(effect, "matWorldViewProj",
-                  reinterpret_cast<const Matrix*>(&app->WorldViewProjection()));
-    fx::SetMatrix(effect, "matLightViewProj",
-                  reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
+    // The leading accessories leave their local projections in the effect.
+    BindModelProjections(*effect, *app);
     fx::SetBool(effect, "transp", app->state.characterTransparentMode != 0);
     device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
@@ -1283,91 +1236,82 @@ void RenderModelsEffect(MMDApp* app, const float frameMatrix[16]) { // 0x4277E0
 
 namespace {
 
-Matrix WorldViewProjection(const Matrix& world, const Matrix& view, const Matrix& projection) {
-    Matrix worldView;
-    Matrix result;
-    Multiply(&worldView, &world, &view);
-    Multiply(&result, &worldView, &projection);
+D3DXMATRIX WorldViewProjection(const D3DXMATRIX& world, const D3DXMATRIX& view,
+                               const D3DXMATRIX& projection) {
+    D3DXMATRIX worldView, result;
+    D3DXMatrixMultiply(&worldView, &world, &view);
+    D3DXMatrixMultiply(&result, &worldView, &projection);
     return result;
 }
 
-Matrix BuildLightViewProjection(MMDApp* app, const Matrix& world, ID3DXEffect* effect) {
-    float target[3] = {app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};
-    const D3DVECTOR& lightDirection = app->SceneLight().Direction;
-    float eye[3] = {target[0] - lightDirection.x * 50.0f, target[1] - lightDirection.y * 50.0f,
-                    target[2] - lightDirection.z * 50.0f};
-    const float up[3] = {0.0f, 0.0f, 1.0f};
-    Matrix lightView;
-    d3dx::Api::lookAtLH(&lightView, eye, target, up);
-
-    float direction[3] = {lightDirection.x, lightDirection.y, lightDirection.z};
-    d3dx::Api::vec3Normalize(direction, direction);
-    const float slope = -direction[2];
-    const float edge = 1.0f - std::fabs(slope);
-    const float base = app->ShadowDistance();
-    const bool modeOne = app->SelfShadowMode() == 1;
+struct ShadowProjection {
     float scale;
-    int part;
-    if (modeOne) {
-        part = 0;
-        if (slope < -0.9f || slope > 0.9f)
-            scale = base;
-        else if (slope < -0.8f)
-            scale = ((slope - 0.1f) * 10.0f + 10.0f) * base + base;
-        else if (slope > 0.8f)
-            scale = (10.0f - (slope + 0.1f) * 10.0f) * base + base;
-        else
-            scale = base + base;
-    } else {
-        part = 1;
-        if (slope < -0.9f || slope > 0.9f)
-            scale = base;
-        else if (slope < -0.8f)
-            scale = (slope * 20.0f + 19.0f) * base;
-        else if (slope > 0.8f)
-            scale = (19.0f - slope * 20.0f) * base;
-        else
-            scale = base * 3.0f;
-    }
-    fx::SetBool(effect, "parthf", part);
+    float perspective;
+    float offset;
+};
 
-    Matrix shadowProjection{};
-    shadowProjection.m[0][0] = scale;
-    shadowProjection.m[1][1] = scale;
-    shadowProjection.m[2][2] = base * 0.15f;
-    shadowProjection.m[3][3] = 1.0f;
-    Matrix shadowMatrix = WorldViewProjection(world, lightView, shadowProjection);
-    Matrix transform;
-    d3dx::Api::scaling(&transform, 1.0f, 1.0f, 2.0f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    d3dx::Api::translation(&transform, 0.0f, 0.0f, -1.0f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-
-    Matrix orientation;
-    Identity(&orientation);
-    float positive;
-    float negative;
+ShadowProjection ShadowProfile(float slope, float distance, bool modeOne) {
+    // Both shadow modes taper the projection as the light approaches the view axis.
     if (slope < -0.9f || slope > 0.9f) {
-        positive = edge;
-        negative = -edge;
-    } else if (slope < -0.8f) {
-        positive = modeOne ? 4.0f * slope + 3.7f : 9.0f * slope + 8.2f;
-        negative = -9.0f * slope - 8.2f;
-    } else if (slope > 0.8f) {
-        positive = modeOne ? 3.7f - 4.0f * slope : 8.2f - 9.0f * slope;
-        negative = 9.0f * slope - 8.2f;
-    } else {
-        positive = modeOne ? 0.5f : 1.0f;
-        negative = -1.0f;
+        const float edge = 1.0f - std::fabs(slope);
+        return {distance, edge, -edge};
     }
-    orientation.m[1][3] = positive;
-    orientation.m[3][1] = negative;
-    Multiply(&shadowMatrix, &shadowMatrix, &orientation);
-    d3dx::Api::translation(&transform, 0.0f, 0.0f, 1.0f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    d3dx::Api::scaling(&transform, 1.0f, 1.0f, 0.5f);
-    Multiply(&shadowMatrix, &shadowMatrix, &transform);
-    return shadowMatrix;
+    if (slope < -0.8f) {
+        const float offset = slope * -9.0f - 8.2f;
+        if (modeOne)
+            return {((slope - 0.1f) * 10.0f + 10.0f) * distance + distance,
+                    slope * 4.0f + 3.7f, offset};
+        return {(slope * 20.0f + 19.0f) * distance, slope * 9.0f + 8.2f, offset};
+    }
+    if (slope > 0.8f) {
+        const float offset = slope * 9.0f - 8.2f;
+        if (modeOne)
+            return {(10.0f - (slope + 0.1f) * 10.0f) * distance + distance,
+                    3.7f - slope * 4.0f, offset};
+        return {(19.0f - slope * 20.0f) * distance, 8.2f - slope * 9.0f, offset};
+    }
+    return {modeOne ? distance + distance : distance * 3.0f, modeOne ? 0.5f : 1.0f, -1.0f};
+}
+
+D3DXMATRIX BuildLightViewProjection(MMDApp& app, const D3DXMATRIX& world, ID3DXEffect& effect) {
+    const D3DXVECTOR3 target(app.ViewOffsetX(), app.ViewOffsetY(), app.CameraDistance());
+    const auto& light = app.SceneLight().Direction;
+    const D3DXVECTOR3 eye(target.x - light.x * 50.0f, target.y - light.y * 50.0f,
+                          target.z - light.z * 50.0f);
+    const D3DXVECTOR3 up(0.0f, 0.0f, 1.0f);
+    D3DXMATRIX view;
+    D3DXMatrixLookAtLH(&view, &eye, &target, &up);
+
+    D3DXVECTOR3 direction(light.x, light.y, light.z);
+    D3DXVec3Normalize(&direction, &direction);
+    // Dot product with the camera's negative Z axis in view space.
+    const float slope = (direction.y * up.y + direction.x * up.x) - direction.z * up.z;
+    const float distance = app.ShadowDistance();
+    const bool modeOne = app.SelfShadowMode() == 1;
+    const auto profile = ShadowProfile(slope, distance, modeOne);
+    effect.SetBool("parthf", !modeOne);
+
+    D3DXMATRIX projection(D3DMATRIX{});
+    projection._11 = projection._22 = profile.scale;
+    projection._33 = distance * 0.15f;
+    projection._44 = 1.0f;
+    D3DXMATRIX shadow = WorldViewProjection(world, view, projection);
+
+    // Apply the perspective warp in [-1, 1] depth and return to D3D depth in [0, 1].
+    D3DXMATRIX transform;
+    D3DXMatrixScaling(&transform, 1.0f, 1.0f, 2.0f);
+    D3DXMatrixMultiply(&shadow, &shadow, &transform);
+    D3DXMatrixTranslation(&transform, 0.0f, 0.0f, -1.0f);
+    D3DXMatrixMultiply(&shadow, &shadow, &transform);
+    D3DXMatrixIdentity(&transform);
+    transform._24 = profile.perspective;
+    transform._42 = profile.offset;
+    D3DXMatrixMultiply(&shadow, &shadow, &transform);
+    D3DXMatrixTranslation(&transform, 0.0f, 0.0f, 1.0f);
+    D3DXMatrixMultiply(&shadow, &shadow, &transform);
+    D3DXMatrixScaling(&transform, 1.0f, 1.0f, 0.5f);
+    D3DXMatrixMultiply(&shadow, &shadow, &transform);
+    return shadow;
 }
 
 bool PrepareShadowTargets(D3DRenderer& renderer) {
@@ -1385,19 +1329,15 @@ bool PrepareShadowTargets(D3DRenderer& renderer) {
 
 } // namespace
 
-void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) {
+void RenderShadowMap(MMDApp* app, const FrameTransforms& frame) {
     auto* sub = app->Renderer();
     auto* device = sub->device;
     auto* effect = sub->effect;
     if (!device || !effect || !PrepareShadowTargets(*sub))
         return;
 
-    Matrix frame;
-    std::memcpy(&frame, frameMatrix, sizeof(frame));
-    Matrix view;
     D3DVIEWPORT9 oldViewport;
-    if (FAILED(device->GetTransform(D3DTS_VIEW, reinterpret_cast<D3DMATRIX*>(&view))) ||
-        FAILED(device->GetViewport(&oldViewport)))
+    if (FAILED(device->GetViewport(&oldViewport)))
         return;
     const UINT width = sub->renderTargetWidth;
     const UINT height = sub->renderTargetHeight;
@@ -1416,19 +1356,17 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) {
     D3DVIEWPORT9 shadowViewport{0, 0, width, height, 0.0f, 1.0f};
     device->SetViewport(&shadowViewport);
 
-    Matrix projection{};
-    device->GetTransform(D3DTS_PROJECTION, reinterpret_cast<D3DMATRIX*>(&projection));
-    const Matrix shadowMatrix = BuildLightViewProjection(app, frame, effect);
-    std::memcpy(&app->LightViewProjection(), &shadowMatrix, sizeof(shadowMatrix));
+    D3DXMATRIX projection(D3DMATRIX{});
+    device->GetTransform(D3DTS_PROJECTION, &projection);
+    app->LightViewProjection() = BuildLightViewProjection(*app, frame.world, *effect);
 
     UINT passes = 0;
     app->ActiveRenderPass() = AccessoryRenderPass::ModelEffect;
     if (SUCCEEDED(fx::Begin(effect, &passes))) {
         RenderAccessoriesShadow(app);
-        fx::SetMatrix(effect, "matLightViewProj", &shadowMatrix);
-        const Matrix wvp = WorldViewProjection(frame, view, projection);
-        std::memcpy(&app->WorldViewProjection(), &wvp, sizeof(wvp));
-        fx::SetMatrix(effect, "matWorldViewProj", &wvp);
+        effect->SetMatrix("matLightViewProj", &app->LightViewProjection());
+        app->WorldViewProjection() = WorldViewProjection(frame.world, frame.view, projection);
+        effect->SetMatrix("matWorldViewProj", &app->WorldViewProjection());
         // Shadow casters follow slot order, including models with duplicate display indices.
         for (int slot = 0; slot < kModelSlotCount; ++slot) {
             auto* model = app->ModelSlot(slot);
@@ -1450,7 +1388,7 @@ void RenderShadowMap(MMDApp* app, const float frameMatrix[16]) {
     device->SetRenderTarget(0, targetSurface);
     device->SetDepthStencilSurface(sub->depthStencilSurface);
     device->SetViewport(&oldViewport);
-    device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
+    device->SetTransform(D3DTS_PROJECTION, &projection);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
 }

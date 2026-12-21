@@ -11,6 +11,8 @@
 
 #include <string>
 
+#include "../scene_transforms.h"
+
 namespace mme {
 
 class MmeContext;
@@ -77,19 +79,7 @@ extern unsigned char       g_engineMipFilterOk; // DAT_1800d99da (GetSamplerStat
 extern ID3DXEffect* g_currentEffect;                    // DAT_1800d9918 (GetCurrentEffect cache)
 extern D3DXHANDLE   g_paramHandles[kParamCount];        // DAT_1800d9b30..DAT_1800d9bb0
 
-// --- cached render state (globals_structures.md section 7) ---
-extern D3DLIGHT9    g_cachedLight;         // DAT_1800d9890 (GetLight(0))
-extern D3DMATRIX    g_worldAtBegin;        // DAT_1800d9d30 (D3DTS_WORLD at BeginScene)
-extern D3DMATRIX    g_invWorldAtBegin;     // DAT_1800d9d70 (D3DXMatrixInverse; the "view^-1" global)
-extern D3DMATRIX    g_worldViewMatrix;     // DAT_1800d9db0 (world * view)
-extern D3DMATRIX    g_projMatrix;          // DAT_1800d9df0 (D3DTS_PROJECTION)
-extern D3DMATRIX    g_viewProjMatrix;      // DAT_1800d9e30 ((world*view) * proj)
-extern D3DMATRIX    g_lightViewMatrix;     // DAT_1800d9e70 (GetLightViewProjMatrix out 1)
-extern D3DMATRIX    g_lightProjMatrix;     // DAT_1800d9eb0 (out 2)
-extern D3DMATRIX    g_lightViewProjMatrix; // DAT_1800d9ef0 (out 3)
-
-// --- per-frame flags ---
-extern unsigned char g_insideModelDraw;    // DAT_1800d99df (cleared in OnBeginScene, set in OnDrawIndexedPrimitive)
+extern SceneTransforms g_sceneTransforms;
 
 // TIME follows the edit clock or playback. TIME2 always follows the timeline.
 struct EffectTime {

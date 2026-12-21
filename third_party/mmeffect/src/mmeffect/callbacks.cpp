@@ -440,29 +440,10 @@ void __cdecl OnBeginScene(IDirect3DDevice9* device)
         }
     }
 
-    if (device != nullptr) {
-        // [L62-91] transform cache.
-        device->GetTransform(D3DTS_WORLD, &g_worldAtBegin);                    // DAT_1800d9d30
-        D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&g_invWorldAtBegin), nullptr,
-                          reinterpret_cast<const D3DXMATRIX*>(&g_worldAtBegin));           // DAT_1800d9d70
-        device->GetTransform(D3DTS_VIEW, &g_worldViewMatrix);                  // DAT_1800d9db0 (view first)
-        D3DXMatrixMultiply(reinterpret_cast<D3DXMATRIX*>(&g_worldViewMatrix),
-                           reinterpret_cast<const D3DXMATRIX*>(&g_worldAtBegin),
-                           reinterpret_cast<const D3DXMATRIX*>(&g_worldViewMatrix));       // = world * view
-        device->GetTransform(D3DTS_PROJECTION, &g_projMatrix);                 // DAT_1800d9df0
-        D3DXMatrixMultiply(reinterpret_cast<D3DXMATRIX*>(&g_viewProjMatrix),
-                           reinterpret_cast<const D3DXMATRIX*>(&g_worldViewMatrix),
-                           reinterpret_cast<const D3DXMATRIX*>(&g_projMatrix));            // DAT_1800d9e30
-
-        // [L92] GetLight(0).
-        device->GetLight(0, &g_cachedLight);
-    }
-
-    // [L93] MME_RebuildRenderPassPlan.
+    if (device)
+        g_sceneTransforms.captureCamera(*device);
     MmeRebuildRenderPassPlan();
-
-    // [L94] clear the inside-draw flag.
-    g_insideModelDraw = 0;                         // DAT_1800d99df
+    g_sceneTransforms.lightCaptured = false;
 }
 
 // [0x180058400] OnEndScene.
@@ -515,18 +496,7 @@ HRESULT __cdecl OnDrawIndexedPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYP
                                        unsigned int vertexCount, unsigned int startIndex,
                                        unsigned int primitiveCount)
 {
-    // [L16-22] on the first tracked draw of a frame, capture the light
-    // view/projection matrices once.
-    if (g_insideModelDraw == 0) {
-        int drawType = GetCurrentDrawType();
-        if (drawType != 0) {
-            g_insideModelDraw = 1;
-            GetLightViewProjMatrix(&g_lightViewMatrix, &g_lightProjMatrix,
-                                   &g_lightViewProjMatrix);
-        }
-    }
-
-    // [L23] MME_HandleDrawIndexedPrimitive.
+    g_sceneTransforms.captureLightOnFirstDraw();
     MmeHandleDrawIndexedPrimitive(device, static_cast<unsigned int>(primitiveType),
                                   baseVertexIndex, minVertexIndex, vertexCount,
                                   startIndex, primitiveCount);

@@ -35,17 +35,6 @@ void InvalidateSelectionReadouts(MMDApp* app); // VA 0x0040D070, was declared he
 
 namespace {
 
-using Matrix = d3dx::D3DXMATRIXF;
-
-// Effect calls go through the shared slot-numbered helpers in
-// fx_slots.hpp; the old byte-offset spells (232/88/128/152/156/252/256/
-// 264/268) were x86-only and silently landed on halved slots on x64.
-
-void Identity(Matrix* value) {
-    std::memset(value, 0, sizeof(*value));
-    value->m[0][0] = value->m[1][1] = value->m[2][2] = value->m[3][3] = 1.0f;
-}
-
 void ReleaseCom(IUnknown* object) {
     if (object == nullptr)
         return;
@@ -73,30 +62,56 @@ inline void TraceAccessoryLoadStage(const char*, const void*) {
 }
 #endif
 
-void AccessoryPlacement(MMDApp* app, mdl::AccessoryRecord* accessory, Matrix* world) {
-    Matrix part;
-    const float scale = accessory->scale * 10.0f;
-    d3dx::Api::scaling(world, scale, scale, scale);
-    d3dx::Api::rotZ(&part, accessory->rotation[2]);
-    d3dx::Api::multiply(world, world, &part);
-    d3dx::Api::rotX(&part, accessory->rotation[0]);
-    d3dx::Api::multiply(world, world, &part);
-    d3dx::Api::rotY(&part, accessory->rotation[1]);
-    d3dx::Api::multiply(world, world, &part);
-    d3dx::Api::translation(&part, accessory->position[0], accessory->position[1], accessory->position[2]);
-    d3dx::Api::multiply(world, world, &part);
+D3DXMATRIX AccessoryPlacement(MMDApp& app, const mdl::AccessoryRecord& accessory) {
+    D3DXMATRIX world, part;
+    const float scale = accessory.scale * 10.0f;
+    D3DXMatrixScaling(&world, scale, scale, scale);
+    D3DXMatrixRotationZ(&part, accessory.rotation[2]);
+    D3DXMatrixMultiply(&world, &world, &part);
+    D3DXMatrixRotationX(&part, accessory.rotation[0]);
+    D3DXMatrixMultiply(&world, &world, &part);
+    D3DXMatrixRotationY(&part, accessory.rotation[1]);
+    D3DXMatrixMultiply(&world, &world, &part);
+    D3DXMatrixTranslation(&part, accessory.position[0], accessory.position[1], accessory.position[2]);
+    D3DXMatrixMultiply(&world, &world, &part);
 
-    const int modelSlot = accessory->parentModel;
-    // x64 RVA 0xA19F3: -1 is the unattached sentinel.
-    if (modelSlot == -1)
-        return;
-    auto* model = app->ModelSlot(modelSlot);
-    auto* bones = model->boneTable;
-    const int boneIndex = std::max(accessory->parentBone, 0);
-    auto* bone = &bones[boneIndex];
-    d3dx::Api::translation(&part, bone->position[0], bone->position[1], bone->position[2]);
-    d3dx::Api::multiply(world, world, &part);
-    d3dx::Api::multiply(world, world, reinterpret_cast<Matrix*>(bone->matInit));
+    if (accessory.parentModel != -1) {
+        const auto* model = app.ModelSlot(accessory.parentModel);
+        const auto& bone = model->boneTable[std::max(accessory.parentBone, 0)];
+        D3DXMatrixTranslation(&part, bone.position[0], bone.position[1], bone.position[2]);
+        D3DXMatrixMultiply(&world, &world, &part);
+        const auto parent = d3dx::LoadMatrix(bone.matInit);
+        D3DXMatrixMultiply(&world, &world, &parent);
+    }
+    return world;
+}
+
+D3DXMATRIX BindAccessoryLight(ID3DXEffect& effect, const D3DXMATRIX& world, const MMDApp& app) {
+    const D3DXMATRIX light(app.LightViewProjection());
+    D3DXMATRIX projected;
+    D3DXMatrixMultiply(&projected, &world, &light);
+    effect.SetMatrix("matLightViewProj", &projected);
+    return projected;
+}
+
+void BindAccessoryTransforms(ID3DXEffect& effect, MMDApp& app, const mdl::AccessoryRecord& accessory) {
+    auto world = AccessoryPlacement(app, accessory);
+    BindAccessoryLight(effect, world, app);
+    const D3DXMATRIX camera(app.WorldViewProjection());
+    D3DXMATRIX projected;
+    D3DXMatrixMultiply(&projected, &world, &camera);
+    effect.SetMatrix("matWorldViewProj", &projected);
+
+    // Both projections include translation. Lighting uses the linear part only.
+    world._41 = world._42 = world._43 = 0.0f;
+    effect.SetMatrix("matWorld", &world);
+    const float inverseScale = 1.0f / (accessory.scale * 10.0f);
+    D3DXMATRIX rotation, transform;
+    D3DXMatrixScaling(&transform, inverseScale, inverseScale, inverseScale);
+    D3DXMatrixMultiply(&rotation, &transform, &world);
+    effect.GetMatrix("matRotate", &transform);
+    D3DXMatrixMultiply(&rotation, &rotation, &transform);
+    effect.SetMatrix("matWRotate", &rotation);
 }
 
 // Faithful transcription of sub_4C4A10's per-material texture setup
@@ -207,12 +222,11 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
     if (device == nullptr)
         return;
 
-    Matrix base;
-    Matrix world;
-    device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&base));
-    AccessoryPlacement(app, accessory, &world);
-    d3dx::Api::multiply(&world, &world, &base);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
+    D3DXMATRIX base;
+    device->GetTransform(D3DTS_WORLD, &base);
+    auto world = AccessoryPlacement(*app, *accessory);
+    D3DXMatrixMultiply(&world, &world, &base);
+    device->SetTransform(D3DTS_WORLD, &world);
     device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
     device->SetRenderState(D3DRS_DESTBLEND, !projectedGroundShadow && accessory->additiveBlend != 0
                                                 ? D3DBLEND_ONE
@@ -255,7 +269,7 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
     // 0x4C50FD..0x4C5141: color write off, world restore - and no texture
     // unbinding (the original leaves the last bindings in place).
     device->SetRenderState(static_cast<D3DRENDERSTATETYPE>(143), FALSE);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&base));
+    device->SetTransform(D3DTS_WORLD, &base);
 }
 
 void SelectEffectTechnique(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
@@ -677,15 +691,11 @@ void RenderAccessoriesProjectedGroundShadowGeometry(MMDApp* app) {
     const D3DMATERIAL9 shadowMaterial = app->ProjectedShadowMaterial();
     device->SetMaterial(&shadowMaterial);
     device->SetTexture(0, app->ProjectedShadowRestoreTexture());
-    // x64 0x7FF7CB4C06FF: after the accessory projection loop and SetMaterial/SetTexture reset
-    // (0x7FF7CB4C06A5..0x7FF7CB4C06DD), before the model-shadow walk (0x7FF7CB4C0710..),
-    // rewrite ALPHABLENDENABLE according to "transparent ground shadow(&T)" (app+0x9FCA2).
-    // The pass preamble does not write RS(27). This byte is projectedShadowBlendEnabled in PMM files
-    // (save site 0x7FF7CB498408).
+    // The model shadow walk inherits this blend state even with no visible accessories.
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, app->ProjectedShadowBlendEnabled());
 }
 
-void RenderAccessoriesShadow(MMDApp* app) { // 0x4C52D0
+void RenderAccessoriesShadow(MMDApp* app) {
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
     ID3DXEffect* effect = sub->effect;
@@ -696,13 +706,9 @@ void RenderAccessoriesShadow(MMDApp* app) { // 0x4C52D0
         if (accessory == nullptr || accessory->visible == 0 || accessory->shadowEnabled == 0 ||
             accessory->additiveBlend != 0)
             continue;
-        Matrix world;
-        Matrix light;
-        AccessoryPlacement(app, accessory, &world);
-        d3dx::Api::multiply(&light, &world,
-                             reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
-        fx::SetMatrix(effect, "matLightViewProj", &light);
-        fx::SetMatrix(effect, "matWorldViewProj", &light);
+        const auto world = AccessoryPlacement(*app, *accessory);
+        const auto light = BindAccessoryLight(*effect, world, *app);
+        effect->SetMatrix("matWorldViewProj", &light);
         D3DMATERIAL9 material{};
         material.Diffuse.a = 1.0f;
         material.Specular.a = 1.0f;
@@ -717,7 +723,7 @@ void RenderAccessoriesShadow(MMDApp* app) { // 0x4C52D0
         accessory->currentMaterial = -1;
         for (DWORD i = 0; i < count; ++i) {
             ++accessory->currentMaterial;
-            if (materials[i].Diffuse.a != 0.9800000190734863f)
+            if (materials[i].Diffuse.a != 0.98f)
                 mme::DrawAccessorySubset(app, accessory, i);
         }
         fx::EndPass(effect);
@@ -761,31 +767,7 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
         app->ActiveRenderPass() = AccessoryRenderPass::Effect;
         device->SetTexture(0, sub->hdrTexture);
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-        Matrix world;
-        Matrix value;
-        AccessoryPlacement(app, accessory, &world);
-        d3dx::Api::multiply(&value, &world,
-                             reinterpret_cast<const Matrix*>(&app->LightViewProjection()));
-        fx::SetMatrix(effect, "matLightViewProj", &value);
-        d3dx::Api::multiply(&value, &world,
-                             reinterpret_cast<const Matrix*>(&app->WorldViewProjection()));
-        fx::SetMatrix(effect, "matWorldViewProj", &value);
-        // x64 RVA DE222..DE244 clears translation after preparing both
-        // projections. The lighting matrices contain rotation and scale only.
-        world.m[3][0] = world.m[3][1] = world.m[3][2] = 0.0f;
-        fx::SetMatrix(effect, "matWorld", &world);
-        Matrix inverseScale;
-        const float inv = 1.0f / (accessory->scale * 10.0f);
-        d3dx::Api::scaling(&inverseScale, inv, inv, inv);
-        d3dx::Api::multiply(&value, &inverseScale, &world);
-        // x64 0x7FF7CB4FE29F: "matRotate" goes through slot 39, GetMatrix -
-        // the original reads the parameter (set from ViewRotationTransform
-        // by the effect pass head, model_renderers.cpp 0x7FF7CB4C22FD)
-        // back into the buffer between the two multiplies; it is not a
-        // transpose write (SetMatrixTranspose is the untouched slot 44).
-        fx::GetMatrix(effect, "matRotate", &inverseScale);
-        d3dx::Api::multiply(&value, &value, &inverseScale);
-        fx::SetMatrix(effect, "matWRotate", &value);
+        BindAccessoryTransforms(*effect, *app, *accessory);
         device->SetRenderState(D3DRS_DESTBLEND,
                                accessory->additiveBlend != 0 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
 

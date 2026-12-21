@@ -11,6 +11,7 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <shellapi.h>
+#include <d3d9.h>
 
 #include "mikudancestudio/charset_conv.hpp"
 #include "mikudancestudio/frame_edit.hpp"
@@ -276,11 +277,15 @@ ULONG DownsampleCaptureSurface(MMDApp*);                      // VA 0x00425970
 void DrawAccessoryDebug(MMDApp*);                             // VA 0x00420F30
 void DrawPhysicsCollisionDebug(PhysicsScene*);                // VA 0x00406950
 void DrawBoneOperationAxis(MMDApp*, const mdl::ModelRecord*, const float[16]); // VA 0x0042DB10
-void SetupFrameWorldTransform(MMDApp*);            // VA 0x0046B185..0x0046BC20
-bool UseEffectModelRenderer(MMDApp*);              // gate at VA 0x0046DD9A
-void RenderShadowMap(MMDApp*, const float[16]);    // VA 0x00426CD0
-void RenderModelsFixed(MMDApp*);                   // VA 0x00425D20
-void RenderModelsEffect(MMDApp*, const float[16]); // VA 0x004277E0
+struct FrameTransforms {
+    D3DMATRIX world;
+    D3DMATRIX view;
+};
+FrameTransforms SetupFrameWorldTransform(MMDApp*);
+bool UseEffectModelRenderer(MMDApp*);
+void RenderShadowMap(MMDApp*, const FrameTransforms&);
+void RenderModelsFixed(MMDApp*, const D3DMATRIX& world);
+void RenderModelsEffect(MMDApp*, const D3DMATRIX& world);
 void RenderAccessoriesFixed(MMDApp*);              // VA 0x004C4A10
 void RenderAccessoriesFixedRange(MMDApp*, int, int);
 void RenderAccessoriesProjectedGroundShadowGeometry(MMDApp*);

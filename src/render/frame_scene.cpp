@@ -313,12 +313,10 @@ void RenderFrameScene(MMDApp* app) {
     if (device == nullptr)
         return;
 
-    SetupFrameWorldTransform(app);
+    const auto frame = SetupFrameWorldTransform(app);
     UpdateFrameStereo(app);
     PrepareFrameSpriteOverlay(app); // 0x46BD79, after transform setup
-    D3DMATRIX frameWorld{};
-    device->GetTransform(D3DTS_WORLD, &frameWorld);
-    const float* world = &frameWorld.m[0][0];
+    const float* world = &frame.world._11;
 
     // 0x46DB41: the whole block - per-model VB update (inner gate
     // app+0xA0665 == 0) AND the Clear - runs only when app+0xA0D6C
@@ -348,15 +346,15 @@ void RenderFrameScene(MMDApp* app) {
         return;
 
     if (UseEffectModelRenderer(app))
-        RenderShadowMap(app, world);
+        RenderShadowMap(app, frame);
 
     // A callback can request another pass and change the renderer between passes.
     while (app->state.renderPassCount > 0) {
         --app->state.renderPassCount;
         if (UseEffectModelRenderer(app))
-            RenderModelsEffect(app, world);
+            RenderModelsEffect(app, frame.world);
         else
-            RenderModelsFixed(app);
+            RenderModelsFixed(app, frame.world);
     }
 
     ComposeSelfShadow(app, sub, device);

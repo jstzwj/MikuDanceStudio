@@ -467,8 +467,11 @@ void TestColorAndOrder() {
     other->comboSelIndex = 0;
     f.app->ModelSlot(1) = other.get();
     f.app->WireframeRenderingEnabled() = 1;
+    D3DMATRIX frame{};
+    frame._11 = frame._22 = frame._33 = frame._44 = 1.0f;
+    frame._41 = 3.25f;
     f.device.draws.clear();
-    RenderModelsFixed(f.app.get());
+    RenderModelsFixed(f.app.get(), frame);
     Check(f.device.draws.size() == 2 && f.device.draws[0].object == 0 &&
               f.device.draws[1].object == 1 && f.app->ActiveRenderObject() == nullptr &&
               f.device.states[D3DRS_FILLMODE] == D3DFILL_SOLID &&
@@ -477,9 +480,17 @@ void TestColorAndOrder() {
     other->comboSelIndex = f.model->comboSelIndex;
     other->loadComplete = 0;
     f.device.draws.clear();
-    RenderModelsFixed(f.app.get());
+    RenderModelsFixed(f.app.get(), frame);
     Check(f.device.draws.empty() && !f.app->ActiveRenderObject(),
           "an unloaded first match still occupies its display order");
+
+    f.app->GroundShadowEnabled() = 1;
+    f.app->PlaybackActive() = 1;
+    f.app->LightDirection()[1] = -1.0f;
+    f.device.transforms[D3DTS_WORLD]._41 = -12.0f;
+    RenderModelsFixed(f.app.get(), frame);
+    Check(std::memcmp(&f.device.transforms[D3DTS_WORLD], &frame, sizeof frame) == 0,
+          "ground shadow restores the supplied frame world after a device transform change");
 }
 void TestAccessoryEffectInputs() {
     Fixture f;
@@ -531,6 +542,18 @@ void TestAccessoryEffectInputs() {
     Check(mesh.draws == 1 && accessory.currentMaterial == -1 &&
               f.app->ActiveRenderObject() == nullptr,
           "accessory submission restores its cursor and active identity");
+
+    f.app->LightViewProjection()._11 = 2;
+    f.app->LightViewProjection()._41 = 7;
+    RenderAccessoriesShadow(f.app.get());
+    const auto& light = f.effect.matrices.at("matLightViewProj");
+    Check(mesh.draws == 2 && light._11 == 10 && light._41 == 13 &&
+              std::memcmp(&light, &projection, sizeof light) == 0,
+          "accessory depth uses placement times light VP for both effect matrices");
+    material.Diffuse.a = 0.98f;
+    RenderAccessoriesShadow(f.app.get());
+    Check(mesh.draws == 2 && accessory.currentMaterial == -1 && !f.app->ActiveRenderObject(),
+          "depth pass skips the 0.98 alpha marker and releases the accessory");
 }
 }
 int main() {

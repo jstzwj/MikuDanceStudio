@@ -1,4 +1,5 @@
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/d3d_wrapper.hpp"
 
@@ -9,7 +10,6 @@
 #include <memory>
 
 namespace mikudancestudio {
-void SetupFrameWorldTransform(MMDApp* app);
 void PostModelReload(MMDApp* app);
 }
 
@@ -270,13 +270,16 @@ int main() {
         if (test.flags & Reload)
             PostModelReload(app.get());
 
-        SetupFrameWorldTransform(app.get());
+        const auto frame = SetupFrameWorldTransform(app.get());
         const auto check = [&](bool ok, const char* field) {
             if (!ok) {
                 ++failures;
                 std::fprintf(stderr, "%s: %s\n", test.name, field);
             }
         };
+        check(std::memcmp(&frame.world, &capture.world, sizeof frame.world) == 0 &&
+                  std::memcmp(&frame.view, &capture.view, sizeof frame.view) == 0,
+              "frame and device transforms agree");
         check(EqualMatrix(capture.world, MakeMatrix(test.worldBasis, test.worldTranslation)),
               "world");
         const float viewTranslation[] = {-test.eye[0], -test.eye[1], -test.eye[2]};

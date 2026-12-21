@@ -210,6 +210,23 @@ void CheckFileTextures(IDirect3DDevice9* device, const std::filesystem::path& di
 struct ScriptDevice : SnapshotDeviceFixture {
     ScriptDevice() : SnapshotDeviceFixture(nullptr) {}
     ~ScriptDevice() { mme::MmeEngineClearCaches(); }
+    D3DMATRIX world{}, view{}, projection{};
+    D3DLIGHT9 light{};
+    HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE state, D3DMATRIX* matrix) override {
+        switch (state) {
+        case D3DTS_WORLD: *matrix = world; break;
+        case D3DTS_VIEW: *matrix = view; break;
+        case D3DTS_PROJECTION: *matrix = projection; break;
+        default: return D3DERR_INVALIDCALL;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetLight(DWORD index, D3DLIGHT9* value) override {
+        if (index != 0)
+            return D3DERR_INVALIDCALL;
+        *value = light;
+        return S_OK;
+    }
     struct ClearCall {
         DWORD flags;
         D3DCOLOR color;
@@ -258,9 +275,79 @@ struct ScriptDevice : SnapshotDeviceFixture {
     }
 };
 
+void CheckMatrixBindings(ScriptDevice& device, mme::ModelData& model, mme::MaterialBinding& binding) {
+    D3DXMATRIX frame, view, projection, local;
+    D3DXMatrixRotationY(&frame, 0.37f);
+    frame._41 = 3.25f;
+    frame._43 = -1.8f;
+    D3DXMatrixRotationX(&view, -0.28f);
+    view._43 = 12.3f;
+    D3DXMatrixPerspectiveFovLH(&projection, 0.59f, 1.6f, 0.1f, 700.0f);
+    device.world = frame;
+    device.view = view;
+    device.projection = projection;
+    device.light.Direction = {2, -3, 1};
+    auto& scene = mme::g_sceneTransforms;
+    scene.captureCamera(device);
+    D3DXMatrixRotationZ(&scene.light.view, 0.43f);
+    D3DXMatrixScaling(&scene.light.projection, 0.1f, 0.1f, 0.03f);
+    D3DXMatrixMultiply(&scene.light.viewProjection, &scene.light.view, &scene.light.projection);
+
+    D3DXMatrixRotationZ(&local, -0.78f);
+    local._42 = 6.8f;
+    auto& snap = model.snapshot();
+    snap.model_world = local;
+    auto* effect = binding.effect;
+    D3DXMATRIX inverse, worldView, cameraVP, expected, alternate;
+    D3DXMatrixInverse(&inverse, nullptr, &frame);
+    D3DXMatrixMultiply(&worldView, &frame, &view);
+    D3DXMatrixMultiply(&cameraVP, &worldView, &projection);
+
+    // Effect draws supply their own light WVP, independent of the frame's light VP.
+    D3DXMATRIX captured;
+    D3DXMatrixTranslation(&captured, 8, -2, 5);
+    snap.light_view_projection = captured;
+    mme::MmeBindFrameParameters(&model, &binding, nullptr);
+    mme::MmeBindModelParameters(&model, &binding, snap);
+    const auto checkMatrix = [&](const char* name, const D3DXMATRIX& value) {
+        D3DXMATRIX actual;
+        Check(effect->GetMatrix(name, &actual) == S_OK &&
+              std::memcmp(&actual, &value, sizeof value) == 0, name);
+    };
+    checkMatrix("CameraView", worldView);
+    checkMatrix("CameraProj", projection);
+    checkMatrix("VP", cameraVP);
+    D3DXMatrixMultiply(&expected, &local, &cameraVP);
+    D3DXMatrixMultiply(&alternate, &local, &worldView);
+    D3DXMatrixMultiply(&alternate, &alternate, &projection);
+    Check(std::memcmp(&expected, &alternate, sizeof expected) != 0,
+          "Test inputs must distinguish the two WVP evaluation orders");
+    checkMatrix("WVP", expected);
+    D3DXMatrixMultiply(&expected, &local, &worldView);
+    D3DXMatrixInverse(&expected, nullptr, &expected);
+    D3DXMatrixTranspose(&expected, &expected);
+    checkMatrix("Normal", expected);
+    D3DXMatrixMultiply(&expected, &local, &scene.light.view);
+    checkMatrix("LightWV", expected);
+    checkMatrix("LightProj", scene.light.projection);
+    checkMatrix("ShadowWVP", captured);
+    D3DXVECTOR3 direction(2, -3, 1);
+    D3DXVec3TransformNormal(&direction, &direction, &inverse);
+    float position[4]{};
+    Check(effect->GetFloatArray("LightPos", position, 4) == S_OK, "LightPos");
+    Check(position[0] == -direction.x && position[1] == -direction.y &&
+          position[2] == -direction.z && position[3] == 0, "Light position retains magnitude");
+}
+
 void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& directory) {
     const auto path = directory / "parameters.fx";
     Write(path, R"fx(
+        float4x4 CameraView : VIEW;
+        float4x4 CameraProj : PROJECTION;
+        float4x4 Normal : WORLDVIEWINVERSETRANSPOSE;
+        float4x4 LightWV : WORLDVIEW < string Object = "Light"; >;
+        float4x4 LightProj : PROJECTION < string Object = "Light"; >;
+        float4 LightPos : POSITION < string Object = "Light"; >;
         float4x4 W : WORLD;
         float4x4 MatWorld;
         float4x4 matWorldViewProj;
@@ -344,12 +431,12 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     snap.effect_world = lightWorld;
     snap.rotation = shadow;
     snap.light_view_projection = lightWorld;
-    mme::g_worldViewMatrix = camera;
-    mme::g_viewProjMatrix = projection;
-    mme::g_lightViewProjMatrix = shadow;
-    mme::g_cachedLight.Diffuse = {0.5f, 0.25f, 0.0f, 0.125f};
-    mme::g_invWorldAtBegin = mme::ObjectPlanState::Identity();
-    mme::g_cachedLight.Direction = {0, -3, 0};
+    mme::g_sceneTransforms.camera.view = camera;
+    mme::g_sceneTransforms.camera.viewProjection = projection;
+    mme::g_sceneTransforms.light.viewProjection = shadow;
+    mme::g_sceneTransforms.deviceLight.Diffuse = {0.5f, 0.25f, 0.0f, 0.125f};
+    mme::g_sceneTransforms.world.inverse = mme::ObjectPlanState::Identity();
+    mme::g_sceneTransforms.deviceLight.Direction = {0, -3, 0};
     mme::g_mouseX = 0.375f;
     mme::g_mouseY = -0.625f;
     auto matrix = [&](const char* name) {
@@ -480,6 +567,7 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     accessory.parentModel = -1;
     mme::MmeBindFrameParameters(&child, &binding, nullptr);
     Check(matrix("ParentBone")._41 == 0, "detach clears the previous bone transform");
+    CheckMatrixBindings(*device, model, binding);
     mme::g_context = nullptr;
     mikudancestudio::g_Block = nullptr;
 }

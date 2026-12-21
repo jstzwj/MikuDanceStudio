@@ -51,18 +51,17 @@ void CaptureEffect(const ModelData& model, ID3DXEffect& effect, RenderSnapshot& 
 
 void CaptureFixedFunction(const ModelData& model, RenderSnapshot& snap)
 {
-    D3DMATRIX world{};
+    D3DXMATRIX world(D3DMATRIX{});
     if (auto* device = model.device())
         device->GetTransform(D3DTS_WORLD, &world);
 
-    const D3DXMATRIX transform(world), inverse(g_invWorldAtBegin), light(g_lightViewProjMatrix);
     D3DXMATRIX local, lightViewProjection;
-    D3DXMatrixMultiply(&local, &transform, &inverse);
+    D3DXMatrixMultiply(&local, &world, &g_sceneTransforms.world.inverse);
+    D3DXMatrixMultiply(&lightViewProjection, &local, &g_sceneTransforms.light.viewProjection);
+    snap.light_view_projection = lightViewProjection;
     snap.model_world = local;
     snap.effect_world = local;
     snap.effect_world._41 = snap.effect_world._42 = snap.effect_world._43 = 0.0f;
-    D3DXMatrixMultiply(&lightViewProjection, &local, &light);
-    snap.light_view_projection = lightViewProjection;
 }
 
 } // namespace

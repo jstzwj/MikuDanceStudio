@@ -72,16 +72,16 @@ std::vector<DWORD> Draw(Fixture& f, MMDApp& app, IDirect3DStateBlock9* initial,
     Hr(f.device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1, 0),
        "clear background image");
     Hr(f.device->BeginScene(), "begin background image");
+    D3DXMATRIX world;
+    D3DXMatrixIdentity(&world);
     if (original) {
-        D3DXMATRIX world;
-        D3DXMatrixIdentity(&world);
 #if defined(_M_X64)
         original->Function<void (*)(MMDApp*, const D3DXMATRIX*)>(0x9FB20)(&app, &world);
 #else
         original->Function<void(__thiscall*)(MMDApp*, D3DMATRIX)>(0x25D20)(&app, world);
 #endif
     } else {
-        RenderModelsFixed(&app);
+        RenderModelsFixed(&app, world);
     }
     Hr(f.device->EndScene(), "end background image");
     auto result = target.Pixels(path);

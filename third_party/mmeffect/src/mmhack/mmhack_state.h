@@ -17,6 +17,7 @@
 #include <list>
 
 #include "mmhack_api.h"
+#include "../scene_transforms.h"
 
 enum class SphereSampler { None, Sphere, Subtexture };
 struct MmhTecDesc {
@@ -123,9 +124,7 @@ struct MmhState {
     std::unordered_map<std::wstring, TextureEntry> texCache;
     std::unordered_map<D3DXHANDLE, const MmhTecDesc*> techniques;
 
-    // --- Light matrices (GetLightViewProjMatrix recomputes on every call) ---------------------
-    D3DMATRIX worldMatrix;                   // DAT_18006e8b0 (GetTransform(D3DTS_WORLDMATRIX(0)))
-    D3DMATRIX worldInverse;                  // DAT_18006e8f0 (D3DXMatrixInverse of world)
+    mme::WorldTransform world;
 };
 extern MmhState g_mmh;
 

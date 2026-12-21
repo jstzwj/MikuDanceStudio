@@ -47,37 +47,35 @@ D3DXMATRIX ParameterMatrix(const SasRuntimeParameter& param, const RenderSnapsho
     // transpose and inverse transpose.
     const int transform = param.semantic & 3;
     const int base = param.semantic - transform;
-    const auto& view = param.light ? g_lightViewMatrix : g_worldViewMatrix;
-    const auto& projection = param.light ? g_lightProjMatrix : g_projMatrix;
-    const auto& viewProjection = param.light ? g_lightViewProjMatrix : g_viewProjMatrix;
+    const auto& space = param.light ? g_sceneTransforms.light : g_sceneTransforms.camera;
     D3DXMATRIX value;
     switch (base) {
-    case kSasWorld:
-        value = snap.model_world;
-        break;
     case kSasView:
-        value = view;
+        value = space.view;
         break;
     case kSasProjection:
-        value = projection;
+        value = space.projection;
         break;
     case kSasViewProjection:
-        value = viewProjection;
+        value = space.viewProjection;
+        break;
+    case kSasWorldView:
+        value = snap.model_world;
+        D3DXMatrixMultiply(&value, &value, &space.view);
         break;
     case kSasWorldViewProjection:
         if (param.light) {
+            // The Z pass has already applied the accessory placement.
             value = snap.light_view_projection;
-            break;
+        } else {
+            value = snap.model_world;
+            D3DXMatrixMultiply(&value, &value, &space.viewProjection);
         }
-        [[fallthrough]];
-    case kSasWorldView: {
-        const D3DXMATRIX world(snap.model_world);
-        const D3DXMATRIX camera(base == kSasWorldView ? view : viewProjection);
-        D3DXMatrixMultiply(&value, &world, &camera);
         break;
-    }
+    case kSasWorld:
     default:
-        return D3DXMATRIX(snap.model_world);
+        value = snap.model_world;
+        break;
     }
     if (transform & 1)
         D3DXMatrixInverse(&value, nullptr, &value);
@@ -89,16 +87,15 @@ D3DXMATRIX ParameterMatrix(const SasRuntimeParameter& param, const RenderSnapsho
 D3DXVECTOR4 SceneVector(bool light, bool position)
 {
     if (light) {
-        D3DXVECTOR3 direction(g_cachedLight.Direction.x, g_cachedLight.Direction.y,
-                              g_cachedLight.Direction.z);
-        const D3DXMATRIX inverseWorld(g_invWorldAtBegin);
-        D3DXVec3TransformNormal(&direction, &direction, &inverseWorld);
+        const auto& source = g_sceneTransforms.deviceLight.Direction;
+        D3DXVECTOR3 direction(source.x, source.y, source.z);
+        D3DXVec3TransformNormal(&direction, &direction, &g_sceneTransforms.world.inverse);
         if (position)
             return D3DXVECTOR4(-direction.x, -direction.y, -direction.z, 0.0f);
         D3DXVec3Normalize(&direction, &direction);
         return D3DXVECTOR4(direction.x, direction.y, direction.z, 0.0f);
     }
-    D3DXMATRIX camera(g_worldViewMatrix);
+    D3DXMATRIX camera(g_sceneTransforms.camera.view);
     D3DXMatrixInverse(&camera, nullptr, &camera);
     if (position)
         return D3DXVECTOR4(camera._41, camera._42, camera._43, 1.0f);
@@ -110,13 +107,13 @@ D3DXVECTOR4 SceneVector(bool light, bool position)
 D3DLIGHT9 DeviceLight(IDirect3DDevice9* device)
 {
     D3DLIGHT9 light{};
-    return device && SUCCEEDED(device->GetLight(0, &light)) ? light : g_cachedLight;
+    return device && SUCCEEDED(device->GetLight(0, &light)) ? light : g_sceneTransforms.deviceLight;
 }
 
 D3DLIGHT9 DrawLight(const ModelData& model, int drawType)
 {
     const bool accessory = model.kind() == 0;
-    D3DLIGHT9 light = g_cachedLight;
+    D3DLIGHT9 light = g_sceneTransforms.deviceLight;
     if (drawType == MMH_DRAW_NORMAL_NOSELFSHADOW || drawType == MMH_DRAW_SHADOW) {
         light = DeviceLight(model.device());
         if (accessory && drawType == MMH_DRAW_NORMAL_NOSELFSHADOW) {
@@ -381,7 +378,7 @@ void MmeBindFrameParameters(ModelData* model, MaterialBinding* binding, ModelDat
         case kSasDiffuse:
         case kSasAmbient:
         case kSasSpecular:
-            SetVector(effect, param, LightColor(g_cachedLight, id));
+            SetVector(effect, param, LightColor(g_sceneTransforms.deviceLight, id));
             break;
         case kSasTime:         effect.SetFloat(h, g_effectTime.time); break;
         case kSasElapsedTime:  effect.SetFloat(h, g_effectTime.elapsed); break;

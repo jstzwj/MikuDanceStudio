@@ -451,18 +451,8 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
     DrawAxisMesh(app->state.axisMeshObject, app);
 }
 
-void SetupFrameWorldTransform(MMDApp* app) {
-    Matrix translation;
-    Matrix rotationX;
-    Matrix rotationY;
-    Matrix rotationZ;
-    Matrix rotation;
-    Matrix attachment;
-    Identity(&attachment);
-
-    // x86 0x46B2CF / x64 RVA 0x277F8:
-    // model editing keeps its reference pivot unless Track selects the
-    // camera path (playback, or the camera's own parent model is selected).
+FrameTransforms SetupFrameWorldTransform(MMDApp* app) {
+    // In model editing the pivot follows the selected bone unless Track takes over.
     float focus[3]{};
     const int targetModel = app->CameraParentModel();
     const int targetBone = app->CameraParentBone();
@@ -492,73 +482,62 @@ void SetupFrameWorldTransform(MMDApp* app) {
         if (selected >= 0)
             BoneWorldPosition(model->boneTable[selected], focus);
     }
-    d3dx::Api::translation(&translation, -focus[0], -focus[1], -focus[2]);
+    D3DXMATRIX translation, rotation, axis, attachment;
+    D3DXMatrixTranslation(&translation, -focus[0], -focus[1], -focus[2]);
+    D3DXMatrixRotationY(&rotation, app->CameraYaw());
+    D3DXMatrixRotationX(&axis, app->CameraPitch());
+    D3DXMatrixMultiply(&rotation, &rotation, &axis);
+    D3DXMatrixRotationZ(&axis, app->CameraRoll());
+    D3DXMatrixMultiply(&rotation, &rotation, &axis);
 
-    d3dx::Api::rotY(&rotationY, app->CameraYaw());
-    d3dx::Api::rotX(&rotationX, app->CameraPitch());
-    d3dx::Api::multiply(&rotation, &rotationY, &rotationX);
-    d3dx::Api::rotZ(&rotationZ, app->CameraRoll());
-    d3dx::Api::multiply(&rotation, &rotation, &rotationZ);
-
+    D3DXMatrixIdentity(&attachment);
     if (app->state.followCameraEnabled != 0 || app->CameraMode() != 0) {
         if (targetModel >= 0 && app->CameraAttachmentTransformSuppressed() == 0) {
-            // x86 0x46B91F / x64 RVA 0x27A80: transpose the bone's
-            // rotation only. The saved free-view basis is not overwritten.
+            // A tracked bone contributes only its transposed rotation.
             const auto& bone = app->ModelSlot(targetModel)->boneTable[targetBone];
             for (int row = 0; row < 3; ++row)
                 for (int col = 0; col < 3; ++col)
                     attachment.m[row][col] = bone.matInit[col * 4 + row];
         } else {
-            // x86 0x46BAB1 / x64 RVA 0x27C72 also clears the saved basis,
-            // so subsequently disabling Track cannot reuse a stale parent.
-            std::memcpy(&app->CameraAttachmentBasis(), &attachment, sizeof(attachment));
+            app->CameraAttachmentBasis() = attachment;
         }
     } else {
-        std::memcpy(&attachment, &app->CameraAttachmentBasis(), sizeof(attachment));
+        attachment = app->CameraAttachmentBasis();
     }
-    d3dx::Api::multiply(&rotation, &attachment, &rotation);
-    std::memcpy(&app->ViewRotationTransform(), &rotation, sizeof(rotation));
+    D3DXMatrixMultiply(&rotation, &attachment, &rotation);
+    app->ViewRotationTransform() = rotation;
 
-    const float* const timelineDirection = app->LightDirection();
-    D3DVECTOR& deviceDirection = app->SceneLight().Direction;
-    deviceDirection.x = timelineDirection[0] * rotation.m[0][0] +
-                        timelineDirection[1] * rotation.m[1][0] +
-                        timelineDirection[2] * rotation.m[2][0];
-    deviceDirection.y = timelineDirection[0] * rotation.m[0][1] +
-                        timelineDirection[1] * rotation.m[1][1] +
-                        timelineDirection[2] * rotation.m[2][1];
-    deviceDirection.z = timelineDirection[0] * rotation.m[0][2] +
-                        timelineDirection[1] * rotation.m[1][2] +
-                        timelineDirection[2] * rotation.m[2][2];
-
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
+    const float* light = app->LightDirection();
+    const auto component = [&](int column) {
+        return (rotation.m[1][column] * light[1] + rotation.m[0][column] * light[0]) +
+               rotation.m[2][column] * light[2];
+    };
+    app->SceneLight().Direction = {component(0), component(1), component(2)};
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
     device->SetLight(0, &app->SceneLight());
-    Matrix world;
-    d3dx::Api::multiply(&world, &translation, &rotation);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
 
-    // 0x46BC20..0x46BC9F: the alternate projection used by the orthographic
-    // view mode.  The normal perspective projection remains the one written
-    // by RefreshMainWindowViewport.
+    D3DXMATRIX world;
+    D3DXMatrixMultiply(&world, &translation, &rotation);
+    device->SetTransform(D3DTS_WORLD, &world);
+
+    // The viewport supplies the perspective projection. Orthographic mode overrides it.
     if (app->state.cameraPerspective != 0) {
-        Matrix projection{};
-        projection.m[0][0] = -2.0f / app->CameraDistance();
-        projection.m[1][1] = sub->aspectRatio * projection.m[0][0];
-        projection.m[2][2] = 0.0013f;
-        projection.m[3][3] = 1.0f;
-        device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
+        D3DMATRIX projection{};
+        projection._11 = -2.0f / app->CameraDistance();
+        projection._22 = projection._11 * renderer->aspectRatio;
+        projection._33 = 0.0013f;
+        projection._44 = 1.0f;
+        device->SetTransform(D3DTS_PROJECTION, &projection);
     }
 
-    // 0x46BCAA..0x46BD72: MMD keeps camera translation in the world matrix
-    // and still installs this fixed +Z look-at view.  Omitting it leaves the
-    // D3D identity view active, moving the horizon and clipping the Y axis.
-    const float eye[3] = {app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance()};
-    const float at[3] = {eye[0], eye[1], eye[2] + 80.0f};
-    const float up[3] = {0.0f, 1.0f, 0.0f};
-    Matrix view;
-    d3dx::Api::lookAtLH(&view, eye, at, up);
-    device->SetTransform(D3DTS_VIEW, reinterpret_cast<const D3DMATRIX*>(&view));
+    const D3DXVECTOR3 eye(app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance());
+    const D3DXVECTOR3 target(eye.x, eye.y, eye.z + 80.0f);
+    const D3DXVECTOR3 up(0.0f, 1.0f, 0.0f);
+    D3DXMATRIX view;
+    D3DXMatrixLookAtLH(&view, &eye, &target, &up);
+    device->SetTransform(D3DTS_VIEW, &view);
+    return {world, view};
 }
 
 } // namespace mikudancestudio

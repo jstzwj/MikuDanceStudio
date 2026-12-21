@@ -438,15 +438,25 @@ int main() {
         REQUIRE_HR(device->SetStreamSource(0, vb.p, 0, sizeof(Vertex)));
         REQUIRE_HR(device->SetIndices(ib.p));
         snap.start_index = 1;
-        mme::g_invWorldAtBegin = mme::ObjectPlanState::Identity();
-        mme::g_lightViewProjMatrix = mme::ObjectPlanState::Identity();
-        auto world = mme::ObjectPlanState::Identity();
-        world._41 = 3;
-        REQUIRE_HR(device->SetTransform(D3DTS_WORLD, &world));
+        D3DXMATRIX frame, draw, inverse, local, expected;
+        D3DXMatrixRotationY(&frame, 0.37f);
+        frame._41 = 3.25f;
+        REQUIRE_HR(device->SetTransform(D3DTS_WORLD, &frame));
+        auto& scene = mme::g_sceneTransforms;
+        scene.captureCamera(*device.p);
+        D3DXMatrixRotationZ(&scene.light.viewProjection, 0.43f);
+
+        D3DXMatrixRotationZ(&draw, -0.78f);
+        draw._42 = 6.8f;
+        REQUIRE_HR(device->SetTransform(D3DTS_WORLD, &draw));
         mme::MmeUpdateModelRenderSnapshot(model, snap);
-        check(snap.model_world._41 == 3 && snap.effect_world._41 == 0 &&
-              snap.light_view_projection._41 == 3 && snap.draw_type_index == 3,
-              "Fixed-function capture mixed model, effect and light transforms");
+        D3DXMatrixInverse(&inverse, nullptr, &frame);
+        D3DXMatrixMultiply(&local, &draw, &inverse);
+        D3DXMatrixMultiply(&expected, &local, &scene.light.viewProjection);
+        check(std::memcmp(&snap.model_world, &local, sizeof local) == 0 &&
+              snap.effect_world._41 == 0 && snap.effect_world._42 == 0 && snap.effect_world._43 == 0 &&
+              std::memcmp(&snap.light_view_projection, &expected, sizeof expected) == 0 &&
+              snap.draw_type_index == 3, "Fixed-function model and light transforms");
         mme::MmeBindModelParameters(&model, &binding, snap);
         REQUIRE_HR(effect->GetInt("VertexCount", &count));
         check(count == 3, "Stream size was not retried after binding the mesh");

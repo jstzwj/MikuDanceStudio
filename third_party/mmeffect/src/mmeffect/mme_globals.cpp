@@ -72,19 +72,26 @@ unsigned char      g_engineMipFilterOk = 0;      // DAT_1800d99da
 ID3DXEffect* g_currentEffect = nullptr;                      // DAT_1800d9918
 D3DXHANDLE   g_paramHandles[kParamCount] = { 0 };            // DAT_1800d9b30..DAT_1800d9bb0
 
-// --- cached render state ---
-D3DLIGHT9    g_cachedLight;         // DAT_1800d9890
-D3DMATRIX    g_worldAtBegin;        // DAT_1800d9d30
-D3DMATRIX    g_invWorldAtBegin;     // DAT_1800d9d70
-D3DMATRIX    g_worldViewMatrix;     // DAT_1800d9db0
-D3DMATRIX    g_projMatrix;          // DAT_1800d9df0
-D3DMATRIX    g_viewProjMatrix;      // DAT_1800d9e30
-D3DMATRIX    g_lightViewMatrix;     // DAT_1800d9e70
-D3DMATRIX    g_lightProjMatrix;     // DAT_1800d9eb0
-D3DMATRIX    g_lightViewProjMatrix; // DAT_1800d9ef0
+SceneTransforms g_sceneTransforms;
 
-// --- per-frame flags ---
-unsigned char g_insideModelDraw = 0;   // DAT_1800d99df
+void SceneTransforms::captureCamera(IDirect3DDevice9& device)
+{
+    world.capture(device);
+    device.GetTransform(D3DTS_VIEW, &camera.view);
+    // MMD puts the camera rotation and focus translation in D3DTS_WORLD.
+    D3DXMatrixMultiply(&camera.view, &world.matrix, &camera.view);
+    device.GetTransform(D3DTS_PROJECTION, &camera.projection);
+    D3DXMatrixMultiply(&camera.viewProjection, &camera.view, &camera.projection);
+    device.GetLight(0, &deviceLight);
+}
+
+void SceneTransforms::captureLightOnFirstDraw()
+{
+    if (lightCaptured || GetCurrentDrawType() == 0)
+        return;
+    lightCaptured = true;
+    GetLightViewProjMatrix(&light.view, &light.projection, &light.viewProjection);
+}
 
 EffectTime g_effectTime;
 

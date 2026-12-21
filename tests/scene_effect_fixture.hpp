@@ -241,13 +241,13 @@ Image Draw(Fixture& f, StandardEffect& effect, const D3DXMATRIX& camera,
         }
         Check(turns > 0, "native frame driver must execute at least one turn");
     } else {
-        RenderShadowMap(&app, &world._11);
+        RenderShadowMap(&app, {world, camera});
         image.light = app.LightViewProjection();
         unsigned passes = 0;
         while (app.state.renderPassCount > 0) {
             Check(++passes < 32, "MME render pass convergence");
             --app.state.renderPassCount;
-            RenderModelsEffect(&app, &world._11);
+            RenderModelsEffect(&app, world);
         }
     }
     Hr(mikudancestudio::mme::EndScene(&app, f.device), "effect end scene");

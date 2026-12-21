@@ -47,9 +47,8 @@ D3DXMATRIX LightView(ID3DXEffect& effect)
                              eye.z - light.Direction.z * 50.0f);
     const D3DXVECTOR3 up(0.0f, 0.0f, 1.0f);
     D3DXMATRIX lookAt, view;
-    const D3DXMATRIX world(g_mmh.worldMatrix);
     D3DXMatrixLookAtLH(&lookAt, &origin, &eye, &up);
-    D3DXMatrixMultiply(&view, &world, &lookAt);
+    D3DXMatrixMultiply(&view, &g_mmh.world.matrix, &lookAt);
     return view;
 }
 

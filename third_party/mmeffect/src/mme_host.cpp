@@ -345,10 +345,7 @@ HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
             g_host.objectByOrder[ExpGetAcsOrder(i)] = f->second;
     }
 
-    // World matrix and inverse (used for lighting matrix calculations)
-    device->GetTransform(D3DTS_WORLDMATRIX(0), &g_mmh.worldMatrix);
-    D3DXMatrixInverse(reinterpret_cast<D3DXMATRIX*>(&g_mmh.worldInverse), nullptr,
-                      reinterpret_cast<const D3DXMATRIX*>(&g_mmh.worldMatrix));
+    g_mmh.world.capture(*device);
 
     // Track the current render target (borrowed; not released on destruction, matching the original).
     g_host.trackedRT = nullptr;                  // +0x20 = 0
