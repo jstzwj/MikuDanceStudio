@@ -47,7 +47,6 @@ extern MmeContext* g_context;
 extern SceneTransforms g_sceneTransforms;
 
 extern std::string g_exeDir;
-extern std::string g_iniPath;
 extern bool g_emmAutoSave;
 extern bool g_skipValidation;
 extern bool g_debugMode;

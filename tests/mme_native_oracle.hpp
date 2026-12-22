@@ -20,6 +20,7 @@ public:
     NativeMmeOracle& operator=(const NativeMmeOracle&) = delete;
     void LoadMapping(const std::filesystem::path& path, HWND window);
     void SaveMapping(const std::filesystem::path& path);
+    HWND CreateAssignmentDialog(HWND owner) const;
     void* Module() const;
 };
 

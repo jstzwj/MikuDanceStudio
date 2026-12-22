@@ -1,238 +1,235 @@
-// ini_file.cpp - see ini_file.h
 #include "ini_file.h"
 
 #include <cstdio>
-#include <cctype>
-#include <cstring>
-#include <stdexcept>
+#include <io.h>
+#include <memory>
+#include <string_view>
 
 #include "mme_globals.h"
 #include "mme_log.h"
 
 namespace mme {
-
 namespace {
 
-// Regex patterns used by the original (boost::regex; byte-verified in the PE):
-//   0x1800b52a0 "[;#].*$"           0x1800b52a8 "^\s+|\s+$"
-//   0x1800b52b8 "^\[([^\[\]]+)\]$"  0x1800b52d0 "^([^=\s]+)\s*=\s*(.*)$"
-// They are simple enough to implement as straight-line string scans with
-// identical observable results (documented divergence: no boost dependency).
-// A non-empty line that matches NEITHER the section nor the pair pattern, or
-// a k=v line appearing before any section header, fails the whole load with
-// "Error: failed to load file: <path> (line N):\n  '<raw line>'"
-// (sub_180009080(msg, 1) at LABEL_194, 0x180048b7d-0x180048dc6).
+using File = std::unique_ptr<FILE, decltype(&fclose)>;
 
-// [big-C 59239] UTF-8 BOM bytes compared on the first line.
-const unsigned char kBom[3] = { 0xEF, 0xBB, 0xBF };
-
-// strings_evidence.md section 7 / PE 0x1800b5260, 0x1800b5280.
-const char kErrOpen[]   = "Error: failed to open file ";
-const char kErrLoad[]   = "Error: failed to load file: ";
-
-// PE 0x1800b5338 (English) and 0x1800b52f0 (localized variant; Japanese
-// Shift-JIS, byte-verified in the PE image: 71 bytes incl. NUL =
-// "MikuMikuEffect ver.0.37 " + 0x82CD..0x8142, i.e.
-// JP "does not support this file format.:\n" - NOT a GBK/Chinese string).
-const char kErrFormatEn[] = "MikuMikuEffect ver.0.37 cannot support this file format:\n";
-const char kErrFormatLocal[] =
-    "MikuMikuEffect ver.0.37 "
-    "\x82\xCD\x82\xB1\x82\xCC\x8C\x60\x8E\xAE\x82\xCC\x83\x74\x83\x40\x83\x43\x83\x8B"
-    "\x82\xF0\x83\x54\x83\x7C\x81\x5B\x83\x67\x82\xB5\x82\xC4\x82\xA2\x82\xDC\x82\xB9"
-    "\x82\xF1\x81\x42\x3A\x0A";
-
-std::string TrimCopy(const std::string& s)
+File OpenFile(const char* path, const char* mode)
 {
-    // regex "^\s+|\s+$" replacement equivalent.
-    size_t b = 0;
-    size_t e = s.size();
-    while (b < e && isspace(static_cast<unsigned char>(s[b]))) {
-        ++b;
-    }
-    while (e > b && isspace(static_cast<unsigned char>(s[e - 1]))) {
-        --e;
-    }
-    return s.substr(b, e - b);
+    FILE* file = nullptr;
+    if (path && *path && fopen_s(&file, path, mode) != 0)
+        MmeLogWrite((std::string("Error: failed to open file ") + path).c_str(), 1);
+    return File(file, fclose);
 }
 
-std::string StripComment(const std::string& s)
+void UnsupportedFormat(const char* path, bool mappingVersion)
 {
-    // regex "[;#].*$" replacement: cut at the first ';' or '#'.
-    size_t cut = s.find_first_of(";#");
-    if (cut == std::string::npos) {
-        return s;
+    MmeLogWrite((std::string("Error: failed to load file: ") + path).c_str(), 0);
+
+    std::string message = "MikuMikuEffect ver.0.37 ";
+    if (MmeIsEnglishUiMode()) {
+        message += mappingVersion ? "cannot support this EMM file format:\n"
+                                  : "cannot support this file format:\n";
+    } else {
+        message += "\x82\xCD\x82\xB1\x82\xCC\x8C\x60\x8E\xAE\x82\xCC";
+        if (mappingVersion)
+            message += "EMM";
+        message += "\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xF0\x83\x54\x83\x7C\x81\x5B"
+                   "\x83\x67\x82\xB5\x82\xC4\x82\xA2\x82\xDC\x82\xB9\x82\xF1\x81\x42:\n";
     }
-    return s.substr(0, cut);
+    message += path;
+    if (MmeLogShouldShowMessageBox(message.c_str()))
+        MessageBoxA(g_mainWindow, message.c_str(), "MikuMikuEffect", MB_ICONERROR);
+}
+
+constexpr std::string_view spaces = " \t\n\v\f\r";
+
+std::string_view Trim(std::string_view text)
+{
+    const auto first = text.find_first_not_of(spaces);
+    if (first == text.npos)
+        return {};
+    return text.substr(first, text.find_last_not_of(spaces) - first + 1);
+}
+
+bool IsSection(std::string_view text)
+{
+    return text.size() >= 3 && text.front() == '[' && text.back() == ']' &&
+           text.find_first_of("[]", 1) == text.size() - 1;
+}
+
+bool SplitEntry(std::string_view text, std::string& key, std::string& value)
+{
+    const auto equals = text.find('=');
+    if (equals == text.npos)
+        return false;
+    const auto name = Trim(text.substr(0, equals));
+    if (name.empty() || name.find_first_of(spaces) != name.npos)
+        return false;
+    key = name;
+    value = Trim(text.substr(equals + 1));
+    return true;
+}
+
+IniFile settings;
+std::string settingsPath;
+
+void SetOption(const char* key, bool& option, bool enabled)
+{
+    if (option == enabled)
+        return;
+    option = enabled;
+    settings.SetString("System", key, enabled ? "true" : "false");
+    if (!settingsPath.empty())
+        settings.Save(settingsPath.c_str());
 }
 
 } // namespace
 
-IniFile::IniFile()
-    : loaded_(false)
+bool IniReader::Read(const char* path)
 {
-    // [big-C 59115] *(undefined2*)(param_1 + 1) = 1;
-    loaded_ = true;
+    auto file = OpenFile(path, "rt");
+    if (!file)
+        return false;
+
+    std::string section;
+    int lineNumber = 0;
+    // Each read counts as a line, including continuations of long records.
+    char line[1024];
+    while (fgets(line, sizeof(line), file.get())) {
+        ++lineNumber;
+        const std::string_view raw(line);
+        if (lineNumber == 1 && raw.substr(0, 3) == "\xEF\xBB\xBF") {
+            UnsupportedFormat(path, false);
+            return false;
+        }
+
+        const auto text = Trim(raw.substr(0, raw.find_first_of(";#")));
+        if (text.empty())
+            continue;
+        if (IsSection(text)) {
+            section = text.substr(1, text.size() - 2);
+            if (OnSection(section))
+                continue;
+        } else {
+            std::string key, value;
+            if (!section.empty() && SplitEntry(text, key, value)) {
+                const auto result = OnEntry(section, key, value);
+                if (result == Result::Accepted)
+                    continue;
+                if (result == Result::UnsupportedVersion) {
+                    UnsupportedFormat(path, true);
+                    return false;
+                }
+            }
+        }
+
+        const std::string message = std::string("Error: failed to load file: ") + path +
+            " (line " + std::to_string(lineNumber) + "):\n  '" + line + "'";
+        MmeLogWrite(message.c_str(), 1);
+        return false;
+    }
+    return !ferror(file.get());
 }
 
 bool IniFile::Load(const char* path)
 {
-    if (path == nullptr) {
-        return false;
-    }
-    path_ = path;
+    sections_.clear();
+    return Read(path);
+}
 
-    // [big-C 59134] fopen_s(&f, path, "rt"); on failure log with MessageBox.
-    FILE* f = nullptr;
-    if (fopen_s(&f, path, "rt") != 0 || f == nullptr) {
-        MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
-        return false;
-    }
-
-    char line[0x400];
-    bool firstLine = true;
-    int lineNo = 0;             // [0x180048065] 1-based counter, bumped per fgets
-    bool haveSection = false;   // original: sections vector (a1+56..a1+64) non-empty
-    std::string currentSection;
-
-    while (fgets(line, sizeof(line), f) != nullptr) {
-        // [big-C 59237-59294] first-line BOM check.
-        if (firstLine) {
-            firstLine = false;
-            const unsigned char* b = reinterpret_cast<const unsigned char*>(line);
-            if (b[0] == kBom[0] && b[1] == kBom[1] && b[2] == kBom[2]) {
-                // [0x18004884a] "Error: failed to load file: <path>" with
-                // showMessageBox = 0 (log only). The localized format message
-                // + path then goes ONLY to a MessageBoxA gated by the shown-
-                // message set [0x180048939-0x1800489e7] - the original never
-                // logs the format message itself.
-                MmeLogWrite((std::string(kErrLoad) + path).c_str(), 0);
-                std::string boxMsg =
-                    std::string(MmeIsEnglishUiMode() ? kErrFormatEn : kErrFormatLocal) + path;
-                if (MmeLogShouldShowMessageBox(boxMsg.c_str())) {
-                    MessageBoxA(g_mainWindow, boxMsg.c_str(), "MikuMikuEffect", MB_ICONERROR);
-                }
-                fclose(f);
-                return false;
-            }
-        }
-
-        ++lineNo;
-        std::string text = TrimCopy(StripComment(line));
-        if (text.empty()) {
-            continue; // [0x1800481cb] empty after comment-strip + trim -> skip
-        }
-
-        // [big-C 59363 / 0x1800481e8] section "^\[([^\[\]]+)\]$": the '+'
-        // requires at least ONE inner character and no '[' / ']' inside, so
-        // "[]" (empty name) does NOT match and falls through to the pair
-        // pattern (which also rejects it -> load error below).
-        if (text.size() >= 3 && text[0] == '[' && text[text.size() - 1] == ']') {
-            bool innerOk = true;
-            for (size_t i = 1; i + 1 < text.size(); ++i) {
-                if (text[i] == '[' || text[i] == ']') {
-                    innerOk = false;
-                    break;
-                }
-            }
-            if (innerOk) {
-                currentSection = text.substr(1, text.size() - 2);
-                sections_[currentSection]; // original pushes a new entry per header
-                haveSection = true;
-                continue;
-            }
-        }
-
-        // [big-C 59368+] pair "^([^=\s]+)\s*=\s*(.*)$": a non-empty
-        // whitespace-free key before the first '=', optional whitespace on
-        // either side of it, the rest is the value.
-        size_t eq = text.find('=');
-        bool pairOk = false;
-        std::string key;
-        std::string value;
-        if (eq != std::string::npos) {
-            key = TrimCopy(text.substr(0, eq));
-            if (!key.empty() && key.find_first_of(" \t\n\v\f\r") == std::string::npos) {
-                value = text.substr(eq + 1);
-                size_t v = 0;
-                while (v < value.size() && isspace(static_cast<unsigned char>(value[v]))) {
-                    ++v;
-                }
-                value.erase(0, v); // "\s*" after the '='
-                pairOk = true;
-            }
-        }
-
-        // [0x1800484d7] a k=v line before any section header (sections vector
-        // empty), or a line matching neither pattern -> LABEL_194
-        // [0x180048b7d-0x180048dc6]: report and fail the whole load. The
-        // original splices the RAW fgets buffer (trailing newline included)
-        // into  "Error: failed to load file: " + path + " (line N):\n  '"
-        // + raw line + "'"  and shows it with sub_180009080(msg, 1).
-        if (!pairOk || !haveSection) {
-            std::string msg = std::string(kErrLoad) + path +
-                              " (line " + std::to_string(lineNo) + "):\n  '" + line + "'";
-            MmeLogWrite(msg.c_str(), 1);
-            fclose(f);
-            return false;
-        }
-
-        // [0x1800492e0] getString linear-scans the stored pairs and returns
-        // the first hit, so a duplicate key keeps its FIRST value
-        // (first-wins). insert() gives exactly that: no overwrite.
-        sections_[currentSection].insert(std::make_pair(key, value));
-    }
-
-    fclose(f);
+bool IniFile::OnSection(const std::string& name)
+{
+    AddSection(name);
     return true;
 }
 
-const std::string& IniFile::GetString(const std::string& section, const std::string& key) const
+IniReader::Result IniFile::OnEntry(const std::string&, const std::string& key,
+                                   const std::string& value)
 {
-    // [big-C 60011-60112 / 0x1800492e0] the original linearly scans the
-    // section entries in document order and, for each entry whose name
-    // matches, scans its pairs; the first (section,key) hit wins. The map
-    // below merges duplicate section names and Load keeps the FIRST value of
-    // duplicate keys (insert, no overwrite), which reproduces the same
-    // first-wins lookups. Falls back to the global empty string when missing.
-    std::map<std::string, std::map<std::string, std::string>>::const_iterator sit =
-        sections_.find(section);
-    if (sit != sections_.end()) {
-        std::map<std::string, std::string>::const_iterator kit = sit->second.find(key);
-        if (kit != sit->second.end()) {
-            return kit->second;
+    sections_.back().Add(key, value);
+    return Result::Accepted;
+}
+
+bool IniFile::Save(const char* path) const
+{
+    auto file = OpenFile(path, "wt");
+    if (!file)
+        return false;
+    for (const auto& section : sections_) {
+        fprintf(file.get(), "[%s]\n", section.name.c_str());
+        for (const auto& [key, value] : section.entries)
+            fprintf(file.get(), "%s = %s\n", key.c_str(), value.c_str());
+        fputc('\n', file.get());
+    }
+    const bool written = !ferror(file.get());
+    return fclose(file.release()) == 0 && written;
+}
+
+IniFile::Section& IniFile::AddSection(const std::string& name)
+{
+    sections_.push_back({name, {}});
+    return sections_.back();
+}
+
+const std::string& IniFile::GetString(const std::string& name, const std::string& key) const
+{
+    for (const auto& section : sections_) {
+        if (section.name != name)
+            continue;
+        for (const auto& entry : section.entries)
+            if (entry.first == key)
+                return entry.second;
+    }
+    static const std::string empty;
+    return empty;
+}
+
+void IniFile::SetString(const std::string& name, const std::string& key, const std::string& value)
+{
+    bool found = false;
+    for (auto& section : sections_) {
+        if (section.name != name)
+            continue;
+        found = true;
+        for (auto& entry : section.entries) {
+            if (entry.first == key) {
+                entry.second = value;
+                return;
+            }
         }
     }
-    static const std::string kEmpty;
-    return kEmpty;
+
+    // A missing key is appended to every section with this name.
+    if (!found)
+        AddSection(name);
+    for (auto& section : sections_)
+        if (section.name == name)
+            section.Add(key, value);
 }
 
-int IniFile::GetInt(const std::string& section, const std::string& key, int defaultValue) const
+void MmeLoadSettings(const std::string& path)
 {
-    // boost::lexical_cast<int> equivalent; the original lets bad_lexical_cast
-    // escape, later phases may keep that contract.
-    try {
-        return std::stoi(GetString(section, key));
-    } catch (const std::exception&) {
-        return defaultValue;
+    settingsPath = path;
+    g_emmAutoSave = true;
+    if (path.empty() || _access_s(path.c_str(), 4) != 0) {
+        settings = {};
+        return;
     }
+    if (!settings.Load(path.c_str()))
+        return;
+    g_emmAutoSave = settings.GetString("System", "EMMAutoSave") == "true";
+    if (settings.GetString("System", "SkipValidation") == "true")
+        g_skipValidation = true;
 }
 
-float IniFile::GetFloat(const std::string& section, const std::string& key, float defaultValue) const
+void MmeSetEmmAutoSave(bool enabled)
 {
-    try {
-        return std::stof(GetString(section, key));
-    } catch (const std::exception&) {
-        return defaultValue;
-    }
+    SetOption("EMMAutoSave", g_emmAutoSave, enabled);
 }
 
-bool MmeIniValueIsTrue(const std::string& value)
+void MmeSetSkipValidation(bool enabled)
 {
-    // [0x1800564a0 L86-101] memcmp(min(len,4), "true") == 0 && len == 4.
-    if (value.size() != 4) {
-        return false;
-    }
-    return memcmp(value.data(), "true", 4) == 0;
+    SetOption("SkipValidation", g_skipValidation, enabled);
 }
 
 } // namespace mme

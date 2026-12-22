@@ -1,9 +1,11 @@
 #include "effect_engine.h"
+#include "ini_file.h"
 #include "mme_abi.h"
 #include "mme_context.h"
 #include "mme_dlg.h"
 #include "mme_globals.h"
 #include "mme_host_api.h"
+#include "mme_native_oracle.hpp"
 #include "mme_ui.h"
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -11,9 +13,15 @@
 #include <commctrl.h>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <wrl/client.h>
+
+extern "C" int OracleInitialize(IDirect3DDevice9*);
+extern "C" void OracleCleanup(IDirect3DDevice9*);
 
 namespace {
 using namespace mme;
@@ -96,7 +104,22 @@ void TestWindows()
     const auto japanese = Popup(main.handle, 101);
     Check(main.command(40001) == 0 && !g_autoReload &&
           !(GetMenuState(japanese, 40001, MF_BYCOMMAND) & MF_CHECKED), "consume auto reload");
+    char directory[MAX_PATH]{};
+    char path[MAX_PATH]{};
+    Check(GetTempPathA(MAX_PATH, directory) && GetTempFileNameA(directory, "mme", 0, path),
+          "temporary settings file");
+    struct SettingsFile {
+        const char* path;
+        ~SettingsFile() { DeleteFileA(path); }
+    } temporary{path};
+    std::ofstream(path) << "[Other]\nA = 1\n[System]\nEMMAutoSave=true\nEMMAutoSave=true\n";
+    MmeLoadSettings(path);
     Check(main.command(40022) == 0 && !g_emmAutoSave, "consume auto save");
+    std::ifstream saved(path, std::ios::binary);
+    Check(std::string(std::istreambuf_iterator<char>(saved), {}) ==
+          "[Other]\r\nA = 1\r\n\r\n[System]\r\nEMMAutoSave = false\r\nEMMAutoSave = true\r\n\r\n",
+          "the main menu rewrites just the first matching key in document order");
+    saved.close();
     Check(main.command(40006) == 0 && !context.effectEnabled, "toggle the Japanese effect command");
     Check(main.command(40004) == forwarded, "reload also reaches the host");
     Check(main.command(260) == forwarded && MmeIsEnglishUiMode(), "switch to English");
@@ -158,7 +181,40 @@ void TestWindows()
     g_context = nullptr;
 }
 
-int TestDevice()
+int TestSettings(IDirect3DDevice9* device, const Window& main, const char* directory, const char* dll)
+{
+    // The reference resolves MMEffect.ini relative to its host executable.
+    wchar_t module[MAX_PATH]{};
+    Check(GetModuleFileNameW(nullptr, module, MAX_PATH) &&
+          std::filesystem::equivalent(std::filesystem::path(module).parent_path(), directory),
+          "settings host must run from the temporary directory");
+    std::unique_ptr<NativeMmeOracle> engine;
+    if (dll)
+        engine = std::make_unique<NativeMmeOracle>(dll);
+    SetMmeOracle(engine.get());
+    struct Session {
+        IDirect3DDevice9* device;
+        ~Session() {
+            OracleCleanup(device);
+            SetMmeOracle(nullptr);
+        }
+    } session{device};
+    Check(OracleInitialize(device) == 1 && !main.restored() && GetMenuItemCount(GetMenu(main.handle)) == 2,
+          "install menus before a standard effect exists");
+
+    main.command(40022);
+    const auto ini = std::filesystem::path(directory) / "MMEffect.ini";
+    std::filesystem::copy_file(ini, ini.parent_path() / "auto-save.ini");
+    const auto dialog = engine ? engine->CreateAssignmentDialog(main.handle)
+                               : MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), main.handle);
+    Check(dialog && GetMenuState(GetMenu(dialog), 40028, MF_BYCOMMAND) != UINT(-1),
+          "open the hidden assignment dialog");
+    SendMessageW(dialog, WM_COMMAND, 40028, 0);
+    DestroyWindow(dialog);
+    return 0;
+}
+
+int TestDevice(const char* directory = nullptr, const char* dll = nullptr)
 {
     Window main, floating;
     auto bar = CreateMenu();
@@ -180,6 +236,8 @@ int TestDevice()
 
     auto* raw = device.Get();
     MmeHostSetMainWindow(main.handle);
+    if (directory)
+        return TestSettings(raw, main, directory, dll);
     Check(Initialize(raw) == 1 && g_context && !g_standardEffect.effect,
           "a missing standard effect leaves a pending device context");
     const auto hook = MmeUiGetKeyboardHook();
@@ -232,7 +290,7 @@ int TestDevice()
 }
 } // namespace
 
-int main(int argc, char**)
+int main(int argc, char** argv)
 {
     auto app = std::make_unique<mikudancestudio::MMDApp>();
     std::memset(&app->state, 0, sizeof app->state);
@@ -248,7 +306,9 @@ int main(int argc, char**)
     MmeHostInitializeRuntime(instance);
     int result = 0;
     try {
-        if (argc > 1)
+        if (argc >= 3 && std::strcmp(argv[1], "--settings") == 0)
+            result = TestDevice(argv[2], argc >= 4 ? argv[3] : nullptr);
+        else if (argc > 1)
             result = TestDevice();
         else
             TestWindows();

@@ -1,5 +1,6 @@
 #include "effect_engine.h"
 #include "emm_manager.h"
+#include "ini_file.h"
 #include "mme_test_runtime.hpp"
 #include "mme_globals.h"
 #include "mme_ui.h"
@@ -19,6 +20,7 @@
 #include <set>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 
 namespace {
 template<class T> struct Com {
@@ -60,6 +62,7 @@ int main() {
         ~Files() {
             std::filesystem::remove(directory / "parent.fx");
             std::filesystem::remove(directory / "child.fx");
+            std::filesystem::remove(directory / "MMEffect.ini");
             std::filesystem::remove(directory);
         }
     } files{directory};
@@ -128,9 +131,9 @@ int main() {
     INITCOMMONCONTROLSEX controls = {sizeof(controls), ICC_LISTVIEW_CLASSES | ICC_TAB_CLASSES};
     InitCommonControlsEx(&controls);
     const auto oldValidation = mme::g_skipValidation;
-    const auto oldIniPath = mme::g_iniPath;
-    mme::g_iniPath.clear();
-    mme::g_skipValidation = 1;
+    const auto ini = (directory / "MMEffect.ini").string();
+    std::ofstream(ini) << "[System]\nSkipValidation=true\nEMMAutoSave=true\n";
+    mme::MmeLoadSettings(ini);
     HWND dialog = mme::MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), window.handle);
     HWND list = GetDlgItem(dialog, 1003);
     HWND tabs = GetDlgItem(dialog, 1002);
@@ -140,7 +143,12 @@ int main() {
           "The menu starts with the engine's validation policy");
     SendMessageW(dialog, WM_COMMAND, 40028, 0);
     check(!mme::g_skipValidation, "Skip Validation changes the policy used by the compiler");
-    mme::g_iniPath = oldIniPath;
+    std::ifstream saved(ini, std::ios::binary);
+    check(std::string(std::istreambuf_iterator<char>(saved), {}) ==
+              "[System]\r\nSkipValidation = false\r\nEMMAutoSave = true\r\n\r\n",
+          "The dialog persists the changed compiler policy and retains auto save");
+    saved.close();
+    mme::MmeLoadSettings({});
     mme::g_skipValidation = oldValidation;
     ListView_SetItemState(list, 1, LVIS_SELECTED, LVIS_SELECTED);
     SendMessageW(dialog, WM_COMMAND, 40006, 0);

@@ -13,6 +13,7 @@ struct EmmObjectRecord {
     bool isModel = true;
     int slot = 0; // Pmd<N> or Acs<N> in display order
     std::string objectPath;
+    std::string key; // References use the exact spelling, including leading zeroes.
 };
 
 struct EmmEffectEntry {

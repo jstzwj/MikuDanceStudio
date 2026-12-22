@@ -325,13 +325,15 @@ void Run() {
     mainTab.reset(pmd, 1);
     Check(pmd->subsetEffects().empty(), "a main material can return to inheritance");
     mme::MmeLogFlush(1);
-    const auto versionError = "MikuMikuEffect ver.0.37 cannot support this EMM file format:\r\n" +
-                              preset + "\r\n";
+    const bool previousLanguage = mme::g_uiJapaneseFlag;
+    mme::g_uiJapaneseFlag = false;
+    const auto versionError = "MikuMikuEffect ver.0.37 cannot support this EMM file format:\n" + preset;
     mme::MmeLogShouldShowMessageBox(versionError.c_str());
     std::ofstream(preset) << "[Info]\nVersion = 4\n[Effect]\nObj = none\nObj.show = false\n";
     Check(!mme::MmeEmdLoad(preset.c_str(), {pmd}) && pmd->shown(),
           "unsupported preset versions cannot replace live assignments");
     mme::MmeLogFlush(0);
+    mme::g_uiJapaneseFlag = previousLanguage;
     std::filesystem::remove(preset);
     std::filesystem::remove(output);
 }

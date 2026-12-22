@@ -6,7 +6,6 @@
 namespace mme {
 
 std::string g_exeDir;
-std::string g_iniPath;
 bool g_emmAutoSave = true;
 bool g_skipValidation = false;
 bool g_debugMode = false;

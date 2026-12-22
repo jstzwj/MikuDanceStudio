@@ -1,9 +1,7 @@
-// emm_manager.cpp - see emm_manager.h for the byte-verified format contract.
 #include "emm_manager.h"
 
 #include <algorithm>
-#include <cctype>
-#include <cstdio>
+#include <charconv>
 #include <cstdlib>
 #include <cstring>
 #include <io.h>
@@ -13,10 +11,12 @@
 #include <regex>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
 #include "effect_engine.h"
+#include "ini_file.h"
 #include "material_bind.h"   // eager binding build / drop
 #include "mme_context.h"
 #include "mme_globals.h"
@@ -31,107 +31,22 @@ namespace mme {
 
 namespace {
 
-// --- Generic IniFile line scanner (FUN_180047BD0; see ini_file.cpp) --------
-const unsigned char kUtf8Bom[3] = { 0xEF, 0xBB, 0xBF };   // [0x1800B52E8]
-
-const char kErrOpen[]   = "Error: failed to open file ";
-const char kErrLoad[]   = "Error: failed to load file: ";
-const char kErrFileFmt[] =
-    "MikuMikuEffect ver.0.37 cannot support this file format:\n";
-const char kErrEmmFmt[] =
-    "MikuMikuEffect ver.0.37 cannot support this EMM file format:\n";
 const char kErrFailedMapping[] =
     "Failed to load effect mapping for the following objects:\n";  // [0x1800B4D30]
 const char kErrMissingFx[] =
     "The following effect files do not exist:\n";                  // [0x1800B4DA0]
 const char kNone[] = "none";                                       // [0x1800B3AB8]
 
-std::string TrimCopy(const std::string& s)
+bool ParseInteger(std::string_view text, int& number)
 {
-    // regex "^\s+|\s+$" [0x1800B52A8]
-    size_t b = 0;
-    size_t e = s.size();
-    while (b < e && isspace(static_cast<unsigned char>(s[b]))) {
-        ++b;
-    }
-    while (e > b && isspace(static_cast<unsigned char>(s[e - 1]))) {
-        --e;
-    }
-    return s.substr(b, e - b);
-}
-
-std::string StripComment(const std::string& s)
-{
-    // regex "[;#].*$" [0x1800B52A0]
-    size_t cut = s.find_first_of(";#");
-    if (cut == std::string::npos) {
-        return s;
-    }
-    return s.substr(0, cut);
-}
-
-// regex "^\[([^\[\]]+)\]$" [0x1800B52B8]
-bool MatchSectionHeader(const std::string& text, std::string* name)
-{
-    if (text.size() < 2 || text[0] != '[' || text[text.size() - 1] != ']') {
-        return false;
-    }
-    for (size_t i = 1; i + 1 < text.size(); ++i) {
-        if (text[i] == '[' || text[i] == ']') {
+    if (!text.empty() && text.front() == '+') {
+        text.remove_prefix(1);
+        if (text.empty() || text.front() == '-')
             return false;
-        }
     }
-    *name = text.substr(1, text.size() - 2);
-    return true;
-}
-
-// regex "^([^=\s]+)\s*=\s*(.*)$" [0x1800B52D0]
-bool MatchKeyValuePair(const std::string& text, std::string* key, std::string* value)
-{
-    size_t eq = text.find('=');
-    if (eq == std::string::npos) {
-        return false;
-    }
-    std::string k = TrimCopy(text.substr(0, eq));
-    if (k.empty() || k.find_first_of(" \t") != std::string::npos) {
-        return false;
-    }
-    *key = k;
-    *value = TrimCopy(text.substr(eq + 1));
-    return true;
-}
-
-// --- boost::lexical_cast<int> (sub_180051450): optional sign, >=1 digit,
-// full consume, no overflow. Anything else "throws" (= returns false).
-bool LexicalCastInt(const std::string& s, int* out)
-{
-    if (s.empty()) {
-        return false;
-    }
-    size_t i = 0;
-    bool negative = false;
-    if (s[0] == '-' || s[0] == '+') {
-        negative = (s[0] == '-');
-        i = 1;
-    }
-    if (i >= s.size()) {
-        return false;
-    }
-    long long value = 0;
-    for (; i < s.size(); ++i) {
-        if (!isdigit(static_cast<unsigned char>(s[i]))) {
-            return false;
-        }
-        value = value * 10 + (s[i] - '0');
-        if (value > 0x7FFFFFFFLL) {
-            return false;
-        }
-    }
-    if (negative) {
-        value = -value;
-    }
-    *out = static_cast<int>(value);
-    return true;
+    const auto end = text.data() + text.size();
+    const auto result = std::from_chars(text.data(), end, number);
+    return result.ec == std::errc{} && result.ptr == end;
 }
 
 // --- Path helpers -----------------------------------------------------------
@@ -216,9 +131,7 @@ bool ObjectPathMatches(const std::string& recordPath, const std::string& objectP
 
 std::string KeyName(bool isModel, int slot)
 {
-    char buf[32];
-    sprintf_s(buf, sizeof(buf), "%s%d", isModel ? "Pmd" : "Acs", slot);
-    return std::string(buf);
+    return (isModel ? "Pmd" : "Acs") + std::to_string(slot);
 }
 
 // --- Manager state ------------------------------------------------------------
@@ -302,222 +215,176 @@ void ApplySubsetEffectToModel(ModelData* model, int subsetIndex, const std::stri
         LoadAssignment(model, subsetIndex, path, false);
 }
 
-// --- EmmFile parse state (the EmmFile virtuals, file-local) -----------------
+enum class MappingFile { Scene, Object };
 
-struct ParsedEmm {
+class MappingReader final : public IniReader {
+public:
+    explicit MappingReader(MappingFile kind) : preset_(kind == MappingFile::Object) {}
+
+    bool Load(const char* path);
     int version = 0;
-    bool versionParsed = false;
-    bool errorReported = false;
-    std::vector<std::string> sectionNames;  // the OnSection registry
     std::vector<EmmObjectRecord> objects;
     std::vector<EmmEffectSection> sections;
-    int currentSection = -1;                // *(this+0xA8): last Effect record
-    // The this+0x60 registry of FUN_180049EB0: current section name -> the
-    // keys already seen in it (outer map sub_18004E8E0, inner count
-    // sub_18004F200 / insert sub_18004F0B0).
-    std::map<std::string, std::set<std::string>> seenKeys;
+
+private:
+    bool OnSection(const std::string& name) override;
+    Result OnEntry(const std::string& section, const std::string& key,
+                   const std::string& value) override;
+    bool ReadObject(const std::string& key, const std::string& value);
+    bool ReadEffect(const std::string& key, const std::string& value);
+
+    const bool preset_;
+    std::set<std::string> sectionNames_;
+    std::set<std::string> objectKeys_;
+    std::set<std::string> keys_;
+    std::map<std::string, size_t> entryIndices_;
 };
 
-EmmObjectRecord* FindObjectRecord(ParsedEmm* p, bool isModel, int slot)
+bool MappingReader::OnSection(const std::string& name)
 {
-    for (size_t i = 0; i < p->objects.size(); ++i) {
-        if (p->objects[i].isModel == isModel && p->objects[i].slot == slot) {
-            return &p->objects[i];
-        }
+    if (!sectionNames_.insert(name).second)
+        return false;
+    keys_.clear();
+    if (name == "Info")
+        return true;
+    if (name == "Object")
+        return !preset_;
+
+    EmmEffectSection section;
+    section.name = name;
+    if (name != "Effect") {
+        static const std::regex named(R"(^Effect@(\w+)(?:\(\d+\))?$)");
+        std::smatch match;
+        if (preset_ || !std::regex_match(name, match, named))
+            return false;
+        section.baseName = match[1].str();
     }
-    EmmObjectRecord rec;
-    rec.isModel = isModel;
-    rec.slot = slot;
-    p->objects.push_back(rec);
-    return &p->objects.back();
+    entryIndices_.clear();
+    sections.push_back(std::move(section));
+    return true;
 }
 
-EmmEffectEntry* FindEffectEntry(EmmEffectSection* section, const std::string& key)
+IniReader::Result MappingReader::OnEntry(const std::string& section, const std::string& key,
+                                         const std::string& value)
 {
-    for (size_t i = 0; i < section->entries.size(); ++i) {
-        if (section->entries[i].key == key) {
-            return &section->entries[i];
-        }
+    auto& keys = section == "Object" ? objectKeys_ : keys_;
+    if (value.empty() || !keys.insert(key).second)
+        return Result::Invalid;
+    if (section == "Info") {
+        if (key != "Version" || !ParseInteger(value, version))
+            return Result::Invalid;
+        return version >= 1 && version <= 3 ? Result::Accepted : Result::UnsupportedVersion;
     }
-    EmmEffectEntry entry;
-    entry.key = key;
-    section->entries.push_back(entry);
-    return &section->entries.back();
+    const bool accepted = section == "Object" ? ReadObject(key, value) : ReadEffect(key, value);
+    return accepted ? Result::Accepted : Result::Invalid;
 }
 
-bool HasSectionName(const ParsedEmm& p, const char* name)
+bool MappingReader::ReadObject(const std::string& key, const std::string& value)
 {
-    for (size_t i = 0; i < p.sectionNames.size(); ++i) {
-        if (p.sectionNames[i] == name) {
-            return true;
-        }
-    }
-    return false;
+    static const std::regex object(R"(^(Pmd|Acs)(\d+)$)");
+    std::smatch match;
+    int slot;
+    if (!std::regex_match(key, match, object) || !ParseInteger(match[2].str(), slot))
+        return false;
+    objects.push_back({match[1] == "Pmd", slot, value, key});
+    return true;
 }
 
-// OnSection (FUN_180049930): duplicate names are rejected; "Info"/"Object"
-// register without a record; "Effect" creates the default record;
-// ^Effect@((\w+)(\(\d+\))?)$ creates a named record with the bare base name.
-bool HandleSection(ParsedEmm* p, const std::string& name)
+bool ReadOwner(EmmEffectSection& section, const std::string& value)
 {
-    if (HasSectionName(*p, name.c_str())) {
-        return false;   // FUN_18004EA90: already registered
-    }
-    p->sectionNames.push_back(name);
-    if (name == "Info" || name == "Object") {
+    static const std::regex owner(R"(^((?:Pmd|Acs)\d+)(?:\[(\d+)\])?(?:@(\w+(?:\(\d+\))?))?$)");
+    std::smatch match;
+    if (!std::regex_match(value, match, owner))
+        return false;
+    section.ownerKey = match[1].str();
+    section.ownerMaterialName = match[3].str();
+    return !match[2].matched || ParseInteger(match[2].str(), section.ownerSubsetIndex);
+}
+
+bool MappingReader::ReadEffect(const std::string& key, const std::string& value)
+{
+    auto& section = sections.back();
+    if (key == "Default") {
+        if (preset_ || !section.isDefault())
+            return false;
+        section.defaultPath = value;
         return true;
     }
-    if (name == "Effect") {
-        EmmEffectSection section;
-        section.name = name;
-        // baseName stays "" (FUN_180049930 assigns the empty string)
-        p->sections.push_back(section);
-        p->currentSection = static_cast<int>(p->sections.size()) - 1;
-        return true;
-    }
-    static const std::regex namedRe("^Effect@((\\w+)(\\(\\d+\\))?)$",
-                                    std::regex::ECMAScript);
-    std::cmatch m;
-    if (std::regex_match(name.c_str(), m, namedRe)) {
-        EmmEffectSection section;
-        section.name = name;
-        section.baseName = m[2].str();   // what(2): base name without "(n)"
-        p->sections.push_back(section);
-        p->currentSection = static_cast<int>(p->sections.size()) - 1;
-        return true;
-    }
-    return false;
-}
+    if (key == "Owner")
+        return ReadOwner(section, value);
 
-bool HandleKeyValue(ParsedEmm* p, const std::string& sectionName,
-                    const std::string& key, const std::string& value,
-                    const std::string& filePath, bool isEmd)
-{
-    if (value.empty() || !p->seenKeys[sectionName].insert(key).second)
+    static const std::regex assignment(R"(^((?:Pmd|Acs)\d+|Obj)(?:\[(\d+)\])?(\.show)?$)");
+    std::smatch match;
+    if (!std::regex_match(key, match, assignment) || (match[1] == "Obj") != preset_)
+        return false;
+    int subset = -1;
+    if (match[2].matched && !ParseInteger(match[2].str(), subset))
         return false;
 
-    if (sectionName == "Info") {
-        // Only "Version" is consumed [0x18004A01D gate].
-        if (key != "Version") {
+    const auto [it, added] = entryIndices_.emplace(match[1].str(), section.entries.size());
+    if (added)
+        section.entries.emplace_back().key = it->first;
+    auto& entry = section.entries[it->second];
+    if (match[3].matched) {
+        if (value != "true" && value != "false")
             return false;
-        }
-        int v = 0;
-        if (!LexicalCastInt(value, &v)) {
-            return false;
-        }
-        p->version = v;
-        p->versionParsed = true;
-        if (v > 0 && v <= 3) {
-            return true;
-        }
-        // Report the specific version error once, without an extra line error.
-        MmeLogWrite((std::string(kErrEmmFmt) + filePath).c_str(), 1);
-        p->errorReported = true;
-        return false;
-    }
-    if (sectionName == "Object") {
-        // [0x1800B5470] ^((Pmd|Acs)(\d+))$ - the bare form only.
-        static const std::regex objectKeyRe("^((Pmd|Acs)(\\d+))$", std::regex::ECMAScript);
-        std::cmatch m;
-        if (!std::regex_match(key.c_str(), m, objectKeyRe)) {
-            return false;
-        }
-        int slot = 0;
-        if (!LexicalCastInt(m[3].str(), &slot)) {
-            return false;
-        }
-        EmmObjectRecord* rec = FindObjectRecord(p, m[2].str() == "Pmd", slot);
-        rec->objectPath = value;   // duplicates never reach here (first wins)
-        return true;
-    }
-    if (sectionName.size() >= 6 && memcmp(sectionName.data(), "Effect", 6) == 0) {
-        if (p->currentSection < 0) {
-            return false;   // rows before any [Effect*] header
-        }
-        EmmEffectSection* section = &p->sections[p->currentSection];
-        if (key == "Default") {
-            // Only in the bare section: the record's base-name field is ""
-            // [FUN_180049930 @0x18004ACC8 checks rec-0xF0 == ""].
-            if (!section->isDefault()) {
-                return false;
-            }
-            section->defaultPath = value;
-            return true;
-        }
-        if (key == "Owner") {
-            // [0x1800B5498] value regex; groups 1/4/6.
-            static const std::regex ownerValueRe(
-                "^((Pmd|Acs)\\d+)(\\[(\\d+)\\])?(@(\\w+(\\(\\d+\\))?))?$",
-                std::regex::ECMAScript);
-            std::cmatch m;
-            if (!std::regex_match(value.c_str(), m, ownerValueRe)) {
-                return false;
-            }
-            int subset = -1;
-            if (m[4].matched && !LexicalCastInt(m[4].str(), &subset)) {
-                return false;
-            }
-            section->ownerKey = m[1].str();
-            section->ownerSubsetIndex = subset;
-            section->ownerMaterialName = m[6].matched ? m[6].str() : "";
-            return true;
-        }
-        // [0x1800B54C8] assignment rows. The key gate at 0x18004B282 accepts
-        // the row iff isEmd == (g1 == "Obj"): the EmmFile rejects "Obj" keys,
-        // the EmdFile accepts them and rejects "(Pmd|Acs)<N>" instead (that
-        // spelling belongs to the EmdFile callback FUN_18004D5A0's callers).
-        static const std::regex assignKeyRe(
-            "^((Pmd|Acs)\\d+|Obj)(\\[(\\d+)\\])?(\\.show)?$",
-            std::regex::ECMAScript);
-        std::cmatch m;
-        if (!std::regex_match(key.c_str(), m, assignKeyRe)) {
-            return false;
-        }
-        if ((m[1].str() == "Obj") != isEmd) {
-            return false;
-        }
-        int subset = -1;
-        if (m[4].matched && !LexicalCastInt(m[4].str(), &subset)) {
-            return false;
-        }
-        EmmEffectEntry* entry = FindEffectEntry(section, m[1].str());
-        if (m[5].matched) {
-            // ".show" rows: the value must be exactly true/false
-            // [0x1800B5200/0x1800B5208]; the flag lands on the whole entry
-            // or the [n] subset (FUN_1800343F0 resolver).
-            bool shown = false;
-            if (value == "true") {
-                shown = true;
-            } else if (value == "false") {
-                shown = false;
-            } else {
-                return false;
-            }
-            if (subset < 0) {
-                entry->hasShow = true;
-                entry->shown = shown;
-            } else {
-                entry->subsetShows[subset] = shown;
-            }
-        } else if (subset < 0) {
-            entry->effectPath = value;
+        if (subset < 0) {
+            entry.hasShow = true;
+            entry.shown = value == "true";
         } else {
-            entry->subsetPaths[subset] = value;
+            entry.subsetShows[subset] = value == "true";
         }
-        return true;
+    } else if (subset < 0) {
+        entry.effectPath = value;
+    } else {
+        entry.subsetPaths[subset] = value;
     }
-    return false;
+    return true;
 }
 
-bool ObjectKeyExists(const ParsedEmm& p, const std::string& key)
+bool MappingReader::Load(const char* path)
 {
-    // "Pmd<N>"/"Acs<N>" spelling of the (type, slot) records.
-    for (size_t i = 0; i < p.objects.size(); ++i) {
-        if (KeyName(p.objects[i].isModel, p.objects[i].slot) == key) {
-            return true;
+    if (!Read(path))
+        return false;
+
+    auto fail = [path](const std::string& reason, const std::string& section = {}) {
+        std::string message = std::string("Error: failed to load file: ") + path + " ";
+        if (!section.empty())
+            message += "([" + section + "])";
+        message += ":\n  " + reason;
+        MmeLogWrite(message.c_str(), 1);
+        return false;
+    };
+    if (!sectionNames_.count("Info"))
+        return fail("section 'Info' was not found");
+    if (!version)
+        return fail("key 'Version' was not found", "Info");
+    if (!preset_ && !sectionNames_.count("Object"))
+        return fail("section 'Object' was not found");
+    if (!sectionNames_.count("Effect"))
+        return fail("section 'Effect' was not found");
+    if (preset_)
+        return sections.front().entries.size() == 1 || fail("key 'Obj' was not found", "Effect");
+
+    for (const auto& section : sections) {
+        if (section.isDefault()) {
+            if (section.defaultPath.empty())
+                return fail("key 'Default' was not found", section.name);
+        } else {
+            if (section.ownerKey.empty())
+                return fail("key 'Owner' was not found", section.name);
+            if (!objectKeys_.count(section.ownerKey))
+                return fail("unknown object '" + section.ownerKey + "'", section.name);
         }
+        // The original checks references in key order, independently of file order.
+        const std::string* unknown = nullptr;
+        for (const auto& entry : section.entries)
+            if (!objectKeys_.count(entry.key) && (!unknown || entry.key < *unknown))
+                unknown = &entry.key;
+        if (unknown)
+            return fail("unknown object '" + *unknown + "'", section.name);
     }
-    return false;
+    return true;
 }
 
 std::string MappingDirectory(const char* path)
@@ -759,133 +626,39 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<SceneObject
     return ownerSections;
 }
 
-enum class MappingFile { Scene, Object };
-
-std::string ValidateMapping(const ParsedEmm& parsed, MappingFile kind)
+std::string SubsetKey(const std::string& key, int index)
 {
-    if (!HasSectionName(parsed, "Info"))
-        return "section 'Info' was not found";
-    if (!parsed.versionParsed || !parsed.version)
-        return "key 'Version' was not found";
-    if (kind == MappingFile::Scene && !HasSectionName(parsed, "Object"))
-        return "section 'Object' was not found";
-    if (!HasSectionName(parsed, "Effect"))
-        return "section 'Effect' was not found";
-    if (kind == MappingFile::Object)
-        return parsed.sections.front().entries.size() == 1 ? "" : "key 'Obj' was not found";
-
-    for (const auto& section : parsed.sections) {
-        if (section.isDefault()) {
-            if (section.defaultPath.empty())
-                return "key 'Default' was not found";
-        } else {
-            if (section.ownerKey.empty())
-                return "key 'Owner' was not found";
-            if (!ObjectKeyExists(parsed, section.ownerKey))
-                return "unknown object '" + section.ownerKey + "'";
-        }
-        for (const auto& entry : section.entries) {
-            if (!ObjectKeyExists(parsed, entry.key))
-                return "unknown object '" + entry.key + "'";
-        }
-    }
-    return {};
+    return key + "[" + std::to_string(index) + "]";
 }
 
-using MappingStream = std::unique_ptr<FILE, decltype(&fclose)>;
-
-MappingStream OpenMapping(const char* path, const char* mode)
-{
-    FILE* file = nullptr;
-    if (path && *path && fopen_s(&file, path, mode) != 0)
-        MmeLogWrite((std::string(kErrOpen) + path).c_str(), 1);
-    return MappingStream(file, fclose);
-}
-
-bool ReadMapping(const char* path, MappingFile kind, ParsedEmm& parsed)
-{
-    auto file = OpenMapping(path, "rt");
-    if (!file)
-        return false;
-
-    const bool preset = kind == MappingFile::Object;
-    std::string section;
-    int lineNo = 0;
-    char line[1024]{};
-    while (fgets(line, sizeof(line), file.get())) {
-        ++lineNo;
-        if (lineNo == 1 && std::memcmp(line, kUtf8Bom, sizeof(kUtf8Bom)) == 0) {
-            MmeLogWrite((std::string(kErrLoad) + path).c_str(), 0);
-            MmeLogWrite((std::string(kErrFileFmt) + path).c_str(), 1);
-            return false;
-        }
-
-        const auto text = TrimCopy(StripComment(line));
-        if (text.empty())
-            continue;
-        std::string name, key, value;
-        if (MatchSectionHeader(text, &name)) {
-            if ((!preset || name == "Info" || name == "Effect") && HandleSection(&parsed, name)) {
-                section = name;
-                continue;
-            }
-        } else if (MatchKeyValuePair(text, &key, &value) &&
-                   !(preset && section == "Effect" && key == "Default") &&
-                   HandleKeyValue(&parsed, section, key, value, path, preset)) {
-            continue;
-        }
-        if (!parsed.errorReported) {
-            const std::string message = std::string(kErrLoad) + path + " (line " +
-                std::to_string(lineNo) + "):\n  '" + line + "'";
-            MmeLogWrite(message.c_str(), 1);
-        }
-        return false;
-    }
-    if (ferror(file.get()))
-        return false;
-    const auto error = ValidateMapping(parsed, kind);
-    if (error.empty())
-        return true;
-    MmeLogWrite((error + "\n").c_str(), 1);
-    MmeLogWrite((std::string(kErrLoad) + path + " (line " + std::to_string(lineNo) + ")").c_str(), 1);
-    return false;
-}
-
-void WriteEntry(FILE* file, const char* key, const EmmEffectEntry& entry)
+void WriteEntry(IniFile::Section& section, const std::string& key, const EmmEffectEntry& entry)
 {
     if (!entry.effectPath.empty())
-        fprintf(file, "%s = %s\n", key, entry.effectPath.c_str());
+        section.Add(key, entry.effectPath);
     if (entry.hasShow)
-        fprintf(file, "%s.show = %s\n", key, entry.shown ? "true" : "false");
+        section.Add(key + ".show", entry.shown ? "true" : "false");
 
-    auto path = entry.subsetPaths.begin();
-    auto show = entry.subsetShows.begin();
+    // Merge sparse path and visibility rows by material, path first on ties.
+    auto path = entry.subsetPaths.lower_bound(0);
+    auto show = entry.subsetShows.lower_bound(0);
     while (path != entry.subsetPaths.end() || show != entry.subsetShows.end()) {
         if (show == entry.subsetShows.end() ||
             (path != entry.subsetPaths.end() && path->first <= show->first)) {
-            if (path->first >= 0)
-                fprintf(file, "%s[%d] = %s\n", key, path->first, path->second.c_str());
+            section.Add(SubsetKey(key, path->first), path->second);
             ++path;
         } else {
-            if (show->first >= 0)
-                fprintf(file, "%s[%d].show = %s\n", key, show->first, show->second ? "true" : "false");
+            section.Add(SubsetKey(key, show->first) + ".show", show->second ? "true" : "false");
             ++show;
         }
     }
-}
-
-bool FinishMapping(MappingStream& file)
-{
-    const bool written = !ferror(file.get());
-    return fclose(file.release()) == 0 && written;
 }
 
 } // namespace
 
 bool EmmFile::Load(const char* path)
 {
-    ParsedEmm parsed;
-    if (!ReadMapping(path, MappingFile::Scene, parsed))
+    MappingReader parsed(MappingFile::Scene);
+    if (!parsed.Load(path))
         return false;
     version_ = parsed.version;
     objectRecords_ = std::move(parsed.objects);
@@ -923,42 +696,43 @@ void EmmFile::SetOwnerSections(const std::vector<EmmEffectSection>& sections)
 
 bool EmmFile::Save(const char* path) const
 {
-    auto stream = OpenMapping(path, "wt");
-    if (!stream)
-        return false;
-    auto* file = stream.get();
-    fprintf(file, "[Info]\nVersion = 3\n\n[Object]\n");
+    IniFile file;
+    file.AddSection("Info").Add("Version", "3");
+    auto& objects = file.AddSection("Object");
     for (const auto& object : objectRecords_)
-        fprintf(file, "%s%d = %s\n", object.isModel ? "Pmd" : "Acs", object.slot, object.objectPath.c_str());
+        objects.Add(object.key.empty() ? KeyName(object.isModel, object.slot) : object.key,
+                    object.objectPath);
 
+    auto& main = file.AddSection("Effect");
     const auto& fallback = defaultEffect();
-    fprintf(file, "\n[Effect]\nDefault = %s\n", fallback.empty() ? kNone : fallback.c_str());
-    auto write = [&](const EmmEffectSection& section) {
+    main.Add("Default", fallback.empty() ? kNone : fallback);
+    for (const auto& section : effectSections_) {
+        if (!section.isDefault())
+            continue;
         for (const auto& entry : section.entries)
-            WriteEntry(file, entry.key.c_str(), entry);
-    };
-    for (const auto& section : effectSections_)
-        if (section.isDefault())
-            write(section);
+            WriteEntry(main, entry.key, entry);
+    }
+
     for (const auto& section : effectSections_) {
         if (section.isDefault())
             continue;
-        fprintf(file, "\n[%s]\nOwner = %s", section.name.c_str(), section.ownerKey.c_str());
+        auto& target = file.AddSection(section.name);
+        auto owner = section.ownerKey;
         if (section.ownerSubsetIndex >= 0)
-            fprintf(file, "[%d]", section.ownerSubsetIndex);
+            owner = SubsetKey(owner, section.ownerSubsetIndex);
         if (!section.ownerMaterialName.empty())
-            fprintf(file, "@%s", section.ownerMaterialName.c_str());
-        fprintf(file, "\n");
-        write(section);
+            owner += "@" + section.ownerMaterialName;
+        target.Add("Owner", owner);
+        for (const auto& entry : section.entries)
+            WriteEntry(target, entry.key, entry);
     }
-    fprintf(file, "\n");
-    return FinishMapping(stream);
+    return file.Save(path);
 }
 
 bool EmdFile::Load(const char* path)
 {
-    ParsedEmm parsed;
-    if (!ReadMapping(path, MappingFile::Object, parsed))
+    MappingReader parsed(MappingFile::Object);
+    if (!parsed.Load(path))
         return false;
     version_ = parsed.version;
     SetEntry(parsed.sections.front().entries.front());
@@ -967,13 +741,10 @@ bool EmdFile::Load(const char* path)
 
 bool EmdFile::Save(const char* path) const
 {
-    auto stream = OpenMapping(path, "wt");
-    if (!stream)
-        return false;
-    fprintf(stream.get(), "[Info]\nVersion = 3\n\n[Effect]\n");
-    WriteEntry(stream.get(), "Obj", entry_);
-    fprintf(stream.get(), "\n");
-    return FinishMapping(stream);
+    IniFile file;
+    file.AddSection("Info").Add("Version", "3");
+    WriteEntry(file.AddSection("Effect"), "Obj", entry_);
+    return file.Save(path);
 }
 
 const std::string& MmeEmmDefaultEffect()
@@ -1299,7 +1070,7 @@ bool MmeEmmLoad(const char* path)
     for (size_t i = 0; i < live.size(); ++i) {
         if (matches[i] >= 0) {
             const EmmObjectRecord& record = records[matches[i]];
-            byKey[KeyName(record.isModel, record.slot)] = live[i].model;
+            byKey[record.key] = live[i].model;
         } else {
             unmatched.push_back(&live[i]);
         }
@@ -1351,7 +1122,7 @@ bool MmeEmmSave(const char* path)
     objects.reserve(rows.size());
     entries.reserve(rows.size());
     for (const auto& row : rows) {
-        objects.push_back({row.isModel, row.order(), row.path.empty() ? "" : AbsPathCopy(row.path)});
+        objects.push_back({row.isModel, row.order(), AbsPathCopy(row.path), row.key()});
         entries.push_back(CaptureEntry({}, row.model, row.key()));
     }
     EmmFile emm;

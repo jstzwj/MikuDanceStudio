@@ -15,6 +15,7 @@
 #include <gdiplus.h>
 
 #include "mme_dlg.h"
+#include "ini_file.h"
 #include "mme_globals.h"
 #include "mme_log.h"
 #include "mme_util.h"
@@ -63,15 +64,6 @@ enum Command : UINT {
     EnableEffect = 40006,
     AutoSave = 40022,
 };
-
-void WriteIniBool(const char* key, bool value)
-{
-    if (g_iniPath.empty()) {
-        return;
-    }
-    WritePrivateProfileStringA("System", key, value ? "true" : "false",
-                               g_iniPath.c_str());
-}
 
 void CheckCommand(UINT command, bool checked)
 {
@@ -293,13 +285,9 @@ bool HandleCommand(UINT command)
         if (g_context)
             g_context->effectEnabled = ToggleCommand(EnableEffect);
         return true;
-    case AutoSave: {
-        const bool previous = g_emmAutoSave;
-        g_emmAutoSave = ToggleCommand(AutoSave);
-        if (previous != g_emmAutoSave)
-            WriteIniBool("EMMAutoSave", g_emmAutoSave);
+    case AutoSave:
+        MmeSetEmmAutoSave(ToggleCommand(AutoSave));
         return true;
-    }
     default:
         return false;
     }

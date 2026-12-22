@@ -180,7 +180,7 @@ std::vector<std::string> MappingRows(const std::filesystem::path& path) {
         const auto prefix = std::string(object.isModel ? "Pmd" : "Acs");
         const auto base = prefix + ":" + object.objectPath;
         const auto identity = base + "#" + std::to_string(occurrence[base]++);
-        identities[prefix + std::to_string(object.slot)] = identity;
+        identities[object.key] = identity;
         rows.push_back("object:" + identity);
     }
     for (const auto& section : file.effectSections()) {
@@ -656,11 +656,21 @@ technique Shadowed < string MMDPass="object_ss"; > {
         }
     } portLifetime{app};
     stages();
-    Check(MappingRows(output / "native_assigned.emm") == MappingRows(output / "port_assigned.emm"),
-          "saved EMM assignment fields");
-    Check(MappingRows(output / "native_subset_none.emm") ==
-              MappingRows(output / "port_subset_none.emm"),
-          "saved EMM subset/visibility fields");
+    for (const std::string name : {"assigned.emm", "subset_none.emm"}) {
+        const auto reference = output / ("native_" + name);
+        const auto saved = output / ("port_" + name);
+        Check(MappingRows(reference) == MappingRows(saved), "saved EMM assignment fields");
+        // The built-in scene fixes both display order and paths, so key spelling,
+        // row order and line endings must also agree with the original writer.
+        if (modelPath.empty()) {
+            auto bytes = [](const std::filesystem::path& file) {
+                std::ifstream input(file, std::ios::binary);
+                Check(input.good(), "open saved EMM");
+                return std::string(std::istreambuf_iterator<char>(input), {});
+            };
+            Check(bytes(reference) == bytes(saved), "saved EMM bytes");
+        }
+    }
     std::ofstream report(output / "report.json");
     report
         << "{\"architecture_bits\":" << sizeof(void*) * 8

@@ -988,10 +988,17 @@ if(BUILD_TESTING)
     add_test(NAME physics_gizmo_reset_gpu COMMAND physics_gizmo_reset_test)
     set_tests_properties(physics_gizmo_reset_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     add_executable(mme_regression tests/mme_regression.cpp)
-    add_executable(mme_ui_lifetime_test tests/mme_ui_lifetime_test.cpp
+    add_executable(mme_ui_lifetime_test tests/mme_ui_lifetime_test.cpp tests/mme_native_oracle.cpp
         third_party/mmeffect/res/MMEffect.rc)
-    target_include_directories(mme_ui_lifetime_test PRIVATE third_party/mmeffect/src/mmeffect)
-    target_link_libraries(mme_ui_lifetime_test PRIVATE mikudancestudio_core MMEffect dsound)
+    target_include_directories(mme_ui_lifetime_test PRIVATE third_party/mmeffect/src/mmeffect
+        third_party/mmeffect/src/mmhack third_party/mmeffect/include)
+    target_link_libraries(mme_ui_lifetime_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
+    if(MDS_ORIGINAL_MME_DIR)
+        add_test(NAME mme_settings_native COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/compare_mme_settings.py
+            $<TARGET_FILE:mme_ui_lifetime_test> ${MDS_ORIGINAL_MME_DIR}/MMEffect.dll)
+        set_tests_properties(mme_settings_native PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
     add_test(NAME mme_ui_lifetime COMMAND mme_ui_lifetime_test)
     add_test(NAME mme_device_lifetime_gpu COMMAND mme_ui_lifetime_test --device)
     set_tests_properties(mme_device_lifetime_gpu PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
@@ -1030,6 +1037,10 @@ if(BUILD_TESTING)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_freeze_scene_compare.py)
     add_test(NAME gui_export_comparison COMMAND ${Python3_EXECUTABLE}
         ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compare_gui_exports.py)
+    add_executable(mme_ini_test tests/mme_ini_test.cpp)
+    target_include_directories(mme_ini_test PRIVATE third_party/mmeffect/src/mmeffect)
+    target_link_libraries(mme_ini_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME mme_ini COMMAND mme_ini_test)
     add_executable(mme_emm_save_test tests/mme_emm_save_test.cpp)
     target_include_directories(mme_emm_save_test PRIVATE third_party/mmeffect/src/mmeffect)
     target_link_libraries(mme_emm_save_test PRIVATE mikudancestudio_core MMEffect dsound)
@@ -1115,7 +1126,7 @@ if(BUILD_TESTING)
     # the interactive desktop is in use: ctest -L cpu_no_windows.
     set_tests_properties(bullet_allocation bullet_upstream_sources bullet_simulation physics_tolerance
         mme_technique_validation scene_comparison_inputs
-        gui_export_comparison mme_effect_mapping mme_emm_save mme_initialization_test
+        gui_export_comparison mme_effect_mapping mme_ini mme_emm_save mme_initialization_test
         mme_host_object_cache mme_model_lifetime PROPERTIES LABELS cpu_no_windows)
     if (TEST mmd_math)
         set_tests_properties(mmd_math PROPERTIES LABELS cpu_no_windows)

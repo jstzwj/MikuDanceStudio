@@ -2,7 +2,6 @@
 
 #include <d3dx9.h>
 #include <wrl/client.h>
-#include <io.h>
 #include <memory>
 #include <cstdio>
 #include <cstring>
@@ -119,7 +118,6 @@ void MmeHandleDrawPrimitive(IDirect3DDevice9* device, unsigned int type,
 void LoadSettings()
 {
     g_debugMode = IsDebugMode() != 0;
-    g_emmAutoSave = true;
 
     char module[MAX_PATH]{};
     char drive[_MAX_DRIVE]{};
@@ -128,14 +126,7 @@ void LoadSettings()
     _splitpath_s(module, drive, sizeof(drive), directory, sizeof(directory),
                  nullptr, 0, nullptr, 0);
     g_exeDir = std::string(drive) + directory;
-    g_iniPath = g_exeDir + "MMEffect.ini";
-
-    IniFile ini;
-    if (_access_s(g_iniPath.c_str(), 4) == 0 && ini.Load(g_iniPath.c_str())) {
-        g_emmAutoSave = MmeIniValueIsTrue(ini.GetString("System", "EMMAutoSave"));
-        if (MmeIniValueIsTrue(ini.GetString("System", "SkipValidation")))
-            g_skipValidation = true;
-    }
+    MmeLoadSettings(g_exeDir + "MMEffect.ini");
 }
 
 std::string DeviceInfo(IDirect3DDevice9* device)

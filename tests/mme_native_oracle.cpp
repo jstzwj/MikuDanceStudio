@@ -229,6 +229,12 @@ void* NativeMmeOracle::Module() const {
 void SetMmeOracle(NativeMmeOracle* oracle) {
     active = oracle;
 }
+HWND NativeMmeOracle::CreateAssignmentDialog(HWND owner) const {
+    // Create the native dialog without showing it or moving keyboard focus.
+    constexpr auto procedure = sizeof(void*) == 8 ? 0x44080 : 0x3F170;
+    return CreateDialogParamA(impl->image, MAKEINTRESOURCEA(108), owner,
+        reinterpret_cast<DLGPROC>(reinterpret_cast<unsigned char*>(impl->image) + procedure), 0);
+}
 void NativeMmeOracle::LoadMapping(const std::filesystem::path& path, HWND window) {
 #if defined(_M_X64)
     // IDA RVA 2E8D0: full production EMM parser and assignment, char* + HWND.

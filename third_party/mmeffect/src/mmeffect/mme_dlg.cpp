@@ -17,6 +17,7 @@
 #include "emm_manager.h"
 #include "material_bind.h"
 #include "mme_context.h"
+#include "ini_file.h"
 #include "mme_globals.h"
 #include "mme_log.h"
 #include "mme_ui.h"
@@ -925,19 +926,12 @@ void DlgDisassembleFlow()
                     MmeDisassembleDlgProc, (LPARAM)&params);
 }
 
-// [40028 Skip Device Validation / the 0x9c5c case]
 void DlgToggleSkipValidation(HWND dlg)
 {
     HMENU menu = GetMenu(dlg);
-    const auto previous = g_skipValidation;
-    const UINT state = GetMenuState(menu, 40028, MF_BYCOMMAND);
-    g_skipValidation = (state & MF_CHECKED) == 0;
-    CheckMenuItem(menu, 40028, g_skipValidation ? MF_CHECKED : MF_UNCHECKED);
-    if (previous != g_skipValidation && !g_iniPath.empty()) {
-        WritePrivateProfileStringA("System", "SkipValidation",
-                                   g_skipValidation ? "true" : "false",
-                                   g_iniPath.c_str());
-    }
+    const bool enabled = !(GetMenuState(menu, 40028, MF_BYCOMMAND) & MF_CHECKED);
+    CheckMenuItem(menu, 40028, enabled ? MF_CHECKED : MF_UNCHECKED);
+    MmeSetSkipValidation(enabled);
 }
 
 // --- the WM_SIZE anchor table [DAT_1800d7788] -------------------------------
