@@ -76,7 +76,7 @@ int main() {
           "register models before accessories");
     auto* retained = cache.find(1);
     retained->materials.resize(1);
-    retained->materials.front().name0 = L"body";
+    retained->materials.front().japaneseName = L"body";
     check(retained->material(0) && !retained->material(1) && !retained->material(-1),
           "material lookup rejects out-of-range and unset subsets");
     modelOrder = 2;
@@ -84,7 +84,7 @@ int main() {
     sync({body, prop});
     check(created.empty() && deleted.empty() && cache.find(1) == retained &&
               cache.atOrder(2) == retained && cache.atOrder(1) == cache.find(2) &&
-              retained->material(0)->name0 == L"body",
+              retained->material(0)->japaneseName == L"body",
           "reordering preserves object identity and material metadata");
     check(model.references == 2 && accessory.references == 2,
           "stable frames retain exactly one cache reference per geometry");

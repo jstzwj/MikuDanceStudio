@@ -1,13 +1,3 @@
-// ===========================================================================
-// mme_bridge.hpp - host bridge for statically embedded MMEffect
-// ===========================================================================
-// Bridge responsibilities: call MmeHost* directly at the corresponding rendering stages (see
-// third_party/mmeffect/include/mme_host_api.h). Register any valid device; a missing standard effect
-// still enters MME lazy initialization, preserving the original per-frame failure diagnostics and retries.
-//
-// Draw contract: once Draw* is passed to the bridge, the host must not issue the same draw again. The engine
-// either reissues it through the assigned effect technique or forwards it unchanged (as original MMHack does).
-// =========================================================================//
 #pragma once
 
 #include <d3d9.h>
@@ -21,18 +11,14 @@ struct AccessoryRecord;
 
 namespace mme {
 
-// Called after device creation (end of InitD3D): register the main window and embedded standard effect. If the
-// standard effect is null, MME lazy initialization reports failure and retries on the next BeginScene. During WM_CREATE,
-// app->Hwnd() is not assigned yet; pass the window handle received by InitD3D.
+// WM_CREATE can run before the app stores its window. Register the supplied
+// handle now, then initialize effects lazily at the first BeginScene.
 void OnDeviceCreated(MMDApp* app, HWND hwnd);
 
 // Called before device destruction (application shutdown/device release paths).
 void OnDeviceDestroyed(MMDApp* app);
 
-// Before/after device Reset (inside PostDeviceReset). OnResetDevice must immediately follow
-// device->Reset and precede InitRenderStates, matching the original MMHack vtable slot 16
-// Reset interceptor's [0x180003d30] OnLost->Reset->OnReset sequence (see the
-// device lifecycle section header in mme_bridge.cpp).
+// Wrap device Reset before restoring the host render states.
 void OnLostDevice(MMDApp* app);
 void OnResetDevice(MMDApp* app);
 

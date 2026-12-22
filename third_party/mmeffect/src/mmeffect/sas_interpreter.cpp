@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -116,7 +117,6 @@ bool ReadStandardsGlobal(const SasParameter& param)
             return false;
         }
     }
-    sas.postEffect = sas.scriptClass != kSasClassObject && sas.scriptOrder == kSasOrderPostprocess;
     return !param.string("Script", value) || ReadTechniqueOrder(sas, name, std::move(value));
 }
 
@@ -147,21 +147,8 @@ bool ReadEffectParameters(SasEffect& sas)
 
 } // namespace
 
-// ===========================================================================
-// FUN_1800169d0 - technique scan / FUN_180017a80 - pass scan
-// ===========================================================================
-
-// Parse a "Subset" annotation value ("0-4,7,9-" style) into the range map
-// [L18856-18941 / sub_1800169D0 0x1800174a3-0x180017748]. State machine:
-//   - spaces separate tokens; "N" adds {N,N}; "A-B" adds {A,B};
-//   - "N-" followed by ',' or end-of-string adds {N,0x7fffffff};
-//   - a fully-consumed spec with NO ranges adds the 0x7fffffff sentinel
-//     pair - a range NO subset can match (the technique is hidden).
-// Returns false on any parse failure (misplaced '-', negative or
-// non-numeric token, trailing garbage): sub_1800169D0 then logs
-// "Error: invalid subset range: ..." and the technique scan returns 1,
-// which the loader [sub_18000BC90 0x18000c423-0x18000c42a] treats as a
-// fatal error - the whole effect is REJECTED.
+// Subset accepts individual indices, inclusive ranges and open ends ("0-4,7,9-").
+// Invalid syntax rejects the entire effect.
 static bool SasParseSubsetRanges(SasTechnique* tech, const std::string& value) {
     tech->subsets.clear();
     tech->allSubsets = false;
@@ -186,7 +173,7 @@ static bool SasParseSubsetRanges(SasTechnique* tech, const std::string& value) {
             if (start < 0 || (*end != ',' && *end != '\0')) {
                 break;
             }
-            tech->subsets[static_cast<int>(start)] = 0x7fffffff;
+            tech->subsets[static_cast<int>(start)] = INT_MAX;
             start = -1;
             if (*end == '\0') {
                 break;
@@ -220,13 +207,8 @@ static bool SasParseSubsetRanges(SasTechnique* tech, const std::string& value) {
         return false;  // stopped on an unparsable character
     }
     if (tech->subsets.empty()) {
-        // [sub_1800169D0 0x18001774a-0x18001776b] a fully-consumed spec with
-        // NO ranges (e.g. Subset="") inserts the (0x7fffffff, 0x7fffffff)
-        // sentinel pair. The selector [sub_18001DB50 0x18001dc11-0x18001dc3e]
-        // walks the ranges as a RESTRICTION: the sentinel's min (0x7fffffff)
-        // exceeds every real subset index, so the technique matches NO subset
-        // ("hidden" - not "no restriction"; allSubsets stays false).
-        tech->subsets[0x7fffffff] = 0x7fffffff;
+        // An explicitly empty Subset hides the technique from all materials.
+        tech->subsets[INT_MAX] = INT_MAX;
     }
     return true;
 }
@@ -335,8 +317,7 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
     tech.name = (td.Name != nullptr) ? td.Name : "";
     tech.empty = (td.Passes == 0);  // "empty technique" convention
 
-    // The original keeps D3DX validation and shader capability checks
-    // separate (0x180016A5C/0x180016A70). SkipValidation uses the latter.
+    // SkipValidation uses shader capabilities independently of ValidateTechnique.
     tech.hardwareOk = (effect->ValidateTechnique(hTech) == S_OK);
     D3DCAPS9 caps = {};
     tech.shaderCapsOk = sas->device != nullptr && sas->device->GetDeviceCaps(&caps) == S_OK;
@@ -354,8 +335,6 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
         if (_stricmp(ad.Name, "MmdPass") == 0) {
             LPCSTR s = nullptr;
             if (effect->GetString(ann, &s) != S_OK || s == nullptr) {
-                // [L18512-18516] "Error: type of annotation 'MmdPass' is
-                // invalid. (technique: %s)\n"
                 SasLogFormat(sas, "Error: type of annotation 'MmdPass' is invalid. "
                                   "(technique: %s)\n",
                              tech.name.c_str());
@@ -370,13 +349,12 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
             } else if (lower == "object_ss") {
                 tech.mmdPass = kSasPassObjectSS;
             } else if (lower == "edge") {
-                tech.mmdPass = kSasPassEdge;   // [0x1800B456C] "edge" = mode 3
+                tech.mmdPass = kSasPassEdge;
             } else if (lower == "shadow") {
                 tech.mmdPass = kSasPassShadow;
             } else if (lower == "zplot") {
-                tech.mmdPass = kSasPassZplot;  // [0x1800B456C] "zplot" = mode 4
+                tech.mmdPass = kSasPassZplot;
             } else {
-                // [L18696-18701] "Error: unknown pass mode: %s (technique: %s)\n"
                 SasLogFormat(sas, "Error: unknown pass mode: %s  (technique: %s)\n",
                              value.c_str(), tech.name.c_str());
                 sas->hasErrors = true;
@@ -395,8 +373,7 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
                 scanError = true;
                 continue;
             }
-            // [0x1800171b4/0x180017306/0x180017458] the annotation stores
-            // byte 0/1 over the 0xFF wildcard default (see SasTechnique).
+            // An explicit boolean replaces the default wildcard.
             if (_stricmp(ad.Name, "UseTexture") == 0) {
                 tech.useTexture = (v != FALSE) ? 1 : 0;
             } else if (_stricmp(ad.Name, "UseSpheremap") == 0) {
@@ -415,8 +392,6 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
                 continue;
             }
             if (!SasParseSubsetRanges(&tech, s)) {
-                // [0x1800175f4-0x180017650] "Error: invalid subset range:
-                // '<value>' (technique: <name>)\n" + v6=1 (fatal).
                 SasLogFormat(sas, "Error: invalid subset range: '%s' (technique: %s)\n",
                              s, tech.name.c_str());
                 sas->hasErrors = true;
@@ -478,15 +453,6 @@ void SasUnload(SasEffect* sas)
     delete sas;
 }
 
-bool SasHasPostEffect(const SasEffect* sas) {
-    return sas != nullptr && sas->postEffect;
-}
-
-SasScriptClass SasGetScriptClass(const SasEffect* sas) {
-    return sas != nullptr ? static_cast<SasScriptClass>(sas->scriptClass)
-                          : kSasClassObject;
-}
-
 SasScriptOrder SasGetScriptOrder(const SasEffect* sas) {
     return sas != nullptr ? static_cast<SasScriptOrder>(sas->scriptOrder)
                           : kSasOrderStandard;
@@ -499,53 +465,6 @@ const char* SasGetLog(const SasEffect* sas) {
 
 bool SasHadErrors(const SasEffect* sas) {
     return sas != nullptr && sas->hasErrors;
-}
-
-int SasGetTechniqueCount(const SasEffect* sas) {
-    return sas != nullptr ? static_cast<int>(sas->techniques.size()) : 0;
-}
-
-bool SasGetTechniqueInfo(const SasEffect* sas, int index, SasTechniqueInfo* out) {
-    if (sas == nullptr || out == nullptr || index < 0 ||
-        index >= static_cast<int>(sas->techniques.size())) {
-        return false;
-    }
-    const SasTechnique& t = sas->techniques[static_cast<size_t>(index)];
-    out->name = t.name.c_str();
-    out->handle = t.handle;
-    out->mmdPass = t.mmdPass;
-    // Nonzero reports the filter state the original byte carries: true for
-    // an explicit Use*=true annotation AND for the 0xFF wildcard default
-    // (negative = "accepts any material", see SasTechnique).
-    out->useTexture = (t.useTexture != 0);
-    out->useSpheremap = (t.useSpheremap != 0);
-    out->useToon = (t.useToon != 0);
-    out->hardwareOk = t.hardwareOk;
-    out->shaderMixOk = t.shaderMixOk;
-    out->hasScript = t.script.has_value();
-    out->empty = t.empty;
-    out->passCount = static_cast<int>(t.passes.size());
-    return true;
-}
-
-bool SasGetPassInfo(const SasEffect* sas, int techIndex, int passIndex,
-                    SasPassInfo* out) {
-    if (sas == nullptr || out == nullptr || techIndex < 0 ||
-        techIndex >= static_cast<int>(sas->techniques.size())) {
-        return false;
-    }
-    const SasTechnique& t = sas->techniques[static_cast<size_t>(techIndex)];
-    if (passIndex < 0 || passIndex >= static_cast<int>(t.passes.size())) {
-        return false;
-    }
-    const SasPass& p = t.passes[static_cast<size_t>(passIndex)];
-    out->name = p.name.c_str();
-    out->handle = p.handle;
-    out->index = p.index;
-    out->hasScript = p.script.has_value();
-    out->hasCustomShaders = p.hasCustomShaders;
-    out->needsPsize15 = p.needsPsize15;
-    return true;
 }
 
 namespace {
@@ -632,12 +551,6 @@ void VisitDrawTechniques(const SasEffect& effect, int materialCount, Visitor vis
 }
 
 } // namespace
-
-bool SasIsSubsetAllowed(const SasEffect* sas, int techIndex, int subset)
-{
-    return sas && techIndex >= 0 && static_cast<size_t>(techIndex) < sas->techniques.size() &&
-           MatchesSubset(sas->techniques[techIndex], subset);
-}
 
 D3DXHANDLE SasSelectTechnique(const SasEffect* sas, int drawMode, int subset,
                               bool useTexture, bool useSpheremap, bool useToon, bool* validMatch)

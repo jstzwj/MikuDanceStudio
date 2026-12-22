@@ -5,6 +5,8 @@
 #include "mikudancestudio/model.hpp"
 #include "../src/render/texture_sample.hpp"
 
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 
@@ -13,6 +15,55 @@ namespace {
 void Check(bool ok, const char* message) {
     if (!ok)
         throw std::runtime_error(message);
+}
+
+void CheckMaterialReader() {
+    namespace fs = std::filesystem;
+    const auto file = fs::temp_directory_path() / ("mmh-materials-" + std::to_string(GetCurrentProcessId()) + ".pmx");
+    auto write = [&](const std::string& data) {
+        std::ofstream stream(file, std::ios::binary);
+        stream << data;
+        Check(stream.good(), "write PMX material fixture");
+    };
+    std::string bytes = "PMX ";
+    const auto number = [&](auto value) { bytes.append(reinterpret_cast<const char*>(&value), sizeof value); };
+    const auto text = [&](const std::string& value) {
+        number(static_cast<int>(value.size()));
+        bytes += value;
+    };
+    number(2.0f);
+    bytes.append("\x08\x01\x00\x01\x01\x01\x01\x01\x01", 9);
+    bytes.append(6 * 4, '\0'); // names, comments, vertices and indices
+    const auto prefix = bytes;
+    number(1);
+    text("textures\\toon.bmp");
+    number(3);
+    auto material = [&](BYTE shared, BYTE index) {
+        text("\xe9\xa1\x94");
+        text("face");
+        bytes.append(65 + 3, '\0');
+        bytes.push_back(shared);
+        bytes.push_back(index);
+        text("");
+        number(0);
+    };
+    material(0, 0);
+    material(1, 9);
+    material(0, 255);
+    write(bytes);
+    const auto rows = MmhReadMaterials(file.c_str());
+    Check(rows.size() == 3 && rows[0].japaneseName == L"\u9854" && rows[0].englishName == L"face" &&
+          rows[0].toonPath == (file.parent_path() / "textures/toon.bmp").generic_wstring() &&
+          rows[1].toonPath == L"toon10.bmp" && rows[2].toonPath.empty(),
+          "decode localized names and distinguish custom, shared and absent toon textures");
+    bytes.pop_back();
+    write(bytes);
+    Check(MmhReadMaterials(file.c_str()).size() == 2, "a truncated material retains completed rows");
+    bytes = prefix;
+    number(INT_MAX);
+    write(bytes);
+    Check(MmhReadMaterials(file.c_str()).empty(), "reject impossible counts before allocating a table");
+    Check(fs::remove(file), "release the model handle on a failed read");
 }
 
 // The registry can be exercised without creating a graphics device. The last
@@ -64,6 +115,7 @@ struct Texture final : IDirect3DTexture9 {
 
 void TestTextureRegistry() {
     using namespace mikudancestudio;
+    CheckMaterialReader();
     auto app = std::make_unique<MMDApp>();
     auto model = std::make_unique<mdl::ModelRecord>();
     Texture original, replacement, fallback, empty, geometry;
@@ -94,7 +146,7 @@ void TestTextureRegistry() {
                 [](const auto&) { return 1; });
         }
         auto* object = g_mmh.objects.find(id);
-        object->materials.front().texName = name;
+        object->materials.front().toonPath = name;
         g_mmh.draw = {1, id, object->kind, 0};
         return GetToonTexture();
     };

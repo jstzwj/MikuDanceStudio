@@ -67,8 +67,7 @@ void MmeSnapshotCache::ReleaseSurfaces()
     }
     depth.atLeastSize.clear();
     depth.exactSize.clear();
-    // sub_180001660 does not clear the non-owning active identities. Their
-    // lifetime is controlled by the repeat==plan-size boundary instead.
+    // Active identities remain valid until the final repeat.
 }
 
 void MmeSnapshotCache::Prune()

@@ -76,7 +76,7 @@ void RegisterObject(IDirect3DDevice9* device, mme::HostObject& object, int index
 
     const int count = model ? ExpGetPmdMatNum(index) : ExpGetAcsMatNum(index);
     if (model && widePath)
-        MmhMaterialTableLoadFromFile(widePath, &object.materials);
+        object.materials = MmhReadMaterials(widePath);
     OnCreateModel(device, object.id, object.filename.c_str(), model, count, nullptr, nullptr);
     if (auto* context = mme::MmeGetContext(); widePath && context) {
         if (auto* entry = context->findModel(object.id))
@@ -190,7 +190,6 @@ int __cdecl MmeHostEffectsActive(void)
 // Per-frame interception points
 // ---------------------------------------------------------------------------
 
-// [0x180003a20] Device Clear slot 43.
 HRESULT __cdecl MmeHostClear(IDirect3DDevice9* device, unsigned long rect_count,
                                const D3DRECT* rects, unsigned long flags,
                                D3DCOLOR color, float z, unsigned long stencil)
@@ -202,11 +201,9 @@ HRESULT __cdecl MmeHostClear(IDirect3DDevice9* device, unsigned long rect_count,
     }
     int mainTarget = 0;
     if (surf == g_host.trackedRT && (flags & D3DCLEAR_TARGET) != 0) {
-        g_mmh.clearColor = color;                // DAT_18006ccc4
+        g_mmh.clearColor = color;
         mainTarget = 1;
     }
-    // Both native wrappers return the callback HRESULT unchanged (x64
-    // 0x180003A20, x86 0x10003850), including device-loss failures.
     return OnClear(device, rect_count, rects, flags, color, z, stencil, mainTarget);
 }
 
@@ -242,7 +239,7 @@ HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
     return S_OK;
 }
 
-// [0x180003b50/0x180003bd0/0x180003c50] Slots 34/30/32: reading the tracked render target before EndScene
+// Reading the current render target before EndScene
 // triggers OnEndScene once, early (back-buffer capture/AVI sampling path).
 void __cdecl MmeHostPreRenderTargetCopy(IDirect3DDevice9* device,
                                         IDirect3DSurface9* source)
@@ -257,7 +254,6 @@ void __cdecl MmeHostPreRenderTargetCopy(IDirect3DDevice9* device,
     }
 }
 
-// [0x180003cb0] Device EndScene slot 42.
 HRESULT __cdecl MmeHostEndScene(IDirect3DDevice9* device)
 {
     if (!g_host.endSceneFired) {

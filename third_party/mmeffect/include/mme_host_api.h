@@ -43,11 +43,7 @@ void __cdecl MmeHostShutdownRuntime();
 // Record MMD's main window (target for MME menu injection and subclassing). Call after device creation, before the first frame.
 void __cdecl MmeHostSetMainWindow(HWND window);
 
-// Register direct accessors for original host model/accessory wide paths (internal MmdModelPathW/MmdAcsPathW in
-// src/exports/effect_api.cpp, not exported). Equivalent to original MMHack's
-// D3DXLoadMeshFromXW hook [0x1800043b0] registering the unchanged wide path in ObjData+0x30
-// (wide-character material/toon parsing throughout, without an SJIS round trip). MMEffect.dll cannot resolve non-exported
-// symbols from the EXE import library, so inject function pointers here. Call after device creation, before the first frame.
+// Supply wide paths directly so material and toon lookup retains Unicode names.
 typedef const wchar_t* (__cdecl* MmeHostPathProviderFn)(int index);
 void __cdecl MmeHostSetPathProviders(MmeHostPathProviderFn model_path,
                                      MmeHostPathProviderFn acs_path);

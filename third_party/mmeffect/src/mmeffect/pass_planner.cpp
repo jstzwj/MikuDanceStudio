@@ -498,10 +498,10 @@ static void MmeReportPostEffectFailure(unsigned long hr)
     errorLine += " [";
     errorLine += hex;
     errorLine += "]\n";
-    MmeLogWrite(errorLine.c_str(), 0);                          // [L75294]
+    MmeLogWrite(errorLine.c_str(), 0);
     std::string message;
     if (MmeIsEnglishUiMode()) {
-        message = "Failed to process post effect:\n";           // 0x1800b5988
+        message = "Failed to process post effect:\n";
     } else {
         // Original Japanese prefix in Shift-JIS, including its trailing LF.
         // Explicit bytes preserve the MessageBoxA payload on every build host.
@@ -513,7 +513,7 @@ static void MmeReportPostEffectFailure(unsigned long hr)
     message += errorLine;
     if (MmeLogShouldShowMessageBox(message.c_str())) {
         MessageBoxA(g_mainWindow, message.c_str(), "MikuMikuEffect",
-                    MB_ICONERROR);                              // [L75346]
+                    MB_ICONERROR);
     }
 }
 

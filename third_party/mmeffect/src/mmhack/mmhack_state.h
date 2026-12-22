@@ -89,20 +89,15 @@ struct MmhState {
 };
 extern MmhState g_mmh;
 
-// --- Implemented in mmhack_registry.cpp ---------------------------------------------
 IDirect3DBaseTexture9* MmhGetCurrentToonTexture();
 void MmhRecordTextureFile(std::wstring path, IDirect3DBaseTexture9* texture,
                           IDirect3DTexture9* const* toonSlots);
 
-// --- Implemented in mmhack_material.cpp ---------------------------------------------
 const wchar_t* MmhGetMaterialName(unsigned long long object_id,
                                   unsigned long material_index, int name_kind);
 
-// --- Implemented in mmhack_material_table.cpp ---------------------------------------
 // Read the model's toon filenames and localized material names.
-void MmhMaterialTableLoadFromFile(const wchar_t* modelPath,
-                                  std::vector<MmhMaterialEntry>* out);
+std::vector<MmhMaterialEntry> MmhReadMaterials(const wchar_t* filename);
 
-// --- Implemented in mmhack_lightmatrix.cpp ------------------------------------------
 void MmhComputeLightViewProjMatrix(D3DMATRIX* outView, D3DMATRIX* outProj,
                                    D3DMATRIX* outViewProj);

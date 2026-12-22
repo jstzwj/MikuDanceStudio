@@ -145,9 +145,6 @@ struct ID3DXMesh : public ID3DXBaseMesh {
 // ID3DXEffectPool: effect-sharing pool, used only as an opaque COM object.
 struct ID3DXEffectPool : public IUnknown {};
 
-// ID3DXTextureShader: texture shader object created by D3DXCreateTextureShader in the 0x2C Function
-// generation branch (sub_1800143D0 case ','). The original immediately Releases it afterward,
-// without retaining it for reuse (LABEL_326), so an opaque pointer suffices for the Fill*TX signatures.
 struct ID3DXTextureShader : public IUnknown {};
 
 // ---------------------------------------------------------------------------
@@ -396,9 +393,6 @@ HRESULT WINAPI D3DXCreateTexture(IDirect3DDevice9* device, unsigned int width,
                                  unsigned int height, unsigned int mipLevels,
                                  unsigned long usage, D3DFORMAT format, D3DPOOL pool,
                                  IDirect3DTexture9** texture);
-// [MMEffect.dll static import 0x1800A4720] RENDERCOLORTARGET cube creation
-// (sub_1800143D0 case 38, call site 0x180014516: usage=1=RT, pool=0=DEFAULT,
-// edge length = record +0x58, Miplevels = unchanged record +0x6C, with no 0/-1 special case).
 HRESULT WINAPI D3DXCreateCubeTexture(IDirect3DDevice9* device,
                                      unsigned int size, unsigned int mipLevels,
                                      unsigned long usage, D3DFORMAT format,
@@ -413,20 +407,12 @@ HRESULT WINAPI D3DXCreateTextureFromFileExW(
     D3DFORMAT format, D3DPOOL pool, unsigned long filter, unsigned long mipFilter,
     unsigned long colorKey, D3DXIMAGE_INFO* srcInfo, PALETTEENTRY* palette,
     IDirect3DTexture9** texture);
-// SAS "ResourceName" file texture (originally a static import through MMHack's D3DXCreateTextureFromFileExA,
-// IAT 0x1800A4708). Same parameter surface as ExW; Width/Height/MipLevels
-// are supplied by the caller from stored annotations (D3DX_DEFAULT = 0xFFFFFFFF); colorKey/mip chains
-// use d3dx defaults.
 HRESULT WINAPI D3DXCreateTextureFromFileExA(
     IDirect3DDevice9* device, const char* srcFile, unsigned int width,
     unsigned int height, unsigned int mipLevels, unsigned long usage,
     D3DFORMAT format, D3DPOOL pool, unsigned long filter, unsigned long mipFilter,
     unsigned long colorKey, D3DXIMAGE_INFO* srcInfo, PALETTEENTRY* palette,
     IDirect3DTexture9** texture);
-// [MMEffect.dll static imports 0x1800A4710 / 0x1800A4718] Case 44 file texture dispatch by
-// textureType: cube(9) and volume(8) variants. Parameters match ExA
-// (pool=MANAGED, filter/mipFilter=D3DX_DEFAULT supplied by caller; cube's second
-// size parameter is edge length + Miplevels; volume adds Depth = unchanged record +0x60).
 HRESULT WINAPI D3DXCreateCubeTextureFromFileExA(
     IDirect3DDevice9* device, const char* srcFile, unsigned int size,
     unsigned int mipLevels, unsigned long usage, D3DFORMAT format, D3DPOOL pool,
@@ -438,32 +424,19 @@ HRESULT WINAPI D3DXCreateVolumeTextureFromFileExA(
     unsigned long usage, D3DFORMAT format, D3DPOOL pool, unsigned long filter,
     unsigned long mipFilter, unsigned long colorKey, D3DXIMAGE_INFO* srcInfo,
     PALETTEENTRY* palette, IDirect3DVolumeTexture9** volumeTexture);
-// [MMEffect.dll static import 0x1800A46F0] Volume texture creation for the 0x2C Function generation
-// branch (sub_1800143D0 after 0x1800158B7: Width/Height/Depth = record +0x58/
-// +0x5C/+0x60 normalized from -1 to 64, Miplevels = unchanged +0x6C, usage=0,
-// pool=1=MANAGED）。
 HRESULT WINAPI D3DXCreateVolumeTexture(IDirect3DDevice9* device,
                                        unsigned int width, unsigned int height,
                                        unsigned int depth, unsigned int mipLevels,
                                        unsigned long usage, D3DFORMAT format,
                                        D3DPOOL pool,
                                        IDirect3DVolumeTexture9** volumeTexture);
-// [MMEffect.dll static import 0x1800A4700, call site 0x1800152A6] 0x2C Function
-// generation branch: compile the entry point ("Function" annotation) from the effect's own .fx file
-// (sas+0x48 FullPath); profile comes from "Target" (default tx_1_0); defines/include/flags
-// are always empty, ppShader/ppErrorMsgs are ID3DXBuffer**, and the ninth parameter ppConstantTable
-// is NULL.
 HRESULT WINAPI D3DXCompileShaderFromFileA(const char* srcFile, const D3DXMACRO* defines,
                                           ID3DXInclude* include, const char* functionName,
                                           const char* profile, unsigned long flags,
                                           ID3DXBuffer** shader, ID3DXBuffer** errorMsgs,
                                           ID3DXConstantTable** constantTable);
-// [MMEffect.dll static import 0x1800A46F8, call site 0x180015688] Wrap the compiled
-// ID3DXBuffer::GetBufferPointer bytecode as ID3DXTextureShader.
 HRESULT WINAPI D3DXCreateTextureShader(const unsigned long* function,
                                        ID3DXTextureShader** textureShader);
-// [MMEffect.dll static imports 0x1800A46E0/0x1800A46E8/0x1800A4740] Fill calls dispatched by textureType
-// (2D/cube/volume, sub_1800143D0 case ',').
 HRESULT WINAPI D3DXFillTextureTX(IDirect3DTexture9* texture,
                                  ID3DXTextureShader* textureShader);
 HRESULT WINAPI D3DXFillCubeTextureTX(IDirect3DCubeTexture9* cubeTexture,
@@ -493,24 +466,11 @@ D3DXMATRIX* WINAPI D3DXMatrixMultiply(D3DXMATRIX* out, const D3DXMATRIX* a,
                                       const D3DXMATRIX* b);
 D3DXMATRIX* WINAPI D3DXMatrixInverse(D3DXMATRIX* out, float* determinant,
                                      const D3DXMATRIX* matrix);
-// [MMEffect.dll static import d3dx9_43!D3DXMatrixTranspose, IAT 0x1800A46A0]
-// Matrix transpose. All three original call sites (sub_180057720+0xE5 / sub_18005EA40+0x164 /
-// sub_18005EBE0+0x16E) transpose in place with pOut==pM (RCX/RDX point to the same stack matrix),
-// ignoring the return value; this implements optional transpose semantics for CONTROLOBJECT matrix annotations
-// (select source matrix -> optional Inverse -> optional Transpose -> effect->SetMatrix).
-// Forwarding to the real d3dx9 export guarantees in-place transpose semantics matching the original runtime.
+// The output matrix can alias the input.
 D3DXMATRIX* WINAPI D3DXMatrixTranspose(D3DXMATRIX* out, const D3DXMATRIX* matrix);
 D3DXMATRIX* WINAPI D3DXMatrixLookAtLH(D3DXMATRIX* out, const D3DXVECTOR3* eye,
                                       const D3DXVECTOR3* at, const D3DXVECTOR3* up);
-// [MMEffect.dll imports] the original links these statically from d3dx9_lib;
-// forwarded here for the CONTROLOBJECT default matrices / light direction
-// transforms (sub_180058133 defaults, sub_180057A20 DIRECTION normalize).
-// EXCEPTION - D3DXMatrixIdentity is NOT in the import table: the original
-// inlines the identity matrix at 0x1800581d0 (inside sub_180057BC0:
-// xorps xmm0,xmm0 zero-fill + movss stores into the stack matrix, 1.0f
-// diagonal). d3dx9_XX.dll likewise has no such export (the SDK ships it
-// as a header D3DXINLINE), so this header fills the matrix inline
-// instead of forwarding - a GetProcAddress here would be forever null.
+// D3DXMatrixIdentity is an inline SDK helper with no corresponding DLL export.
 D3DXMATRIX* WINAPI D3DXMatrixScaling(D3DXMATRIX* out, float sx, float sy,
                                      float sz);
 inline D3DXMATRIX* WINAPI D3DXMatrixIdentity(D3DXMATRIX* out) {

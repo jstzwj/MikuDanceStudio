@@ -82,9 +82,9 @@ void Run() {
         [](auto) {},
         [](auto& object, int) {
             object.materials.resize(2);
-            object.materials[0].name0 = L"\u6750\u8cea\u540d";
-            object.materials[1].name0 = L"Japanese";
-            object.materials[1].name1 = L"English";
+            object.materials[0].japaneseName = L"\u6750\u8cea\u540d";
+            object.materials[1].japaneseName = L"Japanese";
+            object.materials[1].englishName = L"English";
         },
         [](const auto&) { return 1; });
     auto* pmd = add(model.get(), "C:\\fixture\\first.pmd", 1);

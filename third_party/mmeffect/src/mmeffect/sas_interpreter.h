@@ -88,24 +88,18 @@ enum SasSemanticId {
     kSasGroundShadowColor = 0x4E,
 };
 
-// [0x18000c470 L12055-12139] STANDARDSGLOBAL "ScriptClass" annotation values.
-// Stored at sas+0x30 in the original (0=object, 1=scene, 2=sceneorobject).
 enum SasScriptClass {
     kSasClassObject = 0,        // "object"        (default)
     kSasClassScene = 1,         // "scene"
     kSasClassSceneOrObject = 2  // "sceneorobject"
 };
 
-// [0x18000c470 L12190-12274] STANDARDSGLOBAL "ScriptOrder" annotation values.
-// Stored at sas+0x34 in the original (0=standard, 1=preprocess, 2=postprocess).
 enum SasScriptOrder {
     kSasOrderStandard = 0,     // "standard"
     kSasOrderPreprocess = 1,   // "preprocess"
     kSasOrderPostprocess = 2   // "postprocess"
 };
 
-// [0x1800169d0 L18599-18693] technique "MmdPass" annotation values
-// (0x1800B456C: object=0, object_ss=1, shadow=2, edge=3, zplot=4).
 enum SasMmdPass {
     kSasPassObject = 0,    // "object"    - plain object draw
     kSasPassObjectSS = 1,  // "object_ss" - object draw while self-shadow is on
@@ -130,70 +124,9 @@ void SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device);
 // IDirect3DDevice9::Reset; recreation alone after Reset is too late.
 void SasReleaseDeviceResources(SasEffect* sas);
 
-// Does this effect define post-effect (screen) passes? True when the
-// STANDARDSGLOBAL scan saw ScriptClass "scene"/"sceneorobject" with
-// ScriptOrder "postprocess". Drives the pass_planner N+1 repeat decision
-// (MME_RebuildRenderPassPlan tail).
-bool SasHasPostEffect(const SasEffect* sas);
-
-// ScriptClass/ScriptOrder accessors (sas+0x30 / sas+0x34 in the original).
-SasScriptClass SasGetScriptClass(const SasEffect* sas);
 SasScriptOrder SasGetScriptOrder(const SasEffect* sas);
-
-// The accumulated parse log (English lines with trailing '\n', exactly the
-// strings the original appended at sas+0x70 - "Error: SAS version is
-// invalid...", "Warning: unknown technique name: ..." etc.). The parent
-// writes this to the shared log. Never returns nullptr; empty when clean.
 const char* SasGetLog(const SasEffect* sas);
-
-// True when the parse recorded at least one "Error: ..." line
-// (the original's per-effect error flag at sas+0x38).
 bool SasHadErrors(const SasEffect* sas);
-
-// --- technique/pass model enumeration (FUN_1800169d0 / FUN_180017a80) ---
-
-struct SasPassInfo {
-    const char* name;         // pass name (GetPassDesc)
-    D3DXHANDLE  handle;       // pass handle
-    int         index;        // pass index inside the technique
-    bool        hasScript;    // pass carries a "Script" annotation
-    bool        hasCustomShaders;  // pass sets VertexShader/PixelShader
-    bool        needsPsize15; // VS declares input PSIZE15 [0x180017a80 L19128]
-};
-
-struct SasTechniqueInfo {
-    const char* name;             // technique name (GetTechniqueDesc)
-    D3DXHANDLE  handle;
-    int         mmdPass;          // SasMmdPass (kSasPassObject when absent)
-    // Use* filters. The original bytes default to 0xFF = "wildcard"
-    // (sub_1800169D0 0x180016a41 *(v4+4)=-256; consumed as SIGNED by the
-    // technique selector sub_18001DB50 0x18001dc65-0x18001dcb1: negative
-    // matches any material state). The bools here report "nonzero" -
-    // true for an explicit Use*=true AND for the no-annotation default.
-    bool        useTexture;       // "UseTexture" annotation
-    bool        useSpheremap;     // "UseSpheremap" annotation
-    bool        useToon;          // "UseToon" annotation
-    bool        hardwareOk;       // ID3DXEffect::ValidateTechnique returned S_OK
-    bool        shaderMixOk;      // vs_3_0/ps_3_0 not mixed with other SMs
-    bool        hasScript;        // technique carries a "Script" annotation
-    bool        empty;            // zero passes ("empty technique" convention,
-                                  // REFERENCE.txt Tips - suppresses the draw)
-    int         passCount;        // GetTechniqueDesc.Passes
-};
-
-// Techniques in the order MME uses them: every technique in declaration
-// order (the initial GetTechnique(i) enumeration loop), REPLACED by ONLY
-// the STANDARDSGLOBAL "Script=Technique=A?B:C" names when a valid Script
-// annotation is present (FUN_18000c470: vector clear at 0x18000d072,
-// then the LAB_18000d3d0 block pushes the listed names back).
-int SasGetTechniqueCount(const SasEffect* sas);
-bool SasGetTechniqueInfo(const SasEffect* sas, int index, SasTechniqueInfo* out);
-bool SasGetPassInfo(const SasEffect* sas, int techIndex, int passIndex,
-                    SasPassInfo* out);
-
-// Subset restriction of a technique ("Subset" annotation, e.g. "0-4,7").
-// Returns true when `subset` may be drawn with `techIndex`.
-bool SasIsSubsetAllowed(const SasEffect* sas, int techIndex, int subset);
 
 // Select in script order. If every match fails validation, return the last
 // rejected handle for diagnostics. No matching technique is a valid fallback.
@@ -201,11 +134,8 @@ D3DXHANDLE SasSelectTechnique(const SasEffect* sas, int drawMode, int subset,
                               bool useTexture, bool useSpheremap, bool useToon,
                               bool* validMatch);
 
-// [x64 0x18001DD20 / x86 0x1001BE60] Validate every selection used by the
-// model's five draw tables. Unmatched selections are allowed; a matched
-// technique without a valid fallback rejects the assignment. Returns its
-// diagnostic, or an empty string on success. Does not change the shared SAS
-// model: the same compiled effect can serve objects with different subsets.
+// A missing match allows fallback drawing. A matching technique with no
+// valid alternative rejects just this assignment, leaving the source shared.
 std::string SasValidateTechniqueSelections(const SasEffect* sas, int materialCount);
 
 class SasTechniqueTable {

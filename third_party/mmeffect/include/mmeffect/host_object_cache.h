@@ -10,9 +10,9 @@
 #include <vector>
 
 struct MmhMaterialEntry {
-    std::wstring texName;
-    std::wstring name0;
-    std::wstring name1;
+    std::wstring toonPath;
+    std::wstring japaneseName;
+    std::wstring englishName;
 };
 
 namespace mme {

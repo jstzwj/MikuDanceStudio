@@ -6,6 +6,6 @@ const wchar_t* MmhGetMaterialName(unsigned long long objectId, unsigned long ind
     if (!material)
         return nullptr;
 
-    const auto& name = kind == 0 ? material->name0 : material->name1;
+    const auto& name = kind == 0 ? material->japaneseName : material->englishName;
     return name.empty() ? nullptr : name.c_str();
 }

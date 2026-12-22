@@ -43,8 +43,8 @@ void MmhRecordTextureFile(std::wstring path, IDirect3DBaseTexture9* texture,
 IDirect3DBaseTexture9* MmhGetCurrentToonTexture()
 {
     const auto* material = g_mmh.objects.material(g_mmh.draw.id, g_mmh.draw.subset);
-    if (material && !material->texName.empty()) {
-        auto it = g_mmh.texCache.find(material->texName);
+    if (material && !material->toonPath.empty()) {
+        auto it = g_mmh.texCache.find(material->toonPath);
         if (it != g_mmh.texCache.end()) {
             if (auto* texture = it->second.resolve())
                 return texture;

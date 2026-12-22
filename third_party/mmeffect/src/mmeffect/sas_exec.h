@@ -182,7 +182,6 @@ struct SasEffect {
     bool drawsGeometry = false;
     int scriptClass = kSasClassObject;
     int scriptOrder = kSasOrderStandard;
-    bool postEffect = false;
 
     // STANDARDSGLOBAL can replace the declaration order.
     std::vector<D3DXHANDLE> techniqueOrder;

@@ -309,9 +309,9 @@ void ExerciseCustomTextures(Fixture& f) {
               entry.rgb[1] == 0x55 && entry.rgb[2] == 0xcc, "1x1 custom texture restored");
     const auto key = file.generic_wstring();
     auto& material = g_mmh.objects.find(GetCurrentModelID())->materials.at(0);
-    const auto previous = std::exchange(material.texName, key);
+    const auto previous = std::exchange(material.toonPath, key);
     Check(GetToonTexture() == first, "custom toon keeps first registration after restore");
-    material.texName = previous;
+    material.toonPath = previous;
     entry.texture->Release();
     std::free(entry.path);
 }
