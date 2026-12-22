@@ -164,15 +164,14 @@ void __cdecl MmeHostNotifyPmmLoaded(const wchar_t* path)
 {
     if (path == nullptr || path[0] == L'\0')
         return;
-    g_mmh.loadedPMMFile = path;
-    g_mmh.loadedPmmFlag = true;
+    g_mmh.projects.pendingLoad = path;
 }
 
 void __cdecl MmeHostNotifyPmmSaved(const wchar_t* path)
 {
     if (path == nullptr || path[0] == L'\0')
         return;
-    g_mmh.savedPmmList.push_back(path);
+    g_mmh.projects.pendingSaves.emplace_back(path);
 }
 
 void __cdecl MmeHostRecordTextureFile(const wchar_t* path, IDirect3DBaseTexture9* texture,
@@ -426,6 +425,7 @@ void __cdecl MmeHostDestroyDevice(IDirect3DDevice9* device)
     // Cleanup may still read model filenames and materials, even after a failed Initialize.
     Cleanup(device);
     g_mmh.objects.clear();
+    g_mmh.projects = {};
     g_mmh.draw = {};
     g_mmh.textures = {};
     g_mmh.texCache.clear();
@@ -435,7 +435,6 @@ void __cdecl MmeHostDestroyDevice(IDirect3DDevice9* device)
     g_mmh.presentWindow = nullptr;
     g_mmh.effectsDisabled = false;
     g_mmh.blendMode = 0;
-    g_mmh.zbufferUsed = false;
     g_mmh.clearColor = 0;
     g_host.initialization.Reset();
     g_host.endSceneFired = false;

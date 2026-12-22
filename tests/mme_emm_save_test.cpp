@@ -5,6 +5,8 @@
 #include "model_data.h"
 #include "mme_dlg.h"
 #include "mme_log.h"
+#include "mme_host_api.h"
+#include "mme_abi.h"
 #include <fstream>
 #include <combaseapi.h>
 #include "../third_party/mmeffect/src/mmhack/mmhack_state.h"
@@ -334,6 +336,43 @@ void Run() {
           "unsupported preset versions cannot replace live assignments");
     mme::MmeLogFlush(0);
     mme::g_uiJapaneseFlag = previousLanguage;
+    const auto project = std::filesystem::absolute("mme.take.01.pmm");
+    const auto copy = std::filesystem::absolute("mme.take.02.pmm");
+    auto mapping = project;
+    auto secondMapping = copy;
+    mapping.replace_extension(".emm");
+    secondMapping.replace_extension(".emm");
+    std::filesystem::remove(mapping);
+    std::filesystem::remove(secondMapping);
+    const auto autoSave = mme::g_emmAutoSave;
+    mme::g_emmAutoSave = false;
+    MmeHostNotifyPmmSaved(project.c_str());
+    OnDeleteModel(nullptr, 0);
+    Check(!SavedPMMFile() && !std::filesystem::exists(mapping), "disabled auto save consumes the notification");
+    mme::g_emmAutoSave = true;
+    pmd->setShown(false);
+    MmeHostNotifyPmmSaved(project.c_str());
+    MmeHostNotifyPmmSaved(copy.c_str());
+    OnDeleteModel(nullptr, 0);
+    Check(!SavedPMMFile() && std::filesystem::exists(mapping) && std::filesystem::exists(secondMapping),
+          "save as drains all project paths, preserving dots in the stem");
+    mme::g_emmAutoSave = false;
+    pmd->setShown(true);
+    MmeHostNotifyPmmLoaded(L"(invalid)");
+    MmeHostNotifyPmmLoaded(project.c_str());
+    mme::MmeRebuildRenderPassPlan();
+    Check(!pmd->shown() && !LoadedPMMFile(), "the latest project loads once even when auto save is off");
+    pmd->setShown(true);
+    mme::MmeRebuildRenderPassPlan();
+    Check(pmd->shown(), "the next frame keeps live edits");
+    std::filesystem::remove(secondMapping);
+    MmeHostNotifyPmmLoaded(project.c_str());
+    MmeHostNotifyPmmLoaded(copy.c_str());
+    mme::MmeRebuildRenderPassPlan();
+    Check(pmd->shown() && !LoadedPMMFile(), "a missing sibling does not load the previous project");
+    mme::g_emmAutoSave = autoSave;
+    mme::MmeLogFlush(false);
+    std::filesystem::remove(mapping);
     std::filesystem::remove(preset);
     std::filesystem::remove(output);
 }

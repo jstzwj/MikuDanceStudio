@@ -124,10 +124,12 @@ void LoadSceneFile(MMDApp& app) {
 
     const auto result = *version == pmm_io::PmmStream::V1 ? pmm_io::LoadSceneV1(app, file)
                                                           : pmm_io::LoadSceneV2(app, file);
-    if (result == pmm_io::SceneReadResult::Loaded)
-        pmm_io::RefreshLoadedScene(app, *version);
-    else
+    if (result != pmm_io::SceneReadResult::Loaded) {
         pmm_io::ResetFailedScene(app, result);
+        return;
+    }
+    mme::NotifyPmmLoaded(&app);
+    pmm_io::RefreshLoadedScene(app, *version);
 }
 
 void SaveSceneFile(MMDApp& app) {

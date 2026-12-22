@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <list>
+#include <deque>
 
 #include "MMDExport.h"
 #include "mmhack_api.h"
@@ -47,29 +47,26 @@ struct MmhDrawObject {
 struct MmhState {
     mme::HostObjectCache objects;
     MmhDrawObject draw;
-    int    blendMode = 0;                    // DAT_18006e7b8 (GetBlendMode; D3DRS_DESTBLEND == D3DBLEND_ONE)
-    bool   zbufferUsed = false;              // DAT_18006e7b8 twin (GetRenderState(D3DRS_DESTBLEND)==2 -> 1)
+    int    blendMode = 0;
     ID3DXEffect* currentEffect = nullptr;
     MmhDrawTextures textures;
 
-    // --- Windows --------------------------------------------------------------
-    HWND mainWindow = nullptr;               // DAT_18006e7e0 (GetMMDMainWindow; root owner)
-    HWND deviceWindow = nullptr;             // DAT_18006e7c8 (hDeviceWindow tracking)
-    HWND presentWindow = nullptr;            // DAT_18006e7c0 (GetDrawnWindow)
+    HWND mainWindow = nullptr;
+    HWND presentWindow = nullptr;
 
-    // --- Miscellaneous ---------------------------------------------------------------
-    float frameTime = 0.0f;                  // DAT_18006e79c (GetCurrentFrameTime = ExpGetFrameTime)
-    int   notEditMode = 0;                   // DAT_18006e796 (IsEditMode returns !this)
-    int   modalFlag = 0;                     // DAT_18006e7bd (sticky modal dialog flag)
-    bool  debugMode = false;                 // DAT_18006e7bc (IsDebugMode; MMEffect.debug exists)
-    bool  effectsDisabled = false;           // DAT_18006e794 (MME initialization failed/disabled)
-    D3DCOLOR clearColor = 0;                 // DAT_18006ccc4 (GetClearColor; captured during Clear)
+    float frameTime = 0.0f;
+    int   notEditMode = 0;
+    bool  debugMode = false;
+    bool  effectsDisabled = false;
+    D3DCOLOR clearColor = 0;
 
-    // --- PMM file paths (LoadedPMMFile / SavedPMMFile) ------------------------
-    std::wstring loadedPMMFile;              // DAT_18006cd28 (+ flag DAT_18006cd38)
-    bool loadedPmmFlag = false;
-    std::list<std::wstring> savedPmmList;    // DAT_18006e848/850 (SavedPMMFile pops the queue front)
-    std::wstring currentOpenFile;            // DAT_18006cda0 (CreateFileW GENERIC_READ context)
+    // Opening supersedes the previous project. Each Save As needs its own EMM.
+    struct ProjectFiles {
+        std::wstring pendingLoad;
+        std::deque<std::wstring> pendingSaves;
+        std::wstring loaded;
+        std::wstring saved;
+    } projects;
 
     // A missing shared toon follows its host slot until the first non-null read.
     struct TextureEntry {

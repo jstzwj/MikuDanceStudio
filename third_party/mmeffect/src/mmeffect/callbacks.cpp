@@ -18,7 +18,6 @@
 #include "mme_globals.h"
 #include "mme_log.h"
 #include "mme_ui.h"
-#include "mme_util.h"
 #include "model_data.h"
 #include "pass_planner.h"
 #include "render_snapshot.h"
@@ -146,8 +145,10 @@ std::string DeviceInfo(IDirect3DDevice9* device)
             SUCCEEDED(d3d->GetAdapterIdentifier(caps.AdapterOrdinal, 0, &adapter))) {
             const auto& version = adapter.DriverVersion;
             info += adapter.Description;
-            info += MmeFormat(" (driver: %d.%d.%d.%d)", HIWORD(version.HighPart),
-                              LOWORD(version.HighPart), HIWORD(version.LowPart), LOWORD(version.LowPart));
+            char driver[64];
+            std::snprintf(driver, sizeof(driver), " (driver: %u.%u.%u.%u)", HIWORD(version.HighPart),
+                          LOWORD(version.HighPart), HIWORD(version.LowPart), LOWORD(version.LowPart));
+            info += driver;
         }
         break;
     }

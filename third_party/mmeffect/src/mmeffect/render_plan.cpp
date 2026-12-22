@@ -13,7 +13,7 @@
 #include "material_bind.h"
 #include "mme_context.h"
 #include "mme_globals.h"
-#include "mme_util.h"
+#include "mme_dlg.h"
 #include "model_data.h"
 #include "sas_exec.h"
 #include "sas_interpreter.h"
@@ -192,11 +192,8 @@ void MmeRebuildRenderPassPlan()
     for (int i = 0; i < accessories; ++i)
         RegisterHostObject(ctx, visible, reinterpret_cast<unsigned long long>(ExpGetAcsID(i)), i);
 
-    if (const wchar_t* file = LoadedPMMFile()) {
-        auto path = MmeWideToAnsi(file);
-        if (path != "(invalid)")
-            MmeAutoLoadEmmForPmm(path.c_str());
-    }
+    if (const wchar_t* file = LoadedPMMFile())
+        MmeAutoLoadEmmForPmm(file);
     SasEnsureHostCallbacksInstalled();
     MmeBuildRenderPlan(&ctx, visible);
     UpdateViewport(ctx);

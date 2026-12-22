@@ -135,7 +135,10 @@ void TestTextureRegistry() {
     }
     Check(original.references == 4, "one retained reference per resolved name");
     g_mmh.textures.base = &original;
+    MmeHostNotifyPmmSaved(L"older.pmm");
+    MmeHostNotifyPmmLoaded(L"older.pmm");
     MmeHostDestroyDevice(nullptr);
+    Check(!SavedPMMFile() && !LoadedPMMFile(), "pending projects are scoped to a device session");
     Check(original.references == 1 && replacement.references == 1 && fallback.references == 1 &&
               empty.references == 1 && geometry.references == 1 && g_mmh.texCache.empty() &&
               g_mmh.objects.empty() && !GetTexture() && !GetToonTexture(),

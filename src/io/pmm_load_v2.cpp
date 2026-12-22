@@ -21,7 +21,6 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/globals.hpp"
-#include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
@@ -1265,7 +1264,6 @@ SceneReadResult pmm_io::LoadSceneV2(MMDApp& app, ProjectFile& file) {
     file.Close();
     if (result == SceneReadResult::Loaded) {
         RestoreSceneEnvironment(app);
-        mme::NotifyPmmLoaded(&app);
         for (const auto& source : models)
             RestoreModelReferences(app, source);
         RepairKeyChains(app);

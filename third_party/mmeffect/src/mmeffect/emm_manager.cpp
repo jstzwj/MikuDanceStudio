@@ -20,6 +20,7 @@
 #include "ini_file.h"
 #include "material_bind.h"   // eager binding build / drop
 #include "mme_context.h"
+#include "mme_dlg.h"
 #include "mme_globals.h"
 #include "mme_log.h"
 #include "mme_util.h"
@@ -33,10 +34,10 @@ namespace mme {
 namespace {
 
 const char kErrFailedMapping[] =
-    "Failed to load effect mapping for the following objects:\n";  // [0x1800B4D30]
+    "Failed to load effect mapping for the following objects:\n";
 const char kErrMissingFx[] =
-    "The following effect files do not exist:\n";                  // [0x1800B4DA0]
-const char kNone[] = "none";                                       // [0x1800B3AB8]
+    "The following effect files do not exist:\n";
+const char kNone[] = "none";
 
 bool ParseInteger(std::string_view text, int& number)
 {
@@ -52,8 +53,6 @@ bool ParseInteger(std::string_view text, int& number)
 
 // --- Path helpers -----------------------------------------------------------
 
-// FUN_180067870: normalize to an absolute path (relative paths resolve
-// against the current directory, like GetFullPathName).
 std::string AbsPathCopy(const std::string& path)
 {
     if (path.empty()) {
@@ -66,12 +65,10 @@ std::string AbsPathCopy(const std::string& path)
     return path;
 }
 
-// FUN_18002E6F0: splitpath filename+extension ("" - actually "(null)" - when
-// the split fails).
 std::string FileNameOf(const std::string& path)
 {
-    char fname[0x100] = { 0 };
-    char ext[0x40] = { 0 };
+    char fname[_MAX_FNAME]{};
+    char ext[64]{};
     if (_splitpath_s(path.c_str(), nullptr, 0, nullptr, 0,
                      fname, sizeof(fname), ext, sizeof(ext)) != 0) {
         return "(null)";
@@ -81,8 +78,6 @@ std::string FileNameOf(const std::string& path)
 
 std::string JoinPath(const std::string& emmDir, const std::string& path)
 {
-    // The "Path" global join (FUN_18002A630): the EMM's directory + a
-    // possibly relative record path. Absolute/rooted paths pass through.
     if (path.size() >= 2 && isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') {
         return path;
     }
@@ -100,8 +95,7 @@ std::string JoinPath(const std::string& emmDir, const std::string& path)
     return result;
 }
 
-// Case-insensitive "shorter string equals the tail of the longer" (the
-// FUN_18002E8D0 suffix fallback handles one-absolute-one-relative pairs).
+// A relative object name can match the suffix of a relocated absolute path.
 bool TailIEqual(const std::string& a, const std::string& b)
 {
     size_t n = a.size() < b.size() ? a.size() : b.size();
@@ -1042,7 +1036,6 @@ bool MmeEmmLoad(const char* path)
     for (const auto& model : ctx->models())
         ClearAssignments({}, model.get());
 
-    // --- live objects (the host enumeration FUN_18002E8D0 walks) -----------
     const auto live = SceneObjects();
     std::vector<EmmObjectRecord> records = emm.objectRecords();
     std::stable_sort(records.begin(), records.end(),
@@ -1052,7 +1045,7 @@ bool MmeEmmLoad(const char* path)
 
     std::map<std::string, ModelData*> byKey;
     std::vector<const SceneObject*> unmatched;
-    // Original 2E8D0 / x86 2B970 consumes each record once. Finish the
+    // Each record can match only one object. Finish the
     // exact-path walk for all objects before trying file-name-only matches;
     // otherwise duplicate files overwrite one key or steal a later exact match.
     std::vector<int> matches(live.size(), -1);
@@ -1085,7 +1078,6 @@ bool MmeEmmLoad(const char* path)
         }
     }
 
-    // [0x1800B4D30] MessageBoxA(0x40): <emm path>\n + header + "\n  <name>".
     if (!unmatched.empty()) {
         std::string list;
         for (size_t i = 0; i < unmatched.size(); ++i) {
@@ -1289,46 +1281,27 @@ bool MmeAnyEffectBindingForPath(const std::string& path)
 
 std::string MmeFindEffectFileForModel(ModelData* model)
 {
-    // MMEffect.txt lines 20-38: (1) same-name .fx, (2) "[<fx>]" embedded name,
-    // (3) the EMM "(default)" row. No logging here - the "AutoLoading: " log
-    // belongs to the EMM autoload (MmeAutoLoadEmmForPmm, FUN_1800570D0).
-    if (model == nullptr || model->filename() == nullptr) {
-        return std::string();
-    }
-    const std::string filename = model->filename();
+    if (!model || !model->filename())
+        return {};
+    char drive[_MAX_DRIVE], dir[_MAX_DIR], base[_MAX_FNAME], candidate[MAX_PATH];
+    if (_splitpath_s(model->filename(), drive, sizeof(drive), dir, sizeof(dir),
+                     base, sizeof(base), nullptr, 0))
+        return {};
 
-    char drive[3] = { 0 };
-    char dir[0x100] = { 0 };
-    char base[0x100] = { 0 };
-    char ext[0x40] = { 0 };
-    if (_splitpath_s(filename.c_str(), drive, sizeof(drive), dir, sizeof(dir),
-                     base, sizeof(base), ext, sizeof(ext)) != 0) {
-        return std::string();
-    }
+    if (!_makepath_s(candidate, sizeof(candidate), drive, dir, base, ".fx") &&
+        !_access_s(candidate, 4))
+        return candidate;
 
-    // (1) <dir><base>.fx beside the model file.
-    char candidate[0x104];
-    if (_makepath_s(candidate, sizeof(candidate), drive, dir, base, ".fx") == 0 &&
-        _access_s(candidate, 4) == 0) {
-        return std::string(candidate);
+    // The model name may specify a second choice, e.g. "stage[water.fx].x".
+    const std::string name(base);
+    const auto open = name.find('[');
+    const auto close = name.find(']', open);
+    if (close != std::string::npos && close > open + 1) {
+        const auto embedded = name.substr(open + 1, close - open - 1);
+        if (!_makepath_s(candidate, sizeof(candidate), drive, dir, embedded.c_str(), nullptr) &&
+            !_access_s(candidate, 4))
+            return candidate;
     }
-
-    // (2) the embedded convention: "<name>[<fx>].<ext>" -> <dir><fx>.
-    const std::string baseName(base);
-    size_t open = baseName.find('[');
-    if (open != std::string::npos) {
-        size_t close = baseName.find(']', open);
-        if (close != std::string::npos && close > open + 1) {
-            std::string embedded = baseName.substr(open + 1, close - open - 1);
-            if (_makepath_s(candidate, sizeof(candidate), drive, dir,
-                            embedded.c_str(), nullptr) == 0 &&
-                _access_s(candidate, 4) == 0) {
-                return std::string(candidate);
-            }
-        }
-    }
-
-    // (3) the EMM default row (only when the file exists; "" = none).
     const std::string& fallback = DefaultEffectRef();
     if (!fallback.empty() && _access_s(fallback.c_str(), 4) == 0) {
         return fallback;
@@ -1336,58 +1309,36 @@ std::string MmeFindEffectFileForModel(ModelData* model)
     return std::string();
 }
 
-void MmeAutoSaveEmmForPmm(const wchar_t* pmmPath)
+static std::string ProjectMappingPath(const wchar_t* path)
 {
-    if (g_emmAutoSave == 0 || pmmPath == nullptr) {
-        return;
-    }
-    std::string pmmAnsi = MmeWideToAnsi(pmmPath);
-    if (pmmAnsi == "(invalid)") {
-        return;   // the "(invalid)" marker: nothing to save [big-C 70427-70435]
-    }
-    std::string emmPath;
-    if (!MmeBuildEmmPathForPmm(pmmAnsi.c_str(), &emmPath)) {
-        return;
-    }
-    MmeEmmSave(emmPath.c_str());
+    const auto project = MmeWideToAnsi(path);
+    if (project.empty() || project == "(invalid)")
+        return {};
+    char drive[_MAX_DRIVE], directory[_MAX_DIR], name[_MAX_FNAME], mapping[MAX_PATH];
+    if (_splitpath_s(project.c_str(), drive, sizeof(drive), directory, sizeof(directory),
+                     name, sizeof(name), nullptr, 0) != 0 || !name[0])
+        return {};
+    if (_makepath_s(mapping, sizeof(mapping), drive, directory, name, ".emm") != 0)
+        return {};
+    return mapping;
 }
 
-void MmeAutoLoadEmmForPmm(const char* pmmAnsi)
+void MmeAutoSaveEmmForPmm(const wchar_t* project)
 {
-    // [0x1800570D0] FUN_1800570D0: splitpath/makepath "<dir>\<name>.emm";
-    // when it exists: log "AutoLoading: <emm>\n\n" and load via FUN_180042F60.
-    if (pmmAnsi == nullptr) {
+    if (!g_emmAutoSave)
         return;
-    }
-    std::string emmPath;
-    if (!MmeBuildEmmPathForPmm(pmmAnsi, &emmPath)) {
-        return;
-    }
-    if (_access_s(emmPath.c_str(), 4) != 0) {
-        return;
-    }
-    MmeLogWrite(("AutoLoading: " + emmPath + "\n\n").c_str(), 0);
-    MmeEmmLoad(emmPath.c_str());
+    const auto mapping = ProjectMappingPath(project);
+    if (!mapping.empty())
+        MmeEmmSave(mapping.c_str());
 }
 
-bool MmeBuildEmmPathForPmm(const char* pmmAnsi, std::string* out)
+void MmeAutoLoadEmmForPmm(const wchar_t* project)
 {
-    if (pmmAnsi == nullptr || out == nullptr) {
-        return false;
-    }
-    char drive[3] = { 0 };
-    char dir[0x100] = { 0 };
-    char base[0x100] = { 0 };
-    if (_splitpath_s(pmmAnsi, drive, sizeof(drive), dir, sizeof(dir),
-                     base, sizeof(base), nullptr, 0) != 0) {
-        return false;
-    }
-    char emmPath[0x104];
-    if (_makepath_s(emmPath, sizeof(emmPath), drive, dir, base, ".emm") != 0) {
-        return false;
-    }
-    *out = emmPath;
-    return true;
+    const auto mapping = ProjectMappingPath(project);
+    if (mapping.empty() || _access_s(mapping.c_str(), 4))
+        return;
+    MmeLogWrite(("AutoLoading: " + mapping + "\n\n").c_str(), 0);
+    MmeDlgLoadSceneMapping(mapping.c_str());
 }
 
 } // namespace mme

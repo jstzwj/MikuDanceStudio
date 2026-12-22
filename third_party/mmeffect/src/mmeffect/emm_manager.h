@@ -127,7 +127,6 @@ std::string MmeFindEffectFileForModel(ModelData* model);
 void MmeBindDiscoveredEffect(ModelData* model);
 
 void MmeAutoSaveEmmForPmm(const wchar_t* pmmPath);
-void MmeAutoLoadEmmForPmm(const char* pmmAnsi);
-bool MmeBuildEmmPathForPmm(const char* pmmAnsi, std::string* out);
+void MmeAutoLoadEmmForPmm(const wchar_t* project);
 
 } // namespace mme
