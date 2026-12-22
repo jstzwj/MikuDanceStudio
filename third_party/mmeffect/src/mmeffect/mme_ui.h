@@ -42,6 +42,5 @@ void MmeUiCloseDialogs();
 void MmeUiDetach();
 
 void MmeUiReloadAllEffects();
-void MmeUiTickAutoReload();
 
 } // namespace mme

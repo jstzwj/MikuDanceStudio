@@ -99,14 +99,7 @@ private:
     std::unique_ptr<char, decltype(&free)> previous_;
 };
 
-// [0x18000c08e / 0x18000c0fa] Named SDK constants for the original immediate flags
-// (d3dx9shader.h; the port's d3dx9.h defines only D3DXFX_*, not D3DXSHADER_*,
-// so name the SDK values locally here):
-//   0x1000 = D3DXSHADER_ENABLE_BACKWARDS_COMPATIBILITY (1<<12), not
-//            D3DXFX_NOT_CLONEABLE (=1<<11=0x800, consistent with DXSDK/Wine/ReactOS headers);
-//   0xC0   = D3DXSHADER_FORCE_VS_SOFTWARE_NOOPT(0x40) |
-//            D3DXSHADER_FORCE_PS_SOFTWARE_NOOPT(0x80), not
-//            SKIPVALIDATION|SKIPOPTIMIZATION (those are 0x2|0x4=0x6).
+// Shader compiler flags from d3dx9shader.h.
 const unsigned long kD3dxShaderEnableBackwardsCompatibility = 1u << 12; // 0x1000
 const unsigned long kD3dxShaderForceVsSoftwareNoOpt = 1u << 6;          // 0x40
 const unsigned long kD3dxShaderForcePsSoftwareNoOpt = 1u << 7;          // 0x80
@@ -266,7 +259,7 @@ void CompileEffect(LoadedEffect& entry, IDirect3DDevice9* device)
     if (!path)
         path = entry.path.c_str();
     ScopedChdir directory(path);
-    ID3DXBuffer* errors = nullptr;
+    Microsoft::WRL::ComPtr<ID3DXBuffer> errors;
 #if defined(_M_X64)
     HRESULT hr = D3DXCreateEffectFromFileW(device, MmeAnsiToWide(path).c_str(),
                                            defines, nullptr, flags, effectPool.Get(),
@@ -287,8 +280,6 @@ void CompileEffect(LoadedEffect& entry, IDirect3DDevice9* device)
         }
         entry.ReleaseEffect();
     }
-    if (errors)
-        errors->Release();
 }
 
 std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* device,
@@ -332,11 +323,7 @@ std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
         return loaded;
     }
 
-    // Native load tail: x64 0x18000C432 / x86 0x1000CF5E rejects a nonzero
-    // selection-table result. Keep the compiled cache entry intact: subset
-    // restrictions can make this assignment invalid while another model's
-    // smaller material range remains valid. The existing caller owns error
-    // reporting and assignment/reload failure handling.
+    // A technique can fail for this material range and still serve other models.
     auto failure = std::make_shared<LoadedEffect>();
     failure->path = pathAnsi;
     failure->fileStamp = loaded->fileStamp;
@@ -369,7 +356,7 @@ void MmeEngineUnloadEffectFile(const std::string& pathAnsi,
 {
     auto& cache = EffectCacheRef();
     auto found = cache.find(pathAnsi);
-    if (found != cache.end() && (!expected || found->second == expected)) {
+    if (found != cache.end() && found->second == expected) {
         cache.erase(found);
     }
 }

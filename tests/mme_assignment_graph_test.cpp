@@ -2,6 +2,7 @@
 #include "emm_manager.h"
 #include "ini_file.h"
 #include "mme_test_runtime.hpp"
+#include "mme_message_fixture.hpp"
 #include "mme_globals.h"
 #include "mme_ui.h"
 #include "mme_dlg.h"
@@ -195,11 +196,16 @@ int main() {
     mme::g_autoReload = 1;
     auto tick = [&] {
         current()->lastFileCheck = GetTickCount() - 101;
-        mme::MmeUiTickAutoReload();
+        mme::MmeBuildRenderPlan(ctx, {{1, watched}});
     };
     std::weak_ptr<mme::LoadedEffect> beforeEdit = current()->instance;
     const auto oldTime = std::filesystem::last_write_time(childPath);
     std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(2));
+    mme::g_autoReload = false;
+    tick();
+    check(!beforeEdit.expired() && mme::MmeResolveModelEffectBinding(watched) == current(),
+          "An ordinary frame must respect disabled auto reload");
+    mme::g_autoReload = true;
     tick();
     check(beforeEdit.expired() && current()->effect, "A change before the first poll reloads");
     check(retained(), "A changed file keeps both offscreen assignments and visibility");
@@ -208,6 +214,16 @@ int main() {
           "The existing render plan refers to the replacement effect and target");
     check(TabCtrl_GetCurSel(tabs) == 1 && ListView_GetItemCount(list) == 4 &&
           !ListView_GetCheckState(list, 2), "Reload preserves the tab, expanded rows and visibility");
+    const auto locked = CreateFileA(childPath.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (locked == INVALID_HANDLE_VALUE) return 1;
+    tick();
+    check(current()->effect && current()->missingOnce, "An exclusive writer does not unload a live effect");
+    CloseHandle(locked);
+    tick();
+    check(current()->effect && current()->missingOnce, "An unchanged timestamp keeps the previous miss");
+    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(3));
+    tick();
+    check(current()->effect && !current()->missingOnce, "A replacement clears the miss");
     std::filesystem::remove(childPath);
     tick();
     check(current()->effect && current()->missingOnce, "One missing poll preserves the effect");
@@ -217,7 +233,23 @@ int main() {
     tick();
     check(current()->effect && !current()->missingOnce, "A restored effect automatically rebinds");
     check(retained(), "Restoring a deleted file restores offscreen edits");
+    const auto errors = messages.size();
+    std::ofstream(childPath) << "technique Broken { pass P { syntax error }";
+    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(4));
+    tick();
+    check(!current()->effect && messages.size() == errors + 1 && ctx->renderPassList.empty(),
+          "Compiler errors retire stale draws and report one diagnostic");
+    tick();
+    check(!current()->effect && messages.size() == errors + 1,
+          "An unchanged broken source cannot trigger repeated compiler dialogs");
+    writeEffect("child.fx", "*=none;");
+    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(5));
+    tick();
+    check(retained() && ctx->renderPassList.size() == 1, "Repair restores offscreen assignments");
+    mme::g_autoReload = false;
+    std::weak_ptr<mme::LoadedEffect> beforeManual = current()->instance;
     mme::MmeUiReloadAllEffects();
+    check(beforeManual.expired(), "Manual reload works while polling is disabled");
     check(retained(), "Reload All preserves the selected target's overrides");
     const auto originalDefault = mme::MmeEmmDefaultEffect();
     mme::MmeEmmSetDefaultEffect("temporary.fx");
@@ -318,6 +350,38 @@ int main() {
         "Offscreen resolution must preserve base assignment parameters");
 
     auto rebuild = [&] { mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}}); };
+    // The original compile branch supplies the first assignment directly.
+    check(ba->instance == bb->owner && bb->instance != bb->owner,
+        "Only the first assignment may use the compiled source instance");
+    auto childBinding = [&] { return ctx->effects.find({originalIds.front(), leaf, -1}); };
+    if (!childBinding()) return 1;
+    std::weak_ptr<mme::LoadedEffect> onlyOffscreen = childBinding()->instance;
+    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(6));
+    mme::g_autoReload = false;
+    rebuild();
+    check(!onlyOffscreen.expired(), "Offscreen resolution respects the reload switch");
+    mme::g_autoReload = true;
+    for (const auto& [key, binding] : ctx->effects.bindings())
+        if (key.turnId)
+            binding->lastFileCheck = GetTickCount() - 101;
+    rebuild();
+    check(onlyOffscreen.expired() && childBinding() && childBinding()->effect &&
+          ctx->renderPassList.size() == originalIds.size() && ctx->renderPassList[3].turnId == originalIds[3],
+          "A file used only in nested turns reloads in place before the next draw");
+    // Simulate a failed parent compile without changing the other owners of parent.fx.
+    mme::g_autoReload = false;
+    auto* nested = childBinding();
+    nested->sas->resources.front().shownOverrides[{leaf->objectId(), 0}] = false;
+    mme::MmeEnsureMaterialBinding(0, a, -1, nullptr, parentPath, nullptr);
+    rebuild();
+    check(ctx->renderPassList.size() == 4 && childBinding() == nested,
+          "A failed parent suspends only its own branch");
+    ctx->effects.load({0, a, -1}, parentPath);
+    rebuild();
+    check(ctx->renderPassList.size() == 6 && childBinding() == nested &&
+          nested->sas->resources.front().shownOverrides.count({leaf->objectId(), 0}),
+          "Repair retains nested overrides and resource identities");
+    mme::g_autoReload = oldReload;
     auto& first = *ctx->renderPassList.front().offscreen;
     first.shownOverrides[{leaf->objectId(), -1}] = false;
     first.shownOverrides[{leaf->objectId(), 1}] = true;
@@ -345,9 +409,6 @@ int main() {
     mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
     check(ctx->renderPassList.size() == 4, "Removing a subset retires its target and its recursive child");
     auto previousSource = bb->owner;
-    // The original compile branch supplies the first assignment directly.
-    check(ba->instance == previousSource && bb->instance != previousSource,
-        "Only the first assignment may use the compiled source instance");
     mme::MmeDropMaterialBindings(a);
     auto* rebound = mme::MmeResolveModelEffectBinding(a);
     check(rebound && rebound->owner == previousSource &&

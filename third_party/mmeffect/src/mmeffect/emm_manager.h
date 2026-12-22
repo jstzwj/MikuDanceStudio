@@ -118,13 +118,7 @@ void MmeEmmClearSubsetShows(ModelData* model);
 // A programmatic whole-object assignment also replaces its material paths.
 bool MmeAssignEffect(unsigned long long objectId, int subsetIndex, const std::string& path);
 
-// An empty path reloads every assigned effect without changing the mapping.
-void MmeReleaseEffectBindings(const std::string& path);
-bool MmeRebindEffectAssignments(const std::string& path);
-bool MmeAnyEffectBindingForPath(const std::string& path);
-
 std::string MmeFindEffectFileForModel(ModelData* model);
-void MmeBindDiscoveredEffect(ModelData* model);
 
 void MmeAutoSaveEmmForPmm(const wchar_t* pmmPath);
 void MmeAutoLoadEmmForPmm(const wchar_t* project);

@@ -166,27 +166,6 @@ std::vector<SceneObject> SceneObjects()
     return objects;
 }
 
-void ReportEffectLoadFailure(const std::string& effectPath,
-                             const std::shared_ptr<LoadedEffect>& loaded);
-
-void LogDoneOnce(const std::shared_ptr<LoadedEffect>& loaded);
-
-bool LoadAssignment(ModelData* model, int subset, const std::string& path, bool logCompletion)
-{
-    if (!g_context)
-        return false;
-    auto source = MmeEngineLoadEffectFile(g_context->device(), path, model->materialCount());
-    if (!source || !source->effect) {
-        if (source && !source->errorText.empty())
-            ReportEffectLoadFailure(path, source);
-        return false;
-    }
-    auto* binding = MmeBindLoadedEffect(model, subset, path, source);
-    if (logCompletion)
-        LogDoneOnce(source);
-    return binding != nullptr;
-}
-
 void ApplyEffectToModel(ModelData* model, const std::string& effectPath)
 {
     if (!model)
@@ -196,18 +175,16 @@ void ApplyEffectToModel(ModelData* model, const std::string& effectPath)
         MmeDropMainBinding(model, -1);
         return;
     }
-    // Keep the requested path on failure, but release the old instance first.
-    MmeEnsureMaterialBinding(0, model, -1, nullptr, effectPath, nullptr);
-    LoadAssignment(model, -1, effectPath, true);
+    if (g_context)
+        g_context->effects.load({0, model, -1}, effectPath);
 }
 
 void ApplySubsetEffectToModel(ModelData* model, int subsetIndex, const std::string& rawPath)
 {
     const std::string path = rawPath == kNone ? std::string() : rawPath;
     model->setSubsetEffect(subsetIndex, path);
-    MmeEnsureMaterialBinding(0, model, subsetIndex, nullptr, path, nullptr);
-    if (!path.empty())
-        LoadAssignment(model, subsetIndex, path, false);
+    if (g_context)
+        g_context->effects.load({0, model, subsetIndex}, path);
 }
 
 enum class MappingFile { Scene, Object };
@@ -1164,14 +1141,6 @@ bool MmeEmdSave(const char* path, ModelData* model, MmeAssignmentTarget target)
     return emd.Save(path);
 }
 
-void MmeBindDiscoveredEffect(ModelData* model)
-{
-    // An EMM assignment (including an explicit "none") takes precedence.
-    // Binding just the base effect also preserves any per-material overrides.
-    if (!model->effectFile().empty() && !MmeActiveModelBinding(model))
-        ApplyEffectToModel(model, model->effectFile());
-}
-
 bool MmeAssignEffect(unsigned long long objectId, int subsetIndex, const std::string& path)
 {
     auto* model = g_context ? g_context->findModel(objectId) : nullptr;
@@ -1186,97 +1155,6 @@ bool MmeAssignEffect(unsigned long long objectId, int subsetIndex, const std::st
     }
     ApplyEffectToModel(model, path);
     return true;
-}
-
-// --- [FUN_18002DEF0 / sub_18000B880] Re-resolve bindings during hot reload ----------------------
-// See the general comment in emm_manager.h: these entry points never modify assignment maps (effectFile /
-// subsetEffects / show records); they rebuild binding references to cache entries from current assignments.
-
-namespace {
-
-template<class Visit>
-void VisitEffectAssignments(const std::string& path, Visit visit)
-{
-    if (!g_context)
-        return;
-    for (const auto& item : g_context->models()) {
-        auto* model = item.get();
-        const auto match = [&](int subset, const std::string& file) {
-            if (!file.empty() && (path.empty() || path == file))
-                visit(model, subset, file);
-        };
-        match(-1, model->effectFile());
-        for (const auto& row : model->subsetEffects())
-            match(row.first, row.second);
-    }
-}
-
-// [0x18000ba10-0x18000bbcf] Shared assignment/reload failure reporting.
-// The working-map path survives; only the failed binding loses its effect.
-// A model-specific selection failure must not evict a compatible cached source.
-void ReportEffectLoadFailure(const std::string& effectPath,
-                         const std::shared_ptr<LoadedEffect>& loaded)
-{
-    if (loaded == nullptr) {
-        return;
-    }
-    // [0x18000ba10] First part: original errorText + one "\n" (blank-line separator).
-    MmeLogWrite((loaded->errorText + "\n").c_str(), 0);
-    // [0x18000ba43] Unload the failed entry before assembling the dialog text.
-    MmeEngineUnloadEffectFile(effectPath, loaded);
-    // [0x18000ba52-0x18000ba74] ExpGetEnglishMode (fallback byte_1800D99DD=0,
-    // Japanese) selects the prefix; text = prefix + path + "\n\n" + errorText.
-    const char* prefix = MmeIsEnglishUiMode()
-        ? "Failed to load effect file:"   // 0x1800b3b18 (EN)
-        // unk_1800B3AE8, Shift-JIS "Failed to load effect file:"
-        : "\x83\x47\x83\x74\x83\x46\x83\x4E\x83\x67\x83\x74"
-          "\x83\x40\x83\x43\x83\x8B\x82\xCC\x93\xC7\x82\xDD"
-          "\x8D\x9E\x82\xDD\x82\xC9\x8E\xB8\x94\x73\x82\xB5"
-          "\x82\xDC\x82\xB5\x82\xBD\x3A";
-    std::string message = prefix;
-    message += effectPath;
-    message += "\n\n";
-    message += loaded->errorText;
-    MmeLogWrite(message.c_str(), 1);   // dedup + MessageBoxA (FUN_180009080 flag)
-}
-
-void LogDoneOnce(const std::shared_ptr<LoadedEffect>& loaded)
-{
-    if (loaded != nullptr && !loaded->doneLogged) {
-        loaded->doneLogged = true;
-        MmeLogWrite("done.\n\n", 0);
-    }
-}
-
-} // namespace
-
-void MmeReleaseEffectBindings(const std::string& path)
-{
-    VisitEffectAssignments(path, [](ModelData* model, int subset, const std::string& file) {
-        MmeEnsureMaterialBinding(0, model, subset, nullptr, file, nullptr);
-    });
-}
-
-bool MmeRebindEffectAssignments(const std::string& path)
-{
-    bool any = false;
-    VisitEffectAssignments(path, [&](ModelData* model, int subset, const std::string& file) {
-        if (LoadAssignment(model, subset, file, true))
-            any = true;
-    });
-    return any;
-}
-
-bool MmeAnyEffectBindingForPath(const std::string& path)
-{
-    if (!g_context)
-        return false;
-    for (const auto& entry : g_context->effects.bindings()) {
-        const auto& binding = *entry.second;
-        if (binding.effect && binding.effectPath == path)
-            return true;
-    }
-    return false;
 }
 
 std::string MmeFindEffectFileForModel(ModelData* model)

@@ -10,6 +10,7 @@
 #include "emm_manager.h"
 #include "mme_context.h"
 #include "mme_globals.h"
+#include "mme_log.h"
 #include "model_data.h"
 #include "sas_exec.h"
 
@@ -210,16 +211,23 @@ void EffectOwnerManager::clearOverrides(unsigned long long id, int firstSubset)
 
 void EffectOwnerManager::pruneTurns(const std::set<MaterialBinding*>& used)
 {
-    // The previous pass list has already been discarded. Only bindings reached
-    // from the new plan (including hidden carriers) still own a turn.
+    // An unavailable parent can recover with the same targets. Its descendants
+    // keep their assignments but do not contribute passes to the current frame.
+    std::set<unsigned> suspended;
     for (auto it = bindings_.begin(); it != bindings_.end();) {
-        if (it->first.turnId && !used.count(it->second.get())) {
-            if (context_.activeDraw.binding == it->second.get())
+        const auto turn = it->first.turnId;
+        auto* binding = it->second.get();
+        const bool paused = suspended.count(turn) != 0;
+        if (turn && !paused && !used.count(binding)) {
+            if (context_.activeDraw.binding == binding)
                 context_.activeDraw = {};
             it = bindings_.erase(it);
-        } else {
-            ++it;
+            continue;
         }
+        if (paused || !binding->sas)
+            for (const auto& target : binding->offscreenTurns)
+                suspended.insert(target.second);
+        ++it;
     }
 }
 
@@ -241,7 +249,7 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
     binding->owner = owner;
     binding->effectPath = effectPath;
     if (!effectPath.empty()) {
-        binding->fileStamp = owner ? owner->fileStamp : MmeEngineQueryFileStamp(effectPath);
+        binding->fileStamp = owner ? owner->fileStamp : 0;
         binding->lastFileCheck = GetTickCount();
     }
     if (owner) {
@@ -312,31 +320,109 @@ static int MmeFirstSceneTechnique(SasEffect* sas) {
     return -1;
 }
 
-MaterialBinding* MmeBindLoadedEffect(ModelData* model, int subset, const std::string& path,
-                                     const std::shared_ptr<LoadedEffect>& source)
+static void ApplySceneClass(ModelData& model, const MaterialBinding& binding)
 {
-    if (!source || !source->effect)
-        return nullptr;
-    auto* binding = MmeEnsureMaterialBinding(0, model, subset, source->effect, path, source);
-    if (!binding || subset >= 0)
-        return binding;
+    if (!binding.effect)
+        return;
+    if (binding.sas && binding.sas->scriptClass != kSasClassObject)
+        model.setSceneEffect(*binding.sas);
+    else
+        model.clearSasBinding();
+}
 
-    if (binding->sas && binding->sas->scriptClass != kSasClassObject) {
-        model->setSceneEffect(*binding->sas);
+MaterialBinding* EffectOwnerManager::load(BindingKey key, const std::string& path)
+{
+    const auto [turn, model, subset] = key;
+    // Release the instance before compiling. An empty binding still blocks
+    // inheritance and keeps the target edits until this source is repaired.
+    auto* pending = MmeEnsureMaterialBinding(turn, model, subset, nullptr, path, nullptr);
+    if (!pending || path.empty())
+        return pending;
+    auto source = MmeEngineLoadEffectFile(context_.device(), path, model->materialCount());
+    pending->fileStamp = source ? source->fileStamp : 0;
+    pending->lastFileCheck = GetTickCount();
+    pending->missingOnce = false;
+    if (!source || !source->effect) {
+        if (source && !source->errorText.empty()) {
+            MmeEngineUnloadEffectFile(path, source);
+            MmeLogEffectError(path, source->errorText);
+        }
+        return find(key);
+    }
+
+    auto* binding = MmeEnsureMaterialBinding(turn, model, subset, source->effect, path, source);
+    if (!binding)
+        return pending;
+    if (turn || subset < 0)
         binding->sceneTechIndex = MmeFirstSceneTechnique(binding->sas);
-    } else {
-        model->clearSasBinding();
+    if (!turn && subset < 0)
+        ApplySceneClass(*model, *binding);
+    if (!source->doneLogged) {
+        source->doneLogged = true;
+        MmeLogWrite("done.\n\n", 0);
     }
     return binding;
+}
+
+MaterialBinding* EffectOwnerManager::resolve(BindingKey key, const std::string& path)
+{
+    auto* binding = find(key);
+    if (!binding || binding->effectPath != path)
+        return load(key, path);
+    if (!key.turnId && key.subset < 0)
+        ApplySceneClass(*key.model, *binding);
+    return binding;
+}
+
+bool EffectOwnerManager::reloadFiles(bool force)
+{
+    if (!force && !g_autoReload)
+        return false;
+    const DWORD now = GetTickCount();
+    std::map<std::string, std::uint64_t> stamps;
+    std::vector<std::pair<BindingKey, std::string>> changes;
+    for (const auto& [key, binding] : bindings_) {
+        const auto& path = binding->effectPath;
+        if (path.empty())
+            continue;
+        if (!force) {
+            if (now < binding->lastFileCheck + 100)
+                continue;
+            binding->lastFileCheck = now;
+            auto [stamp, inserted] = stamps.try_emplace(path);
+            if (inserted)
+                stamp->second = MmeEngineQueryFileStamp(path);
+            if (!stamp->second) {
+                if (!binding->effect)
+                    continue;
+                // A save can briefly remove or lock the old file.
+                if (!binding->missingOnce) {
+                    binding->missingOnce = true;
+                    continue;
+                }
+            } else if (stamp->second == binding->fileStamp) {
+                continue;
+            }
+        }
+        changes.emplace_back(key, path);
+    }
+
+    // Replacing a parent can retire its child turns. Recheck each key before use.
+    if (force)
+        MmeEngineClearCaches();
+    for (const auto& [key, path] : changes) {
+        const auto* binding = find(key);
+        if (binding && binding->effectPath == path)
+            load(key, path);
+    }
+    return !changes.empty();
 }
 
 MaterialBinding* MmeResolveModelEffectBinding(ModelData* model)
 {
     if (!g_context || !model || model->effectFile().empty())
         return nullptr;
-    const auto& path = model->effectFile();
-    auto source = MmeEngineLoadEffectFile(g_context->device(), path, model->materialCount());
-    return MmeBindLoadedEffect(model, -1, path, source);
+    return g_context->effects.resolve({0, model, -1}, model->effectFile());
 }
 
 MaterialBinding* MmeActiveModelBinding(ModelData* model)
@@ -354,11 +440,7 @@ MaterialBinding* MmeResolveSubsetEffectBinding(ModelData* model, int subsetIndex
 {
     if (!g_context || !model || subsetIndex < 0)
         return nullptr;
-    // An explicit "none" blocks whole-object inheritance.
-    if (effectPath.empty())
-        return MmeEnsureMaterialBinding(0, model, subsetIndex, nullptr, {}, nullptr);
-    auto source = MmeEngineLoadEffectFile(g_context->device(), effectPath, model->materialCount());
-    return MmeBindLoadedEffect(model, subsetIndex, effectPath, source);
+    return g_context->effects.resolve({0, model, subsetIndex}, effectPath);
 }
 
 // Match the basename, with case-insensitive wildcards and backslash escapes.
@@ -519,14 +601,7 @@ MaterialBinding* MmeResolveTurnEffectBinding(unsigned int turnId,
         }
         if (path.empty()) return nullptr;
     }
-    auto loaded = MmeEngineLoadEffectFile(g_context->device(), path,
-                                         model->materialCount());
-    if (!loaded || !loaded->effect) return nullptr;
-    auto* binding = MmeEnsureMaterialBinding(turnId, model, assignmentSubset,
-        loaded->effect, path, loaded);
-    if (!binding) return nullptr;
-    binding->sceneTechIndex = MmeFirstSceneTechnique(binding->sas);
-    return binding;
+    return g_context->effects.resolve({turnId, model, assignmentSubset}, path);
 }
 
 MaterialBinding* MmeResolveOffscreenDefaultBinding(ModelData* model, int subsetIndex)

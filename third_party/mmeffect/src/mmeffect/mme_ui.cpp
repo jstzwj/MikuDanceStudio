@@ -2,9 +2,7 @@
 #include "mme_ui.h"
 
 #include <cstring>
-#include <map>
 #include <string>
-#include <vector>
 
 #ifdef min
 #undef min
@@ -19,9 +17,6 @@
 #include "mme_globals.h"
 #include "mme_log.h"
 #include "mme_util.h"
-#include "emm_manager.h"
-#include "effect_engine.h"
-#include "material_bind.h"
 #include "mme_context.h"
 
 namespace mme {
@@ -411,80 +406,15 @@ void MmeUiDetach()
     englishMode = nullptr;
 }
 
-namespace {
-
-void ReloadEffects(const std::string& path, bool available)
+void MmeUiReloadAllEffects()
 {
-    if (path.empty())
-        MmeEngineClearCaches();
-    else
-        MmeEngineUnloadEffectFile(path);
-    MmeReleaseEffectBindings(path);
-    if (available)
-        MmeRebindEffectAssignments(path);
-}
-
-void RefreshEffectViews()
-{
+    if (g_context)
+        g_context->effects.reloadFiles(true);
     MmeDlgRefreshAssignments(true);
     if (g_mainWindow) {
         const RECT rect = {0, 0, 1, 1};
         InvalidateRect(g_mainWindow, &rect, FALSE);
     }
-}
-
-} // namespace
-
-void MmeUiReloadAllEffects()
-{
-    ReloadEffects({}, true);
-    RefreshEffectViews();
-}
-
-void MmeUiTickAutoReload()
-{
-    if (!g_autoReload || !g_context)
-        return;
-
-    struct FileCheck {
-        std::uint64_t stamp = 0;
-        bool changed = false;
-    };
-    const DWORD now = GetTickCount();
-    std::map<std::string, FileCheck> files;
-    std::vector<std::string> changed;
-    for (const auto& entry : g_context->effects.bindings()) {
-        const auto& binding = entry.second;
-        if (binding->effectPath.empty() || now - binding->lastFileCheck < 100)
-            continue;
-        binding->lastFileCheck = now;
-        const auto& path = binding->effectPath;
-        auto [it, inserted] = files.try_emplace(path);
-        auto& file = it->second;
-        if (inserted)
-            file.stamp = MmeEngineQueryFileStamp(path);
-        if (file.stamp == binding->fileStamp) {
-            binding->missingOnce = false;
-            continue;
-        }
-        // Editors may briefly remove a file while replacing it.
-        if (!file.stamp && binding->effect && !binding->missingOnce) {
-            binding->missingOnce = true;
-            continue;
-        }
-        binding->missingOnce = false;
-        binding->fileStamp = file.stamp;
-        if (!file.changed) {
-            file.changed = true;
-            changed.push_back(path);
-        }
-    }
-
-    // Rebinding replaces entries in the owner map. Preserve first-use order.
-    for (const auto& path : changed)
-        ReloadEffects(path, files.at(path).stamp != 0);
-    if (!changed.empty())
-        RefreshEffectViews();
 }
 
 } // namespace mme

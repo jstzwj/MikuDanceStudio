@@ -100,7 +100,7 @@ private:
     void collect(ModelData* model, int subset, const PendingTurn* parent)
     {
         auto* binding = ResolveAssignment(model, subset, parent);
-        if (!binding || !binding->sas || !assignments_.insert(binding).second)
+        if (!binding || !assignments_.insert(binding).second || !binding->sas)
             return;
 
         SasRefreshViewport(binding->sas, device_);
@@ -148,6 +148,8 @@ void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
     ctx->SetCurrentTurn(nullptr);
     ctx->renderPassList.clear();
 
+    const bool reloaded = ctx->effects.reloadFiles(false);
+
     // Hidden carriers still participate in assignment and dependency discovery.
     std::vector<ModelData*> carriers;
     carriers.reserve(ctx->models().size());
@@ -158,9 +160,10 @@ void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
         int rhs = b->plan().renderOrder;
         return lhs != rhs ? lhs < rhs : std::less<const ModelData*>{}(a, b);
     });
-    for (auto* model : carriers)
-        MmeBindDiscoveredEffect(model);
     ctx->renderPassList = OffscreenPlanner(ctx->effects, ctx->device()).build(carriers);
+
+    if (reloaded)
+        MmeDlgRefreshAssignments(true);
 
     // Resolving an effect can change its script order on the first frame.
     for (const auto& entry : visible) {

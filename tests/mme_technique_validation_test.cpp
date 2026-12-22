@@ -9,16 +9,7 @@
 #include <cstdint>
 #include <vector>
 
-// Capture only the modal boundary. Production assignment, cache, binding,
-// selection and log/dedup code remain in use; no window is ever created.
-static std::vector<std::string> messages;
-static int WINAPI CaptureMessageBox(HWND, LPCSTR text, LPCSTR, UINT) {
-    messages.emplace_back(text);
-    return IDOK;
-}
-#define MessageBoxA CaptureMessageBox
-#include "../third_party/mmeffect/src/mmeffect/mme_log.cpp"
-#undef MessageBoxA
+#include "mme_message_fixture.hpp"
 
 namespace {
 int failures = 0;
@@ -180,11 +171,11 @@ void AssignmentFailures() {
     mme::MmeAssignEffect(103, -1, initial->path);
     Check(binding(reloadModel) && binding(reloadModel)->effect == initial->effect,
           "Hot reload begins with a valid assignment");
-    mme::MmeReleaseEffectBindings(initial->path);
+    mme::MmeEnsureMaterialBinding(0, reloadModel, -1, nullptr, initial->path, nullptr);
     Check(emptyBinding(reloadModel, -1, initial->path),
           "Reload releases the old effect before loading");
     auto invalidReload = seed("cpu-reload.fx", false);
-    Check(!mme::MmeRebindEffectAssignments(initial->path),
+    Check(!context.effects.load({0, reloadModel, -1}, initial->path)->effect,
           "Invalid hot reload cannot report success");
     Check(reloadModel->effectFile() == initial->path &&
               emptyBinding(reloadModel, -1, initial->path),
@@ -193,7 +184,7 @@ void AssignmentFailures() {
     Check(reloadModel->renderClass() == 2 && !reloadModel->drawsGeometry(),
           "Failed reload does not overwrite native class flags before a successful load");
     auto repaired = seed("cpu-reload.fx", true);
-    Check(mme::MmeRebindEffectAssignments(initial->path) && binding(reloadModel)->owner == repaired,
+    Check(context.effects.load({0, reloadModel, -1}, initial->path)->owner == repaired,
           "Repaired hot reload recovers from the retained assignment");
     Check(reloadModel->renderClass() == 0 && reloadModel->drawsGeometry(),
           "A repaired object effect resets previous scene-class flags");
@@ -212,6 +203,24 @@ void AssignmentFailures() {
     Check(rejected->effectFile().empty() && rejected->subsetEffects().empty() &&
               !binding(rejected) && !binding(rejected, 0),
           "Whole-object removal clears subset assignments and bindings");
+
+    const auto turn = context.effects.turnId(*good, "SceneColor");
+    auto child = seed("cpu-child.fx", true);
+    auto* nested = context.effects.load({turn, reloadModel, 1}, child->path);
+    Check(nested && nested->effect, "a nested material has its own binding");
+    mme::MmeEnsureMaterialBinding(0, compatible, -1, nullptr, shared->path, nullptr);
+    context.effects.pruneTurns({});
+    Check(context.effects.find({turn, reloadModel, 1}) == nested,
+          "a missing parent keeps its nested assignments");
+    auto* parent = binding(compatible);
+    auto& saved = parent->pendingOverrides["SceneColor"];
+    saved.effectOverrides[{103, -1}] = "base.fx";
+    saved.effectOverrides[{103, 1}] = "material.fx";
+    saved.shownOverrides[{103, 1}] = false;
+    context.effects.resetMaterials(reloadModel);
+    Check(!context.effects.find({turn, reloadModel, 1}) && !saved.hasMaterials(103) &&
+              saved.effectOverrides.at({103, -1}) == "base.fx",
+          "collapse clears both live and suspended materials, keeping whole object assignments");
 
     for (const auto& source : sources)
         source->effect = nullptr;

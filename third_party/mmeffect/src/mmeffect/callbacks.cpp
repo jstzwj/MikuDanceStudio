@@ -254,7 +254,6 @@ void __cdecl OnEndScene(IDirect3DDevice9* /*device*/)
         if (ctx->effectEnabled)
             MmeRunPostEffect(ctx);
         ctx->FinishSnapshotFrame(IsEditMode() != 0);
-        MmeUiTickAutoReload();
         MmeDlgRefreshAssignments();
     }
     MmeLogFlush(0);

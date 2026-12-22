@@ -1,34 +1,3 @@
-// effect_engine.h - the D3DX effect engine integration of MMEffect.dll.
-//
-// Evidence (subsystems.md section 3, 0x18000A000-0x18000C000):
-//   - FUN_18000A8E0 (called by Initialize): releases the previous engine state,
-//     D3DXCreateEffectPool -> DAT_1800d9a30, CreateRenderTarget(16,16,fmt 0x16)
-//     -> DAT_1800d9a38, latches the mip-filter flag DAT_1800d99da.
-//   - FUN_18000BC90: per-file effect loader. Logs "Loading effect file: <path>",
-//     switches the CWD to the effect directory for the duration of the load
-//     (getcwd/_chdir pair, big-C 11258-11327), then D3DXCreateEffectFromFileW
-//     on x64 (d3dx9_43); x86 0.37 uses A (d3dx9_32, call 0x1000CD10)
-//     with the preprocessor defines {"_INDEX", "PSIZE15"} plus "MME_MIPMAP"
-//     when the engine mip filter is available (0x1800b3b68/70/78, big-C
-//     11296-11317). On failure exactly one segment is appended to the error
-//     text: the compiler text when the error buffer is non-empty, otherwise
-//     "DirectX Error: <desc> [%08X]\n" (0x18000c1ab-0x18000c376). On success
-//     the error buffer is released unread (0x18000c3d3).
-//   - FUN_18000B880: apply entry. First use loads the file; load failure logs
-//     errorText + "\n" (0x18000ba10), unloads (0x18000ba43), then message-boxes
-//     "Failed to load effect file:<path>\n\n" (English 0x1800b3b18) or the
-//     localized equivalent (Shift-JIS bytes at 0x1800b3ae8 - ExpGetEnglishMode
-//     selects, fallback byte_1800D99DD=0 is Japanese) via MessageBoxA(main,
-//     ..., MB_ICONERROR) dedup-gated by DAT_1800d99d8. A fresh successful
-//     load/reload writes "done.\n\n" (0x1800b3ae0) at 0x18000bc36.
-//   - FUN_18000B210: unload. Logs "Unload effect file: <path>\n\n" (0x1800b3ac8)
-//     when the object holds a path, then releases the effect/texture objects.
-//   - FUN_18001EEB0: engine teardown (releases every cache entry + the pool).
-//   - FUN_18005E640 / FUN_18002DE40: device lost/reset - release and reacquire
-//     device-dependent resources (the loaded effects' OnLostDevice/OnResetDevice).
-//   - DXEffectCache / DXTextureCache RTTI (TD 0x1800D7220 / 0x1800D7190): the
-//     engine keeps shared_ptr-style caches keyed by file. The original used
-//     boost::shared_ptr; this port uses std::shared_ptr (documented divergence).
 #pragma once
 
 #include <cstdint>
@@ -55,14 +24,11 @@ struct LoadedEffect {
     std::string   path;               // narrow (CP 0) path as requested
     std::string   errorText;          // last load error (logged by the apply path)
     std::uint64_t fileStamp = 0;
-    SasEffect*    sas = nullptr;      // [FUN_18000c470] parsed SAS model (null when absent/invalid)
+    SasEffect*    sas = nullptr;
     // Validation uses immutable parsed technique flags. Cache it per model
     // material range and SkipValidation policy, outside the per-draw path.
     std::map<std::pair<int, bool>, std::string> techniqueValidation;
-    bool          doneLogged = false; // [0x18000bc10] sub_18000B880's "done.\n\n" latch:
-                                      // written once per actual load/reload of this
-                                      // file (v11 && *a1), not on cache hits (the
-                                      // stamp-unchanged path keeps v11 clear).
+    bool doneLogged = false;
 
     // Release parsed resources before dropping the effect that owns their handles.
     void ReleaseEffect();
@@ -82,26 +48,17 @@ HRESULT MmeEngineOnResetDevice(IDirect3DDevice9* device);
 // Last write time as a Windows FILETIME, or zero when the file is unavailable.
 std::uint64_t MmeEngineQueryFileStamp(const std::string& pathAnsi);
 
-// [0x18000bc90 / 0x18000b880] Load (or fetch from cache) the effect file
-// `pathAnsi`. On a fresh load logs "Loading effect file: <path>", compiles with
-// the _INDEX/PSIZE15/MME_MIPMAP defines through the shared effect pool, and
-// records compile errors into the entry. Returns the cache entry; on failure
-// the entry's `effect` stays null and `errorText` carries the reason.
-// Validate the five draw tables for materialCount subsets on cache hits too;
-// a selection failure returns a null-effect diagnostic without changing the
-// compiled source or other assignments sharing it.
+// Compile once per file version. Validate technique selection for each
+// material count independently, including when reusing a cached effect.
 std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
                                                       const std::string& pathAnsi,
                                                       int materialCount = 0);
 std::shared_ptr<LoadedEffect> MmeEngineCreateEffectInstance(
     IDirect3DDevice9* device, const std::shared_ptr<LoadedEffect>& source);
 
-// [0x18000b210] FUN_18000b210: drop the cache entry for `pathAnsi`, logging
-// "Unload effect file: <path>\n\n" first. No-op when the file is not cached.
-// A failure releases only its own entry, never another assignment's cached
-// source. Omitting expected retains explicit file invalidation semantics.
+// Invalidate only the failed source, leaving other assignments intact.
 void MmeEngineUnloadEffectFile(const std::string& pathAnsi,
-    const std::shared_ptr<LoadedEffect>& expected = nullptr);
+    const std::shared_ptr<LoadedEffect>& expected);
 
 // Reload All drops cache entries. Live bindings retain their own resources.
 void MmeEngineClearCaches();

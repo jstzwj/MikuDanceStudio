@@ -61,8 +61,6 @@ void MmeDropMaterialBindings(ModelData* model);
 void MmeDropMainBinding(ModelData* model, int subset);
 
 // Only a whole-object assignment can classify a scene carrier.
-MaterialBinding* MmeBindLoadedEffect(ModelData* model, int subset, const std::string& path,
-                                     const std::shared_ptr<LoadedEffect>& source);
 MaterialBinding* MmeResolveModelEffectBinding(ModelData* model);
 
 // Resolve one explicit per-material assignment. Unlike the whole-object
@@ -74,7 +72,6 @@ MaterialBinding* MmeResolveSubsetEffectBinding(ModelData* model, int subsetIndex
 // Query the main scene even while drawing an offscreen turn.
 MaterialBinding* MmeActiveModelBinding(ModelData* model);
 
-// --- offscreen DefaultEffect (sub_180011960 offscreen record +0x78) ---
 // Pure first-match query shared by rendering and the effect mapping UI.
 // The returned row is borrowed from rows. Values (hide/none/effect paths)
 // are not interpreted here. "self" compares model/owner pointer identity;

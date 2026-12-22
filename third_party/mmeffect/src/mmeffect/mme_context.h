@@ -111,6 +111,9 @@ public:
     const auto& bindings() const { return bindings_; }
     MaterialBinding* find(BindingKey key, bool inherit = false) const;
     MaterialBinding* replace(BindingKey key, std::unique_ptr<MaterialBinding> binding);
+    MaterialBinding* load(BindingKey key, const std::string& path);
+    MaterialBinding* resolve(BindingKey key, const std::string& path);
+    bool reloadFiles(bool force);
     void drop(BindingKey key);
     void dropAll(ModelData* model, int firstSubset = -1);
     void forget(ModelData* model);
