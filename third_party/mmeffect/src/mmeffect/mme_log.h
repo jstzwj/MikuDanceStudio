@@ -1,8 +1,12 @@
 #pragma once
 
+#include <string>
+
 namespace mme {
 
+std::string MmeDialogText(const char* text);
 void MmeLogWrite(const char* text, int showMessageBox);
+void MmeLogEffectError(const std::string& path, const std::string& detail);
 void MmeLogScriptError(const char* detail);
 
 // Suppress duplicate error dialogs within a scene. The log keeps every line.

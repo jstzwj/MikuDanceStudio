@@ -10,6 +10,7 @@ std::wstring MmeDlgSubsetRowLabel(const ModelData& model, int subset, bool engli
 
 HWND MmeDlgCreateAssignmentDialog(HINSTANCE instance, HWND owner);
 void MmeDlgOpenAssignmentDialog();
+void MmeDlgLoadSceneMapping(const char* path);
 void MmeDlgCloseAssignmentDialog();
 void MmeDlgForgetModel(ModelData* model);
 void MmeDlgRefreshAssignments(bool refreshEffects = false);

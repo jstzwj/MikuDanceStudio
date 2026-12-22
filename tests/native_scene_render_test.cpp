@@ -1,9 +1,94 @@
 #include <omp.h>
 #include "native_host_fixture.hpp"
+#include <commctrl.h>
+#include "mme_dlg.h"
 
 #include "reference_import.hpp"
 
 namespace {
+struct FileChoice {
+    const char* filter;
+    std::string path;
+    std::string initialName;
+    std::string initialDirectory;
+    bool reached = false;
+};
+FileChoice choice;
+} // namespace
+
+BOOL WINAPI PickMappingFile(OPENFILENAMEA* dialog) {
+    const bool save = (dialog->Flags & OFN_OVERWRITEPROMPT) != 0;
+    if (!choice.filter || !dialog->lpstrFilter || !std::strstr(dialog->lpstrFilter, choice.filter) ||
+        dialog->nMaxFile != MAX_PATH || !dialog->hwndOwner ||
+        (save ? dialog->Flags != (OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST) ||
+                    !dialog->lpstrDefExt || std::strcmp(dialog->lpstrDefExt, "emm")
+              : dialog->Flags != (OFN_FILEMUSTEXIST | OFN_HIDEREADONLY)))
+        return FALSE;
+    choice.reached = true;
+    choice.initialName = dialog->lpstrFile;
+    choice.initialDirectory = dialog->lpstrInitialDir ? dialog->lpstrInitialDir : "";
+    if (choice.path.empty())
+        return FALSE;
+    strcpy_s(dialog->lpstrFile, dialog->nMaxFile, choice.path.c_str());
+    dialog->nFileOffset = static_cast<WORD>(choice.path.find_last_of("\\/") + 1);
+    return TRUE;
+}
+
+namespace {
+void CheckAssignmentEditor(HWND owner, NativeMmeOracle* engine, const std::filesystem::path& directory) {
+    const auto dialog = engine ? engine->CreateAssignmentDialog(owner)
+                               : ::mme::MmeDlgCreateAssignmentDialog(GetModuleHandleW(nullptr), owner);
+    Check(dialog != nullptr, "create hidden assignment dialog");
+    const auto list = GetDlgItem(dialog, 1003);
+    Check(ListView_GetItemCount(list) == 7, "open with material overrides expanded");
+    auto cancel = [&](UINT id, const char* filter) {
+        choice = {filter};
+        SendMessageW(dialog, WM_COMMAND, id, 0);
+        Check(choice.reached, "open and cancel assignment picker");
+    };
+    cancel(40009, "*.emm");
+    Check(!choice.initialDirectory.empty() && choice.initialName.empty(), "initial scene directory");
+    cancel(40010, "*.emm");
+    Check(!choice.initialDirectory.empty(), "save scene directory");
+    ListView_SetItemState(list, 2, LVIS_SELECTED, LVIS_SELECTED);
+    cancel(40007, "*.fx");
+    Check(choice.initialDirectory.empty() &&
+              std::filesystem::path(choice.initialName).filename() == "scene.fx",
+          "single selection starts from its effect file");
+    ListView_SetItemState(list, 3, LVIS_SELECTED, LVIS_SELECTED);
+    cancel(40007, "*.fx");
+    Check(!choice.initialDirectory.empty() && choice.initialName.empty(), "mixed effects start with a blank name");
+    ListView_SetItemState(list, 3, 0, LVIS_SELECTED);
+    std::string previous;
+    auto command = [&](UINT id, const char* name, const std::filesystem::path& folder = {}) {
+        const auto prefix = engine ? std::string("native_") : std::string("port_");
+        choice = {"*.emd", (directory / folder / (prefix + name)).string()};
+        SendMessageW(dialog, WM_COMMAND, id, 0);
+        Check(choice.reached && !choice.initialDirectory.empty(), "EMD menu item reached its file picker");
+        Check(previous.empty() || previous == choice.initialDirectory, "the previous preset directory is retained");
+        previous = choice.path.substr(0, choice.path.find_last_of("\\/") + 1);
+    };
+    command(40017, "model.emd");
+    std::filesystem::create_directories(directory / "presets");
+    command(40017, "neighbour.emd", "presets");
+    ListView_SetItemState(list, 2, 0, LVIS_SELECTED);
+    ListView_SetItemState(list, 4, LVIS_SELECTED, LVIS_SELECTED);
+    command(40017, "accessory.emd");
+    command(40016, "model.emd");
+    command(40017, "imported.emd");
+    ListView_SetItemState(list, 2, LVIS_SELECTED, LVIS_SELECTED);
+    ListView_SetCheckState(list, 2, FALSE);
+    Check(!ListView_GetCheckState(list, 4), "visibility follows selected objects");
+    SendMessageW(dialog, WM_COMMAND, 40006, 0);
+    Check(ListView_GetItemCount(list) == 4, "collapse both material lists");
+    ListView_SetItemState(list, -1, 0, LVIS_SELECTED);
+    ListView_SetItemState(list, 2, LVIS_SELECTED, LVIS_SELECTED);
+    command(40017, "collapsed.emd");
+    choice = {};
+    SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    Check(!IsWindow(dialog), "cancel preset edits");
+}
+
 struct NativeAccessories {
     OriginalModel& original;
     std::array<std::unique_ptr<mdl::AccessoryRecord>, 2> objects;
@@ -240,7 +325,7 @@ int RunScene(const std::filesystem::path& executable, const std::filesystem::pat
     NativeMmeOracle engine(enginePath, [&](const char* library, const char* symbol) {
         return _stricmp(library, "MMHack.dll") == 0 ? mmh->Export<FARPROC>(symbol)
                                                     : queries.Export(symbol);
-    });
+    }, PickMappingFile);
     BindEngine(*mmh, static_cast<HMODULE>(engine.Module()), f.window);
     auto* wrapped = mmh->Device(&trace);
     NativeHostDevice device(f, queries, wrapped);
@@ -512,6 +597,8 @@ technique Shadowed < string MMDPass="object_ss"; > {
         mapping(assignedEffect, 1);
         sample("subset_none");
         saveMapping("subset_none");
+        if (modelPath.empty())
+            CheckAssignmentEditor(f.window, native ? &engine : nullptr, output);
         mapping(assignedEffect, 2);
         sample("duplicate_assignments");
         mapping(assignedEffect, 3);
@@ -669,6 +756,16 @@ technique Shadowed < string MMDPass="object_ss"; > {
                 return std::string(std::istreambuf_iterator<char>(input), {});
             };
             Check(bytes(reference) == bytes(saved), "saved EMM bytes");
+        }
+    }
+    if (modelPath.empty()) {
+        for (const std::string name : {"model.emd", "accessory.emd", "imported.emd", "collapsed.emd", "presets/neighbour.emd"}) {
+            const std::filesystem::path preset(name);
+            const auto root = output / preset.parent_path();
+            std::ifstream original(root / ("native_" + preset.filename().string()), std::ios::binary);
+            std::ifstream embedded(root / ("port_" + preset.filename().string()), std::ios::binary);
+            Check(original && embedded && std::string(std::istreambuf_iterator<char>(original), {}) ==
+                  std::string(std::istreambuf_iterator<char>(embedded), {}), "saved EMD bytes");
         }
     }
     std::ofstream report(output / "report.json");

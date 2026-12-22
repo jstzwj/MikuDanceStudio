@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <commdlg.h>
 #include <filesystem>
 #include <memory>
 #include <string>
@@ -14,7 +15,9 @@ class NativeMmeOracle {
 
 public:
     using QueryResolver = std::function<FARPROC(const char*, const char*)>;
-    explicit NativeMmeOracle(const std::filesystem::path& path, QueryResolver resolver = {});
+    using FileDialog = BOOL(WINAPI*)(OPENFILENAMEA*);
+    explicit NativeMmeOracle(const std::filesystem::path& path, QueryResolver resolver = {},
+                             FileDialog dialog = nullptr);
     ~NativeMmeOracle();
     NativeMmeOracle(const NativeMmeOracle&) = delete;
     NativeMmeOracle& operator=(const NativeMmeOracle&) = delete;

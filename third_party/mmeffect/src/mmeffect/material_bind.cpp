@@ -168,29 +168,43 @@ void EffectOwnerManager::drop(BindingKey key)
     }
 }
 
-void EffectOwnerManager::dropAll(ModelData* model)
+void EffectOwnerManager::dropAll(ModelData* model, int firstSubset)
 {
     // Dropping a parent also erases dependent assignments later in the map.
     std::vector<BindingKey> keys;
     for (const auto& entry : bindings_)
-        if (entry.first.model == model)
+        if (entry.first.model == model && entry.first.subset >= firstSubset)
             keys.push_back(entry.first);
     for (const auto& key : keys)
         drop(key);
-    model->clearSasBinding();
+    if (firstSubset < 0)
+        model->clearSasBinding();
 }
 
 void EffectOwnerManager::forget(ModelData* model)
 {
     dropAll(model);
-    const auto id = model->objectId();
+    clearOverrides(model->objectId(), -1);
+}
+
+void EffectOwnerManager::resetMaterials(ModelData* model)
+{
+    // The editor collapses the object on every target at once.
+    dropAll(model, 0);
+    model->clearSubsetEffects();
+    model->clearSubsetShows();
+    clearOverrides(model->objectId(), 0);
+}
+
+void EffectOwnerManager::clearOverrides(unsigned long long id, int firstSubset)
+{
     for (const auto& entry : bindings_) {
         auto& binding = *entry.second;
         for (auto& saved : binding.pendingOverrides)
-            saved.second.eraseObject(id);
+            saved.second.eraseObject(id, firstSubset);
         if (binding.sas)
             for (auto& resource : binding.sas->resources)
-                resource.eraseObject(id);
+                resource.eraseObject(id, firstSubset);
     }
 }
 

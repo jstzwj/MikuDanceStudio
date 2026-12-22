@@ -160,7 +160,8 @@ struct NativeMmeOracle::Impl {
             FreeLibrary(*it);
     }
 };
-NativeMmeOracle::NativeMmeOracle(const std::filesystem::path& path, QueryResolver resolver)
+NativeMmeOracle::NativeMmeOracle(const std::filesystem::path& path, QueryResolver resolver,
+                                 FileDialog dialog)
     : impl(std::make_unique<Impl>()) {
 #if defined(_M_X64)
     const std::array<unsigned char, 32> expected = {0x74, 0xb3, 0xf5, 0x88, 0x2a, 0x3b, 0xad, 0x28,
@@ -209,6 +210,9 @@ NativeMmeOracle::NativeMmeOracle(const std::filesystem::path& path, QueryResolve
                     : reinterpret_cast<IMAGE_IMPORT_BY_NAME*>(base + names->u1.AddressOfData)->Name;
             auto address = host ? (resolver ? resolver(name, symbol) : Query(name, symbol))
                                 : GetProcAddress(library, symbol);
+            if (dialog && _stricmp(name, "comdlg32.dll") == 0 && !IS_INTRESOURCE(symbol) &&
+                (!std::strcmp(symbol, "GetOpenFileNameA") || !std::strcmp(symbol, "GetSaveFileNameA")))
+                address = reinterpret_cast<FARPROC>(dialog);
             Require(address != nullptr, "resolve native MME import");
             DWORD protection;
             Require(VirtualProtect(slots, sizeof(*slots), PAGE_READWRITE, &protection) != 0,
@@ -232,8 +236,14 @@ void SetMmeOracle(NativeMmeOracle* oracle) {
 HWND NativeMmeOracle::CreateAssignmentDialog(HWND owner) const {
     // Create the native dialog without showing it or moving keyboard focus.
     constexpr auto procedure = sizeof(void*) == 8 ? 0x44080 : 0x3F170;
-    return CreateDialogParamA(impl->image, MAKEINTRESOURCEA(108), owner,
-        reinterpret_cast<DLGPROC>(reinterpret_cast<unsigned char*>(impl->image) + procedure), 0);
+    auto* base = reinterpret_cast<unsigned char*>(impl->image);
+    HWND dialog = CreateDialogParamA(impl->image, MAKEINTRESOURCEA(108), owner,
+        reinterpret_cast<DLGPROC>(base + procedure), 0);
+    // Mirror the modeless window registration normally performed by the menu.
+    // Checkbox and import handlers refresh the list through this handle.
+    constexpr auto mappingWindow = sizeof(void*) == 8 ? 0xD9A48 : 0xBB84C;
+    *reinterpret_cast<HWND*>(base + mappingWindow) = dialog;
+    return dialog;
 }
 void NativeMmeOracle::LoadMapping(const std::filesystem::path& path, HWND window) {
 #if defined(_M_X64)

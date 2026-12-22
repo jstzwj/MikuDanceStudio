@@ -1,4 +1,5 @@
 #include "emm_manager.h"
+#include <shlwapi.h>
 
 #include <algorithm>
 #include <charconv>
@@ -475,7 +476,15 @@ EmmEffectEntry CaptureEntry(MmeAssignmentTarget target, ModelData* model,
 
     const auto savedPath = [&](const std::string& value) -> std::string {
         const auto path = ResolveEffectPath(value, directory);
-        return path.empty() ? kNone : AbsPathCopy(path);
+        if (path.empty())
+            return kNone;
+        const auto absolute = AbsPathCopy(path);
+        // A preset travels with its effects. Scene files retain absolute paths.
+        char relative[MAX_PATH]{};
+        if (!directory.empty() && PathRelativePathToA(relative, directory.c_str(),
+                FILE_ATTRIBUTE_DIRECTORY, absolute.c_str(), FILE_ATTRIBUTE_NORMAL))
+            return std::strncmp(relative, ".\\", 2) == 0 ? relative + 2 : relative;
+        return absolute;
     };
     const auto id = model->objectId();
     entry.shown = target.shown(model);

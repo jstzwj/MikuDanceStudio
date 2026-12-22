@@ -63,9 +63,17 @@ struct OffscreenOverrides {
     std::map<std::pair<unsigned long long, int>, bool> shownOverrides;
 
     bool empty() const { return effectOverrides.empty() && shownOverrides.empty(); }
-    void eraseObject(unsigned long long id) {
-        const auto erase = [id](auto& rows) {
-            auto it = rows.lower_bound({id, -1});
+    bool hasMaterials(unsigned long long id) const {
+        const auto contains = [id](const auto& rows) {
+            const auto it = rows.lower_bound({id, 0});
+            return it != rows.end() && it->first.first == id;
+        };
+        return contains(effectOverrides) || contains(shownOverrides);
+    }
+
+    void eraseObject(unsigned long long id, int firstSubset = -1) {
+        const auto erase = [id, firstSubset](auto& rows) {
+            auto it = rows.lower_bound({id, firstSubset});
             while (it != rows.end() && it->first.first == id)
                 it = rows.erase(it);
         };

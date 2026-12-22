@@ -112,14 +112,16 @@ public:
     MaterialBinding* find(BindingKey key, bool inherit = false) const;
     MaterialBinding* replace(BindingKey key, std::unique_ptr<MaterialBinding> binding);
     void drop(BindingKey key);
-    void dropAll(ModelData* model);
+    void dropAll(ModelData* model, int firstSubset = -1);
     void forget(ModelData* model);
+    void resetMaterials(ModelData* model);
     void pruneTurns(const std::set<MaterialBinding*>& used);
     unsigned turnId(MaterialBinding& binding, const std::string& name);
 
 private:
     using Bindings = std::map<BindingKey, std::unique_ptr<MaterialBinding>>;
     void retire(Bindings::iterator entry, MaterialBinding* replacement = nullptr);
+    void clearOverrides(unsigned long long objectId, int firstSubset);
 
     MmeContext& context_;
     Bindings bindings_;

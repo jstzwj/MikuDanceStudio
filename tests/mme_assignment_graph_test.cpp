@@ -150,8 +150,12 @@ int main() {
     saved.close();
     mme::MmeLoadSettings({});
     mme::g_skipValidation = oldValidation;
+    ListView_SetCheckState(list, 0, TRUE);
+    check(!ListView_GetItemState(list, 0, LVIS_STATEIMAGEMASK),
+          "The default row never accepts a visibility checkbox");
     ListView_SetItemState(list, 1, LVIS_SELECTED, LVIS_SELECTED);
     SendMessageW(dialog, WM_COMMAND, 40006, 0);
+    check(!IsWindowEnabled(GetDlgItem(dialog, 1005)), "Expansion is not an edit");
     check(ListView_GetItemCount(list) == 4, "Expand the selected model's two materials");
     TabCtrl_SetCurSel(tabs, 1);
     NMHDR changed = {tabs, 1002, TCN_SELCHANGE};

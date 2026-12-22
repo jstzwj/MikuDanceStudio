@@ -18,7 +18,9 @@ std::set<std::string> shownMessages;
 bool inScene = false;
 MmeLogMirrorFn mirror = nullptr;
 
-std::string DialogText(const char* text)
+} // namespace
+
+std::string MmeDialogText(const char* text)
 {
     std::string result;
     while (*text) {
@@ -33,8 +35,6 @@ std::string DialogText(const char* text)
     }
     return result;
 }
-
-} // namespace
 
 const char* MmeGetLogDialogText()
 {
@@ -51,11 +51,25 @@ void MmeLogWrite(const char* text, int showMessageBox)
     if (!text)
         return;
 
-    const auto message = DialogText(text);
+    const auto message = MmeDialogText(text);
     history += message;
     if (!message.empty() && mirror)
         mirror(message.c_str());
     if (showMessageBox && MmeLogShouldShowMessageBox(message.c_str()))
+        MessageBoxA(g_mainWindow, message.c_str(), "MikuMikuEffect", MB_ICONERROR);
+}
+
+void MmeLogEffectError(const std::string& path, const std::string& detail)
+{
+    MmeLogWrite((detail + "\n").c_str(), 0);
+    const char* prefix = MmeIsEnglishUiMode()
+        ? "Failed to load effect file:"
+        : "\x83\x47\x83\x74\x83\x46\x83\x4E\x83\x67\x83\x74"
+          "\x83\x40\x83\x43\x83\x8B\x82\xCC\x93\xC7\x82\xDD"
+          "\x8D\x9E\x82\xDD\x82\xC9\x8E\xB8\x94\x73\x82\xB5"
+          "\x82\xDC\x82\xB5\x82\xBD\x3A";
+    const auto message = prefix + path + "\n\n" + detail;
+    if (MmeLogShouldShowMessageBox(message.c_str()))
         MessageBoxA(g_mainWindow, message.c_str(), "MikuMikuEffect", MB_ICONERROR);
 }
 
