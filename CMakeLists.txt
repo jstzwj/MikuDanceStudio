@@ -97,7 +97,9 @@ add_library(mikudancestudio_core STATIC
     src/render/frame_scene.cpp
     src/render/sprite_overlay.cpp
     src/render/overlay_producers.cpp
+    src/render/capture.cpp
     src/render/capture_downsample.cpp
+    src/app/image_capture.cpp
     src/render/debug_geometry.cpp
     src/render/accessory.cpp
     src/render/model_renderers.cpp
@@ -662,6 +664,11 @@ if(BUILD_TESTING)
     add_test(NAME wave_pcm COMMAND wave_playback_test --pcm)
     add_test(NAME wave_playback COMMAND wave_playback_test)
     set_tests_properties(wave_playback PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+
+    add_executable(image_capture_test tests/image_capture_test.cpp)
+    target_link_libraries(image_capture_test PRIVATE mikudancestudio_core MMEffect dsound)
+    add_test(NAME image_capture COMMAND image_capture_test)
+    set_tests_properties(image_capture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)

@@ -138,7 +138,7 @@ void MMDApp::InitDefaults() {
     s.GravityX() = 0.0f;
     s.GravityY() = -1.0f;
     s.GravityZ() = 0.0f;
-    state.timelineAdvanceDue = 0;
+    state.imageSavePending = 0;
     s.RecordingCompletionFlag() = nullptr;
     state.recordPlaybackStartPending = 0;
     state.groundGridIndices = nullptr;
@@ -188,7 +188,7 @@ void MMDApp::InitDefaults() {
     state.recordFullscreenActive = 0;
     s.AudioSeekReady() = 0;
     s.AviStereoOutput() = 0;
-    state.timelineAdvanceRequested = 0;
+    state.imageCaptureRequested = 0;
     s.AviStereoWidthMultiplier() = 2;
     state.depthDeviceEnabled = 0;
     state.oniModule = nullptr;

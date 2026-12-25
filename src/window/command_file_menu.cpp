@@ -191,7 +191,6 @@ void SelectionReeval(MMDApp* app); // VA 0x00430510 (stubs.cpp)
 void RefreshMainWindowViewport(MMDApp* app);          // VA 0x0042C810 viewport refresh
 void AviBgOverlayRefresh(MMDApp* app);                // VA 0x004168D0 (bg_overlay.cpp)
 void PicBgOverlayRefresh(MMDApp* app);                // VA 0x00417130 (bg_overlay.cpp)
-void PostDeviceReset(MMDApp* app);                    // VA 0x00440DB0 (device_reset.cpp)
 void LayoutViewportPanels(MMDApp* app);               // VA 0x0040CAC0
                                                       // (ui_viewport_layout.cpp)
 void DeleteMarkedKeyframes(MMDApp* app);              // VA 0x004316B0 frame

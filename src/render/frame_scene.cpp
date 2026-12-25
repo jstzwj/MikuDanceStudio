@@ -1,11 +1,3 @@
-// ===========================================================================
-// VA 0x0046DC00..0x0046E787 - FrameDriver D3D scene envelope
-// ===========================================================================
-// This is the non-model shell of sub_46B090's render stage: exact clear
-// selection, scene lifetime, and the three dynamic overlay batches.  The
-// model/shadow/background helpers remain separate nodes in the recovered
-// call graph and are intentionally not approximated here.
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -15,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "capture.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -241,77 +234,16 @@ void ComposeCallbackTexture(MMDApp* app,
     DrawFullscreenQuad(device, texture, app->RightViewportVertices());
 }
 
-void CaptureAccessoryScreenTexture(MMDApp* app, D3DRenderer* sub,
-                                   IDirect3DDevice9* device) { // 0x46E025
-    const int mode = static_cast<int>(app->CaptureMode());
-    if (mode != 1 && mode != 2)
-        return;
-    auto*& texture = app->CaptureTexture();
-    if (texture == nullptr) {
-        HRESULT result = device->CreateTexture(1024, 1024, 1, D3DUSAGE_RENDERTARGET,
-                                               D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &texture, nullptr);
-        if (result == D3DERR_OUTOFVIDEOMEMORY || result == E_OUTOFMEMORY)
-            device->CreateTexture(512, 512, 1, D3DUSAGE_RENDERTARGET, D3DFMT_X8R8G8B8,
-                                  D3DPOOL_DEFAULT, &texture, nullptr);
-        if (texture == nullptr)
-            return;
-    }
-
-    IDirect3DSurface9* textureSurface = nullptr;
-    texture->GetSurfaceLevel(0, &textureSurface);
-    auto** backBuffer = &sub->backbufferSurface;
-    if (*backBuffer == nullptr)
-        device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, backBuffer);
-    if (*backBuffer != nullptr && textureSurface != nullptr)
-        mme::PreRenderTargetCopy(app, device, *backBuffer);
-    if (mode == 1 && textureSurface != nullptr && *backBuffer != nullptr) {
-        const RECT* sourceRect;
-        RECT captureRect{};
-        if (app->RecordingWindow() != nullptr) {
-            captureRect.right = app->RenderWidth();
-            captureRect.bottom = app->RenderHeight();
-            sourceRect = &captureRect;
-        } else {
-            sourceRect = &app->ViewportRect();
-        }
-        if (FAILED(device->StretchRect(*backBuffer, sourceRect, textureSurface, nullptr,
-                                       D3DTEXF_LINEAR)))
-            device->StretchRect(*backBuffer, sourceRect, textureSurface, nullptr, D3DTEXF_NONE);
-    } else if (mode == 2 && textureSurface != nullptr && *backBuffer != nullptr) {
-        RECT source = app->RecordingWindow() != nullptr
-                          ? RECT{0, 0, app->RenderWidth(), app->RenderHeight()}
-                          : app->ViewportRect();
-        const double width = static_cast<double>(source.right - source.left);
-        const double height = static_cast<double>(source.bottom - source.top);
-        const double targetWidth = height * 4.0 / 3.0;
-        if (targetWidth < width) {
-            const double center = static_cast<double>(source.left + source.right) * 0.5;
-            source.left = static_cast<LONG>(center - targetWidth * 0.5);
-            source.right = static_cast<LONG>(center + targetWidth * 0.5);
-        } else {
-            const double targetHeight = width * 3.0 / 4.0;
-            const double center = static_cast<double>(source.top + source.bottom) * 0.5;
-            source.top = static_cast<LONG>(center - targetHeight * 0.5);
-            source.bottom = static_cast<LONG>(center + targetHeight * 0.5);
-        }
-        if (FAILED(
-                device->StretchRect(*backBuffer, &source, textureSurface, nullptr, D3DTEXF_LINEAR)))
-            device->StretchRect(*backBuffer, &source, textureSurface, nullptr, D3DTEXF_NONE);
-    }
-    if (textureSurface != nullptr)
-        textureSurface->Release();
-}
-
 } // namespace
 
-void RenderFrameScene(MMDApp* app) {
+bool RenderFrameScene(MMDApp* app) {
     D3DRenderer* sub = app->Renderer();
     if (sub == nullptr)
-        return;
+        return false;
 
     IDirect3DDevice9* device = sub->device;
     if (device == nullptr)
-        return;
+        return false;
 
     const auto frame = SetupFrameWorldTransform(app);
     UpdateFrameStereo(app);
@@ -322,7 +254,7 @@ void RenderFrameScene(MMDApp* app) {
     // app+0xA0665 == 0) AND the Clear - runs only when app+0xA0D6C
     // (messageSeen) != 0; frames without a message leave both untouched.
     if (app->state.messageSeen == 0)
-        return;
+        return false;
     if (app->state.accessoryEditDialogOpen == 0) {
         for (int slot = 0; slot < kModelSlotCount; ++slot) {
             auto* model = app->ModelSlot(slot);
@@ -343,7 +275,7 @@ void RenderFrameScene(MMDApp* app) {
 
     app->state.renderPassCount = 1;
     if (FAILED(mme::BeginScene(app, device)))
-        return;
+        return false;
 
     if (UseEffectModelRenderer(app))
         RenderShadowMap(app, frame);
@@ -362,21 +294,15 @@ void RenderFrameScene(MMDApp* app) {
 
     // 0x46DFDE: mirror the full-size capture RT into the secondary-window
     // back buffer.  The original reacquires the back buffer after a reset.
-    if (sub->multisampleAvailable == 0 && app->RecordingWindow() != nullptr) {
-        auto** backBufferSlot = &sub->backbufferSurface;
-        if (*backBufferSlot == nullptr)
-            device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, backBufferSlot);
-        DownsampleCaptureSurface(app);
-    }
+    const bool capturing = app->RecordingWindow() != nullptr;
+    const bool frameReady = !capturing || sub->multisampleAvailable || capture::Downsample(*app);
+    if (frameReady)
+        capture::UpdateAccessoryTexture(*app);
 
-    CaptureAccessoryScreenTexture(app, sub, device);
-
-    // 0x46E208: the recording/sub-window path ends the scene here; it never
-    // draws debug geometry or the dynamic overlay batches.
-    if (app->RecordingWindow() != nullptr) {
-        mme::EndScene(app, device);
+    if (capturing) {
+        const HRESULT hr = mme::EndScene(app, device);
         DumpAccessoryScreenTexture(app, device);
-        return;
+        return frameReady && SUCCEEDED(hr);
     }
 
     // 0x46E214..0x46E554: accessory-dialog or Bullet collision debug pass.
@@ -405,8 +331,9 @@ void RenderFrameScene(MMDApp* app) {
     DrawTextOverlay(app, device);
     DrawLineOverlay(app, sub, device);
     DrawSpriteOverlay(app, device);
-    mme::EndScene(app, device);
+    const HRESULT hr = mme::EndScene(app, device);
     DumpAccessoryScreenTexture(app, device);
+    return SUCCEEDED(hr);
 }
 
 } // namespace mikudancestudio

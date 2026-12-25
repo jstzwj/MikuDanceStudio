@@ -247,7 +247,6 @@ void PushBoneEditUndo(MMDApp*);                             // VA 0x0042D6E0
 // panel only when the selection changes (original VA 0x00440AC0).
 void SelectTimelineTrack(GlobalTimelineTrack track);
 void SelectAccessoryTimelineTrack(int slot);
-void TimelineAdvance(MMDApp*);                                // VA 0x00460130
 void ReloadModels(MMDApp*);                                   // VA 0x0042E640
 void PostModelReload(MMDApp*);                                // VA 0x0041A650 (0x41A650 was an
                                                               //  alias of this - decl removed)
@@ -262,11 +261,10 @@ void ApplyBoneAttach(MMDApp*, HWND);                          // VA 0x0043D610
 void ResetModelSelection(MMDApp*);                            // VA 0x004256C0
 void StepFrame(MMDApp* app, bool forward);                    // VA 0x00430F20 / 0x004312E0
 void SeekTimelineAtX(MMDApp* app, int x);
-void PostDeviceReset(MMDApp*);                                // VA 0x00440DB0
+bool PostDeviceReset(MMDApp*);                                // VA 0x00440DB0
 void UpdateBoneFrames(MMDApp*);                               // VA 0x00433A40
-void RenderFrameScene(MMDApp*);                               // VA 0x0046DC00..0x0046E787
+bool RenderFrameScene(MMDApp*);                               // VA 0x0046DC00..0x0046E787
 bool RecordingReadbackPass(MMDApp*);                          // VA 0x0046E787..0x0046EFB7
-ULONG DownsampleCaptureSurface(MMDApp*);                      // VA 0x00425970
 void DrawAccessoryDebug(MMDApp*);                             // VA 0x00420F30
 void DrawPhysicsCollisionDebug(PhysicsScene*);                // VA 0x00406950
 void DrawBoneOperationAxis(MMDApp*, const mdl::ModelRecord*, const float[16]); // VA 0x0042DB10

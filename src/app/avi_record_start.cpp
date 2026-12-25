@@ -10,6 +10,7 @@
 
 #include <cstdint>
 
+#include "../render/capture.hpp"
 #include "mikudancestudio/dshow_recorder.hpp"
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -55,47 +56,9 @@ bool ProbeWritable(const wchar_t* path) {
     return true;
 }
 
-void GrowRenderTarget(MMDApp* app, std::int32_t w, std::int32_t h) {
-    auto& s = *app;
-    D3DRenderer* r = s.Renderer();
-    if (r == nullptr)
-        return;
-    s.state.recRTW = r->screenWidth;
-    s.state.recRTH = r->screenHeight;
-    if (w > s.state.recRTW || h > s.state.recRTH) {
-        r->presentParameters.BackBufferWidth = w;
-        r->presentParameters.BackBufferHeight = h;
-        r->screenWidth = w;
-        r->screenHeight = h;
-        PostDeviceReset(app);
-    }
-}
-
-void BindRecordingRenderTarget(D3DRenderer* renderer) {
-    if (!renderer || renderer->multisampleAvailable || !renderer->device)
-        return;
-    auto* device = renderer->device;
-    if (!renderer->captureSurface) {
-        const HRESULT hr = device->CreateRenderTarget(
-            renderer->screenWidth, renderer->screenHeight, renderer->backbufferFormat,
-            D3DMULTISAMPLE_NONE, 0, TRUE, &renderer->captureSurface, nullptr);
-        if (hr != D3D_OK) {
-            renderer->multisampleAvailable = 1;
-            return;
-        }
-    }
-    device->SetRenderTarget(0, renderer->captureSurface);
-}
-
 void RestoreRecordingViewport(MMDApp& app) {
     auto* renderer = app.Renderer();
-    if (renderer && renderer->device) {
-        if (!renderer->backbufferSurface)
-            renderer->device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO,
-                                            &renderer->backbufferSurface);
-        if (!renderer->multisampleAvailable && renderer->backbufferSurface)
-            renderer->device->SetRenderTarget(0, renderer->backbufferSurface);
-    }
+    const bool reset = renderer && !capture::RestoreTarget(*renderer);
 
     if (app.AviStereoOutput()) {
         app.FullscreenMode() = 0;
@@ -103,19 +66,22 @@ void RestoreRecordingViewport(MMDApp& app) {
         PostDeviceReset(&app);
         app.AviStereoOutput() = 0;
     } else {
-        const auto width = app.state.recRTW;
-        const auto height = app.state.recRTH;
-        if (renderer && (renderer->screenWidth > width || renderer->screenHeight > height)) {
-            renderer->screenWidth = width;
-            renderer->screenHeight = height;
-            renderer->presentParameters.BackBufferWidth = width;
-            renderer->presentParameters.BackBufferHeight = height;
-            PostDeviceReset(&app);
-        }
+        capture::RestoreSize(app, reset);
         if (app.RecordingWindow())
             DestroyWindow(app.RecordingWindow());
     }
     app.RecordingWindow() = nullptr;
+}
+
+bool BindRecordingViewport(MMDApp& app) {
+    if (!capture::BindTarget(*app.Renderer())) {
+        TeardownDShowGraph(app.Recorder());
+        RestoreRecordingViewport(app);
+        RefreshMainWindowViewport(&app);
+        return false;
+    }
+    RefreshMainWindowViewport(&app);
+    return true;
 }
 
 bool StartRecordGraph(MMDApp& app, int width, int height) {
@@ -209,7 +175,10 @@ void StartAviRecordWindow(MMDApp* app) {
         return;
     }
 
-    GrowRenderTarget(app, s.RenderWidth(), s.RenderHeight());
+    if (!capture::PrepareSize(s)) {
+        TeardownDShowGraph(s.Recorder());
+        return;
+    }
 
     RECT rc{0, 0, s.RenderWidth(), s.RenderHeight()};
     AdjustWindowRect(&rc, WS_POPUP | WS_CAPTION, FALSE);
@@ -231,8 +200,8 @@ void StartAviRecordWindow(MMDApp* app) {
     ShowWindow(recWnd, SW_SHOW);
     UpdateWindow(recWnd);
 
-    BindRecordingRenderTarget(s.Renderer());
-    RefreshMainWindowViewport(app);
+    if (!BindRecordingViewport(s))
+        return;
     InvalidateRect(s.MainWindow(), &s.ViewportRect(), FALSE);
 
     if (!StartRecordGraph(s, s.RenderWidth(), s.RenderHeight()))
@@ -271,11 +240,15 @@ void StartAviRecordFullscreen(MMDApp* app) {
 
     s.FullscreenMode() = 1;
     ApplyFullscreenWindowState(app);
-    PostDeviceReset(app);
+    if (!PostDeviceReset(app)) {
+        TeardownDShowGraph(s.Recorder());
+        RestoreRecordingViewport(s);
+        return;
+    }
     s.RecordingWindow() = main;
 
-    BindRecordingRenderTarget(s.Renderer());
-    RefreshMainWindowViewport(app);
+    if (!BindRecordingViewport(s))
+        return;
 
     const auto scaledW = w * s.AviStereoWidthMultiplier();
     if (!StartRecordGraph(s, scaledW, h))

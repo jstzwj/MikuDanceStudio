@@ -9,6 +9,7 @@
 #include <cstdarg>
 #include <cstring>
 
+#include "../render/capture.hpp"
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
@@ -41,14 +42,6 @@ inline void TraceRec(const char*, ...) {
 }
 #endif
 
-HRESULT CopyCaptureRect(IDirect3DDevice9* device, IDirect3DSurface9* source, const RECT& from,
-                        IDirect3DSurface9* target, const RECT& to) {
-    HRESULT hr = device->StretchRect(source, &from, target, &to, D3DTEXF_LINEAR);
-    if (hr != D3D_OK)
-        hr = device->StretchRect(source, &from, target, &to, D3DTEXF_NONE);
-    return hr;
-}
-
 HRESULT CopyStereoFrame(IDirect3DDevice9* device, IDirect3DSurface9* backBuffer,
                         IDirect3DSurface9* target, D3DFORMAT format, LONG eyeWidth, LONG height) {
     const LONG screenWidth = GetSystemMetrics(SM_CXSCREEN);
@@ -61,13 +54,13 @@ HRESULT CopyStereoFrame(IDirect3DDevice9* device, IDirect3DSurface9* backBuffer,
     if (hr != D3D_OK)
         return hr;
 
-    CopyCaptureRect(device, backBuffer, screen, stereo, stereoScreen);
+    capture::CopyRect(device, backBuffer, screen, stereo, &stereoScreen);
     const RECT leftEye{0, 0, eyeWidth, height};
-    CopyCaptureRect(device, stereo, leftEye, target, leftEye);
+    capture::CopyRect(device, stereo, leftEye, target, &leftEye);
     const RECT rightSource{screenWidth, 0, screenWidth + eyeWidth, height};
     const RECT rightEye{eyeWidth, 0, 2 * eyeWidth, height};
     // MMD uses the final eye copy to decide whether to submit this frame.
-    hr = CopyCaptureRect(device, stereo, rightSource, target, rightEye);
+    hr = capture::CopyRect(device, stereo, rightSource, target, &rightEye);
     stereo->Release();
     return hr;
 }
@@ -118,12 +111,9 @@ bool RecordingReadbackPass(MMDApp* app) {
     if (const char* pace = getenv("MIKUDANCESTUDIO_REC_PACE_MS"))
         Sleep(atoi(pace));
 #endif
-    auto& backBuffer = renderer->backbufferSurface;
-    if (!backBuffer) {
-        const HRESULT hr = device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer);
-        if (FAILED(hr) || !backBuffer)
-            return fail("GetBackBuffer", hr);
-    }
+    auto* backBuffer = capture::BackBuffer(*renderer);
+    if (!backBuffer)
+        return fail("GetBackBuffer", E_FAIL);
     // Only the stereo driver needs Present before the copy.
     if (stereo) {
         if (mme::Present(app, device, nullptr, nullptr, nullptr, nullptr) == D3DERR_DEVICELOST) {
@@ -149,7 +139,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     } else {
         const RECT source{0, 0, eyeWidth, height};
         const RECT output{0, 0, width, height};
-        hr = CopyCaptureRect(device, backBuffer, source, target, output);
+        hr = capture::CopyRect(device, backBuffer, source, target, &output);
     }
     if (stereo)
         StereoActivationToggle(reinterpret_cast<unsigned char*>(renderer), 0);

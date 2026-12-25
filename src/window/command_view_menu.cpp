@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+#include "../app/image_capture.hpp"
 #include "file_dialog.hpp"
 #include "window_commands.hpp"
 #include "mikudancestudio/dialog_resources.h"
@@ -84,12 +85,6 @@ static mdl::ModelRecord* ActiveModel(MMDApp* app) {
     return app->SelectedModel();
 }
 
-// Capture uses the renderer-owned surface when multisampling is unavailable.
-void BindCaptureRenderTarget(MMDApp* app) {
-    D3DRenderer* locale = app->Renderer();
-    locale->device->SetRenderTarget(0, locale->captureSurface); // 0x1D534
-}
-
 void SetMultisampleAntialias(MMDApp* app, int on) {
     D3DRenderer* locale = app->Renderer();
     locale->device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, static_cast<DWORD>(on));
@@ -121,12 +116,6 @@ void BoneRotationWriteback(MMDApp* app, const d3dx::D3DXMATRIXF& m) {
 static const char kCaptionPhysEngineJp[] =
     "\x95\xA8\x97\x9D\x83\x47\x83\x93\x83\x57\x83\x93\x82\xC9\x82\xC2"
     "\x82\xA2\x82\xC4";
-// 0x52DFF8: "Create render window"
-static const char kCaptionCreateWndJp[] =
-    "\x98\x5E\x89\xE6\x83\x45\x83\x42\x83\x93\x83\x68\x83\x45\x8D\xEC"
-    "\x90\xAC";
-// 0x52F1C0: window title "Rendering (0 frame)" (ANSI)
-static const char kRecWndTitle[] = "\x98\x5E\x89\xE6\x92\x86(0 frame)";
 // ---- dialog helpers retained in this translation unit ----------------------
 
 // VA 0x0041E9C0 - enhance-model dialog init: mirrors the ten 100-byte SJIS
@@ -851,61 +840,10 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         app->LetterKeyState(LetterKey::B) = 1;
         app->state.enterKeyState = 1;
         files::Path path;
-        if (!files::ChooseOutput(*app, files::Output::Picture, path))
-            return;
-        wcscpy_s(app->CaptureSavePath(), _countof(path), path);
-        D3DRenderer* locale = app->Renderer();
-        const std::int32_t oldW = locale->screenWidth;  // 0x1D4E4
-        const std::int32_t oldH = locale->screenHeight; // 0x1D4E8
-        // x86 0x48B101..0x48B119 / x64 0x7FF7CB46F829..0x7FF7CB46F849:
-        // TimelineAdvance restores these dimensions after saving the image.
-        app->state.recRTW = oldW;
-        app->state.recRTH = oldH;
-        const std::int32_t renderW = app->RenderWidth();
-        const std::int32_t renderH = app->RenderHeight();
-        if (renderW > oldW || renderH > oldH) {
-            locale->presentParameters.BackBufferWidth = renderW;  // 0x1D4FC
-            locale->presentParameters.BackBufferHeight = renderH; // 0x1D500
-            locale->screenWidth = renderW;                        // 0x1D4E4
-            locale->screenHeight = renderH;                       // 0x1D4E8
-            PostDeviceReset(app);                                 // 0x440DB0
-        }
-        RECT rc;
-        rc.left = 0;
-        rc.top = 0;
-        rc.right = renderW;
-        rc.bottom = renderH;
-        AdjustWindowRect(&rc, WS_POPUP | WS_CAPTION, FALSE);
-        HWND recWnd = CreateWindowExA(0, "RecWindow", kRecWndTitle, 0x80C80000,
-                                      app->SidebarWidth() + 0x32, 0x64, rc.right - rc.left,
-                                      rc.bottom - rc.top, hwnd, nullptr, hInst, nullptr);
-        app->RecordingWindow() = recWnd; // 0xA0D24
-        if (recWnd == nullptr) {
-            MessageBoxA(hwnd, "CreateWindow failed",
-                        english ? "create main window" : kCaptionCreateWndJp, MB_TOPMOST);
-            return;
-        }
-        ShowWindow(recWnd, SW_SHOW);
-        UpdateWindow(recWnd);
-        if (locale->multisampleAvailable == 0) { // 0x1D4F8
-            BindCaptureRenderTarget(app);
-        }
-        const bool needRefresh = app->CaptureMode() == ScreenCaptureMode::BackgroundRefresh ||
-                                 app->state.aviBackgroundEnabled == 1;
-        if (needRefresh && app->state.aviStream != 0) {
-            AviBgOverlayRefresh(app); // 0x4168D0
-        }
-        RefreshMainWindowViewport(app); // 0x42C810
-        InvalidateRect(hwnd, &app->ViewportRect(), FALSE);
-        app->state.timelineAdvanceRequested = 1;
+        if (files::ChooseOutput(*app, files::Output::Picture, path))
+            StartImageCapture(*app, path);
         return;
     }
-
-    // ------------------------------------------------------------------
-    // 277 (0x0048B2F7): shadow toggle - menu 0x115 from GetMenuState bit
-    // 8, SetRenderState(0xA1, on/off) (x64 sub_7FF7CB45F550 0x7FF7CB46FAB4:
-    // vtable+0x1C8 = slot 57; x86 +0xE4/4 = slot 57).
-    // ------------------------------------------------------------------
     case MDS_CMD_TOGGLE_ANTIALIASING: {
         app->LetterKeyState(LetterKey::H) = 1;
         if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_ANTIALIASING, 0) & 8) == 0) {

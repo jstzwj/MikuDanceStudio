@@ -343,7 +343,7 @@ struct MMDAppState {
     float gravityMagnitude;
     std::uint32_t gravityNoise;
     float gravityNoiseTimer;
-    unsigned char timelineAdvanceDue;  // +0x9EDD0
+    unsigned char imageSavePending;  // +0x9EDD0
     unsigned char viewportInputActive; // +0x9EDD1
     RawPad<2> pad180;
     void* recordingCompletionFlag;
@@ -464,13 +464,13 @@ struct MMDAppState {
 #endif
     unsigned char fullscreenFlagsSaved; // x64 pin 659996 (0xA121C)
     RawPad<3> pad220;
-    std::int32_t recRTW;
-    std::int32_t recRTH;
+    std::int32_t savedScreenWidth;
+    std::int32_t savedScreenHeight;
     unsigned char recordFullscreenActive;
     unsigned char stereoActivated;
     unsigned char a02B6;
     unsigned char sjisOut[256];
-    unsigned char timelineAdvanceRequested; // +0xA03B7
+    unsigned char imageCaptureRequested; // +0xA03B7
     unsigned char depthDeviceEnabled;
     RawPad<3> pad228;
     HMODULE oniModule;

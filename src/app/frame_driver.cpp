@@ -6,9 +6,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <cwchar>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "image_capture.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -30,7 +29,7 @@ void AdvanceFrameRenderGate(MMDApp* app) {
     // The three gates independently restart the cycle before its 1->2->3->0
     // transition; the normal main-window path therefore enters rendering at 2.
     auto& state = app->state.messageSeen;
-    if (app->PlaybackActive() != 0)
+    if (app->PlaybackActive() || app->RecordingWindow())
         state = 1;
     if (app->state.frameVolumeControlEnabled == 0)
         state = 1;
@@ -46,127 +45,6 @@ void AdvanceFrameRenderGate(MMDApp* app) {
 }
 
 } // namespace
-
-// ---------------------------------------------------------------------------
-// VA 0x00460130 - TimelineAdvance (misleading ledger name: this is the
-// frame-capture / screenshot tail invoked from the timeline flag handoff at
-// 0x479864 when byte 0x9EDD0 is set).  Render wrapper = app+0xA06C4, device
-// at wrapper+0x1D4E0, back buffer at wrapper+0x1D538, back-buffer format at
-// wrapper+0x1D540; capture size app+0xA08D4/A08D8; wait window app+0xA0D24;
-// save path buffer app+0x9F134 (wchar); window size app+0xA02AC/A02B0.
-//
-// Flow (vtable slots empirically anchored by the A/B traces: 0x48 =
-// GetBackBuffer, 0x70 = CreateRenderTarget, 0x88 = StretchRect, 0x94 =
-// SetRenderTarget):
-//   1. CreateRenderTarget(w, h, backBufferFormat, 0, 0, 0, &surf, 0);
-//      nonzero HRESULT -> destroy wait window, viewport refresh, return.
-//   2. back buffer lazily re-fetched (GetBackBuffer(0, 0, MONO, &bb)).
-//   3. StretchRect(bb, rect{0,0,w,h}, surf, same rect, D3DTEXF_LINEAR);
-//      if nonzero, retry with filter NONE.  Either call returning zero ->
-//      D3DXSaveSurfaceToFileW(path, extFormat(path), surf, 0, &rect) (the
-//      extension ladder ".bmp"0/".jpg"1/".png"3/".dds"4/".dib"6/".pfm"8/
-//      ".hdr"7; an unrecognized extension passes the surface pointer as the
-//      format - a latent original quirk, D3DX rejects it harmlessly).
-//   4. save tail: Release(surf); re-fetch back buffer if null;
-//      SetRenderTarget(0, bb) when wrapper byte 0x1D4F8 == 0; destroy the
-//      wait window; when the window size (0xA02AC/A02B0) exceeds the device
-//      size (wrapper 0x1D4E4/0x1D4E8), copy it into 0x1D4E4/0x1D4E8 and
-//      0x1D4FC/0x1D500 and run PostDeviceReset (0x440DB0).
-//   5. always RefreshMainWindowViewport (viewport refresh) at the end (save path); the
-//      blit-failed and create-failed paths only destroy + refresh.
-// ---------------------------------------------------------------------------
-void TimelineAdvance(MMDApp* app) {
-    D3DRenderer* r = app->Renderer();
-    if (r == nullptr)
-        return; // wrapper absent: nothing the original could act on either
-    IDirect3DDevice9* device = r->device; // +0x1D4E0
-    if (device == nullptr)
-        return;
-
-    IDirect3DSurface9* surf = nullptr; // 0x46016A
-    if (device->CreateRenderTarget(app->RenderWidth(), app->RenderHeight(),
-                                   r->backbufferFormat, // wrapper+0x1D540
-                                   D3DMULTISAMPLE_NONE, 0, FALSE, &surf, nullptr) != D3D_OK) {
-        DestroyWindow(app->RecordingWindow()); // 0x460177
-        app->RecordingWindow() = nullptr;
-        RefreshMainWindowViewport(app); // 0x460185
-        return;
-    }
-
-    IDirect3DSurface9** backBuffer = &r->backbufferSurface; // +0x1D538
-    if (*backBuffer == nullptr)                             // 0x460197
-        device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, backBuffer);
-
-    RECT rect; // 0x4601B7
-    rect.left = 0;
-    rect.top = 0;
-    rect.right = app->RenderWidth();
-    rect.bottom = app->RenderHeight();
-
-    HRESULT hr = device->StretchRect(*backBuffer, &rect, surf, &rect,
-                                     D3DTEXF_LINEAR); // 0x460200
-    if (hr != D3D_OK)
-        hr = device->StretchRect(*backBuffer, &rect, surf, &rect,
-                                 D3DTEXF_NONE); // 0x46022E
-    if (hr != D3D_OK) {
-        // both blits rejected: no file is written, just clean up.
-        DestroyWindow(app->RecordingWindow()); // 0x46023B
-        app->RecordingWindow() = nullptr;
-        RefreshMainWindowViewport(app); // 0x460249
-        if (surf != nullptr)
-            surf->Release(); // 0x460260
-        return;
-    }
-
-    // ---- save path (0x460269): extension ladder -------------------------
-    const wchar_t* path = app->CaptureSavePath();
-    D3DXIMAGE_FILEFORMAT format;
-    if (wcsstr(path, L".bmp") != nullptr)
-        format = D3DXIFF_BMP;
-    else if (wcsstr(path, L".jpg") != nullptr)
-        format = D3DXIFF_JPG;
-    else if (wcsstr(path, L".png") != nullptr)
-        format = D3DXIFF_PNG;
-    else if (wcsstr(path, L".dds") != nullptr)
-        format = D3DXIFF_DDS;
-    else if (wcsstr(path, L".dib") != nullptr)
-        format = D3DXIFF_DIB;
-    else if (wcsstr(path, L".pfm") != nullptr)
-        format = D3DXIFF_PFM;
-    else if (wcsstr(path, L".hdr") != nullptr)
-        format = D3DXIFF_HDR;
-    else
-        // Preserve the original invalid-format fallback for an unknown extension (0x46031C).
-        format = static_cast<D3DXIMAGE_FILEFORMAT>(
-            static_cast<int>(reinterpret_cast<std::intptr_t>(surf)));
-    d3dx::Api::saveSurfaceToFileW(path, format, surf, nullptr, &rect); // 0x46032D
-    if (surf != nullptr) {
-        surf->Release(); // 0x460340
-        surf = nullptr;
-    }
-
-    if (*backBuffer == nullptr) // 0x46034C
-        device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, backBuffer);
-    if (r->multisampleAvailable == 0)            // wrapper+0x1D4F8
-        device->SetRenderTarget(0, *backBuffer); // 0x460391
-    DestroyWindow(app->RecordingWindow());       // 0x46039A
-    app->RecordingWindow() = nullptr;
-
-    // window-vs-device size check (0x4603B2..0x460410): when either device
-    // dimension is larger than the window's, adopt the window size and reset.
-    const std::int32_t winW = app->state.recRTW;
-    const std::int32_t winH = app->state.recRTH;
-    const bool tooWide = r->screenHeight > winH; // wrapper+0x1D4E8
-    const bool tooHigh = r->screenWidth > winW;  // wrapper+0x1D4E4
-    if (tooWide || tooHigh) {
-        r->presentParameters.BackBufferWidth = winW;  // 0x1D4FC
-        r->presentParameters.BackBufferHeight = winH; // 0x1D500
-        r->screenWidth = winW;                        // 0x1D4E4
-        r->screenHeight = winH;                       // 0x1D4E8
-        PostDeviceReset(app);                         // 0x460410
-    }
-    RefreshMainWindowViewport(app); // 0x460417
-}
 
 void FrameDriver(MMDApp* app) {
 #ifdef MIKUDANCESTUDIO_DIAG
@@ -261,7 +139,13 @@ void FrameDriver(MMDApp* app) {
     }
 
     // ---- 5. dynamic overlay producer + D3D scene envelope ---------------
-    RenderFrameScene(app);
+    if (!RenderFrameScene(app) && s.RecordingWindow()) {
+        if (s.ImageCaptureActive())
+            CancelImageCapture(s);
+        else
+            FinishAviRecord(app);
+        return;
+    }
 
     // ida_capture_original_vb.py samples operation state at 0x46FF07: the
     // current overlay has been produced, while 0x4757C3 has not yet reset
@@ -335,16 +219,7 @@ void FrameDriver(MMDApp* app) {
         AviBgOverlayRefresh(app);
     PrepareFrameLineOverlay(app);
 
-    // ---- 7. timeline flag handoff (0x479864..0x479896) -------------------
-    if (s.state.timelineAdvanceDue != 0) {
-        TimelineAdvance(app); // 0x460130
-        s.state.timelineAdvanceDue = 0;
-        s.state.timelineAdvanceRequested = 0;
-    }
-    if (s.state.timelineAdvanceRequested != 0) {
-        s.state.timelineAdvanceDue = 1;
-        s.state.timelineAdvanceRequested = 0;
-    }
+    AdvanceImageCapture(s);
 
     // ---- 8. reload path (0x47989D..0x4798CB) ----------------------------
     if (s.state.modelReloadPending != 0) {
@@ -404,9 +279,7 @@ void FrameDriver(MMDApp* app) {
                 hr = mme::Present(app, device, &r, &r, static_cast<HWND>(s.Hwnd()), nullptr);
             }
             if (hr == D3DERR_DEVICELOST) {
-                // x64 0x4570B3..0x457139: only NOTRESET ends the wait;
-                // messages are dispatched during fullscreen recovery only.
-                while (s.Renderer()->device->TestCooperativeLevel() != D3DERR_DEVICENOTRESET) {
+                while (device->TestCooperativeLevel() == D3DERR_DEVICELOST) {
                     Sleep(1);
                     if (s.FullscreenMode() != 0) {
                         MSG recovery;
@@ -416,7 +289,10 @@ void FrameDriver(MMDApp* app) {
                         }
                     }
                 }
-                PostDeviceReset(app);
+                if (s.ImageCaptureActive())
+                    CancelImageCapture(s, true);
+                else
+                    PostDeviceReset(app);
             }
         }
     }

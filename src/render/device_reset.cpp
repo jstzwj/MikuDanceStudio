@@ -31,7 +31,7 @@ void ReleaseShadowResources(D3DRenderer& renderer) {
     ReleaseResource(renderer.shadowDepthSurface);
 }
 
-void PostDeviceReset(MMDApp* app) {
+bool PostDeviceReset(MMDApp* app) {
     ReleaseResource(app->CaptureTexture());
     ReleaseResource(app->AviBackgroundTexture());
     ReleaseResource(app->AviBackgroundSurface());
@@ -40,7 +40,7 @@ void PostDeviceReset(MMDApp* app) {
 
     auto* renderer = app->Renderer();
     if (!renderer)
-        return;
+        return false;
     ReleaseResource(renderer->captureSurface);
     ReleaseResource(renderer->depthStencilSurface);
     ReleaseResource(renderer->backbufferSurface);
@@ -52,9 +52,10 @@ void PostDeviceReset(MMDApp* app) {
 
     auto* device = renderer->device;
     if (!device)
-        return;
+        return false;
     // MME wraps Reset itself. The scene effect resumes after the device states are restored.
-    device->Reset(&renderer->presentParameters);
+    if (FAILED(device->Reset(&renderer->presentParameters)))
+        return false;
     mme::OnResetDevice(app);
     InitRenderStates(app);
 
@@ -72,6 +73,7 @@ void PostDeviceReset(MMDApp* app) {
     app->state.recentFile0[0] = 0;
     app->state.recentFile1[0] = 0;
     app->state.recentFile2[0] = 0;
+    return true;
 }
 
 } // namespace mikudancestudio
