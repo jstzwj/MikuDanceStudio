@@ -649,14 +649,17 @@ struct Fixture {
             d3d->CreateDevice(0, D3DDEVTYPE_HAL, window, vertexProcessing, &pp, &device);
         if (FAILED(created)) {
             const HRESULT halResult = created;
-            // This test checks scene state and resource lifetime, not pixels.
-            created = d3d->CreateDevice(0, D3DDEVTYPE_REF, window,
-                                        D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device);
-            if (FAILED(created))
-                created = d3d->CreateDevice(0, D3DDEVTYPE_NULLREF, window,
+            // With no display adapter NULLREF can still start, but D3DX cannot
+            // create meshes on it. Use CPU buffers for state-only cases.
+            if (!allowMemoryDevice || d3d->GetAdapterCount()) {
+                created = d3d->CreateDevice(0, D3DDEVTYPE_REF, window,
                                             D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device);
+                if (FAILED(created))
+                    created = d3d->CreateDevice(0, D3DDEVTYPE_NULLREF, window,
+                                                D3DCREATE_SOFTWARE_VERTEXPROCESSING, &pp, &device);
+            }
             if (FAILED(created)) {
-                std::printf("D3D9 device unavailable: HAL=%08lX NULLREF=%08lX\n",
+                std::printf("D3D9 device unavailable: HAL=%08lX last attempt=%08lX\n",
                             static_cast<unsigned long>(halResult),
                             static_cast<unsigned long>(created));
                 if (!allowMemoryDevice)

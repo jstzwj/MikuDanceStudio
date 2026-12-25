@@ -27,8 +27,6 @@
 #include "model_data.h"
 #include "sas_exec.h"
 
-#include "../include/MMDExport.h"  // ExpGetPmd*/ExpGetAcs* host enumeration
-
 namespace mme {
 
 namespace {
@@ -137,29 +135,25 @@ std::string& DefaultEffectRef()
 }
 
 struct SceneObject {
-    bool isModel;
     ModelData* model;
     std::string path;
 
-    int order() const { return model ? model->plan().renderOrder : 0; }
-    std::string key() const { return KeyName(isModel, order()); }
+    int order() const { return model->plan().renderOrder; }
+    std::string key() const { return KeyName(model->isModel(), order()); }
 };
 
-// Both duplicate-file matching and EMM numbering follow the host's draw order.
+// A queued save can run inside OnDeleteModel after the application has already
+// loaded another project. The registered objects still own the old assignments.
 std::vector<SceneObject> SceneObjects()
 {
     std::vector<SceneObject> objects;
     if (!g_context)
         return objects;
-    const auto append = [&](bool isModel, unsigned long long id, const char* file) {
-        objects.push_back({isModel, g_context->findModel(id), file ? file : ""});
-    };
-    const int models = ExpGetPmdNum();
-    for (int i = 0; i < models; ++i)
-        append(true, reinterpret_cast<unsigned long long>(ExpGetPmdID(i)), ExpGetPmdFilename(i));
-    const int accessories = ExpGetAcsNum();
-    for (int i = 0; i < accessories; ++i)
-        append(false, reinterpret_cast<unsigned long long>(ExpGetAcsID(i)), ExpGetAcsFilename(i));
+    objects.reserve(g_context->models().size());
+    for (const auto& model : g_context->models()) {
+        const char* path = model->filename();
+        objects.push_back({model.get(), path ? path : ""});
+    }
     std::stable_sort(objects.begin(), objects.end(), [](const SceneObject& a, const SceneObject& b) {
         return a.order() < b.order();
     });
@@ -565,8 +559,6 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<SceneObject
             return;
         for (const auto& owner : rows)
         {
-            if (!owner.model)
-                continue;
             for (int subset = -1; subset < owner.model->materialCount(); ++subset)
             {
                 auto* binding = g_context->effects.find({turnId, owner.model, subset});
@@ -590,8 +582,6 @@ std::vector<EmmEffectSection> CollectOwnerSections(const std::vector<SceneObject
                     const auto turn = binding->offscreenTurns.find(resource.name);
                     for (const auto &row : rows)
                     {
-                        if (!row.model)
-                            continue;
                         section.entries.push_back(CaptureEntry({owner.model, &resource},
                                                                row.model, row.key()));
                     }
@@ -1029,10 +1019,10 @@ bool MmeEmmLoad(const char* path)
     std::vector<bool> claimed(records.size(), false);
     for (int pass = 0; pass < 2; ++pass) {
         for (size_t i = 0; i < live.size(); ++i) {
-            if (matches[i] >= 0 || live[i].model == nullptr)
+            if (matches[i] >= 0)
                 continue;
             for (size_t r = 0; r < records.size(); ++r) {
-                if (claimed[r] || records[r].isModel != live[i].isModel)
+                if (claimed[r] || records[r].isModel != live[i].model->isModel())
                     continue;
                 const bool same = pass == 0
                     ? ObjectPathMatches(records[r].objectPath, live[i].path, emmDir)
@@ -1064,7 +1054,7 @@ bool MmeEmmLoad(const char* path)
         MmeLogWrite((std::string(path) + "\n" + kErrFailedMapping + list).c_str(), 1);
     }
 
-    // Apply base assignments first, then resolve owner-scoped rows against
+    // Owner-scoped assignments refer to resources declared by the main effects.
     std::set<std::string> assignedPaths;
     const auto& sections = emm.effectSections();
     std::map<ModelData*, const EmmEffectEntry*> mainEntries;
@@ -1079,8 +1069,6 @@ bool MmeEmmLoad(const char* path)
     }
     for (const auto& object : live) {
         auto* model = object.model;
-        if (!model)
-            continue;
         const auto it = mainEntries.find(model);
         if (it == mainEntries.end() || it->second->effectPath.empty())
             ApplyEffectToModel(model, MmeFindEffectFileForModel(model));
@@ -1100,7 +1088,7 @@ bool MmeEmmSave(const char* path)
     objects.reserve(rows.size());
     entries.reserve(rows.size());
     for (const auto& row : rows) {
-        objects.push_back({row.isModel, row.order(), AbsPathCopy(row.path), row.key()});
+        objects.push_back({row.model->isModel(), row.order(), AbsPathCopy(row.path), row.key()});
         entries.push_back(CaptureEntry({}, row.model, row.key()));
     }
     EmmFile emm;
