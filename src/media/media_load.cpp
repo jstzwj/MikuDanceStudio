@@ -1,24 +1,3 @@
-// ===========================================================================
-// VA 0x00433250 - LoadAviFile       (original: sub_433250, 0x53F bytes)
-// VA 0x004337A0 - LoadBackgroundPicture (original: sub_4337A0, 0x293 bytes)
-// ===========================================================================
-// The background-media loaders behind menu 0xD5 ("load background AVI
-// file") and menu 0xE8 (case 232, "load background picture file"), plus
-// the two path-copy thunks both flows use (wcscpy_s with a fixed count:
-// 0x3E8 for the UserFile dir buffers, 0x100 for the media path buffers).
-//
-// 0x433250/0x4337A0 are __thiscall(app); like 0x418500 the file path is
-// read from app storage (app+0x9E1EC for AVI, app+0x9E448 for pictures),
-// so these app-taking overloads supersede the old path-taking stub
-// declarations (those twins have since been deleted from stubs.cpp).
-//
-// AVI uses the raw VFW API (AVIFIL32): open -> AVIFileInfoA -> pick the
-// 'vids' stream with the LOWEST wPriority (initial best 0xFFFF) ->
-// AVIStreamGetFrameOpen -> AVIStreamGetFrame(0) for the BITMAPINFOHEADER.
-// The picture loader goes through D3DXCreateTextureFromFileExW (1024x1024,
-// D3DPOOL_MANAGED; retry 512x512/1 mip level), storing the texture at
-// app+0x9E42C like the original.
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikudancestudio/menu_commands.h"
@@ -27,7 +6,9 @@
 #include <vfw.h>
 
 #include <cstdint>
-#include <cstdio>
+#include <memory>
+#include <utility>
+#include <wrl/client.h>
 #include <cwchar>
 
 #include <fcntl.h>
@@ -38,317 +19,161 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "mikudancestudio/scene_ownership.hpp"
+#include "../render/background_quad.hpp"
 
 namespace mikudancestudio {
 namespace {
 
 // 0x52BA94: "Load AVI data"
 static const char kMsgAviCaptionJp[] = "AVI\x83\x66\x81\x5B\x83\x5E\x93\xC7\x8D\x9E";
-// 0x52CA3C: "Cannot load AVI file"
 static const char kMsgAviOpenFailJp[] =
     "AVI\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xAA\x93\xC7\x82\xDD\x8D\x9E"
     "\x82\xDF\x82\xDC\x82\xB9\x82\xF1";
-// 0x52BA28: "Cannot load AVI file"
 static const char kMsgAviOpenFail2Jp[] =
     "AVI\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xF0\x93\xC7\x82\xDD\x8D\x9E"
     "\x82\xDF\x82\xDC\x82\xB9\x82\xF1";
-// 0x52CA04: "Cannot read AVIFILEINFO"
 static const char kMsgAviInfoFailJp[] =
     "AVIFILEINFO\x82\xF0\x93\xC7\x82\xDD\x8D\x9E\x82\xDF\x82\xDC\x82\xB9"
     "\x82\xF1";
-// 0x52C9D4: "AVIFileGetStream failed"
 static const char kMsgAviGetStreamFailJp[] = "AVIFileGetStream\x8E\xB8\x94\x73";
-// 0x52C9A8: "AVIStreamInfo failed"
 static const char kMsgAviStreamInfoFailJp[] = "AVIStreamInfo\x8E\xB8\x94\x73";
-// 0x52CA70: "Could not load BMP file"
 static const char kMsgBmpFailJp[] =
     "BMP\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xF0\x93\xC7\x82\xDD\x8D\x9E"
     "\x82\xDF\x82\xDC\x82\xB9\x82\xF1\x82\xC5\x82\xB5\x82\xBD";
-// 0x52CA94: "Load BMP file"
 static const char kMsgBmpCaptionJp[] = "BMP\x83\x74\x83\x40\x83\x43\x83\x8B"
                                        "\x93\xC7\x8D\x9E";
 
-// .rdata float constant used by x64 aspect-ratio calculations (SSE single-precision multiply/divide,
-// referenced by sub_7FF7CB487A20 at 0x7ff7cb487ed3/0x7ff7cb487f03).
-constexpr float kOverlaySpan = 1.2f; // float @0x7FF7CB552B3C (3F 99 99 9A)
-constexpr float kOverlayHalf = 0.5f; // float @0x7FF7CB55298C (3F 00 00 00)
+bool CanOpenPicture(const wchar_t* path) {
+    int file;
+    if (_wsopen_s(&file, path, _O_RDONLY | _O_BINARY, _SH_DENYNO, _S_IREAD) != 0)
+        return false;
+    _close(file);
+    return true;
+}
 
-// 0x50747B: CRT _wsopen_s(&fh, path, _O_BINARY, _SH_DENYNO, _S_IREAD);
-// used as an existence probe (returns errno, 0 = exists).
-bool WsOpenOk(const wchar_t* path) {
-    int fh = -1;
-    if (_wsopen_s(&fh, path, _O_BINARY, _SH_DENYNO, _S_IREAD) == 0) {
-        _close(fh);
-        return true;
+void FitBackground(MMDApp& app, int width, int height, float& scale, std::int32_t& y) {
+    const auto& area = app.ViewportRect();
+    const auto halfHeight = (area.bottom - area.top) / 2;
+    const BackgroundScalar ratio = app.Renderer()->viewScale;
+    const BackgroundScalar span = (area.right - area.left) / ratio;
+    scale = static_cast<float>(span * kBackgroundScale / width);
+    const auto drawnHeight = static_cast<BackgroundScalar>(height) * scale * ratio / kBackgroundScale;
+    y = static_cast<std::int32_t>(halfHeight - drawnHeight * 0.5f);
+}
+
+bool ReadPictureTexture(MMDApp& app, D3DXIMAGE_INFO& info) {
+    if (auto* previous = std::exchange(app.PictureBackgroundTexture(), nullptr))
+        previous->Release();
+    auto* device = app.Renderer()->device;
+    constexpr UINT defaultFilter = 0xFFFFFFFFu;
+    for (const UINT size : {1024u, 512u}) {
+        Microsoft::WRL::ComPtr<IDirect3DTexture9> texture;
+        const auto hr = d3dx::Api::fromFileExW(
+            device, app.PictureBackgroundPath(), size, size, size == 1024 ? 0 : 1, 0,
+            D3DFMT_UNKNOWN, D3DPOOL_MANAGED, defaultFilter, defaultFilter, 0, &info, nullptr,
+            &texture);
+        if (hr == D3D_OK && texture) {
+            app.PictureBackgroundTexture() = texture.Detach();
+            return true;
+        }
     }
     return false;
 }
 
-// Shared tail of the 0x433250 failure paths (0x433332..0x43334A):
-// clear the stored AVI path, drop the display flag.
-void AviFailTail(MMDApp* app) {
-    swprintf_s(app->AviBackgroundPath(), 0x100, L""); // 0x507499
-    app->AviBackgroundEnabled() = 0;                  // 0x43333F
-}
-
-// Background-media (AVI/image) aspect-ratio parameters shared by AVI and image paths.
-// Verified against x64 (all SSE single precision, evaluated in the order written below):
-//   AVI   sub_7FF7CB487A20 @0x7ff7cb487ec5..0x7ff7cb487f1b
-//   image sub_7FF7CB488970 at 0x7ff7cb488bf2..0x7ff7cb488c55 (same formula)
-//   zoom = ((hideRectW / viewScale) * 1.2f) / mediaW     -> written to app+652036
-//   posY = h2 - ((mediaH * zoom * viewScale) / 1.2f) * 0.5f  -> written to app+652032
-//   h2 = (hideBottom - hideTop) / 2 (integer division)
-// Meaning: fit the media exactly to the viewport width and center it vertically. ComputeOverlayRect's
-// (src/render/bg_overlay.cpp) W*zoom*ratio/1.2 reconstructs hideRectW exactly,
-// so this zoom is precisely what that formula requires.
-// Historical note: the old scale/offsetY used reciprocal expressions and reversed signs, caused by misleading x86 x87
-// fdivrp/fsubrp operand-reversal artifacts. The x64 SSE version (divss/mulss/subss operand
-// order is explicit) confirms the formulas above.
-// Also, hideLeft is actually the right edge and hideRight the left edge (see mmd_app.hpp's RECT
-// view), so hideLeft - hideRight is a positive viewport width; h2 likewise uses positive half-height.
-void MediaAspect(MMDApp* app, std::int32_t width, std::int32_t height, float& scaleOut,
-                 std::int32_t& posOut) {
-    auto& s = *app;
-    const std::int32_t w = s.state.hideLeft - s.state.hideRight;        // 0x4336B7
-    const std::int32_t h2 = (s.state.hideBottom - s.state.hideTop) / 2; // 0x4336E9
-    const float ratio = s.Renderer()->viewScale;                        // 0x4336E0
-    const float spanW = static_cast<float>(w) / ratio;                  // 0x4336F5..
-    const float zoom = (spanW * kOverlaySpan) / static_cast<float>(width);
-    const float drawnH = (static_cast<float>(height) * zoom * ratio) / kOverlaySpan;
-    scaleOut = zoom;
-    posOut =
-        static_cast<std::int32_t>(static_cast<float>(h2) - drawnH * kOverlayHalf); // 0x43370D..
-}
-
 } // namespace
 
-// ---------------------------------------------------------------------------
-// VA 0x00433250 - LoadAviFile(this=app).  Reads the path from app+0x9E1EC
-// after resolving it under the UserFile tree (0x4089F0).  Handles stored at
-// app+0x9E3FC (PAVIFILE), +0x9E400 (PAVISTREAM), +0x9E404 (GETFRAME).
-// ---------------------------------------------------------------------------
 void LoadAviFile(MMDApp* app) {
-    auto& s = *app;
-    HWND hwnd = static_cast<HWND>(s.Hwnd());
+    using Microsoft::WRL::ComPtr;
+    auto& scene = *app;
+    CloseSceneVideo(scene);
+    auto& paths = scene.PathWorkspace();
+    ResolveUserFilePath(paths, scene.AviBackgroundPath());
+    const auto fail = [&](const char* english, const char* japanese) {
+        ClearVideoBackground(scene);
+        MessageBoxA(scene.MainWindow(), scene.EnglishUI() ? english : japanese,
+                    scene.EnglishUI() ? "open AVI file" : kMsgAviCaptionJp, MB_OK);
+    };
 
-    // release any previously open AVI 0x433269..0x4332B6
-    if (s.AviFrameReader() != nullptr) {
-        AVIStreamGetFrameClose(static_cast<PGETFRAME>(s.AviFrameReader()));
-        s.AviFrameReader() = nullptr;
-    }
-    if (s.AviStream() != nullptr) {
-        AVIStreamRelease(static_cast<PAVISTREAM>(s.AviStream()));
-        s.AviStream() = nullptr;
-    }
-    if (s.AviFile() != nullptr) {
-        AVIFileRelease(static_cast<PAVIFILE>(s.AviFile()));
-        s.AviFile() = nullptr;
-    }
-
-    PathResolutionWorkspace& paths = app->PathWorkspace();
-    ResolveUserFilePath(paths, s.AviBackgroundPath()); // 0x4089F0
-    wchar_t path[0x100];
-    wcscpy_s(path, 0x100,
-             paths.resolvedPath); // 0x506292
-
-    PAVIFILE file = nullptr;
-    if (AVIFileOpenW(&file, path, 0x40 /* OF_SHARE_DENY_NONE */,
-                     nullptr) != 0) { // 0x522E80
-        MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open AVI file!!" : kMsgAviOpenFailJp,
-                    s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
-                    0);        // 0x4332FB
-        s.AviFile() = nullptr; // 0x43333D
-        AviFailTail(app);
-        return;
-    }
-    s.AviFile() = file;
-
-    // x64 stores the resolved absolute path immediately after AVIFileOpenW succeeds
-    // (wcscpy_s app+651448 at 0x7ff7cb487b62). This resolved path is what the original retains
-    // when saving/reopening PMM; the equivalent image-path store is at 0x43386D (this file's
-    // wcscpy_s(stored, 0x100, path) inside LoadBackgroundPicture).
-    wcscpy_s(s.AviBackgroundPath(), 0x100, path);
-
+    ComPtr<IAVIFile> file;
+    if (AVIFileOpenW(&file, paths.resolvedPath, OF_READ | OF_SHARE_DENY_NONE, nullptr) != AVIERR_OK)
+        return fail("Cannot open AVI file!!", kMsgAviOpenFailJp);
+    wcscpy_s(scene.AviBackgroundPath(), 256, paths.resolvedPath);
     AVIFILEINFOA info{};
-    if (AVIFileInfoA(file, &info, 0x6C) != 0) { // 0x522E7A
-        MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot read AVIFILEINFO!!" : kMsgAviInfoFailJp,
-                    s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
-                    0);       // 0x43337C
-        AVIFileRelease(file); // 0x4333A1
-        s.AviFile() = nullptr;
-        AviFailTail(app);
-        return;
-    }
+    if (AVIFileInfoA(file.Get(), &info, sizeof info) != AVIERR_OK)
+        return fail("Cannot read AVIFILEINFO!!", kMsgAviInfoFailJp);
 
-    // stream scan 0x4333CC..0x43346E: keep the 'vids' stream with the
-    // LOWEST wPriority (initial best 0xFFFF); non-video streams are
-    // released immediately.
-    PAVISTREAM best = nullptr;
-    unsigned short bestPrio = 0xFFFF;
-    for (DWORD i = 0; i < info.dwStreams; ++i) {
-        PAVISTREAM stream = nullptr;
-        if (AVIFileGetStream(file, &stream, 0, i) != 0) { // 0x522E74
-            MessageBoxA(hwnd,
-                        s.EnglishUI() != 0 ? "Failed AVIFileGetStream" : kMsgAviGetStreamFailJp,
-                        s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
-                        0); // 0x4333F3
-            AVIFileRelease(file);
-            s.AviFile() = nullptr;
-            AviFailTail(app);
-            return;
-        }
-        AVISTREAMINFOA si{};
-        if (AVIStreamInfoA(stream, &si, 0x8C) != 0) { // 0x522E6E
-            MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Failed AVIStreamInfo" : kMsgAviStreamInfoFailJp,
-                        s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
-                        0); // 0x43340F
-            AVIFileRelease(file);
-            s.AviFile() = nullptr;
-            AviFailTail(app);
-            return;
-        }
-        if (si.fccType == 0x73646976 /* 'vids' */) {          // 0x433417
-            if (best == nullptr || si.wPriority < bestPrio) { // 0x43343C
-                if (best != nullptr)
-                    AVIStreamRelease(best); // 0x433444
-                best = stream;
-                bestPrio = si.wPriority; // 0x433458
-            } else {
-                AVIStreamRelease(stream);
-            }
-        } else {
-            AVIStreamRelease(stream); // 0x433425
+    ComPtr<IAVIStream> video;
+    WORD priority = 0;
+    for (DWORD index = 0; index < info.dwStreams; ++index) {
+        ComPtr<IAVIStream> stream;
+        if (AVIFileGetStream(file.Get(), &stream, 0, index) != AVIERR_OK)
+            return fail("Failed AVIFileGetStream", kMsgAviGetStreamFailJp);
+        AVISTREAMINFOA streamInfo{};
+        if (AVIStreamInfoA(stream.Get(), &streamInfo, sizeof streamInfo) != AVIERR_OK)
+            return fail("Failed AVIStreamInfo", kMsgAviStreamInfoFailJp);
+        if (streamInfo.fccType == streamtypeVIDEO && (!video || streamInfo.wPriority < priority)) {
+            video = std::move(stream);
+            priority = streamInfo.wPriority;
         }
     }
+    if (!video)
+        return fail("Cannot open AVI file", kMsgAviOpenFail2Jp);
 
-    if (best == nullptr) { // 0x433474
-        MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open AVI file" : kMsgAviOpenFail2Jp,
-                    s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
-                    0); // 0x433483
-        AVIFileRelease(file);
-        s.AviFile() = nullptr;
-        AviFailTail(app);
-        return;
-    }
-    s.AviStream() = best;
+    std::unique_ptr<IGetFrame, decltype(&AVIStreamGetFrameClose)> reader(
+        AVIStreamGetFrameOpen(video.Get(), nullptr), AVIStreamGetFrameClose);
+    if (!reader)
+        return fail("Cannot open AVI file", kMsgAviOpenFail2Jp);
+    const auto start = AVIStreamStart(video.Get());
+    const auto length = AVIStreamLength(video.Get());
+    const auto frameMs = AVIStreamSampleToTime(video.Get(), 1);
+    const auto* header = static_cast<BITMAPINFOHEADER*>(AVIStreamGetFrame(reader.get(), 0));
+    if (!header || header->biWidth <= 0 || header->biHeight <= 0 ||
+        start < 0 || length <= 0 || start > LONG_MAX - length)
+        return fail("Cannot open AVI file", kMsgAviOpenFail2Jp);
 
-    PGETFRAME pgf = AVIStreamGetFrameOpen(best, nullptr); // 0x522E68 (2 args; the
-                                                          // VC9 header carried a 3rd, ignored)
-    s.AviFrameReader() = pgf;                             // 0x433540
-    if (pgf == nullptr) {
-        AVIStreamRelease(best); // 0x433551
-        s.AviStream() = nullptr;
-        MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open AVI file" : kMsgAviOpenFail2Jp,
-                    s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
-                    0); // 0x43354A
-        AVIFileRelease(file);
-        s.AviFile() = nullptr;
-        AviFailTail(app);
-        return;
-    }
-
-    s.AviStreamStartFrame() = AVIStreamStart(best);                          // 0x522E62
-    s.AviStreamEndFrame() = s.AviStreamStartFrame() + AVIStreamLength(best); // 0x522E5C
-    const LONG frameMs = AVIStreamSampleToTime(best, 1);                     // 0x522E56
-    s.AviUsesThirtyFpsTiming() = (frameMs > 0x20 && frameMs < 0x22) ? 1 : 0; // 0x4335E7
-
-    LPBITMAPINFOHEADER header =
-        static_cast<LPBITMAPINFOHEADER>(AVIStreamGetFrame(pgf, 0)); // 0x522E38
-    if (header == nullptr) {                                        // 0x433613
-        AVIStreamGetFrameClose(pgf);                                // 0x433624
-        s.AviFrameReader() = nullptr;
-        AVIStreamRelease(best);
-        s.AviStream() = nullptr;
-        AVIFileRelease(file);
-        s.AviFile() = nullptr;
-        MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open AVI file" : kMsgAviOpenFail2Jp,
-                    s.EnglishUI() != 0 ? "open AVI file" : kMsgAviCaptionJp,
-                    0);               // 0x433653
-        s.AviBackgroundEnabled() = 0; // 0x433695
-        swprintf_s(s.AviBackgroundPath(), 0x100, L"");
-        return;
-    }
-
-    // success: record frame geometry + aspect fields 0x4336A8..0x433733
-    s.AviFrameWidth() = header->biWidth;   // 0x4336B1
-    s.AviFrameHeight() = header->biHeight; // 0x4336C6
-    s.AviOffsetX() = 0;                    // 0x4336EF
-    float scale = 0.0f;
-    std::int32_t pos = 0;
-    MediaAspect(app, header->biWidth, header->biHeight, scale, pos);
-    s.AviScale() = scale;
-    s.AviOffsetY() = pos;
-    CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, MF_CHECKED); // 0x433731
-
-    if (s.AviBackgroundSurface() != nullptr) { // 0x433752
-        s.AviBackgroundSurface()->Release();
-        s.AviBackgroundSurface() = nullptr;
-    }
-    s.AviBackgroundEnabled() = 1; // 0x43376C
-    AviBgOverlayRefresh(app);     // 0x433776
+    scene.AviFile() = file.Detach();
+    scene.AviStream() = video.Detach();
+    scene.AviFrameReader() = reader.release();
+    scene.AviStreamStartFrame() = start;
+    scene.AviStreamEndFrame() = start + length;
+    scene.AviUsesThirtyFpsTiming() = frameMs == 33;
+    scene.AviFrameWidth() = header->biWidth;
+    scene.AviFrameHeight() = header->biHeight;
+    scene.AviOffsetX() = 0;
+    FitBackground(scene, header->biWidth, header->biHeight, scene.AviScale(), scene.AviOffsetY());
+    CheckMenuItem(GetMenu(scene.MainWindow()), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, MF_CHECKED);
+    if (auto* surface = std::exchange(scene.AviBackgroundSurface(), nullptr))
+        surface->Release();
+    scene.AviBackgroundEnabled() = 1;
+    AviBgOverlayRefresh(app);
 }
 
-// ---------------------------------------------------------------------------
-// VA 0x004337A0 - LoadBackgroundPicture(this=app).  Reads the path from
-// app+0x9E448 after UserFile resolution; D3DX texture at app+0x9E42C.
-// (Supersedes the was-0x4337A0 stub, since deleted from stubs.cpp.)
-// ---------------------------------------------------------------------------
 void LoadBackgroundPicture(MMDApp* app) {
-    auto& s = *app;
-    HWND hwnd = static_cast<HWND>(s.Hwnd());
-    wchar_t* stored = s.PictureBackgroundPath();
-
-    PathResolutionWorkspace& paths = app->PathWorkspace();
-    ResolveUserFilePath(paths, stored); // 0x4089F0
-    wchar_t path[0x100];
-    wcscpy_s(path, 0x100,
-             paths.resolvedPath); // 0x506292
-    if (!WsOpenOk(path)) {        // 0x50747B
-        MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open BMP file" : kMsgBmpFailJp,
-                    s.EnglishUI() != 0 ? "open BMP file" : kMsgBmpCaptionJp,
-                    0);                 // 0x4337FE
-        swprintf_s(stored, 0x100, L""); // 0x433842
-        return;
-    }
-    wcscpy_s(stored, 0x100, path); // 0x43386D
-
-    if (s.PictureBackgroundTexture() != nullptr) { // 0x433872
-        s.PictureBackgroundTexture()->Release();
-        s.PictureBackgroundTexture() = nullptr;
-    }
-
-    IDirect3DDevice9* device = s.Renderer()->device; // 0x43389C
-    IDirect3DTexture9** slot = &s.PictureBackgroundTexture();
+    auto& scene = *app;
+    auto& paths = scene.PathWorkspace();
+    auto* path = scene.PictureBackgroundPath();
+    ResolveUserFilePath(paths, path);
+    const auto fail = [&] {
+        MessageBoxA(scene.MainWindow(), scene.EnglishUI() ? "Cannot open BMP file" : kMsgBmpFailJp,
+                    scene.EnglishUI() ? "open BMP file" : kMsgBmpCaptionJp, MB_OK);
+        path[0] = L'\0';
+    };
+    // A missing file leaves the previous texture intact. Decoding replaces it.
+    if (!CanOpenPicture(paths.resolvedPath))
+        return fail();
+    wcscpy_s(path, 256, paths.resolvedPath);
     D3DXIMAGE_INFO info{};
-    constexpr UINT kD3dxDefault = 0xFFFFFFFFu;
-    HRESULT hr = E_FAIL;
-    hr = d3dx::Api::fromFileExW(device, stored, 0x400, 0x400, 0, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
-                         kD3dxDefault, kD3dxDefault, 0, &info, nullptr, slot); // 0x4C68AC
-    if (hr != 0) {
-        hr = d3dx::Api::fromFileExW(device, stored, 0x200, 0x200, 1, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
-                             kD3dxDefault, kD3dxDefault, 0, &info, nullptr, slot); // 0x4338FC
-    }
-    if (hr != 0) { // 0x433903
-        MessageBoxA(hwnd, s.EnglishUI() != 0 ? "Cannot open BMP file" : kMsgBmpFailJp,
-                    s.EnglishUI() != 0 ? "open BMP file" : kMsgBmpCaptionJp,
-                    0);                 // 0x43393A
-        swprintf_s(stored, 0x100, L""); // 0x43394A
-        return;
-    }
+    if (!ReadPictureTexture(scene, info))
+        return fail();
 
-    // success 0x433965..0x433A22
-    s.PictureWidth() = static_cast<std::int32_t>(info.Width);
-    s.PictureHeight() = static_cast<std::int32_t>(info.Height);
-    s.PictureOffsetX() = 0; // 0x4339AE
-    float scale = 0.0f;
-    std::int32_t pos = 0;
-    MediaAspect(app, static_cast<std::int32_t>(info.Width), static_cast<std::int32_t>(info.Height),
-                scale, pos);
-    s.PictureScale() = scale;
-    s.PictureOffsetY() = pos;
-    s.PictureBackgroundEnabled() = 1;                                          // 0x433A07
-    CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_IMAGE, MF_CHECKED); // 0x4339F3..
-    PicBgOverlayRefresh(app);                                                  // 0x433A22
+    scene.PictureWidth() = info.Width;
+    scene.PictureHeight() = info.Height;
+    scene.PictureOffsetX() = 0;
+    FitBackground(scene, info.Width, info.Height, scene.PictureScale(), scene.PictureOffsetY());
+    scene.PictureBackgroundEnabled() = 1;
+    CheckMenuItem(GetMenu(scene.MainWindow()), MDS_CMD_TOGGLE_BACKGROUND_IMAGE, MF_CHECKED);
+    PicBgOverlayRefresh(app);
 }
 
 } // namespace mikudancestudio

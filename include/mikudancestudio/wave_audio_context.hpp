@@ -23,7 +23,7 @@ struct WaveAudioContext {
     FILE* parseStream;
     wchar_t path[256];
     std::int32_t bufferBytes;
-    std::uintptr_t feedThread;
+    HANDLE feedThread;
     std::int32_t dataSize;
     std::int32_t readCursor;
     std::int32_t dataOffset;

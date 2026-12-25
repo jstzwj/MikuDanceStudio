@@ -102,10 +102,8 @@ void FrameStepBeyondEnd(MMDApp* app) {
 void PlayingBeyondEnd(MMDApp* app) {
     auto& s = *app;
     WaveAudioContext* audio = s.Audio();
-    if (s.WaveEnabled() != 0) {
-        CloseDataFile(audio);
+    if (s.WaveEnabled())
         WaveStartPlayback(audio);
-    }
 
     if (s.PlaybackLoopEnabled() != 0) {
         char text[8];

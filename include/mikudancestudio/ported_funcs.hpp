@@ -123,19 +123,12 @@ void FinishAviRecord(MMDApp* app);           // VA 0x00464A00
                                              // (recording-end epilogue; full port)
 void StopPlayback(MMDApp* app);              // VA 0x004341E0
                                              // (playback-end UI restore; full port)
-void CloseDataFile(WaveAudioContext* audio); // VA 0x004C2680 (ui_refresh.cpp)
-// WAV open/play chain of the 0x25C audio context (src/media/wave_audio.cpp).
-// WaveStartPlayback supersedes the old void 0x4C2760(void*) stub decl
-// (that stub body has since been deleted from stubs.cpp).
-void WaveCtxReset(WaveAudioContext* audio);                         // VA 0x004C2660
-bool WaveFindDataChunk(WaveAudioContext* audio, FILE* stream);      // VA 0x004C26F0
-bool WaveStartPlayback(WaveAudioContext* audio);                    // VA 0x004C2760
-bool WaveStreamRead(WaveAudioContext* audio, void* buf, int bytes); // VA 0x004C2960
-bool WaveStreamFeed(WaveAudioContext* audio, void* buf, int bytes, void* buf2,
-                    int bytes2); // VA 0x004C2C90
-bool WaveLoadFile(WaveAudioContext* audio, const wchar_t* path,
-                  PathResolutionWorkspace& paths);           // VA 0x004C2F70
-void SetFrameNormalized(int v);                              // VA 0x004C2B80 (ui_timeline_gfx.cpp)
+void CloseDataFile(WaveAudioContext* audio);
+bool WaveStartPlayback(WaveAudioContext* audio);
+bool WaveStreamRead(WaveAudioContext* audio, void* buf, int bytes);
+bool WaveStreamFeed(WaveAudioContext* audio, void* buf, int bytes, void* buf2, int bytes2);
+bool WaveLoadFile(WaveAudioContext* audio, const wchar_t* path, PathResolutionWorkspace& paths);
+void SetFrameNormalized(int volumePercent);
 void TimelineDrawTicks(int frameOffset, int width);          // VA 0x004C2A00 (ui_timeline_gfx.cpp)
 void WaveRestartAt(WaveAudioContext* audio, double seconds); // VA 0x004C3530
 void WaveSeekAndFeed(WaveAudioContext* audio, double seconds); // VA 0x004C34A0

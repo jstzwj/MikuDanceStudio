@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <new>
+#include <utility>
+
+#include "../window/window_timers.hpp"
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -68,10 +71,35 @@ void ClearVideoBackground(MMDApp& app) {
     CloseSceneVideo(app);
     app.AviBackgroundEnabled() = 0;
     app.AviBackgroundPath()[0] = L'\0';
+    if (app.AviBackgroundSurface()) {
+        app.AviBackgroundSurface()->Release();
+        app.AviBackgroundSurface() = nullptr;
+    }
     if (app.AviBackgroundTexture()) {
         app.AviBackgroundTexture()->Release();
         app.AviBackgroundTexture() = nullptr;
     }
+}
+
+void ClearSceneMedia(MMDApp& app) {
+    ClearVideoBackground(app);
+    if (auto* picture = std::exchange(app.PictureBackgroundTexture(), nullptr))
+        picture->Release();
+    app.PictureBackgroundEnabled() = 0;
+    app.PictureBackgroundPath()[0] = L'\0';
+
+    if (auto* audio = app.Audio()) {
+        if (audio->mainWindow)
+            KillTimer(audio->mainWindow, timer::kAudioSeek);
+        CloseDataFile(audio);
+        std::free(std::exchange(audio->waveformMax, nullptr));
+        std::free(std::exchange(audio->waveformMin, nullptr));
+        audio->waveformColumns = 0;
+        audio->path[0] = L'\0';
+    }
+    app.WaveEnabled() = 0;
+    app.AudioSeekReady() = 0;
+    app.WavePath()[0] = L'\0';
 }
 
 void AllocateGlobalTimelineTracks(MMDApp& app) {

@@ -106,7 +106,7 @@ void MMDApp::InitDefaults() {
     s.SceneModified() = 0;
     state.followCameraEnabled = 0;
     s.PlaybackStartsAtCurrentFrame() = 0;
-    state.a0B10 = 0;
+    state.aviPlaybackSampleOffset = 0;
     s.GroundShadowColorDialog() = nullptr;
     EdgeThicknessDialog() = nullptr;
     state.projectedShadowBlendEnabled = 1;

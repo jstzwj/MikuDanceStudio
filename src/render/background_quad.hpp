@@ -4,6 +4,15 @@
 
 namespace mikudancestudio {
 
+// The x64 build uses single precision SSE. The x86 build retains x87
+// intermediates until the scale and vertex coordinates are stored.
+#ifdef _WIN64
+using BackgroundScalar = float;
+#else
+using BackgroundScalar = double;
+#endif
+inline constexpr BackgroundScalar kBackgroundScale = 1.2f;
+
 // Original triangle order: (right,top), (right,bottom), (left,top),
 // (left,top), (right,bottom), (left,bottom). Keep the double-to-float stores.
 inline void WriteBackgroundQuad(TexturedScreenVertex* vertices, double left, double top,

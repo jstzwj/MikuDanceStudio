@@ -181,7 +181,6 @@ void editor::TogglePlayback(MMDApp& app) {
         app.PlaybackActive() = 0;
         StopPlayback(&app);
         if (app.WaveEnabled()) {
-            CloseDataFile(app.Audio());
             WaveStartPlayback(app.Audio());
         }
         return;
@@ -195,7 +194,6 @@ void editor::TogglePlayback(MMDApp& app) {
         if (app.AudioSeekReady() != 0) {
             app.AudioSeekReady() = 0;
             KillTimer(hwnd, timer::kAudioSeek);
-            CloseDataFile(app.Audio());
             WaveStartPlayback(app.Audio());
         }
         if (app.AutomaticFrameAdvanceEnabled() == 0) {

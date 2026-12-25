@@ -643,7 +643,7 @@ struct MMDAppState {
     // +0xA0B10: sample bias added to the wall-clock AVI sample pick
     // during playback - read-only zero in both originals (no writer
     // ported); semantics unrecovered.
-    std::uint32_t a0B10;
+    std::uint32_t aviPlaybackSampleOffset;
     HWND groundShadowColorDialog;
     WNDPROC groundShadowColorEditProc;
     RawPad<sizeof(void*)> accessoryOrderArray;

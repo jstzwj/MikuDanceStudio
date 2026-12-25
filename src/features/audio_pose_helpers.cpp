@@ -1,4 +1,4 @@
-// Wave-context reset and standard-skeleton quaternion calculations.
+// Standard-skeleton quaternion calculations.
 // Trace registration lives in src/model/pose_trace.cpp.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -13,7 +13,6 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/wave_audio_context.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 #include "../model/keyframe_common.hpp"
@@ -57,21 +56,7 @@ constexpr float kSentinel = -999.0;         // dbl 0x5311B0 (x87 compares
 } // namespace
 
 // ---------------------------------------------------------------------------
-// VA 0x004C2430 - ClearWaveContextFields(this): clear five fields of the 0x25C wave/
-// timeline context object.  Called from the WinMain init path 0x47A5B0
-// (0x47A665) right after the zeroing ctor 0x4C2450; the array pointers are
-// nulled WITHOUT freeing (leak-preserving, matching the original).
-// __thiscall(ctx) -> returns ctx.
-// ---------------------------------------------------------------------------
-void* ClearWaveContextFields(void* obj) {
-    auto* audio = static_cast<WaveAudioContext*>(obj);
-    audio->path[0] = L'\0';       // 0x4C2434
-    audio->englishUI = 0;         // 0x4C2438
-    audio->waveformMax = nullptr; // 0x4C243E
-    audio->waveformMin = nullptr; // 0x4C2440
-    audio->volume = 0;            // 0x4C2443
-    return audio;                 // 0x4C2449
-}
+
 
 // ---------------------------------------------------------------------------
 // VA 0x004A60F0 - BuildLookAtQuaternion(out, quat, ax, ay, az, bx, by, bz,

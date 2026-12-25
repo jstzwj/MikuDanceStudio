@@ -116,8 +116,7 @@ void ResetEditingControls(MMDApp* app) {
     for (std::uint32_t id : kGray)
         EnableMenuItem(GetMenu(hwnd), id, MF_GRAYED);
 
-    app->state.waveEnabled = 0;
-    CloseSceneVideo(*app);
+    ClearSceneMedia(*app);
     app->state.fpsOverlayEnabled = 0;
     CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_INFORMATION, MF_UNCHECKED);
     SendMessageA(GetDlgItem(app->FloatingWindow() != nullptr ? app->FloatingWindow() : hwnd,
@@ -304,7 +303,6 @@ void ResetAppState(MMDApp* app) {
     app->state.modelOutlineColorRed = 0;
     app->state.modelOutlineColorGreen = 0;
     app->state.modelOutlineColorBlue = 0;
-    ClearVideoBackground(*app);
 
     if (app->CameraMode() == 0) {
         SendDlgItemMessageA(hwnd, panel::kIkChainCombo, CB_RESETCONTENT, 0, 0);

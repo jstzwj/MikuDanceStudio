@@ -25,6 +25,7 @@
 #include <commctrl.h>
 #include <d3d9.h>
 #include <mmsystem.h>
+#include <vfw.h>
 #include <dsound.h>
 #include <shellapi.h> // DragAcceptFiles
 #include <objbase.h>  // CoInitialize (0x408EF0 DirectShowInit)
@@ -370,6 +371,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         // quad per layer.  These are distinct scene resources (and are
         // released independently at shutdown), not aliases of the viewport
         // post-process quads.
+        s.AviDrawDib() = DrawDibOpen();
         device->CreateVertexBuffer(kBackgroundQuadBytes, D3DUSAGE_WRITEONLY,
                                    kTexturedScreenVertexFvf, D3DPOOL_MANAGED,
                                    &s.AviOverlayVertices(), nullptr);
@@ -488,6 +490,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // The font object is created before the first UI child in the original.
     // Every child then receives its font/range/subclass messages immediately
     // at its own creation site.
+    AVIFileInit();
     CreateUiFont(app, hwnd);
 
     for (const ui::ControlSpec& c : ui::kControls) {

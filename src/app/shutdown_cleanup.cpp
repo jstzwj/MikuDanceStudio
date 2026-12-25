@@ -68,7 +68,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "mikudancestudio/dshow_recorder.hpp"
+#include "mikudancestudio/scene_ownership.hpp"
 
 namespace mikudancestudio {
 
@@ -84,30 +84,19 @@ namespace {
 // the raw-pointer ReleaseField above.
 template <typename ComSlot> inline void ReleaseSlot(ComSlot& slot) {
     if (slot != nullptr) {
-        reinterpret_cast<IUnknown*>(slot)->Release(); // vtable+8
+        reinterpret_cast<IUnknown*>(slot)->Release();
         slot = nullptr;
     }
 }
 
-// VA 0x004C2C40 - DisposeAudioContext  (original: sub_4C2C40, __thiscall)
-// ===========================================================================
-// this = the 0x25C audio/data context at app+0xCC (kPtrSub025c).  Waits out
-// any in-flight async read (inside CloseDataFile), closes the stream and
-// thread handle, releases the two COM members at +20/+16 (no nulling), then
-// frees the two heap buffers at +0/+4 (no nulling) - exactly like the
-// original, which leaves the object fields dangling for the caller's free().
-// =========================================================================//
 void DisposeAudioContext(WaveAudioContext* audio) {
-    CloseDataFile(audio); // 0x4C2C43
-    if (audio->streamingBuffer != nullptr)
-        audio->streamingBuffer->Release(); // 0x4C2C57
-    if (audio->directSound != nullptr)
-        audio->directSound->Release(); // 0x4C2C68
-    std::free(audio->waveformMax);     // 0x4C2C71
-    std::free(audio->waveformMin);     // 0x4C2C81
+    CloseDataFile(audio);
+    if (audio->directSound)
+        audio->directSound->Release();
+    std::free(audio->waveformMax);
+    std::free(audio->waveformMin);
 }
 
-// ===========================================================================
 // VA 0x004CB4F0 - NvapiStereoDestroyHandle  (original: sub_4CB4F0, __cdecl)
 // ===========================================================================
 // NvAPI_Stereo_DestroyHandle, resolved through nvapi_QueryInterface with id
@@ -222,17 +211,12 @@ void ShutdownCleanup(MMDApp* app) {
         SaveFlagSubsystem(app);           // 0x462CBD
 
     // ---- 5: AVI background playback handles ------------------------------
-    if (s.AviFrameReader() != nullptr) // 0x462CC2
-        AVIStreamGetFrameClose(        // 0x462CCD
-            static_cast<PGETFRAME>(s.AviFrameReader()));
-    if (s.AviStream() != nullptr) // 0x462CD2
-        AVIStreamRelease(         // 0x462CDD
-            static_cast<PAVISTREAM>(s.AviStream()));
-    if (s.AviFile() != nullptr) // 0x462CE2
-        AVIFileRelease(         // 0x462CED
-            static_cast<PAVIFILE>(s.AviFile()));
-    AVIFileExit();                                       // 0x462CF2
-    DrawDibClose(static_cast<HDRAWDIB>(s.AviDrawDib())); // 0x462CFE
+    CloseSceneVideo(s);
+    AVIFileExit();
+    if (s.AviDrawDib()) {
+        DrawDibClose(static_cast<HDRAWDIB>(s.AviDrawDib()));
+        s.AviDrawDib() = nullptr;
+    }
 
     // ---- 6: toon texture slots and the first Release() run ---------------
     s.ReleaseCaptureReadbackPixels();

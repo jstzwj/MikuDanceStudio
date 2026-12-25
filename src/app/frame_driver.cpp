@@ -328,6 +328,11 @@ void FrameDriver(MMDApp* app) {
     // selection line batch at 0x4757C3. Both are consumed on the next frame.
     if (s.RecordingWindow() == nullptr)
         PrepareFrameTextOverlay(app);
+    // Playback has advanced since the scene was drawn. Prepare the next frame
+    // even when the AVI is only used as an accessory's screen texture.
+    if ((s.AviBackgroundEnabled() == 1 || s.CaptureMode() == ScreenCaptureMode::BackgroundRefresh) &&
+        s.AviStream())
+        AviBgOverlayRefresh(app);
     PrepareFrameLineOverlay(app);
 
     // ---- 7. timeline flag handoff (0x479864..0x479896) -------------------

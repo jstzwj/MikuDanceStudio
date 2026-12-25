@@ -218,7 +218,7 @@ bool ReadSceneHeader(MMDApp& app, int fd, PmmStream version, unsigned char& mode
     SendDlgItemMessageA(main, panel::kFollowCameraCheckbox, BM_SETCHECK, BST_UNCHECKED, 0);
     app.ShadowDistance() = 0.01125f;
     app.SelfShadowMode() = 0;
-    ClearVideoBackground(app);
+    ClearSceneMedia(app);
 
     std::int32_t sidebarWidth;
     if (Rd(fd, &app.state.renderW, 4) != 4 || Rd(fd, &app.state.renderH, 4) != 4 ||

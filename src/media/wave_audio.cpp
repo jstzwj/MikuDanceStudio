@@ -1,88 +1,22 @@
-// ===========================================================================
-// VA 0x00418500 - LoadWaveFile       (original: sub_418500, 0x241 bytes)
-// VA 0x004C2660 - WaveCtxReset       (original: sub_4C2660)
-// VA 0x004C26F0 - WaveFindDataChunk  (original: sub_4C26F0)
-// VA 0x004C2760 - WaveStartPlayback  (original: sub_4C2760)
-// VA 0x004C2960 - WaveStreamRead     (original: sub_4C2960)
-// VA 0x004C2C90 - WaveStreamFeed     (original: sub_4C2C90)
-// VA 0x004C2F70 - WaveLoadFile       (original: sub_4C2F70)
-// Playback runtime trio, NOT in this TU (see the note below the field map):
-// 0x4C2CE0 WaveFeedThread / 0x4C34A0 WaveSeekAndFeed / 0x4C3530 WaveRestartAt.
-// ===========================================================================
-// The WAV open/play chain behind menu 0xCE ("load WAV file").
-//
-// 0x025C audio/timeline context object (reached as app+0xCC,
-// app+0xCC (audioContext); ctor 0x4C2450, DirectSound init 0x4C2470 =
-// InitTimelineAudio in src/window/ui_init.cpp).  Field map recovered from
-// sub_4C2660/4C26F0/4C2760/4C2960/4C2F70:
-//   +0x00/+0x04  waveform max/min byte arrays (malloc'd, +0x250 entries;
-//                drawn by TimelineDrawTicks 0x4C2A00)
-//   +0x08        timeline strip HDC
-//   +0x0C        main HWND
-//   +0x10        IDirectSound*
-//   +0x14        IDirectSoundBuffer* (streaming buffer)
-//   +0x18..+0x28 WAVEFORMATEX (tag@18, channels@1a, rate@1c, avgBytes@20,
-//                blockAlign@24, bits@26, cbSize@28 = 0x12)
-//   +0x2C        FILE* header-parse stream
-//   +0x30        resolved wave path wchar_t[256]
-//   +0x230       streaming buffer bytes (2 * nAvgBytesPerSec)
-//   +0x234       _beginthread handle of the feed thread (0x4C34A0)
-//   +0x238       'data' chunk size in bytes
-//   +0x23C       write cursor (bytes fed from the data chunk)
-//   +0x240       'data' chunk file offset (ftell after the size dword)
-//   +0x244       CreateFileW read handle
-//   +0x248       feed-thread stop flag (0 idle / 1 stop / 2 done)
-//   +0x24C       feed-failure counter
-//   +0x250       waveform column count
-//   +0x254       English UI flag copy
-//
-// 0x418500 is __thiscall(app); the wave path is NOT a parameter - it reads
-// app+0xD0 (kWcsWavpath), so this overload supersedes the old path-taking
-// stub declaration (that twin has since been deleted from stubs.cpp; this
-// file holds the only definition).
-//
-// Playback runtime trio - PORTED, but in src/app/subsystem_init.cpp (phase
-// scaffolding cleanup TU), not here; do not re-port in this file or the link
-// will see duplicate WaveSeekAndFeed/WaveRestartAt symbols:
-//   0x4C2CE0  WaveFeedThread(void*) - the _beginthread proc: per-half Lock/
-//             WaveStreamFeed/Unlock loop (half = 1 s = nAvgBytesPerSec) with
-//             DSERR_BUFFERLOST -> Restore -> single Lock retry, a play-cursor
-//             chase (GetCurrentPosition + Sleep(10) x10), stop-flag checks
-//             and the Stop/Release/ctx+0x14=0/stopFlag=2/_endthread epilogue.
-//   0x4C34A0  WaveSeekAndFeed(this, double t) - guard on the streaming buffer,
-//             stopFlag/failureCount = 0, SetFilePointer(fileHandle,
-//             dataOffset + (int)(avg*t) - (int)(avg*t)%nBlockAlign,
-//             FILE_BEGIN), _beginthread(WaveFeedThread, 0, this) -> +0x234.
-//   0x4C3530  WaveRestartAt(this, double t) - KillTimer(hwnd, 100),
-//             CloseDataFile, WaveStartPlayback, then the ctx dword at
-//             +0x258 is passed to IDirectSoundBuffer vtable slot 15 -
-//             SetFrequency (0x3C x86 / 0x78 = +120 x64), NOT SetVolume
-//             (slot 17): the earlier audit note "SetVolume" was itself
-//             wrong (and the one before it, "SetCurrentPosition"); the
-//             -10000..0 volume value reaching SetFrequency is an invalid
-//             no-op call, so the original's WAV volume never took effect
-//             (replicated in src/app/subsystem_init.cpp), then
-//             WaveSeekAndFeed(this, t), SetTimer(hwnd, 100, 33 ms, null).
-// x64 twins (behavior basis): 0x7FF7CB4FAD40 / 0x7FF7CB4FAB80 /
-// 0x7FF7CB4FAC20.  Call sites (already wired): WaveSeekAndFeed from
-// src/app/playback_catchup.cpp and src/window/command_frame_edit.cpp
-// (x86 0x46F383 / 0x4876CA, time = the +0x9E654 start-seconds float);
-// WaveRestartAt from ui_frame_step.cpp StepFrame (covers x86
-// 0x431296/0x431666),
-// ui_editor_click.cpp (0x44A834) and ui_mouse_misc.cpp (0x44AEA8).
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 #include <mmsystem.h> // WAVEFORMATEX for dsound.h
 #include <dsound.h>
 
+#include <algorithm>
 #include <cmath>
+#include <memory>
+#include <process.h>
+#include <utility>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 
+#include "../window/window_timers.hpp"
+#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/wave_audio_context.hpp"
@@ -91,39 +25,6 @@
 namespace mikudancestudio {
 namespace {
 
-// Waveform-column constants.  x86 0x4C2F70 ran these as x87 doubles
-// (0x531720 ~ 1/30, 0x52EAB0 = 13.0, 0x531718 = -390.0); the x64 twin
-// sub_7FF7CB4FA380 uses .rdata FLOAT slots with the same magnitudes:
-// 0x7FF7CB552C18 = 0x3D088889 (1/30f), 0x7FF7CB552C14 = 13.0f,
-// 0x7FF7CB552C10 = 390.0f.  The port follows the x64 single-precision
-// chain (behavior basis); 1.0f/30.0f folds to 0x3D088889 exactly.
-
-// Diagnostic-only file trace under MIKUDANCESTUDIO_TRACE_WAVE (CMake
-// option MIKUDANCESTUDIO_DIAG, default OFF); the OFF stubs keep the call
-// sites valid and inline away to nothing.
-#ifdef MIKUDANCESTUDIO_DIAG
-bool MIKUDANCESTUDIO_WAVE_TRACE() {
-    return getenv("MIKUDANCESTUDIO_TRACE_WAVE") != nullptr;
-}
-void WaveTrace(const char* fmt, ...) {
-    FILE* tf = fopen(getenv("MIKUDANCESTUDIO_TRACE_WAVE"), "a");
-    if (!tf)
-        return;
-    va_list ap;
-    va_start(ap, fmt);
-    vfprintf(tf, fmt, ap);
-    va_end(ap);
-    fclose(tf);
-}
-#else
-inline bool MIKUDANCESTUDIO_WAVE_TRACE() {
-    return false;
-}
-inline void WaveTrace(const char*, ...) {
-}
-#endif
-
-// 0x52BB2C: "WAV playback is unavailable because DirectSound initialization failed"
 static const char kMsgWaveNoSoundJp[] =
     "DirectSound\x82\xCC\x8F\x89\x8A\xFA\x89\xBB\x82\xC9\x8E\xB8\x94\x73"
     "\x82\xB5\x82\xC4\x82\xA2\x82\xE9\x82\xBD\x82\xDF\x81\x41WAV\x82\xCD"
@@ -141,350 +42,316 @@ static const char kMsgWaveNotPcmJp[] =
     "WAVE(PCM)\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xC5\x82\xCD\x82\xA0"
     "\x82\xE8\x82\xDC\x82\xB9\x82\xF1";
 
-} // namespace
 
-// ---------------------------------------------------------------------------
-// VA 0x004C2660 - WaveCtxReset: zero the four read-context fields.
-// __thiscall(ctx); the tail (jmp) target of CloseDataFile (0x4C2680).
-// ---------------------------------------------------------------------------
-void WaveCtxReset(WaveAudioContext* audio) {
-    audio->parseStream = nullptr;     // 0x4C2662 (+0x2C)
-    audio->feedThread = 0;            // 0x4C2665 (+0x234)
-    audio->streamingBuffer = nullptr; // 0x4C266B (+0x14)
-    audio->fileHandle = nullptr;      // 0x4C266E (+0x244)
+enum class WaveOpenResult { Ready, Missing, NotPcm, Invalid };
+
+WaveOpenResult OpenWave(WaveAudioContext& audio) {
+    CloseDataFile(&audio);
+    audio.format = {};
+    FILE* stream = nullptr;
+    if (_wfopen_s(&stream, audio.path, L"rb") != 0)
+        return WaveOpenResult::Missing;
+    std::unique_ptr<FILE, decltype(&std::fclose)> input(stream, std::fclose);
+
+    // The original reader expects the PCM format at byte 20, then scans for "data".
+    char signature[4];
+    auto& format = audio.format;
+    if (std::fread(signature, 1, 4, stream) != 4 || std::memcmp(signature, "RIFF", 4) != 0 ||
+        std::fseek(stream, 20, SEEK_SET) != 0 ||
+        std::fread(&format, offsetof(WAVEFORMATEX, cbSize), 1, stream) != 1 ||
+        format.wFormatTag != WAVE_FORMAT_PCM)
+        return WaveOpenResult::NotPcm;
+    format.cbSize = sizeof(WAVEFORMATEX);
+    if (!format.nChannels || !format.nBlockAlign || !format.nAvgBytesPerSec ||
+        format.nAvgBytesPerSec > DSBSIZE_MAX / 2 ||
+        !ScanWaveDataChunk(stream, audio.dataSize, audio.dataOffset))
+        return WaveOpenResult::Invalid;
+    audio.bufferBytes = static_cast<int>(format.nAvgBytesPerSec * 2);
+    audio.readCursor = 0;
+    audio.failureCount = 0;
+    HANDLE file = CreateFileW(audio.path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return WaveOpenResult::Invalid;
+    if (SetFilePointer(file, audio.dataOffset, nullptr, FILE_BEGIN) == INVALID_SET_FILE_POINTER) {
+        CloseHandle(file);
+        return WaveOpenResult::Invalid;
+    }
+    audio.fileHandle = file;
+    return WaveOpenResult::Ready;
 }
 
-// ---------------------------------------------------------------------------
-// VA 0x004C26F0 - WaveFindDataChunk(this, FILE*): scan the RIFF stream with
-// getc() until the literal bytes 'd','a','t','a' are consumed, then fread
-// the chunk size into ctx+0x238, reset the write cursor and record ftell()
-// (the data-chunk file offset) in ctx+0x240.  The original spins at EOF;
-// return false for missing or truncated chunks instead.
-// ---------------------------------------------------------------------------
-bool WaveFindDataChunk(WaveAudioContext* audio, FILE* stream) {
-    if (!ScanWaveDataChunk(stream, audio->dataSize, audio->dataOffset))
+#ifdef _WIN64
+using WaveScalar = float;
+#else
+using WaveScalar = double;
+#endif
+
+void MeasureColumn(WaveAudioContext& audio, int column, const signed char* data, int bytes) {
+    const int stride = audio.format.nBlockAlign;
+    const int channels = audio.format.nChannels == 1 ? 1 : 2;
+    const int width = stride == channels ? 1 : 2;
+    int low = 0, high = 0;
+    for (int offset = 0; offset < bytes; offset += stride) {
+        for (int channel = 0; channel < channels; ++channel) {
+            const auto* p = data + offset + channel * width;
+            // MMD treats both PCM bytes as signed when drawing the waveform.
+            const int sample = width == 1 ? p[0] : p[0] + p[1] * 256;
+            low = std::min(low, sample);
+            high = std::max(high, sample);
+        }
+    }
+    const int shift = width * 8 - 1;
+    audio.waveformMax[column] = static_cast<BYTE>(((25 * high) >> shift) + 25);
+    audio.waveformMin[column] = static_cast<BYTE>(((25 * low) >> shift) + 25);
+}
+
+bool BuildWaveform(WaveAudioContext& audio) {
+    const int align = audio.format.nBlockAlign;
+    const int channels = audio.format.nChannels == 1 ? 1 : 2;
+    if (align != channels && align < channels * 2)
         return false;
-    audio->readCursor = 0; // 0x4C2742
+    const WaveScalar rate = static_cast<WaveScalar>(audio.format.nAvgBytesPerSec);
+    const int bytes = static_cast<int>(rate * 0.033333f / 13 / align) * align;
+    if (bytes <= 0 || audio.dataSize / bytes == INT_MAX)
+        return false;
+    const int columns = audio.dataSize / bytes + 1;
+    auto scratch = std::unique_ptr<signed char[]>(new (std::nothrow) signed char[bytes]{});
+    auto* maxima = static_cast<BYTE*>(std::calloc(columns, 1));
+    auto* minima = static_cast<BYTE*>(std::calloc(columns, 1));
+    if (!scratch || !maxima || !minima) {
+        std::free(maxima);
+        std::free(minima);
+        return false;
+    }
+    std::free(std::exchange(audio.waveformMax, maxima));
+    std::free(std::exchange(audio.waveformMin, minima));
+    audio.waveformColumns = columns;
+    std::int64_t position = 0;
+    for (int i = 0; i < columns; ++i) {
+        const auto target = static_cast<std::int64_t>(static_cast<WaveScalar>(i) / 390 * rate);
+        auto skip = (target - position) / align * align;
+        while (skip > 0) {
+            const int chunk = static_cast<int>(std::min<std::int64_t>(skip, bytes));
+            WaveStreamFeed(&audio, scratch.get(), chunk, nullptr, 0);
+            skip -= chunk;
+            position += chunk;
+        }
+        const bool full = WaveStreamFeed(&audio, scratch.get(), bytes, nullptr, 0);
+        MeasureColumn(audio, i, scratch.get(), bytes);
+        if (!full)
+            break;
+        position += bytes;
+    }
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// VA 0x004C2960 - WaveStreamRead(this, buf, bytes): ReadFile at most `bytes`
-// (clamped to the remaining data-chunk bytes) into buf, advance the write
-// cursor and zero-fill the tail (0 for 16-bit, 0x80 for 8-bit silence).
-// Returns 1 on a full read.
-// ---------------------------------------------------------------------------
-bool WaveStreamRead(WaveAudioContext* audio, void* buf, int bytes) {
-    const std::int32_t cursor = audio->readCursor;
-    const std::int32_t size = audio->dataSize;
-    std::int32_t toRead; // 0x4C2975..0x4C2982
-    if (cursor + bytes < size)
-        toRead = bytes;
-    else
-        toRead = size - cursor;
-    DWORD got = 0;
-    if (!ReadFile(audio->fileHandle, buf, static_cast<DWORD>(toRead), &got, nullptr)) // 0x4C2996
-        got = 0;
-    audio->readCursor += static_cast<std::int32_t>(got); // 0x4C29A0
-    if (static_cast<std::int32_t>(got) >= bytes)
-        return true; // 0x4C29ED
-    const unsigned short bits = audio->format.wBitsPerSample;
-    if (bits == 16) // 0x4C29B2
-        memset(static_cast<unsigned char*>(buf) + got, 0, static_cast<size_t>(bytes - got));
-    else if (bits == 8) // 0x4C29CC
-        memset(static_cast<unsigned char*>(buf) + got, 0x80, static_cast<size_t>(bytes - got));
+bool FillBufferHalf(WaveAudioContext& audio, DWORD offset, DWORD& next) {
+    auto* buffer = audio.streamingBuffer;
+    void* first = nullptr;
+    void* second = nullptr;
+    DWORD firstBytes = 0, secondBytes = 0;
+    const auto lock = [&] {
+        return buffer->Lock(offset, audio.format.nAvgBytesPerSec, &first, &firstBytes, &second,
+                            &secondBytes, 0);
+    };
+    HRESULT hr = lock();
+    if (hr == DSERR_BUFFERLOST) {
+        buffer->Restore();
+        hr = lock();
+    }
+    if (FAILED(hr))
+        return false;
+    if (firstBytes || secondBytes)
+        WaveStreamFeed(&audio, first, firstBytes, second, secondBytes);
+    hr = buffer->Unlock(first, firstBytes, second, secondBytes);
+    if (FAILED(hr) || (!firstBytes && !secondBytes))
+        return false;
+    next = (offset + firstBytes + secondBytes) % audio.bufferBytes;
+    return true;
+}
+
+bool WaitForPlayCursor(WaveAudioContext& audio, DWORD offset, bool wrapped) {
+    DWORD previous = 0;
+    while (!audio.ReadStopFlag()) {
+        DWORD cursor;
+        if (FAILED(audio.streamingBuffer->GetCurrentPosition(&cursor, nullptr)))
+            break;
+        if (wrapped) {
+            if (cursor <= previous)
+                wrapped = false;
+        } else if (cursor > offset) {
+            return true;
+        }
+        previous = cursor;
+        for (int i = 0; i < 10 && !audio.ReadStopFlag(); ++i)
+            Sleep(10);
+    }
     return false;
 }
 
-// ---------------------------------------------------------------------------
-// VA 0x004C2C90 - WaveStreamFeed(this, buf, bytes, buf2, bytes2): read
-// (buf, bytes) and then, when buf2 != 0, (buf2, bytes2); returns 0 on any
-// short read. Note: x64 sub_7FF7CB4FAC90 does not increment failureCount; counting is always
-// done by callers (load loop 0x7FF7CB4FA755/0x7FF7CB4FA770, streaming thread
-// 0x7FF7CB4FAE1A/0x7FF7CB4FAF35, at most +1 per iteration). Keep this function read-only.
-// ---------------------------------------------------------------------------
-bool WaveStreamFeed(WaveAudioContext* audio, void* buf, int bytes, void* buf2, int bytes2) {
-    if (!WaveStreamRead(audio, buf, bytes)) // 0x4C29C1
-        return false;
-    if (buf2 != nullptr) {                        // 0x4C2CBB
-        if (!WaveStreamRead(audio, buf2, bytes2)) // 0x4C2CC5
-            return false;
-    }
-    return true; // 0x4C2CCE
-}
-
-// ---------------------------------------------------------------------------
-// VA 0x004C2F70 - WaveLoadFile(this, path, paths): the actual WAV load.
-//   1. CloseDataFile if a parse stream is open; zero the format block.
-//   2. ResolveUserFilePath(paths, path) -> wcscpy_s into ctx+0x30.
-//   3. fopen(path, "r"); RIFF/'PCM tag == 1' checks; WAVEFORMATEX field
-//      reads; WaveFindDataChunk; CreateFileW + SetFilePointer(data offset);
-//      fclose.
-//   4. Build the waveform min/max display arrays (ctx+0x00/+0x04,
-//      ctx+0x250 entries) by streaming the whole file through the scratch
-//      buffer, one column per `colBytes` bytes.
-// Returns 1 on success (the message boxes report the failure paths).
-// ---------------------------------------------------------------------------
-bool WaveLoadFile(WaveAudioContext* audio, const wchar_t* path, PathResolutionWorkspace& paths) {
-    HWND hwnd = audio->mainWindow;
-    const unsigned char english = audio->englishUI;
-
-    if (audio->parseStream != nullptr)                    // 0x4C2F8B
-        CloseDataFile(audio);                             // 0x4C2680
-    std::memset(&audio->format, 0, sizeof audio->format); // 0x4C2FA0
-
-    ResolveUserFilePath(paths, path);                 // 0x4089F0
-    wcscpy_s(audio->path, 0x100, paths.resolvedPath); // 0x506292
-
-    FILE*& stream = audio->parseStream;
-    _wfopen_s(&stream, audio->path, L"rb"); // 0x50801A
-    if (stream == nullptr) {                // 0x4C2FDE
-        MessageBoxA(hwnd,
-                    english ? "Cannot find Wave file!!" : kMsgWaveNotFoundJp, // 0x531728
-                    english ? "open wave" : kMsgWaveCaptionJp,                // 0x531748
-                    0);
-        return false; // 0x4C3489
-    }
-
-    char riff[4] = {};
-    std::fread(riff, 4, 1, stream);                // 0x4C3017
-    bool pcm = riff[0] == 'R' && riff[1] == 'I' && // 0x4C301F
-               riff[2] == 'F' && riff[3] == 'F';
-    if (pcm) {
-        std::fseek(stream, 0x10, SEEK_CUR); // 0x4C3052
-        unsigned short tag = 0;
-        std::fread(&tag, 2, 1, stream); // 0x4C3063
-        pcm = tag == 1;                 // 0x4C306B
-    }
-    if (!pcm) {
-        // 0x4C3455: "This is not WAVE(PCM) file" (0x5316F0/0x5316D0),
-        // caption "WAVE" (0x53170C)
-        MessageBoxA(hwnd, english ? "This is not WAVE(PCM) file" : kMsgWaveNotPcmJp, "WAVE", 0);
-        return false; // 0x4C3489
-    }
-
-    std::memset(&audio->format, 0, sizeof audio->format);    // 0x4C3081
-    audio->format.wFormatTag = WAVE_FORMAT_PCM;              // 0x4C309A
-    audio->format.cbSize = 0x12;                             // 0x4C30A0
-    std::fread(&audio->format.nChannels, 2, 1, stream);      // 0x4C30A6
-    std::fread(&audio->format.nSamplesPerSec, 4, 1, stream); // 0x4C30B6
-    std::fread(&audio->format.nAvgBytesPerSec, 4, 1, stream);
-    std::fread(&audio->format.nBlockAlign, 2, 1, stream);
-    std::fread(&audio->format.wBitsPerSample, 2, 1, stream); // 0x4C30EE
-    if (!WaveFindDataChunk(audio, stream)) {
-        std::fclose(stream);
-        stream = nullptr;
-        return false;
-    }
-
-    const float avgF =
-        static_cast<float>(static_cast<std::uint32_t>(audio->format.nAvgBytesPerSec));
-    const int blockAlign = audio->format.nBlockAlign;
-    if (blockAlign == 0) {
-        std::fclose(stream);
-        stream = nullptr;
-        return false;
-    }
-    const int colUnits =
-        static_cast<int>(avgF * (1.0f / 30.0f) / 13.0f / static_cast<float>(blockAlign));
-    const int colBytes = colUnits * blockAlign;
-    if (colBytes <= 0) {
-        std::fclose(stream);
-        stream = nullptr;
-        return false;
-    }
-
-    audio->bufferBytes = static_cast<std::int32_t>(audio->format.nAvgBytesPerSec * 2); // 0x4C310C
-    HANDLE file =
-        CreateFileW(audio->path, GENERIC_READ, 1, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                    nullptr); // 0x4C311C
-    audio->fileHandle = file == INVALID_HANDLE_VALUE ? nullptr : file;
-    if (file != INVALID_HANDLE_VALUE)
-        SetFilePointer(file, audio->dataOffset, nullptr, FILE_BEGIN);
-    std::fclose(stream); // 0x4C313D
-    stream = nullptr;
-    if (file == INVALID_HANDLE_VALUE)
-        return false; // 0x4C347F
-
-    free(audio->waveformMax); // 0x4C3158
-    free(audio->waveformMin); // 0x4C3167
-
-    // bytes per waveform column: (int)(avgBytes * (1/30) / 13 / blockAlign)
-    // then * blockAlign.  x64 0x7FF7CB4FA61E..0x7FF7CB4FA64A: avg is read
-    // as a dword, ZERO-extended into rax and cvtsi2ss'd (the x86 fild +
-    // 2^32 fixup collapses to the zero extension), then mulss 1/30f,
-    // divss 13.0f, divss (float)blockAlign, cvttss2si, integer imul.
-    unsigned char* scratch = static_cast<unsigned char*>(malloc(colBytes));
-    memset(scratch, 0, static_cast<size_t>(colBytes)); // 0x4C31BE
-
-    const std::int32_t columns = audio->dataSize / colBytes + 1; // 0x4C31C5
-    audio->waveformColumns = columns;                            // 0x4C31CB
-    unsigned char* arrMax = static_cast<unsigned char*>(malloc(columns));
-    memset(arrMax, 0, static_cast<size_t>(columns));
-    audio->waveformMax = arrMax; // 0x4C31E0
-    unsigned char* arrMin = static_cast<unsigned char*>(malloc(columns));
-    memset(arrMin, 0, static_cast<size_t>(columns));
-    audio->waveformMin = arrMin; // 0x4C31FD
-
-    // channel stride 0x4C3208: mono -> (blockAlign != 1), else
-    // (blockAlign != 2) + 2  (0/1 = 8/16-bit mono, 2/3 = 8/16-bit stereo).
-    const unsigned short channels = audio->format.nChannels;
-    const int k = channels == 1 ? (blockAlign != 1 ? 1 : 0) : (blockAlign != 2 ? 3 : 2);
-
-    if (columns > 0) {      // 0x4C323C
-        int i = 0;          // 0x4C3238
-        int bytesSoFar = 0; // ebp
-        do {
-            // x64 0x7FF7CB4FA715..0x7FF7CB4FA745, all single precision:
-            // t = (int)((i / 390.0f) * avgF)  [movd/cvtdq2ss i, divss
-            // 390.0f, cvtsi2ss zero-extended avg, mulss, cvttss2si r64];
-            // skip = (unsigned)(t - bytesSoFar) / (unsigned)blockAlign.
-            // (x86 computed avg * (i / -390.0) in double and negated -
-            // algebraically identical, IEEE sign-symmetric.)
-            const float d =
-                static_cast<float>(static_cast<std::uint32_t>(audio->format.nAvgBytesPerSec));
-            const int t = static_cast<int>((static_cast<float>(i) / 390.0f) * d);
-            const unsigned skipBlocks = static_cast<unsigned>(t - bytesSoFar) /
-                                        static_cast<unsigned>(blockAlign); // 0x4C32AA
-            if (static_cast<int>(skipBlocks) > 0) {                        // 0x4C32B0
-                const int skip = blockAlign * static_cast<int>(skipBlocks);
-                // x64 0x7FF7CB4FA74C/0x7FF7CB4FA755: a failed skip-section read also
-                // increments failureCount; skipped sections are still counted.
-                if (!WaveStreamFeed(audio, scratch, skip, nullptr, 0)) // 0x4C32C1
-                    ++audio->failureCount;                             // 0x7FF7CB4FA755
-                bytesSoFar += skip;                                    // 0x4C32C6
-            }
-            const bool ok = WaveStreamFeed(audio, scratch, colBytes, nullptr, 0); // 0x4C32D4
-            if (!ok)                                                              // 0x7FF7CB4FA770
-                ++audio->failureCount;
-            bytesSoFar += colBytes; // 0x4C32D9
-
-            int maxV = 0, minV = 0;                                // 0x4C32DF
-            for (int off = 0; off < colBytes; off += blockAlign) { // 0x4C3300
-                int sampleL, sampleR;
-                if (k == 3) { // 16-bit stereo 0x4C3309
-                    sampleL = (static_cast<signed char>(scratch[off + 1]) << 8) +
-                              static_cast<signed char>(scratch[off]);
-                    sampleR = (static_cast<signed char>(scratch[off + 3]) << 8) +
-                              static_cast<signed char>(scratch[off + 2]);
-                } else if (k == 2) { // 8-bit stereo 0x4C334D
-                    sampleL = static_cast<signed char>(scratch[off]);
-                    sampleR = static_cast<signed char>(scratch[off + 1]);
-                } else if (k == 1) { // 16-bit mono 0x4C3379
-                    sampleL = (static_cast<signed char>(scratch[off + 1]) << 8) +
-                              static_cast<signed char>(scratch[off]);
-                    sampleR = sampleL;
-                } else { // 8-bit mono 0x4C3389
-                    sampleL = static_cast<signed char>(scratch[off]);
-                    sampleR = sampleL;
-                }
-                if (maxV < sampleL)
-                    maxV = sampleL; // 0x4C33260x4C3326
-                if (minV > sampleL)
-                    minV = sampleL;
-                if (maxV < sampleR)
-                    maxV = sampleR;
-                if (minV > sampleR)
-                    minV = sampleR;
-            }
-            // 0x4C33AF..0x4C33F6: value*25, >>7 (8-bit modes k==0/k==2) or
-            // >>15 (16-bit k==1/k==3), + 25; max -> ctx+0x00 array, min ->
-            // ctx+0x04 array.  The 0x4C3242 flag is (k==2)|(k==0), NOT a
-            // blockAlign test.
-            const int shift = (k == 0 || k == 2) ? 7 : 15;
-            arrMax[i] = static_cast<unsigned char>((maxV * 0x19 >> shift) + 0x19);
-            arrMin[i] = static_cast<unsigned char>((minV * 0x19 >> shift) + 0x19);
-            if (!ok) // 0x4C33F9
+unsigned __stdcall WaveFeedThread(void* context) {
+    auto& audio = *static_cast<WaveAudioContext*>(context);
+    auto* buffer = audio.streamingBuffer;
+    DWORD offset;
+    if (FillBufferHalf(audio, 0, offset) && SUCCEEDED(buffer->Play(0, 0, DSBPLAY_LOOPING))) {
+        bool wrapped = false;
+        while (!audio.ReadStopFlag()) {
+            DWORD next;
+            if (!FillBufferHalf(audio, offset, next) || audio.failureCount > 2 ||
+                !WaitForPlayCursor(audio, offset, wrapped))
                 break;
-            ++i; // 0x4C3400
-        } while (i < audio->waveformColumns);
+            wrapped = next < offset;
+            offset = next;
+        }
     }
-    free(scratch); // 0x4C3413
-    return true;   // 0x4C341F
+    buffer->Stop();
+    audio.WriteStopFlag(2);
+    return 0;
 }
 
-// ---------------------------------------------------------------------------
-// VA 0x004C2760 - WaveStartPlayback(this): re-parse the header from the
-// path at ctx+0x30 and (re)create the 2-second streaming DirectSound
-// buffer.  The feed thread itself is spawned by WaveSeekAndFeed (real body in
-// src/app/subsystem_init.cpp); neither the x86 original (ret at 0x4C2955)
-// nor the x64 twin 0x7FF7CB4FA930 spawns it from here.
-// ---------------------------------------------------------------------------
-bool WaveStartPlayback(WaveAudioContext* audio) {
-    FILE*& stream = audio->parseStream;
-    if (stream != nullptr) // 0x4C2779
-        CloseDataFile(audio);
+} // namespace
 
-    std::memset(&audio->format, 0, sizeof audio->format); // 0x4C2782
-    _wfopen_s(&stream, audio->path, L"rb");               // 0x4C27DC
-    if (stream == nullptr)                                // 0x4C27E6
-        return false;
-    {
-        char riff[8] = {};                                    // 0x4C27F8
-        std::fread(riff, 4, 1, stream);                       // result unchecked
-        std::fseek(stream, 0x10, SEEK_CUR);                   // 0x4C2804
-        std::fread(riff, 2, 1, stream);                       // dummy: consume wFormatTag
-        std::memset(&audio->format, 0, sizeof audio->format); // 0x4C281A
-        audio->format.wFormatTag = WAVE_FORMAT_PCM;           // 0x4C2836
-        audio->format.cbSize = 0x12;                          // 0x4C283B
-        std::fread(&audio->format.nChannels, 2, 1, stream);
-        std::fread(&audio->format.nSamplesPerSec, 4, 1, stream);
-        std::fread(&audio->format.nAvgBytesPerSec, 4, 1, stream);
-        std::fread(&audio->format.nBlockAlign, 2, 1, stream);
-        std::fread(&audio->format.wBitsPerSample, 2, 1, stream);
+void InitAudioContext(WaveAudioContext* audio) {
+    *audio = {};
+}
+
+void CloseDataFile(WaveAudioContext* audio) {
+    if (!audio)
+        return;
+    if (HANDLE thread = std::exchange(audio->feedThread, nullptr)) {
+        InterlockedCompareExchange(&audio->stopFlag, 1, 0);
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
     }
-    if (!WaveFindDataChunk(audio, stream) || audio->format.nBlockAlign == 0 ||
-        audio->format.nAvgBytesPerSec == 0) {
+    if (auto* buffer = std::exchange(audio->streamingBuffer, nullptr))
+        buffer->Release();
+    if (auto* stream = std::exchange(audio->parseStream, nullptr))
         std::fclose(stream);
-        stream = nullptr;
+    if (HANDLE file = std::exchange(audio->fileHandle, nullptr))
+        CloseHandle(file);
+}
+
+bool WaveStreamRead(WaveAudioContext* audio, void* buffer, int bytes) {
+    if (bytes <= 0)
+        return bytes == 0;
+    const int remaining = std::max(0, audio->dataSize - audio->readCursor);
+    DWORD got = 0;
+    if (remaining && !ReadFile(audio->fileHandle, buffer, std::min(remaining, bytes), &got, nullptr))
+        got = 0;
+    audio->readCursor += static_cast<int>(got);
+    if (got == static_cast<DWORD>(bytes))
+        return true;
+    if (audio->format.wBitsPerSample == 8 || audio->format.wBitsPerSample == 16)
+        std::memset(static_cast<BYTE*>(buffer) + got,
+                    audio->format.wBitsPerSample == 8 ? 0x80 : 0, bytes - got);
+    return false;
+}
+
+bool WaveStreamFeed(WaveAudioContext* audio, void* first, int bytes, void* second, int bytes2) {
+    if (WaveStreamRead(audio, first, bytes) && (!second || WaveStreamRead(audio, second, bytes2)))
+        return true;
+    ++audio->failureCount;
+    return false;
+}
+
+bool WaveLoadFile(WaveAudioContext* audio, const wchar_t* path, PathResolutionWorkspace& paths) {
+    ResolveUserFilePath(paths, path);
+    wcscpy_s(audio->path, paths.resolvedPath);
+    switch (OpenWave(*audio)) {
+    case WaveOpenResult::Missing:
+        MessageBoxA(audio->mainWindow, audio->englishUI ? "Cannot find Wave file!!" : kMsgWaveNotFoundJp,
+                    audio->englishUI ? "open wave" : kMsgWaveCaptionJp, MB_OK);
         return false;
+    case WaveOpenResult::NotPcm:
+        MessageBoxA(audio->mainWindow, audio->englishUI ? "This is not WAVE(PCM) file" : kMsgWaveNotPcmJp,
+                    "WAVE", MB_OK);
+        return false;
+    case WaveOpenResult::Invalid:
+        return false;
+    case WaveOpenResult::Ready:
+        const bool loaded = BuildWaveform(*audio);
+        CloseDataFile(audio);
+        return loaded;
     }
+    return false;
+}
 
-    const std::int32_t bufBytes =
-        static_cast<std::int32_t>(audio->format.nAvgBytesPerSec * 2); // 0x4C28A8
-    audio->bufferBytes = bufBytes;                                    // 0x4C28B0
-    HANDLE file =
-        CreateFileW(audio->path, GENERIC_READ, 1, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
-                    nullptr); // 0x4C28BF
-    audio->fileHandle = file == INVALID_HANDLE_VALUE ? nullptr : file;
-    if (file != INVALID_HANDLE_VALUE)
-        SetFilePointer(file, audio->dataOffset, nullptr, FILE_BEGIN);
-    std::fclose(stream); // 0x4C28E0
-    stream = nullptr;    // 0x4C28EF
-    if (file == INVALID_HANDLE_VALUE)
+bool WaveStartPlayback(WaveAudioContext* audio) {
+    if (!audio || OpenWave(*audio) != WaveOpenResult::Ready)
         return false;
-
-    DSBUFFERDESC desc = {};     // 0x4C27C4..
-    desc.dwSize = sizeof(desc); // 0x24
-    desc.dwFlags = 0x81E0;
-    desc.dwBufferBytes = static_cast<DWORD>(bufBytes);
-    desc.lpwfxFormat = &audio->format; // ctx+0x18
-    IDirectSound*& dsound = audio->directSound;
-    IDirectSoundBuffer*& buffer = audio->streamingBuffer;
-    const HRESULT csbHr = dsound->CreateSoundBuffer(&desc, &buffer,
-                                                    nullptr); // 0x4C290B
-    if (MIKUDANCESTUDIO_WAVE_TRACE())
-        WaveTrace("CSB hr=%08lx ds=%p tag=%02x%02x ch=%02x%02x "
-                  "rate=%08lx avg=%08lx align=%04x bits=%04x cb=%04x "
-                  "bytes=%lu\n",
-                  (unsigned long)csbHr, (void*)dsound,
-                  reinterpret_cast<unsigned char*>(&audio->format)[0],
-                  reinterpret_cast<unsigned char*>(&audio->format)[1],
-                  reinterpret_cast<unsigned char*>(&audio->format)[2],
-                  reinterpret_cast<unsigned char*>(&audio->format)[3],
-                  (unsigned long)audio->format.nSamplesPerSec,
-                  (unsigned long)audio->format.nAvgBytesPerSec, (unsigned)audio->format.nBlockAlign,
-                  (unsigned)audio->format.wBitsPerSample, (unsigned)audio->format.cbSize,
-                  (unsigned long)desc.dwBufferBytes);
-    if (FAILED(csbHr)) {         // 0x4C290B
-        buffer = nullptr;        // 0x4C2915
-        if (stream != nullptr) { // 0x4C2911
-            std::fclose(stream);
-            stream = nullptr;
+    DSBUFFERDESC desc{};
+    desc.dwSize = sizeof desc;
+    desc.dwFlags = DSBCAPS_CTRLFREQUENCY | DSBCAPS_CTRLPAN | DSBCAPS_CTRLVOLUME |
+                   DSBCAPS_CTRLPOSITIONNOTIFY | DSBCAPS_GETCURRENTPOSITION2;
+    desc.dwBufferBytes = audio->bufferBytes;
+    desc.lpwfxFormat = &audio->format;
+    const auto hr = audio->directSound
+        ? audio->directSound->CreateSoundBuffer(&desc, &audio->streamingBuffer, nullptr)
+        : DSERR_UNINITIALIZED;
+#ifdef MIKUDANCESTUDIO_DIAG
+    if (const char* path = std::getenv("MIKUDANCESTUDIO_TRACE_WAVE")) {
+        if (FILE* trace = std::fopen(path, "a")) {
+            std::fprintf(trace, "CSB hr=%08lx rate=%lu align=%u bits=%u bytes=%lu\n", hr,
+                         audio->format.nSamplesPerSec, audio->format.nBlockAlign,
+                         audio->format.wBitsPerSample, desc.dwBufferBytes);
+            std::fclose(trace);
         }
-        return false; // 0x4C292F
     }
-    return true; // 0x4C294B
+#endif
+    if (FAILED(hr)) {
+        CloseDataFile(audio);
+        return false;
+    }
+    return true;
+}
+
+void SetFrameNormalized(int volumePercent) {
+    auto* audio = g_Block->Audio();
+    if (!audio || !audio->streamingBuffer)
+        return;
+    const float level = static_cast<float>(static_cast<WaveScalar>(volumePercent) / 100);
+    if (level <= 0)
+        audio->volume = DSBVOLUME_MIN;
+    else if (level >= 1)
+        audio->volume = DSBVOLUME_MAX;
+    else {
+        const float logLevel = static_cast<float>(std::log10(static_cast<WaveScalar>(level)));
+        audio->volume = static_cast<LONG>(static_cast<WaveScalar>(logLevel) * 33.2f * 100);
+    }
+    audio->streamingBuffer->SetVolume(audio->volume);
+}
+
+void WaveSeekAndFeed(WaveAudioContext* audio, double seconds) {
+    if (!audio || !audio->streamingBuffer || audio->feedThread || !audio->fileHandle)
+        return;
+    const int align = audio->format.nBlockAlign;
+    if (!align || !std::isfinite(seconds))
+        return;
+    const double position = audio->format.nAvgBytesPerSec * seconds / align * align;
+    const auto bytes = static_cast<int>(std::clamp(position, 0.0, static_cast<double>(audio->dataSize)));
+    const auto aligned = bytes - bytes % align;
+    LARGE_INTEGER offset{};
+    offset.QuadPart = static_cast<LONGLONG>(audio->dataOffset) + aligned;
+    if (!SetFilePointerEx(audio->fileHandle, offset, nullptr, FILE_BEGIN))
+        return;
+    audio->readCursor = aligned;
+    audio->failureCount = 0;
+    audio->WriteStopFlag(0);
+    audio->feedThread = reinterpret_cast<HANDLE>(_beginthreadex(nullptr, 0, WaveFeedThread, audio,
+                                                              0, nullptr));
+    if (!audio->feedThread)
+        audio->WriteStopFlag(2);
+}
+
+void WaveRestartAt(WaveAudioContext* audio, double seconds) {
+    KillTimer(audio->mainWindow, timer::kAudioSeek);
+    if (!WaveStartPlayback(audio))
+        return;
+    audio->streamingBuffer->SetVolume(audio->volume);
+    WaveSeekAndFeed(audio, seconds);
+    if (audio->feedThread)
+        SetTimer(audio->mainWindow, timer::kAudioSeek, timer::kAudioSeekIntervalMs, nullptr);
 }
 
 bool CheckDirectSound(MMDApp& app) {
@@ -503,11 +370,9 @@ void LoadWaveFile(MMDApp* app) {
         return;
     HWND hwnd = s.MainWindow();
     auto* audio = s.Audio(); // app+0xCC
-    WaveCtxReset(audio);     // 0x4C2660
-    const bool ok = WaveLoadFile(audio, s.WavePath(),
-                                 app->PathWorkspace()); // 0x4C2F70
-
-    if (!ok) {                                // 0x41857F
+    KillTimer(hwnd, timer::kAudioSeek);
+    s.AudioSeekReady() = 0;
+    if (!WaveLoadFile(audio, s.WavePath(), app->PathWorkspace()) || !WaveStartPlayback(audio)) {
         s.WaveEnabled() = 0;                  // 0x41858C
         swprintf_s(s.WavePath(), 0x100, L""); // 0x507499
         // blank the timeline strip (hdc = app+0x2E0) 0x41859A..0x418667
@@ -533,7 +398,6 @@ void LoadWaveFile(MMDApp* app) {
     }
 
     wcscpy_s(s.WavePath(), 0x100, audio->path); // 0x4186B6
-    WaveStartPlayback(audio);                   // 0x4C2760
     s.WaveEnabled() = 1;                        // 0x4186DD
     TimelineDrawTicks(s.TimelineStartFrame(), s.SidebarWidth());
     RECT rect{6, 0x5F, s.SidebarWidth() - 3, 0x92}; // 0x4186F5..

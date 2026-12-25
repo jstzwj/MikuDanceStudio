@@ -1,6 +1,7 @@
 #include "scene_fixture.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <dshow.h>
 #include <vfw.h>
 
@@ -262,6 +263,86 @@ void RecordWithWave(Fixture& f, RecordingDevice& device) {
     AVIStreamRelease(stream);
 }
 
+void CheckVideoBackground(Fixture& f) {
+    auto& app = *f.app;
+    const auto saved = app.CurrentFrame();
+    app.CurrentFrame() = 0;
+    app.AviDrawDib() = DrawDibOpen();
+    Check(app.AviDrawDib() != nullptr, "open video drawing context");
+    wcscpy_s(app.AviBackgroundPath(), 256, app.AviOutputPath());
+    LoadAviFile(&app);
+    Check(app.AviBackgroundEnabled() && app.AviFrameReader() && app.AviBackgroundTexture() &&
+              app.AviUsesThirtyFpsTiming() && app.AviFrameWidth() == eyeWidth &&
+              app.AviFrameHeight() == frameHeight && app.AviStreamEndFrame() == 2,
+          "open the recorded AVI with a separate audio stream");
+    const auto checkFrame = [&](int frame) {
+        D3DLOCKED_RECT lock{};
+        auto* surface = app.AviBackgroundSurface();
+        Check(surface && surface->LockRect(&lock, nullptr, D3DLOCK_READONLY) == D3D_OK,
+              "read video background surface");
+        const DWORD pixel = *static_cast<DWORD*>(lock.pBits);
+        surface->UnlockRect();
+        Check(((pixel ^ colors[frame][0]) & 0xFFFFFF) == 0, "video background pixel");
+    };
+    checkFrame(0);
+    app.CurrentFrame() = 100;
+    FrameDriver(&app);
+    checkFrame(1);
+    app.CurrentFrame() = 0;
+    app.AviBackgroundEnabled() = 0;
+    FrameDriver(&app);
+    checkFrame(1);
+    app.CaptureMode() = ScreenCaptureMode::BackgroundRefresh;
+    FrameDriver(&app);
+    checkFrame(0);
+    app.CaptureMode() = ScreenCaptureMode::Disabled;
+    app.AviBackgroundEnabled() = 1;
+    app.PlaybackActive() = 1;
+    app.PlaybackCursorSeconds() = 0;
+    AviBgOverlayRefresh(&app);
+    checkFrame(0);
+    app.state.aviPlaybackSampleOffset = 1;
+    AviBgOverlayRefresh(&app);
+    checkFrame(1);
+    app.state.aviPlaybackSampleOffset = 0;
+    app.PlaybackActive() = 0;
+
+    DShowRecorder recorder{};
+    BYTE ready = 1;
+    app.Recorder() = &recorder;
+    app.RecordingCompletionFlag() = &ready;
+    const auto path = f.directory / L"with-background.avi";
+    wcscpy_s(app.AviOutputPath(), 256, path.c_str());
+    app.AviRecordEndFrame() = 3;
+    StartAviRecordWindow(&app);
+    const auto& view = app.ViewportRect();
+    const float expectedScale = (view.right - view.left) * 1.2f / 1280;
+    Check(app.RecordingWindow() && std::abs(f.renderer->viewScale - expectedScale) < 1e-6f,
+          "background scale uses the editor viewport during recording");
+    FrameDriver(&app);
+    Check(app.FrameStepPlayback() && app.state.aviBackgroundSample == 0,
+          "the recording preview leaves the first background sample pending");
+    checkFrame(0);
+    FrameDriver(&app);
+    checkFrame(0);
+    FrameDriver(&app);
+    checkFrame(1);
+    Check(app.state.aviBackgroundSample == 2, "30 fps recording advances once per frame");
+    FrameDriver(&app);
+    FrameDriver(&app);
+    Check(!app.RecordingWindow() && !recorder.graph, "finish recording with a background");
+    app.AviRecordEndFrame() = 1;
+    app.Recorder() = nullptr;
+    app.RecordingCompletionFlag() = nullptr;
+    app.CurrentFrame() = saved;
+    ClearVideoBackground(app);
+    Check(!app.AviFile() && !app.AviStream() && !app.AviFrameReader() &&
+              !app.AviBackgroundSurface() && !app.AviBackgroundTexture() &&
+              !app.AviBackgroundEnabled() && !app.AviBackgroundPath()[0], "clear video resources");
+    DrawDibClose(static_cast<HDRAWDIB>(app.AviDrawDib()));
+    app.AviDrawDib() = nullptr;
+}
+
 void CheckRecordingIntervals(Fixture& f, RecordingDevice& device) {
     auto& app = *f.app;
     DShowRecorder recorder{};
@@ -379,6 +460,7 @@ int RecordWithDevice() {
     Record(f, device, RecordingCase::CancelWindowed);
     Record(f, device, RecordingCase::CancelDuringDrain);
     RecordWithWave(f, device);
+    CheckVideoBackground(f);
     CheckRecordingIntervals(f, device);
     Record(f, device, RecordingCase::Stereo);
     renderer.device = f.device;
