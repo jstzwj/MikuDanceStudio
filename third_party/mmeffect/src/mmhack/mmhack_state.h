@@ -71,16 +71,19 @@ struct MmhState {
     // A missing shared toon follows its host slot until the first non-null read.
     struct TextureEntry {
         TextureEntry(IDirect3DBaseTexture9* value, IDirect3DTexture9* const* source)
-            : texture(value), slot(source) {}
+            : texture(value), pendingSlot(value ? nullptr : source) {}
 
         IDirect3DBaseTexture9* resolve() {
-            if (!texture && slot)
-                texture = *slot;
+            if (pendingSlot && *pendingSlot) {
+                texture = *pendingSlot;
+                pendingSlot = nullptr;
+            }
             return texture.Get();
         }
 
+    private:
         Microsoft::WRL::ComPtr<IDirect3DBaseTexture9> texture;
-        IDirect3DTexture9* const* slot;
+        IDirect3DTexture9* const* pendingSlot;
     };
     std::unordered_map<std::wstring, TextureEntry> texCache;
     std::unordered_map<D3DXHANDLE, const MmhTecDesc*> techniques;

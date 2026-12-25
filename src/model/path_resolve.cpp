@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cwchar>
 #include <cstring>
+#include <string>
 
 #include <fcntl.h>
 #include <io.h>
@@ -142,25 +143,23 @@ bool ResolveAnsiUserFile(D3DRenderer* renderer, const char* mbName, wchar_t* wid
 errno_t ConvertMaterialName(D3DRenderer* renderer, const char* mbName, wchar_t* wideOut,
                             rsize_t sizeWords,
                             const wchar_t* dirW) { // 0x407DA0
-    wchar_t probe[512];
-    errno_t result = wcscpy_s(wideOut, sizeWords, L"");
-    if (mbName[0] == '\0')
+    const auto result = wcscpy_s(wideOut, sizeWords, L"");
+    if (result || !*mbName)
         return result;
 
-    int cw = MultiByteToWideChar(0, 0, mbName, -1, nullptr, 0);
-    wchar_t* tmp = static_cast<wchar_t*>(malloc(2 * cw));
-    if (MultiByteToWideChar(0, 0, mbName, static_cast<int>(strlen(mbName)) + 1, tmp, cw))
-        wcsncpy_s(wideOut, sizeWords, tmp, _TRUNCATE);
-    free(tmp);
+    const int count = MultiByteToWideChar(CP_ACP, 0, mbName, -1, nullptr, 0);
+    std::wstring decoded(count, L'\0');
+    if (count && MultiByteToWideChar(CP_ACP, 0, mbName, -1, decoded.data(), count))
+        wcsncpy_s(wideOut, sizeWords, decoded.c_str(), _TRUNCATE);
 
-    // probe ACP result, then the four stored locale conversions
-    for (int li = 0; li < 5; ++li) {
-        swprintf_s(probe, 0x200, L"%s%s", dirW, wideOut);
-        if (WsOpenOk(probe))
-            return 0;
-        if (li < 4)
-            _mbstowcs_s_l(nullptr, wideOut, sizeWords, mbName, _TRUNCATE,
-                          renderer->localeTable[li]);
+    std::wstring probe(dirW);
+    const size_t prefix = probe.size();
+    for (auto locale : renderer->localeTable) {
+        probe.resize(prefix);
+        probe.append(wideOut);
+        if (WsOpenOk(probe.c_str()))
+            break;
+        _mbstowcs_s_l(nullptr, wideOut, sizeWords, mbName, _TRUNCATE, locale);
     }
     return result;
 }

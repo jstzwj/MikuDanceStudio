@@ -5,6 +5,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "texture_stages.hpp"
 
 namespace mikudancestudio {
 
@@ -39,16 +40,12 @@ void InitRenderStates(MMDApp* app) {
     setSamplers(D3DSAMP_MIPFILTER, anisotropic ? D3DTEXF_ANISOTROPIC : D3DTEXF_NONE);
     setSamplers(D3DSAMP_MAXANISOTROPY, anisotropic ? renderer->maxAnisotropy : 1);
 
-    D3DMATRIX halfTexel = {
-        0.5f, 0.0f, 0.0f, 0.0f, 0.0f, -0.5f, 0.0f, 0.0f,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.5f, 0.5f,  0.0f, 1.0f,
-    };
-    dev->SetTransform(D3DTS_TEXTURE1, &halfTexel);
+    dev->SetTransform(D3DTS_TEXTURE1, &kSphereTransform);
     dev->SetTextureStageState(2, D3DTSS_ALPHAOP, D3DTOP_MODULATE);
     dev->SetTextureStageState(2, D3DTSS_ALPHAARG1, D3DTA_TEXTURE);
     dev->SetTextureStageState(2, D3DTSS_COLORARG1, D3DTA_TEXTURE);
     dev->SetTextureStageState(2, D3DTSS_COLORARG2, D3DTA_CURRENT);
-    dev->SetTransform(D3DTS_TEXTURE2, &halfTexel);
+    dev->SetTransform(D3DTS_TEXTURE2, &kSphereTransform);
     dev->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
     dev->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL);
 

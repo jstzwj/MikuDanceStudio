@@ -33,10 +33,7 @@ void DisposeRenderer(D3DRenderer& renderer) {
     ReleaseResource(renderer.effect);
     ReleaseResource(renderer.shadowFallbackTexture);
     ReleaseResource(renderer.lineVertexBuffer);
-    for (auto& entry : renderer.resourcePool) {
-        std::free(entry.path);
-        ReleaseResource(entry.texture);
-    }
+    renderer.ClearTextureCache();
     for (auto locale : renderer.localeTable)
         if (locale)
             _free_locale(locale);

@@ -24,6 +24,7 @@ static_assert(sizeof(ResourcePoolEntry) == 3 * sizeof(void*));
 class D3DRenderer {
 public:
     bool LoadPngResource(HMODULE module, int id, IDirect3DTexture9*& texture) const;
+    void ClearTextureCache();
     const ResourcePoolEntry* FindTextureEntry(const wchar_t* path) const;
     IDirect3DTexture9* FindTexture(const wchar_t* path) const {
         const auto* entry = FindTextureEntry(path);

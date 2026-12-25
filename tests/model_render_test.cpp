@@ -349,6 +349,15 @@ void TestTextureStages() {
     Check(f.device.textures[0] == reinterpret_cast<IDirect3DBaseTexture9*>(&f.effect) &&
               f.device.samplers[0][D3DSAMP_ADDRESSU] == D3DTADDRESS_CLAMP,
           "standard toon names use the shared table's one-based texture slot");
+
+    strcpy_s(f.model->pmdToonFileNames[2], "toon10.bmp");
+    f.app->ToonTexture(10) = reinterpret_cast<IDirect3DTexture9*>(&f.buffer);
+    f.app->state.toonEdgeTable[27] = 0.75f;
+    f.Body();
+    Check(f.device.textures[0] == f.app->ToonTexture(10),
+          "PMD shared toon selection follows the filename");
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"][0] == 0.75f, "effect uses the remapped toon color");
 }
 void TestCustomToon() {
     Fixture f;

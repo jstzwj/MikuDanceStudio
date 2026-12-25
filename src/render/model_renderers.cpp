@@ -23,6 +23,8 @@
 #include "capture.hpp"
 #include "shadow_resources.hpp"
 #include "texture_sample.hpp"
+#include "texture_stages.hpp"
+#include "../model/material_texture.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -230,55 +232,30 @@ inline void EndMaterialStateCapture() {
 }
 #endif
 
-// Effect calls go through the shared slot-numbered helpers in
-// fx_slots.hpp; the old byte-offset spells (232/88/128/152/252/256/264/268)
-// were x86-only and silently landed on halved slots on x64.
-
-void Identity(Matrix* out) {
-    std::memset(out, 0, sizeof(*out));
-    out->m[0][0] = out->m[1][1] = out->m[2][2] = out->m[3][3] = 1.0f;
-}
-
-// The half-texel matrix the original loads from flt_7FF7CB54A4F0..A520
-// ([0.5,0,0,0 / 0,-0.5,0,0 / 0,0,0,0 / 0.5,0.5,0,1]).  sub_7FF7CB4D6D70
-// binds it to D3DTS_TEXTURE1 once per model at the loop head
-// (0x7FF7CB4D6E0A) and re-reads the same stack copy for every sphere
-// cascade that leaves the transform flags in COUNT2 mode.
-Matrix HalfTexelMatrix() {
-    Matrix m;
-    Identity(&m);
-    m.m[0][0] = 0.5f;
-    m.m[1][1] = -0.5f;
-    m.m[2][2] = 0.0f;
-    m.m[3][0] = 0.5f;
-    m.m[3][1] = 0.5f;
-    return m;
-}
-
 IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* renderer, const mdl::ModelRecord* model,
                                const mdl::ModelMaterialRecord& material, float* color = nullptr) {
-    static constexpr const char* shared[] = {
-        "toon01.bmp", "toon02.bmp", "toon03.bmp", "toon04.bmp", "toon05.bmp",
-        "toon06.bmp", "toon07.bmp", "toon08.bmp", "toon09.bmp", "toon10.bmp",
-    };
     const int index = static_cast<std::int8_t>(material.toonReference);
     if (index == -1)
         return app->ToonTexture(0);
-    const bool indexed = index >= 0 && index < 10;
-    if (indexed && strcmp(model->pmdToonFileNames[index], shared[index]) == 0) {
-        if (color)
-            std::copy_n(app->state.toonEdgeTable + 3 * index, 3, color);
-        return app->ToonTexture(index + 1);
+
+    const char* name = index >= 0 && index < 10 ? model->pmdToonFileNames[index] : nullptr;
+    if (name) {
+        if (const int slot = SharedToonSlot(name)) {
+            if (color)
+                std::copy_n(app->state.toonEdgeTable + 3 * (slot - 1), 3, color);
+            return app->ToonTexture(slot);
+        }
     }
 
     const wchar_t* path = material.toonPath;
-    wchar_t fullPath[256];
+    wchar_t fullPath[384];
     if (model->physicsMode != 2) {
-        if (!indexed)
+        if (!name)
             return app->ToonTexture(0);
-        wchar_t name[256]{};
-        ConvertAnsiToWide(renderer, model->pmdToonFileNames[index], name, 256);
-        swprintf_s(fullPath, L"%s%s", model->modelDirectory, name);
+        wchar_t converted[256]{};
+        ConvertAnsiToWide(renderer, name, converted, 256);
+        if (!MaterialTexturePath(model->modelDirectory, converted, fullPath))
+            return nullptr;
         path = fullPath;
     }
     const auto* entry = renderer->FindTextureEntry(path);
@@ -288,8 +265,6 @@ IDirect3DTexture9* ToonTexture(MMDApp* app, D3DRenderer* renderer, const mdl::Mo
         SetToonColor(color, entry->rgb);
     return entry->texture;
 }
-
-bool ContainsTextureMarker(const wchar_t* value, const wchar_t* lower, const wchar_t* upper);
 
 void Cross3(float out[3], const float left[3], const float right[3]) {
 #if defined(_M_IX86)
@@ -347,179 +322,101 @@ void BuildToonTransform(MMDApp* app, Matrix* result) {
     d3dx::Api::multiply(result, &projected, &translation);
 }
 
-// Faithful transcription of sub_4912F0's per-material texture-cascade setup
-// (0x491470..0x491B38 + LABEL_46 0x491E41..0x492163).  The original only
-// ever touches COLOROP/TEXCOORDINDEX/TEXTURETRANSFORMFLAGS inside the model
-// loop; ARG1/ARG2/ALPHAOP keep the InitRenderStates values (0x406E90) and
-// bound textures persist across materials - unbinding stage 1 or overriding
-// ALPHAOP here would deviate (the shadow/live capture diffs of 2026-08-25
-// traced back to exactly that).
-// All sphere/toon TCI writes below use the literal 0x10000 - the exact
-// immediate of the original's four physical call sites (0x7FF7CB4D70C9 /
-// 0x4D7283 / 0x4D75E4 / 0x4D795C, shared tails of the eight logical branches
-// transcribed here); the binary contains no 0x30000 (SPHEREMAP) TCI immediate.
-void DisableSphereTextureStage(IDirect3DDevice9* device) {
-    // Stage 2 is a per-material sphere-map cascade, and the original closes
-    // an inactive cascade with a SINGLE call: every no-sphere path
-    // converges on TSS(2, COLOROP, DISABLE) - LABEL_45 0x7FF7CB4D767B
-    // (mov r9d,1 / lea edx,[r9+1] / mov r8d,r9d / call [rax+218h]) for the
-    // PMX textured / PMD empty-main / PMD suffix paths and the stage-1
-    // promoted twin at 0x7FF7CB4D73D8 (LABEL_29).  The stage-2 texture
-    // binding, TEXTURETRANSFORMFLAGS and TEXCOORDINDEX keep whatever the
-    // previous material left behind (InitRenderStates 0x406E90 values at
-    // frame start); the stale binding is inert under the disabled COLOROP.
-    // Unbinding stage 2 or rewriting TTF/TCI here would emit device calls
-    // the original never makes (2026-09-14 verdict; the earlier claim that
-    // the original also unbinds/UV-2/disables the transform misread the
-    // LABEL_45 tail).
-    device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
+bool ContainsTextureMarker(const wchar_t* value, const wchar_t* lower, const wchar_t* upper) {
+    return wcsstr(value, lower) || wcsstr(value, upper);
+}
+
+void BindDiffuseTexture(IDirect3DDevice9* device, D3DRenderer* renderer, const wchar_t* path) {
+    device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
+    device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
+    device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
+    device->SetTexture(1, renderer->FindTexture(path));
+}
+
+enum SphereMode : std::uint8_t { NoSphere, Multiply, Add, AdditionalUV };
+
+void BindPmxStages(IDirect3DDevice9* device, D3DRenderer* renderer,
+                   const mdl::ModelMaterialRecord& material) {
+    const bool diffuse = material.texturePath[0] != L'\0';
+    if (diffuse)
+        BindDiffuseTexture(device, renderer, material.texturePath);
+
+    const auto mode = material.sphereMode;
+    const bool sphere = material.spherePath[0] && mode != NoSphere;
+    if (sphere) {
+        const DWORD stage = diffuse ? 2 : 1;
+        const auto transform = diffuse ? D3DTS_TEXTURE2 : D3DTS_TEXTURE1;
+        if (mode == Multiply || mode == Add) {
+            device->SetTransform(transform, &kSphereTransform);
+            SetSphereStage(device, stage, mode == Add ? D3DTOP_ADD : D3DTOP_MODULATE);
+        } else if (mode == AdditionalUV) {
+            D3DXMATRIX identity;
+            D3DXMatrixIdentity(&identity);
+            device->SetTransform(transform, &identity);
+            device->SetTextureStageState(stage, D3DTSS_COLOROP, D3DTOP_MODULATE);
+            SetTextureCoordinates(device, stage, 1);
+        }
+        device->SetTexture(stage, renderer->FindTexture(material.spherePath));
+    } else if (!diffuse) {
+        device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+    }
+    if (!diffuse || !sphere)
+        device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
+}
+
+void BindPmdStages(IDirect3DDevice9* device, D3DRenderer* renderer,
+                   const mdl::ModelMaterialRecord& material) {
+    const auto* path = material.texturePath;
+    if (!*path) {
+        device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        return;
+    }
+
+    const bool tga = ContainsTextureMarker(path, L".tga", L".TGA");
+    const bool multiply = !tga && ContainsTextureMarker(path, L".sph", L".SPH");
+    if (multiply || (!tga && ContainsTextureMarker(path, L".spa", L".SPA"))) {
+        SetSphereStage(device, 1, multiply ? D3DTOP_MODULATE : D3DTOP_ADD);
+        device->SetTexture(1, renderer->FindTexture(path));
+    } else {
+        BindDiffuseTexture(device, renderer, path);
+    }
+
+    const auto* sphere = material.spherePath;
+    if (!*sphere) {
+        device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_DISABLE);
+        return;
+    }
+    const bool modulate = ContainsTextureMarker(sphere, L".sph", L".SPH");
+    device->SetTextureStageState(2, D3DTSS_COLOROP, modulate ? D3DTOP_MODULATE : D3DTOP_ADD);
+    device->SetTransform(D3DTS_TEXTURE2, &kSphereTransform);
+    SetTextureCoordinates(device, 2, D3DTSS_TCI_CAMERASPACENORMAL);
+    device->SetTexture(2, renderer->FindTexture(sphere));
 }
 
 void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device,
                              const mdl::ModelRecord* model,
                              const mdl::ModelMaterialRecord& record) {
-    const wchar_t* mainPath = record.texturePath;
-    const wchar_t* spherePath = record.spherePath;
-    DisableSphereTextureStage(device);
+    if (model->physicsMode == 2)
+        BindPmxStages(device, sub, record);
+    else
+        BindPmdStages(device, sub, record);
 
-    if (model->physicsMode == 2) {
-        // half-texel / identity stage transforms (v103 / v79 at 0x491353..)
-        const Matrix halfTexel = HalfTexelMatrix();
-        Matrix identityTexel;
-        Identity(&identityTexel);
-        const auto setStageTransform = [&](DWORD stage, const Matrix& m) {
-            device->SetTransform(static_cast<D3DTRANSFORMSTATETYPE>(D3DTS_TEXTURE0 + stage),
-                                 reinterpret_cast<const D3DMATRIX*>(&m));
-        };
-        if (mainPath[0] != L'\0') {
-            // PMX main texture: 0x4914D2..0x49152B
-            device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
-            device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
-            device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-            device->SetTexture(1, sub->FindTexture(mainPath));
-            // PMX sphere map on stage 2: 0x491530..0x4916B3
-            const unsigned char sphereMode = record.sphereMode;
-            if (spherePath[0] != L'\0' && sphereMode != 0) {
-                switch (sphereMode) {
-                case 1:
-                    setStageTransform(2, halfTexel);
-                    device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_MODULATE);
-                    device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-                    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 0x10000);
-                    break;
-                case 2:
-                    setStageTransform(2, halfTexel);
-                    device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_ADD);
-                    device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-                    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 0x10000);
-                    break;
-                case 3:
-                    setStageTransform(2, identityTexel);
-                    device->SetTextureStageState(2, D3DTSS_COLOROP, D3DTOP_MODULATE);
-                    device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-                    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 1);
-                    break;
-                default:
-                    break; // 0x491558 default: bind only, no stage change
-                }
-                device->SetTexture(2, sub->FindTexture(spherePath));
-            }
-        } else if (spherePath[0] != L'\0' && record.sphereMode != 0) {
-            // PMX sphere map promoted to stage 1: 0x4916DC..0x491835
-            const unsigned char sphereMode = record.sphereMode;
-            switch (sphereMode) {
-            case 1:
-                setStageTransform(1, halfTexel);
-                device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-                device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-                device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-                break;
-            case 2:
-                setStageTransform(1, halfTexel);
-                device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_ADD);
-                device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-                device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-                break;
-            case 3:
-                setStageTransform(1, identityTexel);
-                device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-                device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-                device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-                break;
-            default:
-                break;
-            }
-            device->SetTexture(1, sub->FindTexture(spherePath));
-        } else {
-            device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-        }
-    } else if (mainPath[0] == L'\0') {
-        // PMD empty main path: 0x491A78 disables stage 1 and keeps whatever
-        // texture is still bound (stale binding, inert under COLOROP).
-        device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-    } else if (ContainsTextureMarker(mainPath, L".sph", L".SPH")) {
-        // 0x4919BC + common tail 0x4919D3..0x4918C0
-        device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-        device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(1, sub->FindTexture(mainPath));
-    } else if (ContainsTextureMarker(mainPath, L".spa", L".SPA")) {
-        device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_ADD);
-        device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTexture(1, sub->FindTexture(mainPath));
-    } else {
-        // Generic texture (incl. the ".tga"/toon check that lands here too):
-        // 0x49189C..0x4918FC
-        device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
-        device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
-        device->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_MODULATE);
-        device->SetTexture(1, sub->FindTexture(mainPath));
-    }
-
-    // Sphere field (PMD): 0x7FF7CB4D74CB..0x7FF7CB4D755C + shared tail
-    // LABEL_11 (0x7FF7CB4D70AD).  The COLOROP test at 0x7FF7CB4D750F..0x7FF7CB4D753D
-    // keeps MODULATE(4) only when the path contains ".sph"/".SPH" (setnz on
-    // both wcsstr results, or'd, jnz skips the lea r9d,[rdx+5]=7) and selects
-    // ADD(7) otherwise - ".spa" and every other suffix alike.  0x7FF7CB4D7556
-    // then binds the half-texel matrix to TEXTURE2 ahead of the COUNT2/TCI
-    // tail.  With no sphere texture the original ONLY disables stage 2
-    // COLOROP - TCI/TF keep their InitRenderStates values.
-    if (model->physicsMode != 2) {
-        if (spherePath[0] != L'\0') {
-            device->SetTextureStageState(
-                2, D3DTSS_COLOROP,
-                ContainsTextureMarker(spherePath, L".sph", L".SPH") ? D3DTOP_MODULATE : D3DTOP_ADD);
-            const Matrix halfTexel = HalfTexelMatrix();
-            device->SetTransform(D3DTS_TEXTURE2, reinterpret_cast<const D3DMATRIX*>(&halfTexel));
-            device->SetTextureStageState(2, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-            device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 0x10000);
-            device->SetTexture(2, sub->FindTexture(spherePath));
-        }
-    }
-
-    // Toon stage 0 (LABEL_46): 0x491E41..0x492163
     Matrix toonTransform;
     BuildToonTransform(app, &toonTransform);
     device->SetTransform(D3DTS_TEXTURE0, reinterpret_cast<const D3DMATRIX*>(&toonTransform));
-    device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-    device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
+    SetTextureCoordinates(device, 0, D3DTSS_TCI_CAMERASPACENORMAL);
     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
     device->SetTexture(0, ToonTexture(app, sub, model, record));
 }
 
-// Loop-tail stage-1 reset for ".sp*" main paths: 0x4925CE..0x4925E5.
 void ResetSphereStageAfterDraw(IDirect3DDevice9* device, const mdl::ModelMaterialRecord& record) {
     const wchar_t* mainPath = record.texturePath;
     if (ContainsTextureMarker(mainPath, L".sp", L".SP")) {
         device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0);
     }
-}
-
-bool ContainsTextureMarker(const wchar_t* value, const wchar_t* lower, const wchar_t* upper) {
-    return value != nullptr && (wcsstr(value, lower) != nullptr || wcsstr(value, upper) != nullptr);
 }
 
 void SetEffectColor(ID3DXEffect* effect, const char* name, const float source[4]) {
@@ -529,90 +426,47 @@ void SetEffectColor(ID3DXEffect* effect, const char* name, const float source[4]
     fx::SetFloatArray(effect, name, value, 4);
 }
 
-void SelectPmxTechnique(D3DRenderer* sub, IDirect3DDevice9* device, ID3DXEffect* effect,
-                        const mdl::ModelMaterialRecord& record) {
-    const wchar_t* mainPath = record.texturePath;
-    const wchar_t* spherePath = record.spherePath;
-    IDirect3DTexture9* mainTexture = sub->FindTexture(mainPath);
-    const unsigned char sphereMode = record.sphereMode;
-
-    device->SetTexture(1, mainTexture);
+void SelectPmxTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEffect* effect,
+                        const mdl::ModelMaterialRecord& material) {
+    auto* diffuse = renderer->FindTexture(material.texturePath);
+    device->SetTexture(1, diffuse);
     device->SetTexture(2, nullptr);
-    if (mainTexture != nullptr) {
-        IDirect3DTexture9* sphereTexture = sphereMode != 0 && spherePath[0] != L'\0'
-                                               ? sub->FindTexture(spherePath)
-                                               : nullptr;
-        if (sphereTexture != nullptr) {
-            device->SetTexture(2, sphereTexture);
-            if (sphereMode == 1 || sphereMode == 2) {
-                fx::SetTechnique(effect, "BShadowSphiaTextureTec");
-                fx::SetBool(effect, "spadd", sphereMode == 2);
-            } else if (sphereMode == 3) {
-                fx::SetTechnique(effect, "BShadowTextureTexCd2Tec");
-            } else {
-                fx::SetTechnique(effect, "BShadowTextureTec");
-            }
-        } else {
-            fx::SetTechnique(effect, "BShadowTextureTec");
-        }
-        return;
-    }
 
-    IDirect3DTexture9* sphereTexture =
-        sphereMode != 0 && spherePath[0] != L'\0' ? sub->FindTexture(spherePath) : nullptr;
-    if (sphereTexture == nullptr) {
-        fx::SetTechnique(effect, "BufferShadowTec");
-        return;
+    const auto mode = material.sphereMode;
+    auto* sphere = mode == NoSphere ? nullptr : renderer->FindTexture(material.spherePath);
+    if (sphere) {
+        device->SetTexture(diffuse ? 2 : 1, sphere);
+        if (mode == Multiply || mode == Add) {
+            fx::SetTechnique(effect, diffuse ? "BShadowSphiaTextureTec" : "BShadowSphiaTec");
+            fx::SetBool(effect, "spadd", mode == Add);
+            return;
+        }
+        if (mode == AdditionalUV) {
+            fx::SetTechnique(effect, diffuse ? "BShadowTextureTexCd2Tec" : "BShadowTexCd2Tec");
+            return;
+        }
     }
-    device->SetTexture(1, sphereTexture);
-    if (sphereMode == 1 || sphereMode == 2) {
-        fx::SetTechnique(effect, "BShadowSphiaTec");
-        fx::SetBool(effect, "spadd", sphereMode == 2);
-    } else if (sphereMode == 3) {
-        fx::SetTechnique(effect, "BShadowTexCd2Tec");
-    } else {
-        fx::SetTechnique(effect, "BufferShadowTec");
-    }
+    fx::SetTechnique(effect, diffuse ? "BShadowTextureTec" : "BufferShadowTec");
 }
 
-void SelectPmdTechnique(D3DRenderer* sub, IDirect3DDevice9* device, ID3DXEffect* effect,
-                        const mdl::ModelMaterialRecord& record) {
-    const wchar_t* mainPath = record.texturePath;
-    const wchar_t* spherePath = record.spherePath;
-    if (mainPath[0] == L'\0') {
-        device->SetTexture(1, nullptr);
-        device->SetTexture(2, nullptr);
-        fx::SetTechnique(effect, "BufferShadowTec");
-        return;
-    }
-
-    if (ContainsTextureMarker(mainPath, L".sph", L".SPH") ||
-        ContainsTextureMarker(mainPath, L".spa", L".SPA")) {
-        IDirect3DTexture9* sphereTexture = sub->FindTexture(mainPath);
-        device->SetTexture(1, sphereTexture);
-        device->SetTexture(2, nullptr);
-        if (sphereTexture != nullptr) {
-            fx::SetTechnique(effect, "BShadowSphiaTec");
-            fx::SetBool(effect, "spadd", ContainsTextureMarker(mainPath, L".spa", L".SPA") ? 1 : 0);
-        } else {
-            fx::SetTechnique(effect, "BufferShadowTec");
-        }
-        return;
-    }
-
-    IDirect3DTexture9* mainTexture = sub->FindTexture(mainPath);
-    device->SetTexture(1, mainTexture);
+void SelectPmdTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEffect* effect,
+                        const mdl::ModelMaterialRecord& material) {
+    const auto* path = material.texturePath;
+    auto* texture = renderer->FindTexture(path);
+    device->SetTexture(1, texture);
     device->SetTexture(2, nullptr);
-    if (mainTexture == nullptr) {
+    if (!texture) {
         fx::SetTechnique(effect, "BufferShadowTec");
         return;
     }
-    IDirect3DTexture9* sphereTexture =
-        spherePath[0] != L'\0' ? sub->FindTexture(spherePath) : nullptr;
-    if (sphereTexture != nullptr) {
-        device->SetTexture(2, sphereTexture);
+    const bool multiply = ContainsTextureMarker(path, L".sph", L".SPH");
+    if (multiply || ContainsTextureMarker(path, L".spa", L".SPA")) {
+        fx::SetTechnique(effect, "BShadowSphiaTec");
+        fx::SetBool(effect, "spadd", !multiply);
+    } else if (auto* sphere = renderer->FindTexture(material.spherePath)) {
+        device->SetTexture(2, sphere);
         fx::SetTechnique(effect, "BShadowSphiaTextureTec");
-        fx::SetBool(effect, "spadd", ContainsTextureMarker(spherePath, L".spa", L".SPA") ? 1 : 0);
+        fx::SetBool(effect, "spadd", ContainsTextureMarker(material.spherePath, L".spa", L".SPA"));
     } else {
         fx::SetTechnique(effect, "BShadowTextureTec");
     }
@@ -722,8 +576,7 @@ void DrawModelMaterials(MMDApp* app, mdl::ModelRecord* model) {
 
     const auto format = mdl::ModelVertexFormat(model->pmxAdditionalUvCount);
     device->SetRenderState(D3DRS_LIGHTING, TRUE);
-    const Matrix halfTexel = HalfTexelMatrix();
-    device->SetTransform(D3DTS_TEXTURE1, reinterpret_cast<const D3DMATRIX*>(&halfTexel));
+    device->SetTransform(D3DTS_TEXTURE1, &kSphereTransform);
 
     ForEachMaterial(*model, [&](const mdl::ModelMaterialRecord& record, UINT firstIndex,
                                 UINT primitiveCount) {
@@ -798,7 +651,8 @@ void DrawModelEffectMaterials(MMDApp* app, mdl::ModelRecord* model) {
             UINT passes = 0;
             fx::Begin(effect, &passes);
             const bool receivesShadow = !pmx || (record.flags & 8) != 0;
-            device->SetTexture(0, receivesShadow ? renderer->shadowMapTexture : renderer->shadowFallbackTexture);
+            auto* shadow = receivesShadow ? renderer->shadowMapTexture : renderer->shadowFallbackTexture;
+            device->SetTexture(0, shadow);
             fx::BeginPass(effect, 0);
             DrawSurface(device, *model, firstIndex, primitiveCount);
             fx::EndPass(effect);
@@ -1044,12 +898,7 @@ bool UseEffectModelRenderer(MMDApp* app) {
 void RenderModelsFixed(MMDApp* app, const D3DMATRIX& frameWorld) {
     D3DRenderer* sub = app->Renderer();
     auto* device = sub->device;
-    // x64 frame head 0x7FF7CB4BFC08 issues only SetTextureStageState(2, TEXCOORDINDEX,
-    // 0x10000) (= D3DTSS_TCI_CAMERASPACENORMAL, the original immediate, written literally as in accessory.cpp):
-    // it does not unbind texture 2 or write COLOROP/TTF. Full sphere-map stage teardown
-    // remains inside ConfigureMaterialStages' per-material loop (per-material behavior at 0x491470..).
-    //
-    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 0x10000);
+    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL);
     if (sub->stencilAvailable != 0) {
         device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
         device->SetRenderState(D3DRS_STENCILREF, 1);

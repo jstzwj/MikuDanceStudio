@@ -299,11 +299,24 @@ void ExerciseCustomTextures(Fixture& f) {
     Check(first && Pixel(first) == 0xee1122, "custom toon initial color");
     Check(LoadTextureShared(cache.get(), file.c_str()) && entry.texture == first &&
               cache->resourcePool[1].path == nullptr, "duplicate custom path uses one entry");
+    const auto later = f.directory / "later.bmp";
+    std::filesystem::remove(later);
+    Check(!LoadTextureShared(cache.get(), later.c_str()) && !cache->resourcePool[1].path,
+          "initial failure leaves the next slot free");
+    WriteBitmap(later, 0xff114455);
+    Check(LoadTextureShared(cache.get(), later.c_str()) &&
+              cache->FindTextureEntry(later.c_str()) == &cache->resourcePool[1],
+          "initial failure can be retried");
+    WriteBitmap(later, 0xff339944);
     std::filesystem::remove(file);
     ReloadTextureCache(cache.get());
     Check(cache->FindTextureEntry(file.c_str()) == &entry && !entry.texture &&
               !entry.rgb[0] && !entry.rgb[1] && !entry.rgb[2], "failed reload keeps a named slot");
+    auto* next = cache->FindTexture(later.c_str());
+    Check(next && Pixel(next) == 0x339944, "reload continues beyond a missing texture");
     WriteBitmap(file, 0xff2255cc, 1);
+    Check(LoadTextureShared(cache.get(), file.c_str()) && !entry.texture &&
+              !cache->resourcePool[2].path, "a named slot waits for an explicit reload");
     ReloadTextureCache(cache.get());
     Check(entry.texture && Pixel(entry.texture) == 0x2255cc && entry.rgb[0] == 0x22 &&
               entry.rgb[1] == 0x55 && entry.rgb[2] == 0xcc, "1x1 custom texture restored");
@@ -311,9 +324,13 @@ void ExerciseCustomTextures(Fixture& f) {
     auto& material = g_mmh.objects.find(GetCurrentModelID())->materials.at(0);
     const auto previous = std::exchange(material.toonPath, key);
     Check(GetToonTexture() == first, "custom toon keeps first registration after restore");
+    cache->ClearTextureCache();
+    Check(!cache->FindTextureEntry(file.c_str()) && !cache->resourcePool[1].texture &&
+              GetToonTexture() == first && Pixel(first) == 0xee1122,
+          "MMHack holds its own reference after renderer cleanup");
+    Check(!g_mmh.texCache.at(later.generic_wstring()).resolve(),
+          "first failed custom registration stays empty");
     material.toonPath = previous;
-    entry.texture->Release();
-    std::free(entry.path);
 }
 
 void ExerciseToon(Fixture& f, mdl::ModelRecord& model, OriginalPhysicsModule* image,

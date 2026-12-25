@@ -26,6 +26,8 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../model/material_texture.hpp"
+#include "texture_stages.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -114,70 +116,67 @@ void BindAccessoryTransforms(ID3DXEffect& effect, MMDApp& app, const mdl::Access
     effect.SetMatrix("matWRotate", &rotation);
 }
 
-// Faithful transcription of sub_4C4A10's per-material texture setup
-// (0x4C4D86..0x4C4FFC).  The original runs NO preamble here - the device
-// cascade is restored by the post-draw reset in RenderAccessoryFixedOne.
-// Sphere/sub textures sample via CAMERASPACENORMAL (0x10000) through the
-// half-texel matrix diag(0.5, -0.5, 0) + translation (0.5, 0.5) built once
-// in the prologue; the old reconstruction used CAMERASPACEREFLECTIONVECTOR
-// and no transform.
+enum AccessoryTexture : std::uint8_t {
+    DiffuseTexture,
+    MultiplySphere,
+    AddSphere,
+    ScreenTexture,
+    DiffuseMultiplySphere,
+    DiffuseAddSphere,
+};
+
+AccessoryTexture ClassifyTexture(const char* name, bool secondary) {
+    if (!secondary && strstr(name, "screen.bmp"))
+        return ScreenTexture;
+    if (strstr(name, ".sph"))
+        return secondary ? DiffuseMultiplySphere : MultiplySphere;
+    if (strstr(name, ".spa"))
+        return secondary ? DiffuseAddSphere : AddSphere;
+    return DiffuseTexture;
+}
+
+struct AccessoryMaterialTextures {
+    AccessoryMaterialTextures(const mdl::AccessoryRecord& record, DWORD index)
+        : type(record.textureTypes ? record.textureTypes[index] : DiffuseTexture),
+          first(record.texturePaths ? record.texturePaths[index].primary : nullptr),
+          second(record.texturePaths ? record.texturePaths[index].sphere : nullptr) {}
+
+    std::uint8_t type;
+    const wchar_t* first;
+    const wchar_t* second;
+};
+
 void ConfigureFixedTexture(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
                            IDirect3DDevice9* device, DWORD material,
                            IDirect3DTexture9* screenTexture) {
-    auto* paths = accessory->texturePaths;
-    auto* types = accessory->textureTypes;
-    const unsigned char type = types != nullptr ? types[material] : 0;
-    const wchar_t* first = paths != nullptr ? paths[material].primary : L"";
-    const wchar_t* second = paths != nullptr ? paths[material].sphere : L"";
-
-    // Constant matrix loaded in full from rdata 0x7FF7CB54A4F0 in the x64 sub_7FF7CB4FD350 prologue:
-    // diag(0.5, -0.5, 0) plus translation _41=0.5, _42=0.5 (with COUNT2, u'=0.5u+0.5,
-    // v'=-0.5v+0.5); omitting translation shifts by half a unit and wraps negative coordinates. Types 4/5 use
-    // the same matrix for D3DTS_TEXTURE1 (0x...d9d0 / 0x...daa0).
-    D3DMATRIX sphereTexel{};
-    sphereTexel._11 = 0.5f;
-    sphereTexel._22 = -0.5f;
-    sphereTexel._33 = 0.0f;
-    sphereTexel._41 = 0.5f;
-    sphereTexel._42 = 0.5f;
-    sphereTexel._44 = 1.0f;
-
+    const auto [type, first, second] = AccessoryMaterialTextures(*accessory, material);
     switch (type) {
-    case 1: // 0x4C4D94: sphere modulate
-        device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
-        device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
-        device->SetTransform(D3DTS_TEXTURE0, &sphereTexel);
+    case MultiplySphere:
+        SetSphereStage(device, 0, D3DTOP_MODULATE);
+        device->SetTransform(D3DTS_TEXTURE0, &kSphereTransform);
         device->SetTexture(0, sub->FindTexture(first));
         break;
-    case 2: // 0x4C4E2A: sphere add
-        device->SetTransform(D3DTS_TEXTURE0, &sphereTexel);
-        device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_ADD);
-        device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0x10000);
+    case AddSphere:
+        device->SetTransform(D3DTS_TEXTURE0, &kSphereTransform);
+        SetSphereStage(device, 0, D3DTOP_ADD);
         device->SetTexture(0, sub->FindTexture(first));
         break;
-    case 3: // 0x4C4EBC: screen texture
+    case ScreenTexture:
         device->SetTexture(0, screenTexture);
         break;
-    case 4: // 0x4C4EE0: sub texture, stage-1 modulate
-    case 5: // 0x4C4F25: sub texture, stage-1 add
+    case DiffuseMultiplySphere:
+    case DiffuseAddSphere:
         device->SetTexture(0, sub->FindTexture(first));
-        device->SetTransform(D3DTS_TEXTURE1, &sphereTexel);
-        device->SetTextureStageState(1, D3DTSS_COLOROP, type == 5 ? D3DTOP_ADD : D3DTOP_MODULATE);
-        device->SetTextureStageState(1, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_COUNT2);
-        device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 0x10000);
+        device->SetTransform(D3DTS_TEXTURE1, &kSphereTransform);
+        SetSphereStage(device, 1, type == DiffuseAddSphere ? D3DTOP_ADD : D3DTOP_MODULATE);
         device->SetTexture(1, sub->FindTexture(second));
         break;
-    default: // 0x4C4FE6: plain texture
+    default:
         device->SetTexture(0, sub->FindTexture(first));
         break;
     }
 }
 
-// 0x4C505F..0x4C50D9: after every DrawSubset the original restores the
-// fixed cascade (stage 0 back to MODULATE/passthrough, stage 1 disabled)
-// so the next material - and later passes - start from a known state.
 void ResetAccessoryTextureStages(IDirect3DDevice9* device) {
     device->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_MODULATE);
     device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
@@ -275,14 +274,10 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
 void SelectEffectTechnique(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
                            IDirect3DDevice9* device, ID3DXEffect* effect, DWORD material,
                            IDirect3DTexture9* screenTexture) {
-    auto* paths = accessory->texturePaths;
-    auto* types = accessory->textureTypes;
-    const unsigned char type = types != nullptr ? types[material] : 0;
-    const wchar_t* first = paths != nullptr ? paths[material].primary : L"";
-    const wchar_t* second = paths != nullptr ? paths[material].sphere : L"";
+    const auto [type, first, second] = AccessoryMaterialTextures(*accessory, material);
     device->SetTexture(1, nullptr);
     device->SetTexture(2, nullptr);
-    if (type == 3) {
+    if (type == ScreenTexture) {
         device->SetTexture(1, screenTexture);
         fx::SetTechnique(effect, "DiffuseBSTextureTec");
         return;
@@ -293,17 +288,17 @@ void SelectEffectTechnique(mdl::AccessoryRecord* accessory, D3DRenderer* sub,
         return;
     }
     device->SetTexture(1, firstTexture);
-    if (type == 1 || type == 2) {
+    if (type == MultiplySphere || type == AddSphere) {
         fx::SetTechnique(effect, "DiffuseBSSphiaTec");
-        fx::SetBool(effect, "spadd", type == 2);
+        fx::SetBool(effect, "spadd", type == AddSphere);
         return;
     }
-    if (type == 4 || type == 5) {
+    if (type == DiffuseMultiplySphere || type == DiffuseAddSphere) {
         IDirect3DTexture9* secondTexture = sub->FindTexture(second);
         if (secondTexture != nullptr) {
             device->SetTexture(2, secondTexture);
             fx::SetTechnique(effect, "DiffuseBSSphiaTexTec");
-            fx::SetBool(effect, "spadd", type == 5);
+            fx::SetBool(effect, "spadd", type == DiffuseAddSphere);
             return;
         }
     }
@@ -352,27 +347,16 @@ void WideToAnsi(const wchar_t* source, char* destination, int count) {
     WideCharToMultiByte(CP_ACP, 0, source, -1, destination, count, nullptr, nullptr);
 }
 
-bool LoadOneTexture(D3DRenderer* sub, mdl::AccessoryRecord* accessory, DWORD material,
-                    const char* name, wchar_t* destination) {
-    wchar_t converted[256] = {};
-    wchar_t* directory = accessory->directory;
+void LoadAccessoryTexture(D3DRenderer* renderer, const mdl::AccessoryRecord& accessory,
+                          DWORD material, const char* name, wchar_t (&path)[512]) {
+    if (LoadMaterialTexture(renderer, accessory.directory, name, path))
+        return;
 
-    ConvertMaterialName(sub, name, converted, 0x100, directory);
-    swprintf_s(destination, 0x200, L"%s%s", directory, converted);
-    if (LoadTextureShared(sub, destination))
-        return true;
-    char fallback[256] = {};
-    const wchar_t* xFile = accessory->sourcePath;
-    if (!ExtractXTexture(xFile, static_cast<int>(material), fallback))
-        return false;
-    ConvertMaterialName(sub, fallback, converted, 0x100, directory);
-    swprintf_s(destination, 0x200, L"%s%s", directory, converted);
-    return LoadTextureShared(sub, destination) != 0;
+    char fallback[256]{};
+    if (ExtractXTexture(accessory.sourcePath, static_cast<int>(material), fallback))
+        LoadMaterialTexture(renderer, accessory.directory, fallback, path);
 }
 
-// ---- "Cannot find xfile!!" (x64 sub_7FF7CB4FC560 not-found paths) -------
-// 0x7FF7CB551448: JP caption "Load accessory"; 0x7FF7CB552858: JP text
-// "x file not found" (SJIS, byte-exact).
 constexpr char kCaptionLoadAccessoryJp[] =
     "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x93\xC7\x8D\x9E";
 constexpr char kMsgCannotFindXfileJp[] =
@@ -514,22 +498,17 @@ bool LoadAccessoryObject(MMDApp* app, mdl::AccessoryRecord* accessory, const wch
             char* texture = source.pTextureFilename;
             if (texture == nullptr || texture[0] == '\0')
                 continue;
-            auto* types = accessory->textureTypes;
+            auto& paths = record.texturePaths[i];
+            auto& type = record.textureTypes[i];
             if (char* star = strchr(texture, '*')) {
                 *star = '\0';
-                LoadOneTexture(sub, accessory, i, texture, record.texturePaths[i].primary);
-                const char* sphere = star + 1;
-                types[i] = strstr(sphere, ".sph") != nullptr   ? 4
-                           : strstr(sphere, ".spa") != nullptr ? 5
-                                                               : 0;
-                LoadOneTexture(sub, accessory, i, sphere, record.texturePaths[i].sphere);
+                LoadAccessoryTexture(sub, record, i, texture, paths.primary);
+                type = ClassifyTexture(star + 1, true);
+                LoadAccessoryTexture(sub, record, i, star + 1, paths.sphere);
             } else {
-                types[i] = strstr(texture, "screen.bmp") != nullptr ? 3
-                           : strstr(texture, ".sph") != nullptr     ? 1
-                           : strstr(texture, ".spa") != nullptr     ? 2
-                                                                    : 0;
-                if (types[i] != 3)
-                    LoadOneTexture(sub, accessory, i, texture, record.texturePaths[i].primary);
+                type = ClassifyTexture(texture, false);
+                if (type != ScreenTexture)
+                    LoadAccessoryTexture(sub, record, i, texture, paths.primary);
             }
         }
         ReleaseCom(materialBuffer);

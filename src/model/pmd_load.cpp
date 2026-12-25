@@ -50,6 +50,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "model_load_storage.hpp"
+#include "material_texture.hpp"
 
 namespace mikudancestudio {
 using model_load::AllocateArray;
@@ -114,7 +115,6 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     const bool enData = englishUI != 0;
     mdl::ModelRecord& model = *modelRecord;
     char text[256];
-    wchar_t wide1[256], wide2[384], wide3[384];
 
     model.hwnd = hwnd;
     model.scenePtr = physicsScene; // 0x4BF42B
@@ -273,28 +273,17 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             _read(fh, &sphereFlag, 1);
             mat.doubleSided = sphereFlag ? 1 : 0;
             _read(fh, &mat.faceVertexCount, sizeof(mat.faceVertexCount));
-            char texName[24] = {};
-            _read(fh, texName, 0x14);
-            if (texName[0] != '\0') {
-                const wchar_t* dirW = model.modelDirectory;
-                char* star = strstr(texName, "*");
-                if (star != nullptr) {
-                    *star = '\0';
-                    ConvertMaterialName(renderer, texName, wide1, 0x100, dirW);
-                    swprintf_s(wide2, 0x180, L"%s%s", dirW, wide1);
-                    LoadTextureShared(renderer, wide2); // 0x407490
-                    ConvertMaterialName(renderer, star + 1, wide1, 0x100, dirW);
-                    swprintf_s(wide3, 0x180, L"%s%s", dirW, wide1);
-                    if (LoadTextureShared(renderer, wide3))
-                        wcscpy_s(mat.spherePath, 0x118, wide3);
-                    wcscpy_s(mat.texturePath, 0x118, wide2);
-                } else {
-                    ConvertMaterialName(renderer, texName, wide1, 0x100, dirW);
-                    swprintf_s(wide2, 0x180, L"%s%s", dirW, wide1);
-                    LoadTextureShared(renderer, wide2);
-                    wcscpy_s(mat.texturePath, 0x118, wide2);
-                }
-            }
+            char texture[21]{};
+            _read(fh, texture, 20);
+            if (!texture[0])
+                continue;
+
+            char* sphere = strchr(texture, '*');
+            if (sphere)
+                *sphere++ = '\0';
+            LoadMaterialTexture(renderer, model.modelDirectory, texture, mat.texturePath);
+            if (sphere && !LoadMaterialTexture(renderer, model.modelDirectory, sphere, mat.spherePath))
+                mat.spherePath[0] = L'\0';
         }
     }
 
@@ -523,32 +512,23 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                  bones[displayBones[i].targetIndex].nameEn);
 
     // ---- toon references --------------------------------------------------
-    if (enRead != 0) {
-        auto* toon = model.pmdToonFileNames;
-        for (int i = 0; i < 10; ++i) {
-            _read(fh, toon[i], sizeof(toon[i]));
-            std::uint8_t matched = 0;
-            for (int k = 0; k < 10; ++k) {
-                sprintf_s(text, 0x100, "toon%02d.bmp", k + 1);
-                if (!strcmp(toon[i], text))
-                    matched = 1;
-            }
-            if (!matched) {
-                ConvertAnsiToWide(renderer, toon[i], wide1, 0x100);
-                swprintf_s(wide2, 0x180, L"%s%s", model.modelDirectory, wide1);
-                if (!LoadTextureShared(renderer, wide2))
-                    strcpy_s(toon[i], sizeof(toon[i]), text);
-            }
+    for (int i = 0; i < 10; ++i) {
+        auto& name = model.pmdToonFileNames[i];
+        if (!enRead) {
+            strcpy_s(name, kSharedToonNames[i]);
+            continue;
         }
-    } else {
-        for (int i = 0; i < 10; ++i) {
-            sprintf_s(text, 0x100, "toon%02d.bmp", i + 1);
-            strcpy_s(model.pmdToonFileNames[i], sizeof(model.pmdToonFileNames[i]), text);
-        }
+        _read(fh, name, sizeof(name));
+        name[sizeof(name) - 1] = '\0';
+        if (SharedToonSlot(name))
+            continue;
+        wchar_t converted[256]{};
+        wchar_t path[384];
+        ConvertAnsiToWide(renderer, name, converted, 256);
+        if (!LoadMaterialTexture(renderer, model.modelDirectory, converted, path))
+            strcpy_s(name, "toon10.bmp");
     }
 
-    // ---- rigid bodies + joints (physics) ----------------------------------
-    // gated on the rigid-count read itself (original: _read(...) != -1)
     const int rbRead = _read(fh, &model.rigidCount, sizeof(model.rigidCount));
     const std::uint32_t rigidCount = model.rigidCount;
     if (rbRead != -1) {

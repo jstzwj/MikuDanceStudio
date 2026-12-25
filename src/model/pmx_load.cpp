@@ -68,6 +68,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "model_load_storage.hpp"
+#include "material_texture.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -486,11 +487,8 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         if (bytes > 0)
             texPaths[t] = ReadTextPayload(fileHandle, bytes);
     }
-    static const char* kToonNames[10] = {"toon01.bmp", "toon02.bmp", "toon03.bmp", "toon04.bmp",
-                                         "toon05.bmp", "toon06.bmp", "toon07.bmp", "toon08.bmp",
-                                         "toon09.bmp", "toon10.bmp"};
     for (int i = 0; i < 10; ++i)
-        strcpy_s(model.pmdToonFileNames[i], sizeof(model.pmdToonFileNames[i]), kToonNames[i]);
+        strcpy_s(model.pmdToonFileNames[i], sizeof(model.pmdToonFileNames[i]), kSharedToonNames[i]);
 
     // ---- materials -------------------------------------------------------------
     _read(fileHandle, &model.materialCount, sizeof(model.materialCount));
@@ -518,7 +516,14 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             }
             }
         };
-        wchar_t emptyPath[2] = L"";
+        const auto readTexture = [&](auto& path) {
+            const auto index = readTexIdx();
+            if (index >= 0 && static_cast<std::uint32_t>(index) < texCount &&
+                LoadMaterialTexture(renderer, model.modelDirectory, texPaths[index].get(), path))
+                return true;
+            path[0] = L'\0';
+            return false;
+        };
         for (std::int32_t i = 0; i < matCount; ++i) {
             mdl::ModelMaterialRecord& mat = materials[i];
             SkipTextBuf(fileHandle); // JP name
@@ -533,45 +538,15 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             _read(fileHandle, &mat.edgeSize, sizeof(mat.edgeSize));
             mat.doubleSided = (mat.flags & 0x10) != 0;
             // texture path
-            {
-                const std::int32_t idx = readTexIdx();
-                if (idx < 0 || idx >= static_cast<std::int32_t>(texCount)) {
-                    wcscpy_s(mat.texturePath, 0x118, emptyPath);
-                } else {
-                    swprintf_s(mat.texturePath, 0x118, L"%s%s", model.modelDirectory,
-                               texPaths[idx].get());
-                    if (!LoadTextureShared(renderer, mat.texturePath))
-                        wcscpy_s(mat.texturePath, 0x118, emptyPath);
-                }
-            }
-            // sphere path
-            {
-                const std::int32_t idx = readTexIdx();
-                if (idx < 0 || idx >= static_cast<std::int32_t>(texCount) ||
-                    (swprintf_s(mat.spherePath, 0x118, L"%s%s", model.modelDirectory,
-                                texPaths[idx].get()),
-                     !LoadTextureShared(renderer, mat.spherePath))) {
-                    wcscpy_s(mat.spherePath, 0x118, emptyPath);
-                }
-            }
+            readTexture(mat.texturePath);
+            readTexture(mat.spherePath);
             _read(fileHandle, &mat.sphereMode, 1);
             std::uint8_t sharedToon = 0;
             _read(fileHandle, &sharedToon, 1);
-            if (!sharedToon) { // own toon file
-                mat.toonReference = 0xFE;
-                const std::int32_t idx = readTexIdx();
-                if (idx >= 0 && static_cast<std::uint32_t>(idx) < texCount) {
-                    swprintf_s(mat.toonPath, 0x200, L"%s%s", model.modelDirectory, texPaths[idx].get());
-                    if (!LoadTextureShared(renderer, mat.toonPath)) {
-                        wcscpy_s(mat.toonPath, 0x200, emptyPath);
-                        mat.toonReference = 0xFF;
-                    }
-                } else {
-                    mat.toonReference = 0xFF;
-                }
-            } else {
+            if (sharedToon)
                 _read(fileHandle, &mat.toonReference, 1);
-            }
+            else
+                mat.toonReference = readTexture(mat.toonPath) ? 0xFE : 0xFF;
             SkipTextBuf(fileHandle); // memo
             _read(fileHandle, &mat.faceVertexCount, sizeof(mat.faceVertexCount));
         }
