@@ -1,3 +1,4 @@
+#include "d3d9_device_fixture.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -5,6 +6,18 @@
 #include <memory>
 
 using namespace mikudancestudio;
+
+struct UnavailableDevice : SnapshotDeviceFixture {
+    UnavailableDevice() : SnapshotDeviceFixture(nullptr) {}
+    unsigned resets = 0;
+    bool requestedFullscreen = false;
+
+    HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* parameters) override {
+        if (++resets == 1)
+            requestedFullscreen = !parameters->Windowed;
+        return D3DERR_DEVICELOST;
+    }
+};
 
 int main() {
     WNDCLASSW wc{};
@@ -59,8 +72,16 @@ int main() {
                           GetMenu(window) == menu &&
                           !(GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_TOPMOST) &&
                           pp.Windowed && pp.BackBufferWidth == 320 && pp.BackBufferHeight == 240;
+    UnavailableDevice device;
+    renderer->device = &device;
+    const bool rolledBack = !SetFullscreenMode(*app, true) && device.requestedFullscreen &&
+                            device.resets == 2 && !app->FullscreenMode() && pp.Windowed &&
+                            app->ResetState() == DeviceResetState::Pending &&
+                            GetMenu(window) == menu && GetWindowPlacement(window, &after) &&
+                            EqualRect(&after.rcNormalPosition, &before.rcNormalPosition);
     DestroyWindow(window);
-    if (!entered || !restored)
-        std::fprintf(stderr, "fullscreen entered %d, restored %d\n", entered, restored);
-    return entered && restored ? 0 : 1;
+    if (!entered || !restored || !rolledBack)
+        std::fprintf(stderr, "fullscreen entered %d, restored %d, rollback %d\n", entered,
+                     restored, rolledBack);
+    return entered && restored && rolledBack ? 0 : 1;
 }

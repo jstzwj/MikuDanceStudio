@@ -33,7 +33,7 @@ void SaveWindowSettings(MMDApp& app, HWND hwnd) {
     fprintf(f, "%d\n", separate ? app.SeparateWindowSidebarWidth() : app.SidebarWidth());
     fprintf(f, "%d\n%d\n", app.EnglishUI() != 0, separate);
     if (separate)
-        SaveFlagSubsystem(&app);
+        CloseSeparateWindow(&app);
 
     fprintf(f, "%d\n", app.SeparateWindowMaximized());
     fprintf(f, "%d\n%d\n", app.SeparateWindowX(), app.SeparateWindowY());

@@ -222,15 +222,10 @@ void PumpFullscreenKeys(MMDApp* app, const KeyboardInputContext& input) {
         return;
     if (!app->FrameStepPlayback() && state.menuKeyState == key::Held &&
         state.enterKeyState == key::Pressed) {
-        app->FullscreenMode() = !app->FullscreenMode();
-        ApplyFullscreenWindowState(app);
-        PostDeviceReset(app);
+        SetFullscreenMode(*app, !app->FullscreenMode());
     }
-    if (app->FullscreenMode() && ViewportInputEnabled(*app) && state.escKeyState == key::Pressed) {
-        app->FullscreenMode() = 0;
-        ApplyFullscreenWindowState(app);
-        PostDeviceReset(app);
-    }
+    if (app->FullscreenMode() && ViewportInputEnabled(*app) && state.escKeyState == key::Pressed)
+        SetFullscreenMode(*app, false);
 }
 
 void PumpGlobalEnterRegister(MMDApp* app, const KeyboardInputContext& input) {

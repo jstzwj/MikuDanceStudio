@@ -68,7 +68,7 @@ void ShutdownCleanup(MMDApp* app) {
         delete recorder;
     }
     if (s.FloatingWindow() != nullptr)
-        SaveFlagSubsystem(app);
+        CloseSeparateWindow(app);
 
     CloseSceneVideo(s);
     if (std::exchange(s.AviInitialized(), false))

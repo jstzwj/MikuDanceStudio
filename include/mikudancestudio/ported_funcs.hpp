@@ -78,7 +78,8 @@ void PhysicsSceneInit(PhysicsScene* scene);           // VA 0x00401360
 void InitializeProjectPaths(MMDApp& app);
 void LocalizeUI(MMDApp* app);                         // VA 0x00441AD0 (UI language pass)
 bool CreateUIControls(MMDApp* app, HWND hwnd);        // VA 0x00466D20 phase A
-void InitFlagSubsystem(MMDApp* app);                  // VA 0x00461E00
+void OpenSeparateWindow(MMDApp* app);
+void CloseSeparateWindow(MMDApp* app);
 
 // ---- file loaders reached from startup dispatch ---------------------------
 void LoadModelFile(MMDApp* app, const wchar_t* path); // VA 0x00460430 (.pmd/.pmx)
@@ -188,7 +189,6 @@ LRESULT CALLBACK MicWndProc(HWND, UINT, WPARAM, LPARAM);  // VA 0x00466A10
 
 // ---- message targets referenced by MainWndProc (implementations in their owning modules) ----------
 void CommandDispatch(HWND ctrl, WPARAM wParam);   // VA 0x0047E8A0 (68KB)
-void SaveFlagSubsystem(MMDApp*);                  // VA 0x00461FA0
 void HandleWindowSize(MMDApp*);                   // VA 0x00443300
 void RefreshMainWindowViewport(MMDApp*);          // VA 0x0042C810
 void RefreshSeparateWindowViewport(MMDApp*);      // VA 0x004290F0
@@ -205,6 +205,7 @@ void AviBgOverlayRefresh(MMDApp*);                      // VA 0x004168D0
 void PicBgOverlayRefresh(MMDApp*);                      // VA 0x00417130
 void StartAviRecordWindow(MMDApp*);                     // VA 0x0045E820
 void StartAviRecordFullscreen(MMDApp*);                 // VA 0x00464760
+bool SetFullscreenMode(MMDApp& app, bool enabled);
 void ApplyFullscreenWindowState(MMDApp*);               // VA 0x004629D0
                                                         // (fullscreen enter/restore window mgr)
 void BeginAviPlayback(MMDApp& app);

@@ -157,7 +157,7 @@ WindowStartup InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCm
     int screenW = GetSystemMetrics(0); // 0x47B59A
     int screenH = GetSystemMetrics(1);
     RECT rect = {100, 100, 870, 580};
-    int runFlagSubsystem = 0; // -> sub_461E00 at the end
+    int openSeparateWindow = 0;
     char checkMenu119 = 0;    // -> CheckMenuItem 0x119
     AdjustWindowRect(
         &rect, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX,
@@ -203,7 +203,7 @@ WindowStartup InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCm
         } else {
             if (tmp == 0)
                 s.EnglishUI() = 0;
-            if (fscanf_s(stream, "%d\n", &runFlagSubsystem) != -1) {
+            if (fscanf_s(stream, "%d\n", &openSeparateWindow) != -1) {
                 int maximized = 0;
                 fscanf_s(stream, "%d\n", &maximized);
                 s.SeparateWindowMaximized() = static_cast<std::uint8_t>(maximized);
@@ -329,8 +329,8 @@ WindowStartup InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCm
         HMENU menu = GetMenu(static_cast<HWND>(s.Hwnd()));
         CheckMenuItem(menu, MDS_CMD_TOGGLE_ALWAYS_ON_TOP, MF_CHECKED);
     }
-    if (runFlagSubsystem)
-        InitFlagSubsystem(app); // 0x461E00
+    if (openSeparateWindow)
+        OpenSeparateWindow(app);
     if (checkMenu12D) {         // 0x47C01C
         HMENU menu = GetMenu(static_cast<HWND>(s.Hwnd()));
         CheckMenuItem(menu, MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_CHECKED);

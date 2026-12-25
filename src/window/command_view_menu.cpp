@@ -881,34 +881,19 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     }
 
     // ------------------------------------------------------------------
-    // 280 (0x0048B416): flag-subsystem save/init keyed on app+0xA0D38.
-    // ------------------------------------------------------------------
     case MDS_CMD_TOGGLE_SEPARATE_WINDOW:
-        if (app->state.floatingWindow != 0) {
-            SaveFlagSubsystem(app); // 0x461FA0
-        } else {
-            InitFlagSubsystem(app); // 0x461E00
-        }
+        if (app->FloatingWindow())
+            CloseSeparateWindow(app);
+        else
+            OpenSeparateWindow(app);
         return;
 
-    // ------------------------------------------------------------------
-    // 281 (0x0048B433): transparent-window toggle - menu 0x119 plus
-    // SetWindowPos of the accessory column (app+0xA0D38) to
-    // HWND_TOPMOST / HWND_NOTOPMOST with flags 0x43.
-    // ------------------------------------------------------------------
     case MDS_CMD_TOGGLE_ALWAYS_ON_TOP: {
         app->LetterKeyState(LetterKey::F) = 1;
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_ALWAYS_ON_TOP, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_ALWAYS_ON_TOP, MF_CHECKED);
-            if (app->state.floatingWindow != 0) {
-                SetWindowPos(app->state.floatingWindow, HWND_TOPMOST, 0, 0, 0, 0, 0x43);
-            }
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_ALWAYS_ON_TOP, MF_UNCHECKED);
-            if (app->state.floatingWindow != 0) {
-                SetWindowPos(app->state.floatingWindow, HWND_NOTOPMOST, 0, 0, 0, 0, 0x43);
-            }
-        }
+        const bool topmost = ToggleMenuCheck(hwnd, MDS_CMD_TOGGLE_ALWAYS_ON_TOP);
+        if (auto window = app->FloatingWindow())
+            SetWindowPos(window, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                         SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW);
         return;
     }
 
@@ -1037,13 +1022,8 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         return;
 
     // ------------------------------------------------------------------
-    // 290 (0x0048B926): full scene reload - 0xA0274 = 1,
-    // sub_4629D0 (0x4629D0), PostDeviceReset (0x440DB0).
-    // ------------------------------------------------------------------
     case MDS_CMD_TOGGLE_FULL_SCREEN:
-        app->FullscreenMode() = 1;
-        ApplyFullscreenWindowState(app); // 0x4629D0
-        PostDeviceReset(app);            // 0x440DB0
+        SetFullscreenMode(*app, true);
         return;
 
     // ------------------------------------------------------------------

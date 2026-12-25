@@ -19,9 +19,6 @@
 
 namespace mikudancestudio {
 
-void DisablePlaybackMenus(HWND hwnd);
-void RestorePlaybackMenus(MMDApp* app);
-
 namespace {
 
 const char kRecTitleJp[] = "\x98\x5E\x89\xE6\x92\x86\x81\x63";
@@ -61,9 +58,7 @@ void RestoreRecordingViewport(MMDApp& app) {
     const bool reset = renderer && !capture::RestoreTarget(*renderer);
 
     if (app.AviStereoOutput()) {
-        app.FullscreenMode() = 0;
-        ApplyFullscreenWindowState(&app);
-        PostDeviceReset(&app);
+        SetFullscreenMode(app, false);
         app.AviStereoOutput() = 0;
     } else {
         capture::RestoreSize(app, reset);
@@ -238,11 +233,9 @@ void StartAviRecordFullscreen(MMDApp* app) {
         return;
     }
 
-    s.FullscreenMode() = 1;
-    ApplyFullscreenWindowState(app);
-    if (!PostDeviceReset(app)) {
+    if (!SetFullscreenMode(s, true)) {
         TeardownDShowGraph(s.Recorder());
-        RestoreRecordingViewport(s);
+        s.AviStereoOutput() = 0;
         return;
     }
     s.RecordingWindow() = main;
@@ -258,79 +251,6 @@ void StartAviRecordFullscreen(MMDApp* app) {
     if (s.state.pictureBackgroundEnabled)
         PicBgOverlayRefresh(app);
     PrepareAviPlayback(s);
-}
-
-// VA 0x004629D0 - fullscreen enter/restore window manager (app method).
-// Enter (app+0xA0274 != 0): remembers the window placement/menu, strips the
-// frame, sizes the window and back buffer to the screen, hides the control
-// band and stores the client rectangle as the viewport. Restore: reapplies
-// the saved style, placement and menu, shows the control band and restores
-// the RT dimensions.
-void ApplyFullscreenWindowState(MMDApp* app) {
-    auto& s = *app;
-    const HWND main = static_cast<HWND>(s.state.hwnd);
-    if (main == nullptr)
-        return;
-
-    if (s.FullscreenMode() != 0) {
-        // Enter fullscreen (0x4629F0..0x462AD8).
-        if (s.FloatingWindow() == nullptr) {
-            s.SeparateWindowSidebarWidth() = s.SidebarWidth();
-        } else {
-            SaveFlagSubsystem(app); // 0x461FA0
-            s.state.fullscreenFlagsSaved = 1;
-        }
-        GetWindowPlacement(main, &s.SavedPlacement());
-        s.state.savedMenu = GetMenu(main);
-        SetWindowLongA(main, GWL_STYLE, WS_POPUP | WS_VISIBLE); // 0x462A44
-        const int screenWidth = GetSystemMetrics(SM_CXSCREEN);
-        const int screenHeight = GetSystemMetrics(SM_CYSCREEN);
-        SetWindowPos(main, HWND_NOTOPMOST, 0, 0, screenWidth, screenHeight, SWP_SHOWWINDOW);
-        SetMenu(main, nullptr);
-        for (int id = panel::kUndoButton; id <= panel::kCameraRefBoneCheckbox; ++id) { // 0x462A9F
-            ShowWindow(GetDlgItem(main, id), SW_HIDE);
-        }
-        ValidateRect(main, nullptr);
-        GetClientRect(main, &s.ViewportRect());
-        if (D3DRenderer* r = s.Renderer()) {
-            r->presentParameters.BackBufferWidth = screenWidth;
-            r->presentParameters.BackBufferHeight = screenHeight;
-            r->presentParameters.Windowed = 0;
-        }
-        s.state.recordFullscreenActive = 1;
-        return;
-    }
-
-    // Restore (0x462AF5..0x462BDF).
-    if (s.state.fullscreenFlagsSaved != 0) {
-        s.state.fullscreenFlagsSaved = 0;
-        InitFlagSubsystem(app); // 0x461E00
-    }
-    s.SidebarWidth() = s.SeparateWindowSidebarWidth();
-    SetWindowLongA(main, GWL_STYLE,
-                   WS_VISIBLE | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME |
-                       WS_MINIMIZEBOX | WS_MAXIMIZEBOX); // 0x462B44
-    SetWindowPlacement(main, &s.SavedPlacement());
-    SetWindowPos(main, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW);
-    SetMenu(main, s.state.savedMenu);
-    for (int id = panel::kUndoButton; id <= panel::kCameraRefBoneCheckbox; ++id) { // 0x462BA2
-        ShowWindow(GetDlgItem(main, id), SW_SHOW);
-    }
-    PostModelReload2(app); // 0x40D940
-    if (s.PlaybackActive() == 0) {
-        RestorePlaybackMenus(app); // 0x4298E0
-    } else {
-        DisablePlaybackMenus(main); // 0x429790
-    }
-    InvalidateRect(main, nullptr, FALSE);
-    if (D3DRenderer* r = s.Renderer()) {
-        r->presentParameters.BackBufferWidth = r->screenWidth;
-        r->presentParameters.BackBufferHeight = r->screenHeight;
-        r->presentParameters.Windowed = 1;
-        r->presentParameters.FullScreen_RefreshRateInHz = 0;
-    }
-    s.state.stereoActivated = 0;
-    s.state.recordFullscreenActive = 0;
 }
 
 } // namespace mikudancestudio
