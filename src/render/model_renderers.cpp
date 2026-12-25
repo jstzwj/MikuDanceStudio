@@ -24,6 +24,8 @@
 #include "shadow_resources.hpp"
 #include "texture_sample.hpp"
 #include "texture_stages.hpp"
+#include "accessory_render.hpp"
+#include "mikudancestudio/screen_vertex.hpp"
 #include "../model/material_texture.hpp"
 
 namespace mikudancestudio {
@@ -719,23 +721,18 @@ void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedS
 
 namespace {
 
-mdl::ModelRecord* ModelInDrawOrder(MMDApp* app, int order) {
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        auto* model = app->ModelSlot(slot);
-        if (model && model->comboSelIndex == order)
-            return model;
-    }
-    return nullptr;
-}
-
-void DrawModelsProjectedShadow(MMDApp* app) {
+template <class Draw>
+void ForEachModelInDrawOrder(MMDApp* app, Draw draw) {
     for (int order = 0; order < kModelSlotCount; ++order) {
-        auto* model = ModelInDrawOrder(app, order);
-        if (!model)
-            continue;
-        app->ActiveRenderObject() = model;
-        DrawModelEdgeGeometry(app, model, true);
-        app->ActiveRenderObject() = nullptr;
+        for (int slot = 0; slot < kModelSlotCount; ++slot) {
+            auto* model = app->ModelSlot(slot);
+            if (!model || model->comboSelIndex != order)
+                continue;
+            app->ActiveRenderObject() = model;
+            draw(model);
+            app->ActiveRenderObject() = nullptr;
+            break;
+        }
     }
 }
 
@@ -756,7 +753,9 @@ void RenderProjectedGroundShadowPass(MMDApp* app, IDirect3DDevice9* device,
     device->SetTransform(D3DTS_WORLD, &projected);
     app->ActiveRenderPass() = AccessoryRenderPass::ProjectedGroundShadow;
     RenderAccessoriesProjectedGroundShadowGeometry(app);
-    DrawModelsProjectedShadow(app);
+    ForEachModelInDrawOrder(app, [app](mdl::ModelRecord* model) {
+        DrawModelEdgeGeometry(app, model, true);
+    });
     device->SetTransform(D3DTS_WORLD, &frameWorld);
 }
 
@@ -769,29 +768,11 @@ void SetProjectedStencil(D3DRenderer* sub, IDirect3DDevice9* device, bool projec
 }
 
 void BeginProjectedShadowPass(D3DRenderer* sub, IDirect3DDevice9* device) {
-    // Original frame trace: NORMALIZENORMALS is cleared by the preceding
-    // accessory pass, then the projected geometry uses stencil value 2,
-    // no culling, and strict depth comparison. The x64 pass preamble
-    // (0x7FF7CB4C0319..0x7FF7CB4C0402) does not write ALPHABLENDENABLE: the accessory
-    // projection loop rewrites blending per accessory, then its tail rewrites it from the transparent-ground-shadow toggle.
     device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
     SetProjectedStencil(sub, device, true);
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
     device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESS);
     device->SetTexture(0, nullptr);
-}
-
-void RestoreModelMaterialPass(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device) {
-    // Fixed-frame restore, x64 sub_7FF7CB4BFB20 @0x7FF7CB4C07B0..0x7FF7CB4C0875
-    // (FILLMODE -> stencil trio -> CULLMODE -> ZFUNC; port collapses the
-    // FILLMODE/stencil order).  The effect frame no longer routes through
-    // here: sub_7FF7CB4C1E60 defers CULLMODE/ZFUNC past the fx::Set block and
-    // adds ALPHABLENDENABLE, so RenderModelsEffect spells its restore inline.
-    SetProjectedStencil(sub, device, false);
-    device->SetRenderState(
-        D3DRS_FILLMODE, app->WireframeRenderingEnabled() == 0 ? D3DFILL_SOLID : D3DFILL_WIREFRAME);
-    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
-    device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
 }
 
 void DrawModelOutlines(MMDApp* app, bool effectEdge) {
@@ -805,15 +786,13 @@ void DrawModelOutlines(MMDApp* app, bool effectEdge) {
         fx::SetTechnique(effect, "ColorRenderTec");
         fx::Begin(effect, &passes);
     }
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        auto* model = ModelInDrawOrder(app, order);
-        if (!model || model->edgeScale <= 0.0f || model->additiveBlend != 0)
-            continue;
+    ForEachModelInDrawOrder(app, [&](mdl::ModelRecord* model) {
+        if (model->edgeScale <= 0.0f || model->additiveBlend != 0)
+            return;
         if (!app->PlaybackActive() && !app->UsesViewportTool())
-            continue;
+            return;
         if (effectEdge && app->ModelNonDisplayMode() != 0)
-            continue;
-        app->ActiveRenderObject() = model;
+            return;
         if (effectEdge) {
             const float edge[4] = {app->ModelOutlineColorRed() * (1.0f / 256.0f),
                                    app->ModelOutlineColorGreen() * (1.0f / 256.0f),
@@ -824,8 +803,7 @@ void DrawModelOutlines(MMDApp* app, bool effectEdge) {
         DrawModelEdgeGeometry(app, model, false);
         if (effectEdge)
             fx::EndPass(effect);
-        app->ActiveRenderObject() = nullptr;
-    }
+    });
     if (effectEdge) {
         fx::End(effect);
         device->SetVertexShader(nullptr);
@@ -854,7 +832,7 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
         device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
     auto* plane = app->GroundPlaneVertices();
     if (plane != nullptr) {
-        device->SetStreamSource(0, plane, 0, 16);
+        device->SetStreamSource(0, plane, 0, mdl::kEdgeFormat.stride);
         device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
         mme::DrawPrimitive(device, D3DPT_TRIANGLELIST, 0, 2);
     }
@@ -870,11 +848,8 @@ void DrawPreModelQuad(IDirect3DDevice9* device, IDirect3DTexture9* texture,
         return;
     device->SetRenderState(D3DRS_ZENABLE, FALSE);
     device->SetTexture(0, texture);
-    device->SetStreamSource(0, vertices, 0, 28);
-    device->SetFVF(324);
-    // Both original background quads use DrawPrimitive(TRIANGLELIST, 0, 2) (image
-    // 0x7FF7CB4BFD24 / AVI 0x7FF7CB4BFDFA: edx=4, r8d=0, r9d=2, six-vertex LIST
-    // layout); STRIP consumes only four vertices and misses half the image.
+    device->SetStreamSource(0, vertices, 0, sizeof(TexturedScreenVertex));
+    device->SetFVF(kTexturedScreenVertexFvf);
     mme::DrawPrimitive(device, D3DPT_TRIANGLELIST, 0, 2);
     device->SetRenderState(D3DRS_ZENABLE, TRUE);
 }
@@ -893,79 +868,6 @@ void DrawPreModelQuads(MMDApp* app, IDirect3DDevice9* device) {
 bool UseEffectModelRenderer(MMDApp* app) {
     return (app->PlaybackActive() || app->UsesViewportTool()) &&
            app->state.selfShadowMode > 0 && app->state.selfShadowEnabled;
-}
-
-void RenderModelsFixed(MMDApp* app, const D3DMATRIX& frameWorld) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL);
-    if (sub->stencilAvailable != 0) {
-        device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
-        device->SetRenderState(D3DRS_STENCILREF, 1);
-        device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
-    }
-    DrawPreModelQuads(app, device);
-    DrawGroundGeometry(app, device);
-    // FILLMODE follows the background image/AVI quads and ground: x64 sub_7FF7CB4BFB20 first draws
-    // the background quads (0x7FF7CB4BFC74 image / 0x7FF7CB4BFD4A AVI), then ground
-    // (0x7FF7CB4BFE20), then writes RS(8) according to the wireframe toggle at 0x7FF7CB4BFE88..0x7FF7CB4BFEA8,
-    // immediately followed by RS(137)=1; backgrounds and ground remain solid in wireframe mode.
-    device->SetRenderState(
-        D3DRS_FILLMODE, app->WireframeRenderingEnabled() == 0 ? D3DFILL_SOLID : D3DFILL_WIREFRAME);
-    device->SetRenderState(D3DRS_LIGHTING, TRUE);
-
-    const int accessorySplit = std::max(0, std::min(app->AccessoryRenderSplitOrder(), 255));
-    RenderAccessoriesFixedRange(app, 0, accessorySplit);
-    BeginProjectedShadowPass(sub, device);
-    RenderProjectedGroundShadowPass(app, device, frameWorld);
-    RestoreModelMaterialPass(app, sub, device);
-
-    const bool materialCapture = BeginMaterialStateCapture();
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        auto* model = ModelInDrawOrder(app, order);
-        if (!model)
-            continue;
-        app->ActiveRenderObject() = model;
-        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-        DrawModelMaterials(app, model);
-        app->ActiveRenderObject() = nullptr;
-    }
-    if (materialCapture)
-        EndMaterialStateCapture();
-
-    // Edge preamble, x64 sub_7FF7CB4BFB20 @0x7FF7CB4C0930..0x7FF7CB4C09C8
-    // (inside the wireframe gate): pass=4, SetTexture(0,null),
-    // LIGHTING(137)=FALSE, ALPHABLENDENABLE(27)=TRUE, CULLMODE(22)=CW(2),
-    // ZFUNC(23)=LESS(2); then the model walk.
-    if (app->WireframeRenderingEnabled() == 0) {
-        app->ActiveRenderPass() = AccessoryRenderPass::ModelOutline;
-        device->SetTexture(0, nullptr);
-        device->SetRenderState(D3DRS_LIGHTING, FALSE);
-        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
-        device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESS);
-        DrawModelOutlines(app, false);
-    }
-    // Second accessory range preamble, x64 0x7FF7CB4C0A87..0x7FF7CB4C0B89 -
-    // runs unconditionally (wireframe-on jumps straight here from the gate):
-    // pass=1, CULLMODE=CCW(3), ZFUNC=LESSEQUAL(4), LIGHTING=TRUE,
-    // stage-0 passthrough reset, wrap samplers, then ALPHABLENDENABLE=TRUE.
-    app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
-    device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
-    device->SetRenderState(D3DRS_LIGHTING, TRUE);
-    device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
-    device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
-    device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    RenderAccessoriesFixedRange(app, accessorySplit, 255);
-    // Frame tail, x64 sub_7FF7CB4BFB20 @0x7FF7CB4C0FC3/0x7FF7CB4C0FE3:
-    // DESTBLEND(20)=INVSRCALPHA then FILLMODE(8)=SOLID.  No ZENABLE write
-    // here in the original.
-    device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
-    app->ActiveRenderPass() = AccessoryRenderPass::None;
 }
 
 namespace {
@@ -993,95 +895,125 @@ void BindSceneParameters(ID3DXEffect& effect, MMDApp& app, const D3DXMATRIX& fra
     effect.SetMatrix("matRotate", &app.ViewRotationTransform());
 }
 
-} // namespace
+void SetSceneFillMode(MMDApp* app, IDirect3DDevice9* device) {
+    const auto fill = app->WireframeRenderingEnabled() ? D3DFILL_WIREFRAME : D3DFILL_SOLID;
+    device->SetRenderState(D3DRS_FILLMODE, fill);
+}
 
-void RenderModelsEffect(MMDApp* app, const D3DMATRIX& frameWorld) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    ID3DXEffect* effect = sub->effect;
+void BeginModelMaterials(MMDApp* app, D3DRenderer* renderer, ID3DXEffect* effect) {
+    auto* device = renderer->device;
     if (!effect) {
-        RenderModelsFixed(app, frameWorld);
+        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+        SetSceneFillMode(app, device);
+        SetProjectedStencil(renderer, device, false);
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
+        device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
         return;
     }
 
-    DrawPreModelQuads(app, device);
-    DrawGroundGeometry(app, device);
-    BindSceneParameters(*effect, *app, frameWorld);
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    device->SetRenderState(
-        D3DRS_FILLMODE, app->WireframeRenderingEnabled() == 0 ? D3DFILL_SOLID : D3DFILL_WIREFRAME);
-    device->SetRenderState(D3DRS_LIGHTING, TRUE);
-
-    const int accessorySplit = std::max(0, std::min(app->AccessoryRenderSplitOrder(), 255));
-    RenderAccessoriesEffectRange(app, 0, accessorySplit);
-    BeginProjectedShadowPass(sub, device);
-    RenderProjectedGroundShadowPass(app, device, frameWorld);
-    SetProjectedStencil(sub, device, false);
-    device->SetRenderState(
-        D3DRS_FILLMODE, app->WireframeRenderingEnabled() == 0 ? D3DFILL_SOLID : D3DFILL_WIREFRAME);
+    SetProjectedStencil(renderer, device, false);
+    SetSceneFillMode(app, device);
     device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-    device->SetTexture(0, sub->shadowMapTexture);
-    // The leading accessories leave their local projections in the effect.
+    device->SetTexture(0, renderer->shadowMapTexture);
     BindModelProjections(*effect, *app);
     fx::SetBool(effect, "transp", app->state.characterTransparentMode != 0);
     device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+}
 
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        auto* model = ModelInDrawOrder(app, order);
-        if (!model || app->ModelNonDisplayMode() != 0)
-            continue;
-        app->ActiveRenderObject() = model;
-        if (model->shadowEnabled) {
+void DrawOrderedMaterials(MMDApp* app, ID3DXEffect* effect) {
+    const bool capture = !effect && BeginMaterialStateCapture();
+    ForEachModelInDrawOrder(app, [&](mdl::ModelRecord* model) {
+        if (effect && app->ModelNonDisplayMode())
+            return;
+        if (effect && model->shadowEnabled) {
             app->ActiveRenderPass() = AccessoryRenderPass::Effect;
             DrawModelEffectMaterials(app, model);
         } else {
             app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
             DrawModelMaterials(app, model);
         }
-        app->ActiveRenderObject() = nullptr;
+    });
+    if (capture)
+        EndMaterialStateCapture();
+    if (effect) {
+        fx::SetBool(effect, "transp", FALSE);
+        app->Renderer()->device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     }
-    fx::SetBool(effect, "transp", 0);
-    // x64 sub_7FF7CB4C1E60 @0x7FF7CB4C3711: ALPHABLENDENABLE=TRUE is set
-    // before the wireframe gate, so blending stays on when the edge pass
-    // is skipped.  The gate jumps straight to the restore sequence
-    // (@0x7FF7CB4C395D); this preamble has no ZFUNC write - the edge
-    // geometry keeps the LESSEQUAL comparison restored earlier, and the
-    // edge draw itself (sub_7FF7CB4D82A0) sets no comparison state.
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    if (app->WireframeRenderingEnabled() == 0) {
-        app->ActiveRenderPass() = AccessoryRenderPass::ModelOutline;
-        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
-        DrawModelOutlines(app, true);
+}
+
+void DrawOutlinePass(MMDApp* app, IDirect3DDevice9* device, bool useEffect) {
+    if (app->WireframeRenderingEnabled())
+        return;
+    app->ActiveRenderPass() = AccessoryRenderPass::ModelOutline;
+    if (!useEffect) {
+        device->SetTexture(0, nullptr);
+        device->SetRenderState(D3DRS_LIGHTING, FALSE);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     }
-    // Restore sequence, x64 0x7FF7CB4C395D..0x7FF7CB4C3A3C (unconditional;
-    // the wireframe gate enters here directly): CULLMODE=CCW(3),
-    // ZFUNC=LESSEQUAL(4), LIGHTING=TRUE, then the same stage-0 passthrough
-    // reset and wrap samplers as the fixed frame.  No trailing
-    // ALPHABLENDENABLE here - it was already set before the gate.
+    device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CW);
+    if (!useEffect)
+        device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESS);
+    DrawModelOutlines(app, useEffect);
+}
+
+void RestoreAccessoryStates(IDirect3DDevice9* device) {
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
     device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
     device->SetRenderState(D3DRS_LIGHTING, TRUE);
-    device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, 0);
+    device->SetTextureStageState(0, D3DTSS_TEXTURETRANSFORMFLAGS, D3DTTFF_DISABLE);
     device->SetTextureStageState(0, D3DTSS_TEXCOORDINDEX, 0);
     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_WRAP);
     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_WRAP);
-    RenderAccessoriesEffectRange(app, accessorySplit, 255);
-    // Frame tail, x64 sub_7FF7CB4C1E60 @0x7FF7CB4C461F/0x7FF7CB4C463D (after
-    // the accessory-light restore SetLight at 0x7FF7CB4C4601):
-    // DESTBLEND(20)=INVSRCALPHA then FILLMODE(8)=SOLID - the same closing
-    // pair as the fixed frame (0x7FF7CB4C0FC3/0x7FF7CB4C0FE3) - and nothing
-    // else.  The accessory loop (cmp r12d,0FFh @0x7FF7CB4C458C) drops
-    // straight into the light update and the two render states; there is no
-    // trailing shader clear, no SetTexture(0,null) and no texture-stage
-    // teardown anywhere in the tail (2026-09-14 verdict).  The only
-    // SetVertexShader/SetPixelShader(nullptr) pairs of this frame live in
-    // DrawModelOutlines' wireframe-gated fx::End block and the per-accessory
-    // effect tails; the previous port-only cascade teardown is removed.
+}
+
+void DrawSceneObjects(MMDApp* app, const D3DMATRIX& frameWorld, ID3DXEffect* effect) {
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
+    if (!effect) {
+        device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, D3DTSS_TCI_CAMERASPACENORMAL);
+        SetProjectedStencil(renderer, device, false);
+    }
+    DrawPreModelQuads(app, device);
+    DrawGroundGeometry(app, device);
+    if (effect) {
+        BindSceneParameters(*effect, *app, frameWorld);
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    } else {
+        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+    }
+
+    SetSceneFillMode(app, device);
+    device->SetRenderState(D3DRS_LIGHTING, TRUE);
+    const int split = std::clamp(app->AccessoryRenderSplitOrder(), 0, mdl::kAccessorySlotCount);
+    DrawAccessoryRange(app, 0, split, effect, AccessoryLayer::BeforeModels);
+
+    if (!effect)
+        app->ActiveRenderPass() = AccessoryRenderPass::ProjectedGroundShadow;
+    BeginProjectedShadowPass(renderer, device);
+    RenderProjectedGroundShadowPass(app, device, frameWorld);
+    BeginModelMaterials(app, renderer, effect);
+    DrawOrderedMaterials(app, effect);
+    DrawOutlinePass(app, device, effect != nullptr);
+
+    if (!effect)
+        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+    RestoreAccessoryStates(device);
+    DrawAccessoryRange(app, split, mdl::kAccessorySlotCount, effect, AccessoryLayer::AfterModels);
     device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
     app->ActiveRenderPass() = AccessoryRenderPass::None;
+}
+
+} // namespace
+
+void RenderModelsFixed(MMDApp* app, const D3DMATRIX& frameWorld) {
+    DrawSceneObjects(app, frameWorld, nullptr);
+}
+
+void RenderModelsEffect(MMDApp* app, const D3DMATRIX& frameWorld) {
+    DrawSceneObjects(app, frameWorld, app->Renderer()->effect);
 }
 
 namespace {

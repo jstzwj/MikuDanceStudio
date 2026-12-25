@@ -234,49 +234,21 @@ void ComposeCallbackTexture(MMDApp* app,
     DrawFullscreenQuad(device, texture, app->RightViewportVertices());
 }
 
-} // namespace
-
-bool RenderFrameScene(MMDApp* app) {
-    D3DRenderer* sub = app->Renderer();
-    if (sub == nullptr)
-        return false;
-
-    IDirect3DDevice9* device = sub->device;
-    if (device == nullptr)
-        return false;
-
-    const auto frame = SetupFrameWorldTransform(app);
-    UpdateFrameStereo(app);
-    PrepareFrameSpriteOverlay(app); // 0x46BD79, after transform setup
-    const float* world = &frame.world._11;
-
-    // 0x46DB41: the whole block - per-model VB update (inner gate
-    // app+0xA0665 == 0) AND the Clear - runs only when app+0xA0D6C
-    // (messageSeen) != 0; frames without a message leave both untouched.
-    if (app->state.messageSeen == 0)
-        return false;
-    if (app->state.accessoryEditDialogOpen == 0) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = app->ModelSlot(slot);
-            if (model != nullptr)
-                UpdateModelVertexBuffers(app, model, world);
-        }
-    }
-
+bool BeginFrameScene(MMDApp* app, D3DRenderer* renderer) {
+    auto* device = renderer->device;
     DWORD clearFlags = D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER;
-    if (sub->stencilAvailable != 0)
+    if (renderer->stencilAvailable != 0)
         clearFlags |= D3DCLEAR_STENCIL;
-    // x86 0x46DC2D/0x46DC32, x64 0x7FF7CB44A2A2/0x7FF7CB44A2B1:
-    // both backgrounds retain zero alpha, including image-file capture.
     const D3DCOLOR clearColor = app->state.blackBackgroundEnabled != 0
                                     ? D3DCOLOR_ARGB(0, 0, 0, 0)
                                     : D3DCOLOR_ARGB(0, 255, 255, 255);
     mme::ClearScene(app, device, clearFlags, clearColor, 1.0f, 0);
 
     app->state.renderPassCount = 1;
-    if (FAILED(mme::BeginScene(app, device)))
-        return false;
+    return SUCCEEDED(mme::BeginScene(app, device));
+}
 
+void DrawScenePasses(MMDApp* app, const FrameTransforms& frame) {
     if (UseEffectModelRenderer(app))
         RenderShadowMap(app, frame);
 
@@ -288,24 +260,10 @@ bool RenderFrameScene(MMDApp* app) {
         else
             RenderModelsFixed(app, frame.world);
     }
+}
 
-    ComposeSelfShadow(app, sub, device);
-    ComposeCallbackTexture(app, device);
-
-    // 0x46DFDE: mirror the full-size capture RT into the secondary-window
-    // back buffer.  The original reacquires the back buffer after a reset.
-    const bool capturing = app->RecordingWindow() != nullptr;
-    const bool frameReady = !capturing || sub->multisampleAvailable || capture::Downsample(*app);
-    if (frameReady)
-        capture::UpdateAccessoryTexture(*app);
-
-    if (capturing) {
-        const HRESULT hr = mme::EndScene(app, device);
-        DumpAccessoryScreenTexture(app, device);
-        return frameReady && SUCCEEDED(hr);
-    }
-
-    // 0x46E214..0x46E554: accessory-dialog or Bullet collision debug pass.
+void DrawEditorOverlays(MMDApp* app, D3DRenderer* renderer, const float* world) {
+    auto* device = renderer->device;
     if (app->state.rigidBodyDisplayEnabled == 1 || app->FrameCopyOrPhysicsDialog() != 0) {
         device->SetRenderState(D3DRS_LIGHTING, FALSE);
         device->SetTexture(0, nullptr);
@@ -329,11 +287,47 @@ bool RenderFrameScene(MMDApp* app) {
     device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
 
     DrawTextOverlay(app, device);
-    DrawLineOverlay(app, sub, device);
+    DrawLineOverlay(app, renderer, device);
     DrawSpriteOverlay(app, device);
+}
+
+} // namespace
+
+bool RenderFrameScene(MMDApp* app) {
+    auto* renderer = app->Renderer();
+    if (!renderer || !renderer->device)
+        return false;
+
+    const auto frame = SetupFrameWorldTransform(app);
+    UpdateFrameStereo(app);
+    PrepareFrameSpriteOverlay(app);
+    if (!app->MessageSeen())
+        return false;
+
+    const float* world = &frame.world._11;
+    if (!app->state.accessoryEditDialogOpen) {
+        for (int slot = 0; slot < kModelSlotCount; ++slot)
+            if (auto* model = app->ModelSlot(slot))
+                UpdateModelVertexBuffers(app, model, world);
+    }
+
+    if (!BeginFrameScene(app, renderer))
+        return false;
+    auto* device = renderer->device;
+    DrawScenePasses(app, frame);
+    ComposeSelfShadow(app, renderer, device);
+    ComposeCallbackTexture(app, device);
+
+    const bool capturing = app->RecordingWindow() != nullptr;
+    const bool frameReady = !capturing || renderer->multisampleAvailable || capture::Downsample(*app);
+    if (frameReady)
+        capture::UpdateAccessoryTexture(*app);
+    if (!capturing)
+        DrawEditorOverlays(app, renderer, world);
+
     const HRESULT hr = mme::EndScene(app, device);
     DumpAccessoryScreenTexture(app, device);
-    return SUCCEEDED(hr);
+    return frameReady && SUCCEEDED(hr);
 }
 
 } // namespace mikudancestudio

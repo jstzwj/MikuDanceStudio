@@ -28,6 +28,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../model/material_texture.hpp"
 #include "texture_stages.hpp"
+#include "accessory_render.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -192,7 +193,7 @@ IDirect3DTexture9* AccessoryScreenTexture(MMDApp* app) {
 }
 
 mdl::AccessoryRecord* FindAccessoryByOrder(MMDApp* app, int order) {
-    for (int slot = 0; slot < 255; ++slot) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
         mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
         if (accessory != nullptr && accessory->order == order)
             return accessory;
@@ -205,7 +206,7 @@ void SetAccessoryLight(MMDApp* app, IDirect3DDevice9* device, bool accessoryPass
     light.Diffuse.r = accessoryPass ? 10.0f : 0.0f;
     light.Diffuse.g = accessoryPass ? 10.0f : 0.0f;
     light.Diffuse.b = accessoryPass ? 10.0f : 0.0f;
-    const float delta = accessoryPass ? -0.300000011920929f : 0.300000011920929f;
+    const float delta = accessoryPass ? -0.3f : 0.3f;
     light.Ambient.r += delta;
     light.Ambient.g += delta;
     light.Ambient.b += delta;
@@ -230,7 +231,7 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
     device->SetRenderState(D3DRS_DESTBLEND, !projectedGroundShadow && accessory->additiveBlend != 0
                                                 ? D3DBLEND_ONE
                                                 : D3DBLEND_INVSRCALPHA);
-    device->SetRenderState(static_cast<D3DRENDERSTATETYPE>(143), TRUE);
+    device->SetRenderState(D3DRS_NORMALIZENORMALS, TRUE);
 
     const DWORD count = accessory->materialCount;
     auto* materials = accessory->materials;
@@ -238,7 +239,7 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
     if (projectedGroundShadow) {
         D3DMATERIAL9 shadow{};
         const float gray = app->ProjectedShadowAmbientIntensity();
-        shadow.Diffuse.a = 0.699999988079071f;
+        shadow.Diffuse.a = 0.7f;
         shadow.Ambient.r = gray;
         shadow.Ambient.g = gray;
         shadow.Ambient.b = gray;
@@ -267,7 +268,7 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
     accessory->currentMaterial = -1;
     // 0x4C50FD..0x4C5141: color write off, world restore - and no texture
     // unbinding (the original leaves the last bindings in place).
-    device->SetRenderState(static_cast<D3DRENDERSTATETYPE>(143), FALSE);
+    device->SetRenderState(D3DRS_NORMALIZENORMALS, FALSE);
     device->SetTransform(D3DTS_WORLD, &base);
 }
 
@@ -547,9 +548,9 @@ void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
     if (app == nullptr || path == nullptr)
         return;
     int slot = 0;
-    while (slot < 255 && app->AccessorySlot(slot) != nullptr)
+    while (slot < mdl::kAccessorySlotCount && app->AccessorySlot(slot) != nullptr)
         ++slot;
-    if (slot >= 255) {
+    if (slot >= mdl::kAccessorySlotCount) {
         app->state.enterKeyState = 1;
         static const char kJpAccLimit[] = "\x92\xc7\x89\xc1\x82\xc5\x82\xab\x82\xe9\x83\x41\x83\x4e"
                                           "\x83\x5a\x83\x54\x83\x8a\x82\xcc\x8d\xc5\x91\xe5\x90\x94"
@@ -558,7 +559,8 @@ void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
             "\x83\x41\x83\x4e\x83\x5a\x83\x54\x83\x8a\x93\xc7\x8d\x9e"; // Load accessory
         const bool english = app->EnglishUI() != 0;
         char text[256];
-        sprintf_s(text, english ? "You cannot add accessory over %d" : kJpAccLimit, 255);
+        sprintf_s(text, english ? "You cannot add accessory over %d" : kJpAccLimit,
+                  mdl::kAccessorySlotCount);
         MessageBoxA(static_cast<HWND>(app->Hwnd()), text, english ? "load accessory" : kJpAccTitle,
                     MB_OK);
         return;
@@ -627,27 +629,103 @@ void LoadAccessoryFile(const wchar_t* path) { // 0x460B30
     InvalidateSelectionReadouts(app);
 }
 
-void RenderAccessoriesFixed(MMDApp* app) { // 0x4C4A10
-    RenderAccessoriesFixedRange(app, 0, 255);
+namespace {
+
+void RenderAccessoryEffectOne(MMDApp* app, mdl::AccessoryRecord* accessory, ID3DXEffect* effect) {
+    auto* sub = app->Renderer();
+    auto* device = sub->device;
+    const D3DLIGHT9& light = app->SceneLight();
+    const float edgeFactor = app->ProjectedShadowAmbientIntensity();
+    device->SetTexture(0, sub->shadowMapTexture);
+    device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
+    BindAccessoryTransforms(*effect, *app, *accessory);
+    device->SetRenderState(D3DRS_DESTBLEND,
+                           accessory->additiveBlend != 0 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
+
+    const DWORD count = accessory->materialCount;
+    auto* materials = accessory->materials;
+    accessory->currentMaterial = -1;
+    for (DWORD i = 0; i < count; ++i) {
+        ++accessory->currentMaterial;
+        const auto* material = &materials[i];
+        device->SetMaterial(material);
+        float edge[4] = {
+            (material->Ambient.r * light.Ambient.r + material->Emissive.r) * edgeFactor,
+            (material->Ambient.g * light.Ambient.g + material->Emissive.g) * edgeFactor,
+            (material->Ambient.b * light.Ambient.b + material->Emissive.b) * edgeFactor,
+            material->Diffuse.a * accessory->opacity};
+        float specular[4] = {material->Specular.r * light.Specular.r,
+                             material->Specular.g * light.Specular.g,
+                             material->Specular.b * light.Specular.b, material->Power};
+        if (specular[3] == 0.0f)
+            specular[3] = 0.1f;
+        float diffuse[4] = {material->Diffuse.r * light.Diffuse.r,
+                            material->Diffuse.g * light.Diffuse.g,
+                            material->Diffuse.b * light.Diffuse.b, 1.0f};
+        fx::SetFloatArray(effect, "EgColor", edge, 4);
+        fx::SetFloatArray(effect, "SpcColor", specular, 4);
+        fx::SetFloatArray(effect, "DifColor", diffuse, 4);
+        SelectEffectTechnique(accessory, sub, device, effect, i, AccessoryScreenTexture(app));
+        fx::Begin(effect);
+        fx::BeginPass(effect);
+        mme::DrawAccessorySubset(app, accessory, i);
+        fx::EndPass(effect);
+        fx::End(effect);
+    }
+    accessory->currentMaterial = -1;
+    device->SetVertexShader(nullptr);
+    device->SetPixelShader(nullptr);
 }
 
-void RenderAccessoriesFixedRange(MMDApp* app, int firstOrder, int lastOrder) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    if (device == nullptr)
+} // namespace
+
+void DrawAccessoryRange(MMDApp* app, int firstOrder, int lastOrder, ID3DXEffect* effect,
+                        AccessoryLayer layer) {
+    auto* device = app->Renderer()->device;
+    if (!device)
         return;
-    app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+
+    if (!effect)
+        app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+    if (layer == AccessoryLayer::Standalone || (!effect && layer == AccessoryLayer::AfterModels))
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     SetAccessoryLight(app, device, true);
+    if (!effect && layer == AccessoryLayer::BeforeModels)
+        device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+
     for (int order = firstOrder; order < lastOrder; ++order) {
-        mdl::AccessoryRecord* accessory = FindAccessoryByOrder(app, order);
-        if (accessory == nullptr || accessory->visible == 0)
+        auto* accessory = FindAccessoryByOrder(app, order);
+        if (!accessory || !accessory->visible)
             continue;
+
         app->ActiveRenderObject() = accessory;
-        RenderAccessoryFixedOne(app, accessory, false);
+        if (effect && accessory->shadowEnabled) {
+            app->ActiveRenderPass() = AccessoryRenderPass::Effect;
+            RenderAccessoryEffectOne(app, accessory, effect);
+        } else {
+            app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+            RenderAccessoryFixedOne(app, accessory, false);
+        }
         app->ActiveRenderObject() = nullptr;
     }
     SetAccessoryLight(app, device, false);
+}
+
+void RenderAccessoriesFixed(MMDApp* app) {
+    RenderAccessoriesFixedRange(app, 0, mdl::kAccessorySlotCount);
+}
+
+void RenderAccessoriesFixedRange(MMDApp* app, int firstOrder, int lastOrder) {
+    DrawAccessoryRange(app, firstOrder, lastOrder, nullptr, AccessoryLayer::Standalone);
+}
+
+void RenderAccessoriesEffect(MMDApp* app) {
+    RenderAccessoriesEffectRange(app, 0, mdl::kAccessorySlotCount);
+}
+
+void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
+    if (auto* effect = app->Renderer()->effect)
+        DrawAccessoryRange(app, firstOrder, lastOrder, effect, AccessoryLayer::Standalone);
 }
 
 void RenderAccessoriesProjectedGroundShadowGeometry(MMDApp* app) {
@@ -656,7 +734,7 @@ void RenderAccessoriesProjectedGroundShadowGeometry(MMDApp* app) {
     if (device == nullptr)
         return;
     app->ActiveRenderPass() = AccessoryRenderPass::ProjectedGroundShadow;
-    for (int slot = 0; slot < 255; ++slot) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
         mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
         if (accessory == nullptr)
             continue;
@@ -680,7 +758,7 @@ void RenderAccessoriesShadow(MMDApp* app) {
     ID3DXEffect* effect = sub->effect;
     if (device == nullptr || effect == nullptr)
         return;
-    for (int slot = 0; slot < 255; ++slot) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
         mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
         if (accessory == nullptr || accessory->visible == 0 || accessory->shadowEnabled == 0 ||
             accessory->additiveBlend != 0)
@@ -709,86 +787,6 @@ void RenderAccessoriesShadow(MMDApp* app) {
         accessory->currentMaterial = -1;
         app->ActiveRenderObject() = nullptr;
     }
-}
-
-void RenderAccessoriesEffect(MMDApp* app) { // 0x4C55C0
-    RenderAccessoriesEffectRange(app, 0, 255);
-}
-
-void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    ID3DXEffect* effect = sub->effect;
-    if (device == nullptr || effect == nullptr)
-        return;
-    const D3DLIGHT9& light = app->SceneLight();
-    // 0x4C593B..0x4C594F: the effect accessory renderer does not feed the
-    // raw ambient/emissive sum to EgColor.  Its RGB channels are attenuated
-    // by app+0xA0CF0 (the projected/self-shadow colour factor copied into
-    // the caller's stack immediately before sub_4C55C0).  Omitting this
-    // factor makes additive light meshes and screen/reflection accessories
-    // accumulate far too brightly, which is especially obvious in the
-    // recursive mirror of sample_v2.pmm.
-    const float edgeFactor = app->ProjectedShadowAmbientIntensity();
-    device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    SetAccessoryLight(app, device, true);
-    for (int order = firstOrder; order < lastOrder; ++order) {
-        mdl::AccessoryRecord* accessory = FindAccessoryByOrder(app, order);
-        if (accessory == nullptr || accessory->visible == 0)
-            continue;
-        app->ActiveRenderObject() = accessory;
-        if (accessory->shadowEnabled == 0) {
-            app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
-            RenderAccessoryFixedOne(app, accessory, false);
-            app->ActiveRenderObject() = nullptr;
-            continue;
-        }
-        app->ActiveRenderPass() = AccessoryRenderPass::Effect;
-        device->SetTexture(0, sub->shadowMapTexture);
-        device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-        BindAccessoryTransforms(*effect, *app, *accessory);
-        device->SetRenderState(D3DRS_DESTBLEND,
-                               accessory->additiveBlend != 0 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
-
-        const DWORD count = accessory->materialCount;
-        auto* materials = accessory->materials;
-        accessory->currentMaterial = -1;
-        for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
-            const auto* material = &materials[i];
-            // RVA DE337..DE34F passes the stored material unchanged; opacity belongs
-            // to EgColor.a, including when MME captures the device material.
-            device->SetMaterial(material);
-            float edge[4] = {
-                (material->Ambient.r * light.Ambient.r + material->Emissive.r) * edgeFactor,
-                (material->Ambient.g * light.Ambient.g + material->Emissive.g) * edgeFactor,
-                (material->Ambient.b * light.Ambient.b + material->Emissive.b) * edgeFactor,
-                material->Diffuse.a * accessory->opacity};
-            float specular[4] = {material->Specular.r * light.Specular.r,
-                                 material->Specular.g * light.Specular.g,
-                                 material->Specular.b * light.Specular.b, material->Power};
-            if (specular[3] == 0.0f)
-                specular[3] = 0.1f;
-            // RVA DE474..DE4B8 uses D3DLIGHT9::Diffuse (+4), not Ambient (+36).
-            float diffuse[4] = {material->Diffuse.r * light.Diffuse.r,
-                                material->Diffuse.g * light.Diffuse.g,
-                                material->Diffuse.b * light.Diffuse.b, 1.0f};
-            fx::SetFloatArray(effect, "EgColor", edge, 4);
-            fx::SetFloatArray(effect, "SpcColor", specular, 4);
-            fx::SetFloatArray(effect, "DifColor", diffuse, 4);
-            SelectEffectTechnique(accessory, sub, device, effect, i, AccessoryScreenTexture(app));
-            fx::Begin(effect);
-            fx::BeginPass(effect);
-            mme::DrawAccessorySubset(app, accessory, i);
-            fx::EndPass(effect);
-            fx::End(effect);
-        }
-        accessory->currentMaterial = -1;
-        device->SetVertexShader(nullptr);
-        device->SetPixelShader(nullptr);
-        app->ActiveRenderObject() = nullptr;
-    }
-    SetAccessoryLight(app, device, false);
 }
 
 } // namespace mikudancestudio
