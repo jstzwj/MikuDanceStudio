@@ -79,7 +79,7 @@ void CheckAvi(const std::filesystem::path& path, bool stereo) {
     AVIStreamRelease(stream);
 }
 
-enum class RecordingCase { Windowed, CancelWindowed, Stereo };
+enum class RecordingCase { Windowed, CancelBeforeFirstFrame, CancelWindowed, CancelDuringDrain, Stereo };
 
 LRESULT CALLBACK AnswerRecordingDialog(int code, WPARAM window, LPARAM data) {
     HWND dialog = reinterpret_cast<HWND>(window);
@@ -115,13 +115,30 @@ void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
         Check(device.colorCreates == creates && device.binds == binds + 1,
               "rebind cached recording surface");
     }
-    auto* push = static_cast<IPushSource*>(recorder.framePush);
+    auto* push = recorder.framePush;
     Check(push && renderer.captureSurface && !renderer.multisampleAvailable, "recording start");
+    Check(app.state.recordPlaybackStartPending && !app.FrameStepPlayback(),
+          "the first preview precedes submission");
+    if (recording == RecordingCase::CancelBeforeFirstFrame) {
+        SendMessageW(app.RecordingWindow(), WM_CLOSE, 0, 0);
+        Check(!app.state.recordPlaybackStartPending && !app.FrameStepPlayback() &&
+                  !app.PlaybackActive() && !app.RecordingWindow() && !recorder.framePush &&
+                  app.CurrentFrame() == app.state.recordSavedFrame,
+              "closing the initial preview cancels the pending start");
+        app.Recorder() = nullptr;
+        app.RecordingCompletionFlag() = nullptr;
+        return;
+    }
+    BeginAviPlayback(app);
+    Check(app.FrameStepPlayback() && app.PlaybackActive() && !app.state.recordPlaybackStartPending &&
+              app.CurrentFrame() == app.state.recordSavedFrame && app.state.recordedFrameCount == 0,
+          "playback starts with the saved editing frame");
     IDirect3DSurface9* bound = nullptr;
     Check(device.GetRenderTarget(0, &bound) == D3D_OK && bound == renderer.captureSurface,
           "capture surface bound at slot zero");
     bound->Release();
     Check(!app.CaptureReadbackPixels(), "no pixel buffer before the first readback");
+    app.state.messageSeen = 1;
     const std::uint8_t* firstFrame = nullptr;
     for (int frame = 0; frame < 2; ++frame) {
         device.frame = frame;
@@ -136,8 +153,12 @@ void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
             back->Release();
         }
         Check(RecordingReadbackPass(&app), "submit recording frame");
-        if (frame == 0)
+        if (frame == 0) {
             firstFrame = app.CaptureReadbackPixels();
+            PlaybackCatchup(&app, 0);
+            Check(app.state.recordedFrameCount == 1 && app.FrameStepPlayback(),
+                  "the end frame is included");
+        }
         Check(firstFrame && firstFrame == app.CaptureReadbackPixels(),
               "reuse the pixel buffer across frames");
     }
@@ -152,10 +173,23 @@ void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
     } else if (recording == RecordingCase::CancelWindowed) {
         SendMessageW(app.RecordingWindow(), WM_KEYDOWN, VK_ESCAPE, 0);
     } else {
-        FinishAviRecord(&app);
+        if (recording == RecordingCase::CancelDuringDrain) {
+            // An unconnected source holds its frame until the posted close is dispatched.
+            TeardownDShowGraph(&recorder);
+            Check(SUCCEEDED(CoCreateInstance(kMmdxShowClsid, nullptr, CLSCTX_INPROC_SERVER,
+                                             IID_PPV_ARGS(&recorder.framePush))),
+                  "create a source without a downstream consumer");
+            Check(recorder.framePush->StartStreaming(reinterpret_cast<DWORD_PTR>(firstFrame)) == S_OK &&
+                      recorder.framePush->GetStreamingState(&ready) == S_OK && !ready,
+                  "the last submitted frame is still pending");
+            Check(PostMessageW(app.RecordingWindow(), WM_CLOSE, 0, 0), "cancel during drain");
+        }
+        PlaybackCatchup(&app, 0);
     }
-    Check(!app.CaptureReadbackPixels() && !recorder.framePush && !app.RecordingWindow(),
-          "ending the recording releases its pixel buffer and graph");
+    Check(!app.CaptureReadbackPixels() && !app.CaptureRenderTarget() &&
+              !app.CaptureSystemSurface() && !recorder.framePush && !app.RecordingWindow() &&
+              !app.PlaybackActive() && !app.FrameStepPlayback() && !app.state.recordPlaybackStartPending,
+          "ending the recording releases the graph, readback resources and playback state");
     app.Hwnd() = f.window;
     app.Recorder() = nullptr;
     app.RecordingCompletionFlag() = nullptr;
@@ -255,13 +289,13 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
         Check(renderer.multisampleAvailable && !renderer.captureSurface && device.binds == 0 &&
                   device.colorCreates == 1,
               "failed allocation selects the back-buffer path");
-        DestroyWindow(app.RecordingWindow());
+        Check(!app.RecordingWindow(), "failed graph startup closes the recording window");
     }
     renderer.multisampleAvailable = 0;
     StartAviRecordWindow(&app);
-    Check(renderer.captureSurface && device.colorCreates == 2 && device.binds == 1,
-          "allocate and bind recording target");
-    DestroyWindow(app.RecordingWindow());
+    Check(renderer.captureSurface && device.colorCreates == 2 && device.binds == 2 &&
+              !app.RecordingWindow() && !app.state.recordPlaybackStartPending,
+          "failed startup restores the back buffer and keeps the reusable capture target");
 
     const auto exe = f.directory / L"MikuDanceStudio.exe";
     std::filesystem::copy_file(appExe, exe);
@@ -277,8 +311,14 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
     Check(handle != INVALID_HANDLE_VALUE && ActivateActCtx(handle, &cookie), "app COM manifest");
     Check(SUCCEEDED(CoInitialize(nullptr)), "COM initialization");
     AVIFileInit();
+    app.CurrentFrame() = 12;
+    app.EditMode() = ViewportEditMode::BoneBox;
+    Record(f, device, RecordingCase::CancelBeforeFirstFrame);
     Record(f, device, RecordingCase::Windowed);
+    Check(!app.AviBackgroundTexture() && !dialogs,
+          "bone selection does not activate background video when stopping");
     Record(f, device, RecordingCase::CancelWindowed);
+    Record(f, device, RecordingCase::CancelDuringDrain);
     RecordWithWave(f, device);
     Record(f, device, RecordingCase::Stereo);
     AVIFileExit();

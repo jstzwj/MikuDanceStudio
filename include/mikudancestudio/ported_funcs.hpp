@@ -213,7 +213,7 @@ void StartAviRecordWindow(MMDApp*);                     // VA 0x0045E820
 void StartAviRecordFullscreen(MMDApp*);                 // VA 0x00464760
 void ApplyFullscreenWindowState(MMDApp*);               // VA 0x004629D0
                                                         // (fullscreen enter/restore window mgr)
-void KickRecordPhysics(MMDApp*);                        // VA 0x00401BD0 physics kick
+void BeginAviPlayback(MMDApp& app);
 void HandleHScroll(HWND control, WPARAM scroll);
 void HandleVScroll(HWND control, WPARAM scroll);
 HBRUSH ControlBackgroundBrush(HWND control);

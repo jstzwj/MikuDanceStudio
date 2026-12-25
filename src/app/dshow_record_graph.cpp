@@ -68,17 +68,8 @@
 
 namespace mikudancestudio {
 
-// Defined in src/app/shutdown_cleanup.cpp (drain + release run).
-
 namespace {
 
-// ---- GUIDs pinned from the original .rdata -------------------------------
-// 0x529848: MMDxShow push-source CLSID (Data_MMDxShow.dll)
-const GUID kMmdxShowClsid = {
-    0x2f1713b8, 0xdd1f, 0x4186, {0x93, 0xbe, 0xfd, 0xa5, 0x0b, 0xf6, 0x87, 0xc7}};
-// 0x529980: MMDxShow frame-push interface (ECFAB031-...)
-const GUID kIidPushSource = {
-    0xecfab031, 0x72ba, 0x4120, {0xb9, 0xf7, 0x8a, 0x3d, 0x5f, 0xd3, 0x8d, 0xec}};
 // 0x53CEE0: MEDIASUBTYPE_ARGB32 (byte-identical to the baseclasses
 // constant; x64 copy at 0x7FF7CB549E28).  Fed to ISampleGrabber::
 // SetMediaType unconditionally (x64 0x7FF7CB42ADC5).
@@ -335,8 +326,7 @@ void RebindCodecOnComboChange(DShowRecorder* rec, int sel, HWND hButton, char en
 
     IPushSource* push = nullptr;
     if (source != nullptr)
-        source->QueryInterface(kIidPushSource,
-                               reinterpret_cast<void**>(&push)); // 0x409FE3
+        source->QueryInterface(IID_PPV_ARGS(&push));
     if (push != nullptr) {
         // 0x409730's 10x10 ARGB probe config (40 bytes: 0x28/10/10/
         // 0x00200001/0/400) at a nominal 30 fps.
@@ -463,8 +453,9 @@ void ShowCodecConfigDialog(DShowRecorder* rec, HWND hDlg) {
 //      put_InterleaveTimes(1s/0.75s)
 //   9. IMediaEvent -> [23], IMediaControl -> [17], Run
 // =========================================================================//
-bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, void* outPath,
-                         void* config, float fps, const wchar_t* wavPath, float seconds) {
+bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, const wchar_t* outPath,
+                         const BITMAPINFOHEADER& format, float fps, const wchar_t* wavPath,
+                         float seconds) {
     ReleaseCom(rec->compressorInput);
     ReleaseCom(rec->sourceOutput);
     ReleaseCom(rec->videoSource);
@@ -506,7 +497,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
 
     // 2: frame-push handshake
     IPushSource* push = nullptr;
-    if (source->QueryInterface(kIidPushSource, reinterpret_cast<void**>(&push)) < 0) {
+    if (FAILED(source->QueryInterface(IID_PPV_ARGS(&push)))) {
         MessageBoxA(hwnd,
                     english ? "Could not get DIB Sequential source filter "
                               "interface."
@@ -528,7 +519,10 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
         TeardownDShowGraph(rec);
         return false;
     }
-    push->SetBitmapInfo(config, 40, fps); // SetBitmapInfo
+    if (FAILED(push->SetBitmapInfo(&format, sizeof format, fps))) {
+        TeardownDShowGraph(rec);
+        return false;
+    }
 
     // 3: SampleGrabber with the video media type
     if (CoCreateInstance(kClsidSampleGrabber, nullptr, CLSCTX_INPROC, IID_IBaseFilter,
@@ -592,8 +586,7 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
         TeardownDShowGraph(rec);
         return false;
     }
-    if (builder->SetOutputFileName(&MEDIASUBTYPE_Avi, static_cast<LPCOLESTR>(outPath), &rec->aviMux,
-                                   &rec->fileWriter) < 0) {
+    if (builder->SetOutputFileName(&MEDIASUBTYPE_Avi, outPath, &rec->aviMux, &rec->fileWriter) < 0) {
         MessageBoxA(hwnd, english ? "Cannot set up MUX and File Writer" : JP_MUX, "DirectShow", 0);
         builder->Release();
         TeardownDShowGraph(rec);
@@ -759,12 +752,16 @@ bool BuildRecordingGraph(DShowRecorder* rec, HWND hwnd, unsigned char english, v
         return false;
     }
 
-    // 8: event sink, control interface, run
-    graph->QueryInterface(IID_IMediaEvent, reinterpret_cast<void**>(&rec->mediaEvent));
-    graph->QueryInterface(IID_IMediaControl, reinterpret_cast<void**>(&rec->mediaControl));
-    IMediaControl* control = rec->mediaControl;
-    if (control != nullptr)
-        control->Run(); // 0x40A646
+    // Only a running graph can deliver a completion event during teardown.
+    IMediaEvent* events = nullptr;
+    if (FAILED(graph->QueryInterface(IID_PPV_ARGS(&events))) ||
+        FAILED(graph->QueryInterface(IID_PPV_ARGS(&rec->mediaControl))) ||
+        FAILED(rec->mediaControl->Run())) {
+        ReleaseCom(events);
+        TeardownDShowGraph(rec);
+        return false;
+    }
+    rec->mediaEvent = events;
     return true;
 }
 

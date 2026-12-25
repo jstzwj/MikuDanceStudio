@@ -93,46 +93,21 @@ void AdvanceRecordingCounter(MMDApp& app) {
 }
 
 void FrameStepBeyondEnd(MMDApp* app) {
-    auto& s = *app;
-    DShowRecorder* recorder = s.Recorder();
-    IPushSource* push =
-        recorder != nullptr ? static_cast<IPushSource*>(recorder->framePush) : nullptr;
-    unsigned char* flagPtr = s.RecordingCompletionFlag();
-
-    auto capture = [&]() -> long {
-#ifdef MIKUDANCESTUDIO_DIAG
-        static int capCount = 0;
-#endif
-        if (push == nullptr)
-            return 0;
-
-#ifdef MIKUDANCESTUDIO_DIAG
-        if (getenv("MIKUDANCESTUDIO_TRACE_REC")) {
-            if (++capCount <= 5 || capCount % 60 == 0) {
-                FILE* tf = fopen(getenv("MIKUDANCESTUDIO_TRACE_REC"), "a");
-                if (tf) {
-                    fprintf(tf, "capture#%d push=%p flag=%d\n", capCount, static_cast<void*>(push),
-                            (int)*flagPtr);
-                    fclose(tf);
-                }
+    auto* recorder = app->Recorder();
+    auto* push = recorder ? recorder->framePush : nullptr;
+    auto* complete = app->RecordingCompletionFlag();
+    if (push && complete) {
+        while (push->GetStreamingState(complete) == S_OK && !*complete) {
+            MSG message;
+            while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&message);
+                DispatchMessageA(&message);
+                // Esc or WM_CLOSE can finish recording and release the source.
+                if (!app->FrameStepPlayback())
+                    return;
             }
+            Sleep(1);
         }
-#endif
-        return push->GetStreamingState(flagPtr);
-    };
-
-    capture();
-    while (*flagPtr == 0) {
-        if (push == nullptr)
-            break;
-        if (capture() == static_cast<long>(0x80004005))
-            break;
-        MSG msg;
-        while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
-            TranslateMessage(&msg);
-            DispatchMessageA(&msg);
-        }
-        Sleep(1);
     }
     Sleep(500);
     FinishAviRecord(app);

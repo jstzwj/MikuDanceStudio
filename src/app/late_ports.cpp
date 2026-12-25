@@ -4,7 +4,6 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
-#include <mmsystem.h> // timeEndPeriod
 
 #include <cstdint>
 #include <cstdio>
@@ -14,89 +13,8 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
-
-// ---------------------------------------------------------------------------
-// VA 0x00464A00 - FinishAviRecord: recording-wait epilogue (called at 0x46F122
-// after the frame-step wait finishes, from RecWndProc's IDYES and the AVI
-// dump flow).  Full port:
-//   timeEndPeriod(1); stop-playback restore (0x4341E0); the 0x9EDD4 flag
-//   byte poke; TeardownDShowGraph (0x409320) on the recorder at +0xA06C0;
-//   lazy GetBackBuffer refetch (vtable +0x48) and SetRenderTarget(0, bb)
-//   when the wrapper byte +0x1D4F8 == 0 (vtable +0x94); the separate-window
-//   branch (byte 0xA0B41): clear 0x9FE74, ApplyFullscreenWindowState fullscreen restore,
-//   PostDeviceReset, clear 0xA0B41 - else the device-vs-window size check
-//   (adopt window size + PostDeviceReset) and DestroyWindow of the wait
-//   window 0xA0D24; enable control 408; viewport refresh (0x42C810) +
-//   0x432FA0 + PostViewRefresh; Release() the two COM objects at
-//   650120/650124; free the buffer at 652084; ShowWindow(SW_SHOW) the main
-//   and separate windows when the 0xA0B41 dialog was not up.
-// ---------------------------------------------------------------------------
-void FinishAviRecord(MMDApp* app) {
-    auto& s = *app;
-    timeEndPeriod(1);                                  // 0x464A07
-    s.state.playbackActive = 0;                        // 0x464A11
-    StopPlayback(app);                                 // 0x464A17
-    unsigned char* flag = s.RecordingCompletionFlag(); // 0x464A1C
-    s.state.frameStepPlayback = 0;                     // 0x464A22
-    if (flag != nullptr)
-        *flag = 1;                    // 0x464A28
-    TeardownDShowGraph(s.Recorder()); // 0x464A31
-    D3DRenderer* r = s.Renderer();
-    if (r != nullptr) {
-        IDirect3DDevice9* device = r->device; // 0x1D4E0
-        IDirect3DSurface9** backBuffer = &r->backbufferSurface;
-        if (*backBuffer == nullptr) // 0x464A3C
-            device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO,
-                                  backBuffer); // 0x464A5A
-        if (r->multisampleAvailable == 0)
-            device->SetRenderTarget(0, *backBuffer); // 0x464A81
-    }
-    if (s.state.aviStereoOutput != 0) {  // 0xA0D61
-        s.state.fullscreenMode = 0;      // 0x464B0B
-        ApplyFullscreenWindowState(app); // 0x464B11
-        PostDeviceReset(app);            // 0x464B18
-        s.state.aviStereoOutput = 0;     // 0x464B1D
-    } else {
-        const std::int32_t winW = s.state.recRTW;
-        const std::int32_t winH = s.state.recRTH;
-        if (r != nullptr && (r->screenWidth > winW || r->screenHeight > winH)) {
-            r->presentParameters.BackBufferWidth = winW;  // 0x1D4FC
-            r->presentParameters.BackBufferHeight = winH; // 0x1D500
-            r->screenWidth = winW;                        // 0x1D4E4
-            r->screenHeight = winH;                       // 0x1D4E8
-            PostDeviceReset(app);                         // 0x464AF5
-        }
-        DestroyWindow(s.RecordingWindow()); // 0x464B01
-    }
-    s.RecordingWindow() = nullptr;                                                // 0x464B31
-    EnableWindow(GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPlayButton), 1); // 0x464B3E
-    RefreshMainWindowViewport(app);                                               // 0x464B46
-    RefreshAfterFrameApply(app);                                                  // 0x464B4D
-    PostViewRefresh(app);                                                         // 0x464B54
-    if (IDirect3DSurface9* com = s.CaptureRenderTarget()) {                       // 0x464B69
-        com->Release();
-        s.CaptureRenderTarget() = nullptr;
-    }
-    if (IDirect3DSurface9* com = s.CaptureSystemSurface()) { // 0x464B81
-        com->Release();
-        s.CaptureSystemSurface() = nullptr;
-    }
-    s.ReleaseCaptureReadbackPixels();
-    if (s.state.aviStereoOutput == 0) {                   // 0x464BA2
-        ShowWindow(static_cast<HWND>(s.Hwnd()), SW_SHOW); // 5
-        HWND separate = s.FloatingWindow();
-        if (separate != nullptr)
-            ShowWindow(separate, SW_SHOW); // 0x464BC8
-    }
-}
-
-// StopPlayback (0x4341E0 stop playback) and the 0x4C2760/4C34A0
-// audio-timer helpers are defined further below (400-family). 0x463640
-// (edit commit) is ported in src/window/ui_edit_commit.cpp; 0x4C2680/
-// 0x4C2A00/0x4C2B80 live in ui_refresh.cpp / ui_timeline_gfx.cpp.
 
 // VA 0x0042A110 - model count query behind ExpGetPmdNum.  Original walks the
 // 100-slot model array at +0x780 in an unrolled 20x5 loop counting non-null

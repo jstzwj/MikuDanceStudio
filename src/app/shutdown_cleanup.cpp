@@ -201,56 +201,34 @@ void DisposeRenderSubsystem(D3DRenderer* sub) {
 
 } // namespace
 
-// ===========================================================================
-// VA 0x00409320 - TeardownDShowGraph  (original: sub_409320, __thiscall)
-// ===========================================================================
-// this = the 0x6C recorder object allocated at app+0xA06C0 (see
-// src/app/dshow_record_graph.cpp for the full member map; dword indices
-// this[n] = byte offset 4*n).  Runs only when a graph was built.
-//   * this[26] (MMDxShow frame-push interface): vtable+24 call
-//   * if this[23] (IMediaEvent) exists: GetEvent/FreeEventParams spin
-//     (vtable+32 / +48) until an event code in 1..3 (EC_COMPLETE ..
-//     EC_ERRORABORT) arrives, pumping PeekMessage/Translate/Dispatch
-//     meanwhile; then this[17] (IMediaControl) vtable+36 (Stop)
-//   * Release() (vtable+8) and null, in the original's exact order, over
-//     this[23],[17],[20],[21],[22],[19],[18],[17] (again),[16],[15],[14],
-//     [13],[12],[11],[10],[9],[8],[7],[6],[5],[26],[4],[3],[1],[0];
-//     free(this[2]) between [3] and [1].
-// At mikudancestudio:: scope (not the anonymous namespace above) because the graph
-// builder in src/app/dshow_record_graph.cpp tears down on every failure
-// path exactly like the original.
-// =========================================================================//
 void TeardownDShowGraph(DShowRecorder* rec) {
-    // 0x409327: MMDxShow frame-push interface, vtable slot +24
-    if (IPushSource* push = static_cast<IPushSource*>(rec->framePush)) // this[26]
-        push->BeginStreaming();
+    if (rec->framePush)
+        rec->framePush->BeginStreaming();
 
-    IMediaEvent* mediaEvent = rec->mediaEvent; // this[23]
-    if (mediaEvent != nullptr) {
-        // 0x40936C: GetEvent(&code,&p1,&p2,0) / 0x409386: FreeEventParams
-        long code = 0;
-        LONG_PTR param1 = 0;
-        LONG_PTR param2 = 0;
-        char done = 0;
-        do {
-            mediaEvent->GetEvent(&code, &param1, &param2, 0);  // +32
-            mediaEvent->FreeEventParams(code, param1, param2); // +48
-            if (code > 0 && code <= 3)
-                done = 1; // 0x409395
-            MSG msg;      // 0x4093A4
+    // End-of-stream is asynchronous. Keep dispatching window messages until
+    // the mux has written the AVI index or the graph reports an abort.
+    if (auto* events = rec->mediaEvent) {
+        for (;;) {
+            long code = 0;
+            LONG_PTR param1 = 0, param2 = 0;
+            const HRESULT hr = events->GetEvent(&code, &param1, &param2, 1);
+            if (hr == S_OK)
+                events->FreeEventParams(code, param1, param2);
+            else if (hr != E_ABORT)
+                break;
+
+            MSG msg;
             while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&msg);
                 DispatchMessageA(&msg);
             }
-        } while (!done);
-        // 0x4093E5: IMediaControl (this[17]) vtable+36 (Stop)
-        rec->mediaControl->Stop();
+            if (code == EC_COMPLETE || code == EC_USERABORT || code == EC_ERRORABORT)
+                break;
+        }
     }
+    if (rec->mediaControl)
+        rec->mediaControl->Stop();
 
-    // 0x4093E9..0x4095BC: release run (Release() = vtable+8, then null).
-    // this[17] appears twice like the original (the second pass sees the
-    // null written by the first and is a no-op).  free(this[2]) sits
-    // between the Release() of this[3] and this[1] - kept in place.
     ReleaseRecorderCom(rec->mediaEvent);
     ReleaseRecorderCom(rec->mediaControl);
     ReleaseRecorderCom(rec->audioGrabber);
@@ -258,7 +236,6 @@ void TeardownDShowGraph(DShowRecorder* rec) {
     ReleaseRecorderCom(rec->audioGrabberOutput);
     ReleaseRecorderCom(rec->waveOutput);
     ReleaseRecorderCom(rec->waveSource);
-    ReleaseRecorderCom(rec->mediaControl); // original releases this slot twice
     ReleaseRecorderCom(rec->muxAudioInput);
     ReleaseRecorderCom(rec->reservedInput1);
     ReleaseRecorderCom(rec->reservedInput0);
@@ -274,7 +251,7 @@ void TeardownDShowGraph(DShowRecorder* rec) {
     ReleaseRecorderCom(rec->framePush);
     ReleaseRecorderCom(rec->videoSource);
     ReleaseRecorderCom(rec->graph);
-    std::free(rec->compressorState); // 0x40958F: free(this[2])
+    std::free(rec->compressorState);
     rec->compressorState = nullptr;
     ReleaseRecorderCom(rec->compressorDialogs);
     ReleaseRecorderCom(rec->compressor);

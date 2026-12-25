@@ -149,7 +149,31 @@ float FrameToSeconds(std::int32_t frame) {
     return static_cast<float>(static_cast<std::uint32_t>(frame) / 30.0);
 }
 
+void StartPlayback(MMDApp& app, int first, int last) {
+    app.PlaybackStartSeconds() = FrameToSeconds(first);
+    app.PlaybackEndSeconds() = FrameToSeconds(last);
+    app.PlaybackCursorSeconds() = app.PlaybackStartSeconds();
+    if (first == app.CurrentFrame())
+        app.PlaybackFrameChanged() = 1;
+    for (const auto& button : kPlaybackButtons)
+        app.state.playbackEnabledSnapshot[button.slot] =
+            IsWindowEnabled(GetDlgItem(app.MainWindow(), button.control)) != FALSE;
+    app.PlaybackActive() = 1;
+    UpdateBoneFrames(&app);
+}
+
 } // namespace
+
+// The first Present displays the starting pose. Submission begins on the next frame.
+void BeginAviPlayback(MMDApp& app) {
+    app.state.recordPlaybackStartPending = 0;
+    app.CurrentFrame() = app.state.recordSavedFrame;
+    app.FrameStepPlayback() = 1;
+    app.state.aviBackgroundSample = app.AviRecordStartFrame();
+    StartPlayback(app, app.AviRecordStartFrame(), app.AviRecordEndFrame());
+    app.state.recordedFrameCount = 0;
+    EnableWindow(GetDlgItem(app.MainWindow(), panel::kPlayButton), FALSE);
+}
 
 void editor::TogglePlayback(MMDApp& app) {
     const HWND hwnd = app.MainWindow();
@@ -166,17 +190,7 @@ void editor::TogglePlayback(MMDApp& app) {
     const int start = ReadPlaybackFrame(hwnd, panel::kPlayStartFrameEdit);
     const int end = ReadPlaybackFrame(hwnd, panel::kPlayStopFrameEdit);
     const int first = app.PlaybackStartsAtCurrentFrame() ? app.CurrentFrame() : start;
-    app.PlaybackStartSeconds() = FrameToSeconds(first);
-    if (first == app.CurrentFrame())
-        app.PlaybackFrameChanged() = 1;
-    app.PlaybackEndSeconds() = FrameToSeconds(end ? end : app.state.lastRegisteredFrame);
-    app.PlaybackCursorSeconds() = app.PlaybackStartSeconds();
-    for (const auto& button : kPlaybackButtons)
-        app.state.playbackEnabledSnapshot[button.slot] =
-            IsWindowEnabled(GetDlgItem(hwnd, button.control)) != FALSE;
-
-    app.PlaybackActive() = 1;
-    UpdateBoneFrames(&app); // 0x433A40
+    StartPlayback(app, first, end ? end : app.state.lastRegisteredFrame);
     if (app.WaveEnabled() != 0) {
         if (app.AudioSeekReady() != 0) {
             app.AudioSeekReady() = 0;
@@ -294,7 +308,7 @@ void StopPlayback(MMDApp* app) {
         if (app->AccessorySlot(i) != nullptr)
             ApplyAccessoryTrack(app, i);
     SyncAccessoryEditPanel(app);
-    if (app->EditMode() == ViewportEditMode::BoneBox)
+    if (app->AviBackgroundEnabled() == 1)
         AviBgOverlayRefresh(app);
     app->PhysicsResetPending() = 1;
     PostViewRefresh(app);

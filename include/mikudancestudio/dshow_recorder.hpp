@@ -13,12 +13,11 @@ struct IPin;
 
 namespace mikudancestudio {
 
-// MMDxShow frame-push contract (recorder this[26], IID
-// ECFAB031-72BA-4120-B9F7-8A3D5FD38DEC).  The canonical declaration lives
-// in the DLL source (src/mmdxshow/mmdxshow.hpp, vtable @0x10008268); this
-// app-side twin keeps the recorder call sites typed without pulling the
-// DLL-internal class hierarchy into the EXE.
-struct IPushSource : public IUnknown {
+inline constexpr CLSID kMmdxShowClsid = {
+    0x2f1713b8, 0xdd1f, 0x4186, {0x93, 0xbe, 0xfd, 0xa5, 0x0b, 0xf6, 0x87, 0xc7}};
+
+// Application-facing interface of the MMDxShow source filter.
+struct __declspec(uuid("ECFAB031-72BA-4120-B9F7-8A3D5FD38DEC")) IPushSource : IUnknown {
     virtual HRESULT STDMETHODCALLTYPE SetBitmapInfo(const void* pBitmapInfo, int n, float fps) = 0;
     virtual HRESULT STDMETHODCALLTYPE GetStreamingState(void* pState) = 0;
     virtual HRESULT STDMETHODCALLTYPE StartStreaming(DWORD_PTR dwBits) = 0;
@@ -55,8 +54,12 @@ struct DShowRecorder {
     IMediaEvent* mediaEvent;
     std::int32_t compressorStateSize;
     std::int32_t selectedCodec;
-    void* framePush;
+    IPushSource* framePush;
 };
+
+bool BuildRecordingGraph(DShowRecorder* recorder, HWND window, unsigned char english,
+                         const wchar_t* output, const BITMAPINFOHEADER& format, float fps,
+                         const wchar_t* wavePath, float seconds);
 
 #if INTPTR_MAX == INT32_MAX
 static_assert(sizeof(DShowRecorder) == 0x6C);

@@ -15,7 +15,6 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "pump_input.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "mikudancestudio/panel_controls.hpp"
 #include "frame_state_dump.hpp"
 
 #ifdef MIKUDANCESTUDIO_DIAG
@@ -424,36 +423,8 @@ void FrameDriver(MMDApp* app) {
     }
 #endif
 
-    // ---- 10. animation frame section (0x479CC6..0x479D75) ----------------
-    // Byte compare at 0x479CB9; 0xA0B00/0xA0B04 are INTEGER frame fields
-    // (fild + 2^32 fixup on negative, i.e. unsigned load) divided by the
-    // constant 30.0 (dbl_52BA68); EnableWindow pushes 0 (0x479D58).
-    if (s.state.recordPlaybackStartPending != 0) {   // 0x9EDD8
-        s.CurrentFrame() = s.state.recordSavedFrame; // 0x9EDDC
-        s.state.frameStepPlayback = 1;               // 0x9ED90
-        // (was a raw 650128 literal = 0x9EB90, one of the +/-0x100
-        // decimal slips; 0x9ED90 = 650640)
-
-        const std::int32_t fa = s.state.aviRecordStartFrame;
-        s.state.playbackStartSeconds = static_cast<float>(
-            (fa < 0 ? static_cast<double>(fa) + g_Wrap32 : static_cast<double>(fa)) / g_FrameScale);
-
-        const std::int32_t fb = s.state.aviRecordEndFrame;
-        s.state.playbackEndSeconds = static_cast<float>(
-            (fb < 0 ? static_cast<double>(fb) + g_Wrap32 : static_cast<double>(fb)) / g_FrameScale);
-
-        s.state.aviBackgroundSample = s.state.aviRecordStartFrame;
-        s.PlaybackCursorSeconds() = s.PlaybackStartSeconds();
-
-        if (s.state.aviRecordStartFrame == s.CurrentFrame())
-            s.state.playbackFrameChanged = 1;
-
-        s.state.playbackActive = 1;
-        UpdateBoneFrames(app); // 0x433A40
-        s.state.recordedFrameCount = 0;
-        EnableWindow(GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPlayButton), FALSE);
-        s.state.recordPlaybackStartPending = 0;
-    }
+    if (s.state.recordPlaybackStartPending)
+        BeginAviPlayback(s);
 }
 
 } // namespace mikudancestudio
