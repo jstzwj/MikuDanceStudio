@@ -297,11 +297,10 @@ add_library(MMDxShow SHARED
     src/mmdxshow/source_base.cpp
     src/mmdxshow/push_source.cpp
     src/mmdxshow/push_pin.cpp
-    src/mmdxshow/guids.cpp
 )
 target_include_directories(MMDxShow PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/mmdxshow)
 target_link_libraries(MMDxShow PRIVATE
-    kernel32 advapi32 gdi32 user32 ole32 uuid
+    kernel32 advapi32 gdi32 user32 ole32 uuid strmiids
 )
 target_link_options(MMDxShow PRIVATE
     "/DEF:${CMAKE_CURRENT_SOURCE_DIR}/src/mmdxshow/MMDxShow.def")
@@ -661,6 +660,8 @@ if(BUILD_TESTING)
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)
+    add_test(NAME avi_graph COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --graph)
+    set_tests_properties(avi_graph PROPERTIES TIMEOUT 30)
     add_test(NAME avi_recording COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow>)
     set_tests_properties(avi_recording PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 

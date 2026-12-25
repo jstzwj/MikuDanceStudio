@@ -282,12 +282,6 @@ static void PurgeMorphFrames(mdl::ModelRecord& model, mdl::MorphPanel panel) {
 // app+0xA0D38 owner-handle byte.
 // ---------------------------------------------------------------------------
 
-// Forward declarations of the in-file dependency stubs defined below (the
-// dialog procs reference them before their definitions).
-int FillCodecCombo(DShowRecorder* recorder, HWND hCombo, char english); // VA 0x00408F20
-void RebindCodecOnComboChange(DShowRecorder* recorder, int sel, HWND hButton,
-                              char english);                    // VA 0x00409730
-void ShowCodecConfigDialog(DShowRecorder* recorder, HWND hDlg); // VA 0x004092A0
 void ApplyCameraFrameScaleAdd(MMDApp* app, HWND hDlg);          // VA 0x0043DAD0 (misc_dialogs.cpp)
 void BuildAccessoryOrderArray(MMDApp* app, int count);          // VA 0x00439C90
 void ApplyAccessorySettingsDialog(MMDApp* app, int count, HWND hDlg);            // VA 0x00439D00
@@ -463,7 +457,11 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 IsDlgButtonChecked(hDlg, panel::kAvi3dVisionCheckbox) == 1 ? 1 : 0;
             app->AviStereoWidthMultiplier() =
                 (IsDlgButtonChecked(hDlg, panel::kAviLeftHalfCheckbox) != 1) + 1;
-            if (app->AviRecordEndFrame() >= app->AviRecordStartFrame()) {
+            if (!ValidRecordingRate(app->AviRecordFps())) {
+                SendDlgItemMessageA(hDlg, panel::kAviFpsEdit, EM_SETSEL, 0, -1);
+                SetFocus(GetDlgItem(hDlg, panel::kAviFpsEdit));
+                MessageBeep(MB_ICONWARNING);
+            } else if (app->AviRecordEndFrame() >= app->AviRecordStartFrame()) {
                 EndDialog(hDlg, IDOK);
             } else if (app->EnglishUI() != 0) {
                 MessageBoxA(hDlg, "End frame is less than start frame!", "WARNING", 0);
@@ -471,19 +469,22 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
                 MessageBoxA(hDlg, kMsgEndLessJp, "WARNING", 0);
             }
         } else if (LOWORD(wParam) == IDCANCEL) { // IDCANCEL
+            TeardownDShowGraph(app->Recorder());
             EndDialog(hDlg, IDCANCEL);
-        } else if (HIWORD(wParam) == LBN_SELCHANGE) {
+        } else if (HIWORD(wParam) == CBN_SELCHANGE) {
             if (reinterpret_cast<HWND>(lParam) == GetDlgItem(hDlg, panel::kAviCodecCombo)) {
                 const LRESULT sel =
                     SendMessageA(GetDlgItem(hDlg, panel::kAviCodecCombo), CB_GETCURSEL, 0, 0);
                 if (app->AviCodecSelection() != sel) {
-                    RebindCodecOnComboChange(app->Recorder(), static_cast<int>(sel),
+                    const auto codec = SendDlgItemMessageA(hDlg, panel::kAviCodecCombo,
+                                                           CB_GETITEMDATA, sel, 0);
+                    RebindCodecOnComboChange(app->Recorder(), static_cast<int>(codec),
                                              GetDlgItem(hDlg, panel::kAviSettingsButton),
                                              app->EnglishUI());
                     app->AviCodecSelection() = static_cast<std::int32_t>(sel);
                 }
             }
-        } else if (LOWORD(wParam) == 0x2D4) {
+        } else if (LOWORD(wParam) == panel::kAviSettingsButton) {
             ShowCodecConfigDialog(app->Recorder(), hDlg);
         }
     }

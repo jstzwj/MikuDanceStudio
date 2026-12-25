@@ -75,9 +75,15 @@ HRESULT CopyStereoFrame(IDirect3DDevice9* device, IDirect3DSurface9* backBuffer,
 } // namespace
 
 bool RecordingReadbackPass(MMDApp* app) {
+    if (!WaitForRecordedFrame(*app))
+        return false;
     auto* renderer = app->Renderer();
-    if (!renderer || !renderer->device)
-        return true;
+    if (!renderer || !renderer->device) {
+        FinishAviRecord(app);
+        return false;
+    }
+    auto* recorder = app->Recorder();
+    auto* push = recorder ? recorder->framePush : nullptr;
     auto* device = renderer->device;
     const bool stereo = app->AviStereoOutput() != 0;
     const LONG eyeWidth = app->RenderWidth();
@@ -112,15 +118,6 @@ bool RecordingReadbackPass(MMDApp* app) {
     if (const char* pace = getenv("MIKUDANCESTUDIO_REC_PACE_MS"))
         Sleep(atoi(pace));
 #endif
-    // The pin borrows the same pixel buffer until it acknowledges the frame.
-    auto* recorder = app->Recorder();
-    auto* push = recorder ? recorder->framePush : nullptr;
-    auto* complete = app->RecordingCompletionFlag();
-    if (push && complete) {
-        while (push->GetStreamingState(complete) == S_OK && !*complete)
-            Sleep(1);
-    }
-
     auto& backBuffer = renderer->backbufferSurface;
     if (!backBuffer) {
         const HRESULT hr = device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &backBuffer);
@@ -130,7 +127,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     // Only the stereo driver needs Present before the copy.
     if (stereo) {
         if (mme::Present(app, device, nullptr, nullptr, nullptr, nullptr) == D3DERR_DEVICELOST) {
-            while (device->TestCooperativeLevel() != D3DERR_DEVICENOTRESET) {
+            while (device->TestCooperativeLevel() == D3DERR_DEVICELOST) {
                 Sleep(1);
                 MSG msg;
                 if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -180,9 +177,14 @@ bool RecordingReadbackPass(MMDApp* app) {
         TraceRec("readback pass#%ld push=%p capW=%ld capH=%ld\n",
                  passCount, static_cast<void*>(push), width, height);
 #endif
-    if (push)
-        push->StartStreaming(reinterpret_cast<DWORD_PTR>(pixels));
-    system->UnlockRect();
+    hr = system->UnlockRect();
+    if (FAILED(hr))
+        return fail("UnlockRect", hr);
+    if (push) {
+        hr = push->StartStreaming(reinterpret_cast<DWORD_PTR>(pixels));
+        if (hr != S_OK)
+            return fail("StartStreaming", hr);
+    }
     return true;
 }
 

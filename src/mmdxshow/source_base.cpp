@@ -1,56 +1,9 @@
-// =============================================================================
-// MMDxShow.dll — Phase B: baseclass layer (source_base.cpp)
-// =============================================================================
-// Faithful ports of the CUnknown / CBaseFilter / CSource / CAMThread /
-// CBasePin / CBaseOutputPin / CSourceStream virtuals and their support
-// functions, as declared by src/mmdxshow/mmdxshow.hpp.
-//
-// Ground truth: Hex-Rays decompilation of the original DLL (IDA session on
-// MikuMikuDanceE_v932/Data/MMDxShow.dll, image base 0x10000000); the corpus
-// under translated/MMDxShow/*.cpp was used as a cross-check only.
-//
-// KNOWN DEVIATIONS (all forced by the frozen header; none observable in this
-// DLL's single-filter / single-pin reality — see the Phase-B report):
-//   * Pin slots the header leaves as padding are reached through byte offsets:
-//       pin +0x20 m_pLock, +0x24..0x26 byte flags, +0x34 m_mt (0x48 bytes),
-//       +0x80 m_tStart, +0x88 m_tStop, +0x90 m_dRate.  (The header now
-//       declares +0x14 m_pName, +0x1C m_dir, +0x28 m_pFilterOwner and +0x2C
-//       m_pQSink under their true names; the byte-offset accessors below
-//       remain because several static helpers read them from outside the class.)
-//       x64 rebuild: +0x40 m_pLock, +0x48..0x4A flags, +0x68 m_mt (0x58
-//       bytes), +0xC0/+0xC8/+0xD0 segment cache, +0x28/+0x38/+0x50/+0x58 the
-//       named four (offsets CBasePin-subobject-relative in both cases).
-//   * Filter slots reached through byte offsets: +0x28 m_clsid (16 bytes),
-//       +0x38 m_pLock (always &m_CritSec), +0x40 m_pGraph, +0x44 m_pEventSink
-//       (IMediaEventSink*, QI'd in JoinFilterGraph); x64: +0x40/+0x50/+0x60/+0x68.
-//   * The pin-primary vtable slots +0x24..+0x58 now carry their strmbase
-//     names (SetMediaType / CheckConnect / BreakConnect / CompleteConnect /
-//     DecideAllocator / DecideBufferSize / GetDeliveryBuffer / Deliver /
-//     InitAllocator / DeliverEndOfStream / DeliverBeginFlush / DeliverEndFlush
-//     / DeliverNewSegment — was Pin_v24..Pin_v58); the slot order and every
-//     per-slot stack arity (retn N) were verified against the binary and
-//     match the strmbase declarations one-to-one.
-//   * The original CBasePin ctor receives (pUnkOuter, pFilter, pLock,
-//     pName(LPCWSTR), dir); the header's is (const char*, CBaseFilter*,
-//     HRESULT*).  m_dir is hard-coded to PINDIR_OUTPUT (the only pins in this
-//     DLL are output pins; the original's CBaseOutputPin layer passed 1) and
-//     the wide name (L"Out") is duplicated by the CSourceStream ctor.
-//   * The original CBaseFilter ctor receives the filter CLSID by value; the
-//     header's CSource ctor has no CLSID parameter, so the +0x28 slot is
-//     filled with MMDXSHOW_CLSID_PushSourceDIBSq (the DLL's only filter).
-//   * CBaseFilter::Run forwards tStart to the pin's primary-vtable +0x1C
-//     entry = CBasePin::Run(REFERENCE_TIME) (default body 0x10003040 ignores
-//     it, `xor eax,eax; ret 8`).  The original passes the 64-bit value as two
-//     32-bit stack words; a C++ call Run(tStart) emits exactly those bytes.
-//   * IAMovieSetup::Register/Unregister call the IFilterMapper(v1) helper
-//     0x10003400; that body lives as a static inside dll_main.cpp, so a
-//     faithful copy is duplicated below.
-// =============================================================================
-
 #include "mmdxshow.hpp"
 #include <new>
 #include <stdlib.h>  // _wtoi
-#include <amvideo.h> // VIDEOINFOHEADER (DecideBufferSize format block)
+#include <evcode.h>
+#include <vfwmsgs.h>
+#include <wrl/client.h>
 
 // =============================================================================
 // Undeclared-slot access + extern GUID re-declarations
@@ -133,17 +86,7 @@ struct MMDxShowStateAccess {
     static REFERENCE_TIME& P_tStart(CBasePin* pin) { return pin->m_tStart; }
     static REFERENCE_TIME& P_tStop(CBasePin* pin) { return pin->m_tStop; }
     static double& P_dRate(CBasePin* pin) { return pin->m_dRate; }
-    static HANDLE& ThreadHandle(CAMThread* thread) { return thread->m_hThread; }
-    static HANDLE& SendEvent(CAMThread* thread) { return thread->m_hEventSend; }
-    static HANDLE& ReplyEvent(CAMThread* thread) { return thread->m_hEventReply; }
-    static DWORD& Request(CAMThread* thread) { return thread->m_uParam; }
-    static DWORD& Response(CAMThread* thread) { return thread->m_uReply; }
-    static CRITICAL_SECTION& ThreadLock(CAMThread* thread) { return thread->m_CritSecSend; }
 };
-
-static CAMThread* PinToThread(CBasePin* pin) {
-    return static_cast<CAMThread*>(static_cast<CSourceStream*>(pin));
-}
 
 // =============================================================================
 // Small support helpers (original VAs in banners)
@@ -219,7 +162,7 @@ static BOOL MMDxShow_MediaTypePartialEqual(const AM_MEDIA_TYPE* pmt1, const AM_M
 }
 
 // VA 0x10004BA0 - TRUE when the media type's majortype OR formattype is the
-// GUID_NULL wildcard (0x100089EC) — i.e. the type cannot be matched exactly.
+// GUID_NULL wildcard (0x100089EC) â€” i.e. the type cannot be matched exactly.
 static BOOL MMDxShow_MediaTypeIsWildcard(const AM_MEDIA_TYPE* pmt) {
     if (MMDxShow_IsEqualGUID16(&pmt->majortype, &MMDXSHOW_GUID_NULL))
         return TRUE;
@@ -262,7 +205,7 @@ static void MMDxShow_DeleteMediaType(AM_MEDIA_TYPE* pmt) {
 }
 
 // =============================================================================
-// CUnknown — delegating (outer) IUnknown for the interface branches
+// CUnknown â€” delegating (outer) IUnknown for the interface branches
 //   0x10001180 (QI), 0x10001710 (AddRef), 0x100011A0 (Release) are the
 //   IBaseFilter/IPin sub-vtable entries; 0x10001900/0x10001920/0x10002740 are
 //   the IAMovieSetup/IQualityControl (+0x10 subobject) wrappers of the same
@@ -297,7 +240,7 @@ STDMETHODIMP_(ULONG) CBasePin::Release() {
 }
 
 // =============================================================================
-// CUnknown — NonDelegating trio (shared interlocked stubs 0x10005080/0x100050A0)
+// CUnknown â€” NonDelegating trio (shared interlocked stubs 0x10005080/0x100050A0)
 // =============================================================================
 
 // 0x10005080: InterlockedIncrement then the min-1 clamp.
@@ -330,257 +273,164 @@ STDMETHODIMP CUnknown::NonDelegatingQueryInterface(REFIID riid, void** ppv) {
     return E_NOINTERFACE;
 }
 
-// ~CUnknown — the base destructor is a no-op in the original (inlined into
+// ~CUnknown â€” the base destructor is a no-op in the original (inlined into
 // the derived destructor cores: 0x10001F20 -> 0x10003600 filter side,
 // 0x10001DC0 -> 0x10002D50/0x10005D50 pin side, both of which are ported as
 // ~CSource / ~CSourceStream below).
 CUnknown::~CUnknown() {
 }
 
-// =============================================================================
-// CAMThread — construction / teardown / thread API
-// =============================================================================
-
-// VA 0x10005D10 - CAMThread ctor core: manual-reset send event at +0x04,
-// auto-reset reply event at +0x08, two critical sections at +0x18/+0x30,
-// no thread handle yet (m_uParam/m_uReply stay uninitialized, faithful).
-CAMThread::CAMThread() {
-    m_hEventSend = CreateEventA(NULL, TRUE, FALSE, NULL);   // 0x10005BE0(1)
-    m_hEventReply = CreateEventA(NULL, FALSE, FALSE, NULL); // 0x10005BE0(0)
+CAMThread::CAMThread()
+    : m_hEventSend(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
+      m_hEventReply(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {
     InitializeCriticalSection(&m_CritSecSend);
     InitializeCriticalSection(&m_CritSecReply);
-    m_hThread = NULL; // 0x10005d3b
 }
 
-// VA 0x10005D50 - CAMThread dtor core (runs implicitly after ~CSourceStream):
-// stop-and-close the worker thread, delete both critical sections and both
-// events.
 CAMThread::~CAMThread() {
-    // pointer-width interlock: 32-bit exchange in the VC8 binary, the x64
-    // rebuild swaps the whole 8-byte slot (_InterlockedExchange64)
-    HANDLE hThread = (HANDLE)InterlockedExchangePointer((volatile PVOID*)&m_hThread, NULL);
-    if (hThread) {
-        WaitForSingleObject(hThread, 0xFFFFFFFF);
-        CloseHandle(hThread);
-    }
-    DeleteCriticalSection(&m_CritSecReply); // 0x10005d80 (+0x30)
-    DeleteCriticalSection(&m_CritSecSend);  // 0x10005d86 (+0x18)
-    CloseHandle(m_hEventReply);             // CAMEvent dtor (+0x08)
-    CloseHandle(m_hEventSend);              // CAMEvent dtor (+0x04)
+    JoinWorker();
+    DeleteCriticalSection(&m_CritSecReply);
+    DeleteCriticalSection(&m_CritSecSend);
+    if (m_hEventReply)
+        CloseHandle(m_hEventReply);
+    if (m_hEventSend)
+        CloseHandle(m_hEventSend);
 }
 
-// VA 0x10005C10 - CoInitializeEx(NULL, APARTMENTTHREADED=0/COINIT=4) via
-// GetModuleHandleA/GetProcAddress.  The original pushes the literal 4.
-static HRESULT MMDxShow_ThreadCoInit(void) {
-    HMODULE h = GetModuleHandleA("ole32.dll");
-    if (h != NULL) {
-        typedef HRESULT(__stdcall * PFN_CoInitEx)(LPVOID, DWORD);
-        PFN_CoInitEx pfn = (PFN_CoInitEx)GetProcAddress(h, "CoInitializeEx");
-        if (pfn != NULL)
-            return pfn(NULL, 4);
-    }
-    return E_FAIL; // 0x80004005
-}
-
-// VA 0x10005DA0 - CreateThread start address: CoInitializeEx, run the root
-// vtable +0x00 entry (ThreadProc), CoUninitialize on success.
-static DWORD WINAPI MMDxShow_InitialThreadProc(LPVOID lpParameter) {
-    const HRESULT hrCo = MMDxShow_ThreadCoInit(); // 0x10005C10
-    const DWORD dw = reinterpret_cast<CAMThread*>(lpParameter)->ThreadProc();
-    if (hrCo >= 0)
+static DWORD WINAPI StreamThread(void* context) {
+    const auto hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED | COINIT_DISABLE_OLE1DDE);
+    const DWORD result = static_cast<CAMThread*>(context)->ThreadProc();
+    if (SUCCEEDED(hr))
         CoUninitialize();
-    return dw;
+    return result;
 }
 
-// VA 0x10005DD0 - CAMThread::CreateThread (raw root pointer, exactly how
-// CBasePin::Active reaches it: pin primary - kPin_CBasePin).  Returns 1 when
-// the thread was created, 0 when it already existed or creation failed.
-static BOOL MMDxShow_ThreadCreate(CAMThread* pRoot) {
-    CRITICAL_SECTION* pcs = &MMDxShowStateAccess::ThreadLock(pRoot);
-    EnterCriticalSection(pcs);
-    HANDLE* phThread = &MMDxShowStateAccess::ThreadHandle(pRoot);
-    if (*phThread != NULL) {
-        LeaveCriticalSection(pcs);
-        return 0; // already running
+HRESULT CAMThread::StartWorker() {
+    if (m_hThread || !m_hEventSend || !m_hEventReply)
+        return E_FAIL;
+    m_hThread = CreateThread(nullptr, 0, StreamThread, this, 0, nullptr);
+    if (!m_hThread)
+        return HRESULT_FROM_WIN32(GetLastError());
+    const HRESULT hr = CallWorker(Command::Init);
+    if (FAILED(hr)) {
+        JoinWorker();
+        return hr;
     }
-    DWORD dwTid;
-    HANDLE h = CreateThread(NULL, 0, MMDxShow_InitialThreadProc, pRoot, 0, &dwTid);
-    *phThread = h;
-    LeaveCriticalSection(pcs);
-    return h != NULL ? 1 : 0;
+    return CallWorker(Command::Pause);
 }
 
-// VA 0x10005E20 - CAMThread::CallWorker: post cmd, wait for the reply.
-// E_FAIL when no thread is running (m_hThread == NULL).
-static DWORD MMDxShow_ThreadCallWorker(CAMThread* pRoot, DWORD dwCmd) {
-    CRITICAL_SECTION* pcs = &MMDxShowStateAccess::ThreadLock(pRoot);
-    EnterCriticalSection(pcs);
-    if (MMDxShowStateAccess::ThreadHandle(pRoot) == NULL) {
-        LeaveCriticalSection(pcs);
-        return (DWORD)E_FAIL; // 0x80004005
+void CAMThread::JoinWorker() {
+    if (m_hThread) {
+        WaitForSingleObject(m_hThread, INFINITE);
+        CloseHandle(m_hThread);
+        m_hThread = nullptr;
     }
-    MMDxShowStateAccess::Request(pRoot) = dwCmd;                             // m_uParam
-    SetEvent(MMDxShowStateAccess::SendEvent(pRoot));                         // m_hEventSend
-    WaitForSingleObject(MMDxShowStateAccess::ReplyEvent(pRoot), 0xFFFFFFFF); // m_hEventReply
-    const DWORD dwReply = MMDxShowStateAccess::Response(pRoot);              // m_uReply
-    LeaveCriticalSection(pcs);
-    return dwReply;
 }
 
-// VA 0x10005E80 - CAMThread::GetRequest (blocking): wait for the send event,
-// return the parameter.  (Member form: used by ThreadProc below.)
-static DWORD MMDxShow_ThreadGetRequest(CAMThread* pRoot) {
-    WaitForSingleObject(MMDxShowStateAccess::SendEvent(pRoot), 0xFFFFFFFF);
-    return MMDxShowStateAccess::Request(pRoot);
+HRESULT CAMThread::StopWorker() {
+    if (!m_hThread)
+        return S_OK;
+    HRESULT hr = CallWorker(Command::Stop);
+    if (SUCCEEDED(hr))
+        hr = CallWorker(Command::Exit);
+    JoinWorker();
+    return hr;
 }
 
-// VA 0x10005EA0 - CAMThread::CheckRequest: TRUE when a request is pending.
-static BOOL MMDxShow_ThreadCheckRequest(CAMThread* pRoot, DWORD* pParam) {
-    if (WaitForSingleObject(MMDxShowStateAccess::SendEvent(pRoot), 0) != WAIT_OBJECT_0)
-        return 0;
-    if (pParam != NULL)
-        *pParam = MMDxShowStateAccess::Request(pRoot);
-    return 1;
+HRESULT CAMThread::CallWorker(Command command) {
+    ScopedCriticalSection lock(m_CritSecSend);
+    if (!m_hThread)
+        return E_FAIL;
+    m_uParam = command;
+    SetEvent(m_hEventSend);
+    const HANDLE handles[] = {m_hEventReply, m_hThread};
+    return WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0
+               ? m_uReply : E_FAIL;
 }
 
-// VA 0x10005ED0 - CAMThread::Reply: store the reply, re-arm the send event,
-// signal the reply event.
-static BOOL MMDxShow_ThreadReply(CAMThread* pRoot, DWORD dw) {
-    const HANDLE hSend = MMDxShowStateAccess::SendEvent(pRoot);
-    MMDxShowStateAccess::Response(pRoot) = dw; // m_uReply
-    ResetEvent(hSend);
-    return SetEvent(MMDxShowStateAccess::ReplyEvent(pRoot)); // m_hEventReply
+bool CAMThread::PendingCommand(DWORD timeout) const {
+    return WaitForSingleObject(m_hEventSend, timeout) == WAIT_OBJECT_0;
 }
 
-// VA 0x10002570 - CAMThread::ThreadProc / CSourceStream::ThreadProc (the
-// shared command pump in BOTH root vtables, +0x00): drain stale requests,
-// then serve RUN(1)/PAUSE(2) via the +0x18 loop entry, STOP(3)/KILL(4), and
-// anything else with E_NOINTERFACE, until KILL.
+void CAMThread::Reply(HRESULT result) {
+    m_uReply = result;
+    ResetEvent(m_hEventSend);
+    SetEvent(m_hEventReply);
+}
+
 DWORD CAMThread::ThreadProc() {
-    // 0x10002576..0x10002586: consume pending non-zero params
-    while (MMDxShow_ThreadGetRequest(this) != 0)
-        MMDxShow_ThreadReply(this, (DWORD)E_NOTIMPL); // 0x8000FFFF
-
-    const HRESULT hrInit = (HRESULT)OnThreadInit(); // slot +0x0C
-    if (hrInit >= 0) {
-        MMDxShow_ThreadReply(this, 0);
-        DWORD cmd;
-        do {
-            cmd = MMDxShow_ThreadGetRequest(this); // 0x10005E80
-            switch (cmd) {
-            case 1: // RUN
-            case 2: // PAUSE
-                MMDxShow_ThreadReply(this, 0);
-                DoBufferProcessingLoop(); // slot +0x18
-                break;
-            case 3: // STOP
-            case 4: // KILL
-                MMDxShow_ThreadReply(this, 0);
-                break;
-            default:
-                MMDxShow_ThreadReply(this, (DWORD)E_NOINTERFACE); // 0x80004001
-                break;
-            }
-        } while (cmd != 4);
-        return (DWORD)(OnThreadExit() < 0); // slot +0x10
+    while (PendingCommand(INFINITE) && Request() != Command::Init)
+        Reply(E_UNEXPECTED);
+    const auto hr = static_cast<HRESULT>(OnThreadInit());
+    if (FAILED(hr)) {
+        OnThreadExit();
+        Reply(hr);
+        return 1;
     }
-    OnThreadExit(); // slot +0x10
-    MMDxShow_ThreadReply(this, (DWORD)hrInit);
+    Reply(S_OK);
+    while (PendingCommand(INFINITE)) {
+        switch (Request()) {
+        case Command::Pause:
+        case Command::Run:
+            Reply(S_OK);
+            DoBufferProcessingLoop();
+            break;
+        case Command::Stop:
+            Reply(S_OK);
+            break;
+        case Command::Exit:
+            Reply(S_OK);
+            return FAILED(static_cast<HRESULT>(OnThreadExit()));
+        default:
+            Reply(E_NOTIMPL);
+            break;
+        }
+    }
     return 1;
 }
 
-// CSourceStream re-exports the shared pump in its own root-vtable +0x00 slot;
-// the original points both slots at the single 0x10002570 body.
-DWORD CSourceStream::ThreadProc() {
-    return CAMThread::ThreadProc(); // 0x10002570 (shared)
-}
-
-// VA 0x100011D0 - three-byte shared stub (`xor eax,eax; ret`) used for the
-// CAMThread root-vtable +0x0C/+0x10/+0x14 entries of BOTH CSourceStream
-// (0x100084A4) and CPushPinDIBSq (0x10008244), and for CBaseFilter's primary
-// +0x20 entry (GetSetupData).  It returns plain 0 (S_OK/NULL) — NOT
-// E_NOINTERFACE (crt_ledger.cpp's label for 0x100011D0 is wrong).
-// The three hook names below (was CamThread_v0C/v10/v14) are inferred from
-// their ThreadProc / DoBufferProcessingLoop call sites; the old-baseclasses
-// originals are not recoverable from a shared stub body.
-
-DWORD CAMThread::OnThreadInit() // root +0x0C (was CamThread_v0C)
-{
-    return 0;
-}
-
-DWORD CAMThread::OnThreadExit() // root +0x10 (was CamThread_v10)
-{
-    return 0;
-}
-
-DWORD CAMThread::OnLoopEnter() // root +0x14 (was CamThread_v14)
-{
-    return 0;
-}
-
-// VA 0x10002630 - CAMThread root +0x18: the buffer-processing loop
-// (DoBufferProcessingLoop — was CamThread_v18).  Calls the sibling pin
-// (object+kPin_CBasePin) through its primary vtable +0x40 (GetDeliveryBuffer),
-// +0x08 of this root (FillBuffer), +0x44 (Deliver), +0x4C
-// (DeliverEndOfStream, the post-error stop) — the +0x14 slot entry runs once
-// on entry.  On FillBuffer failure the filter is notified (0x10002A70, EC 3).
-DWORD CAMThread::DoBufferProcessingLoop() {
-    MMDXTrace("DoBufferProcessingLoop enter\n");
-    OnLoopEnter(); // slot +0x14 entry call
-    CSourceStream* pStream = static_cast<CSourceStream*>(this);
-    CBasePin& pin = *static_cast<CBaseOutputPin*>(pStream);
-    DWORD cmd;
+DWORD CSourceStream::DoBufferProcessingLoop() {
+    OnLoopEnter();
     for (;;) {
-        while (MMDxShow_ThreadCheckRequest(this, &cmd)) {
-            if (cmd == 2 || cmd == 1) {
-                MMDxShow_ThreadReply(this, 0);
-            } else {
-                if (cmd == 3)
-                    return 1;
-                MMDxShow_ThreadReply(this, (DWORD)E_NOTIMPL); // 0x8000FFFF
-            }
-            if (cmd == 3)
-                return 1;
+        if (PendingCommand()) {
+            const auto command = Request();
+            // Leave Stop pending for ThreadProc to acknowledge after the last sample.
+            if (command == Command::Stop)
+                return S_FALSE;
+            Reply(command == Command::Pause || command == Command::Run ? S_OK : E_UNEXPECTED);
+            continue;
         }
-        IMediaSample* pSample;
-        bool requestPending = false;
-        while (pin.GetDeliveryBuffer(&pSample, NULL, NULL, 0) < 0) { // slot +0x40
-            MMDXTrace("GetDeliveryBuffer retry hr pending\n");
+        Microsoft::WRL::ComPtr<IMediaSample> sample;
+        if (FAILED(GetDeliveryBuffer(&sample, nullptr, nullptr, 0))) {
             Sleep(1);
-            if (MMDxShow_ThreadCheckRequest(this, &cmd)) {
-                requestPending = true;
-                break;
-            }
+            continue;
         }
-        if (!requestPending) {
-            const HRESULT hr = FillBuffer(pSample); // slot +0x08
-            if (hr != 0) {
-                pSample->Release();
-                pin.DeliverEndOfStream(); // slot +0x4C
-                if (hr == 1)
-                    return 0;
-                // 0x10002A70 via the filter back-pointer
-                CBaseFilter* pFilter =
-                    MMDxShowStateAccess::FilterBackPointer(&pin); // CBasePin::m_pFilter
-                MMDxShow_NotifyEvent(pFilter, 3, hr, 0);
-                return (DWORD)hr;
-            }
-            const HRESULT hrDeliver = pin.Deliver(pSample); // slot +0x44
-            pSample->Release();
-            if (hrDeliver != 0)
-                return 0; // 0x100026d8
+        const HRESULT hr = FillBuffer(sample.Get());
+        if (hr == S_OK) {
+            const HRESULT delivered = Deliver(sample.Get());
+            if (delivered == S_OK)
+                continue;
+            MMDxShow_NotifyEvent(m_pFilter, EC_ERRORABORT, FAILED(delivered) ? delivered : E_FAIL, 0);
+            return S_OK;
         }
+        sample.Reset();
+        if (PendingCommand() && Request() == Command::Stop)
+            return S_FALSE;
+        DeliverEndOfStream();
+        if (hr == S_FALSE)
+            return S_OK;
+        MMDxShow_NotifyEvent(m_pFilter, EC_ERRORABORT, hr, 0);
+        return hr;
     }
 }
 
 // =============================================================================
-// CBaseFilter — primary-vtable continued
+// CBaseFilter â€” primary-vtable continued
 // =============================================================================
 
 // VA 0x100028B0 - StreamTime (was Filter_v10_StreamTime): current graph-clock
 // time minus m_tStart.  VFW_E_NO_CLOCK (0x80040213) when no clock is set.
-// strmbase spells the argument CRefTime& — same single pointer in the ABI.
+// strmbase spells the argument CRefTime& â€” same single pointer in the ABI.
 HRESULT CBaseFilter::StreamTime(REFERENCE_TIME* prtStream) {
     if (m_pClock == NULL)
         return (HRESULT)0x80040213; // VFW_E_NO_CLOCK
@@ -601,13 +451,13 @@ LONG CBaseFilter::GetPinVersion() {
 
 // VA 0x100011D0 - GetSetupData (was Filter_v20): returns NULL (the shared
 // `xor eax,eax; ret` stub), so Register/Unregister treat it as "no setup
-// data" and take their S_FALSE early-out — see those bodies.
+// data" and take their S_FALSE early-out â€” see those bodies.
 const MMDXSHOW_FILTER_SETUP* CBaseFilter::GetSetupData() {
     return NULL;
 }
 
 // =============================================================================
-// CBaseFilter — IBaseFilter / IPersist (sub-vtable at object +0x0C)
+// CBaseFilter â€” IBaseFilter / IPersist (sub-vtable at object +0x0C)
 // =============================================================================
 
 // VA 0x10002860 - IPersist::GetClassID: copy the 16-byte CLSID stored by the
@@ -628,7 +478,7 @@ STDMETHODIMP CBaseFilter::GetState(DWORD /*dwMillis*/, FILTER_STATE* pState) {
 }
 
 // VA 0x100037A0 - Stop: when running/paused, call each CONNECTED pin's
-// primary-vtable +0x18 entry (Inactive — which parks the worker thread);
+// primary-vtable +0x18 entry (Inactive â€” which parks the worker thread);
 // keep only the first failure.  State -> State_Stopped.
 STDMETHODIMP CBaseFilter::Stop() {
     EnterCriticalSection(F_pLock(this)); // *(this+0x38)
@@ -651,7 +501,7 @@ STDMETHODIMP CBaseFilter::Stop() {
 
 // VA 0x10003850 - Pause: if already paused, or there are no pins, just set
 // State_Paused.  Otherwise call each connected pin's primary-vtable +0x14
-// entry (Active — thread start + allocator commit; the binary dispatches it
+// entry (Active â€” thread start + allocator commit; the binary dispatches it
 // with NO stack argument) and fail out on the first error.
 STDMETHODIMP CBaseFilter::Pause() {
     EnterCriticalSection(F_pLock(this));
@@ -777,7 +627,7 @@ STDMETHODIMP CBaseFilter::QueryFilterInfo(FILTER_INFO* pInfo) {
 }
 
 // VA 0x10002950 - JoinFilterGraph: store the graph (QI it for the
-// 0x56A868A2 interface into the +0x44 sink slot and Release immediately —
+// 0x56A868A2 interface into the +0x44 sink slot and Release immediately â€”
 // a faithful no-op probe), replace the instance name.
 STDMETHODIMP CBaseFilter::JoinFilterGraph(IFilterGraph* pGraph, LPCWSTR pName) {
     EnterCriticalSection(F_pLock(this));
@@ -809,44 +659,12 @@ STDMETHODIMP CBaseFilter::QueryVendorInfo(LPWSTR* /*pVendorInfo*/) {
 }
 
 // =============================================================================
-// IAMovieSetup (sub-vtable at object +0x10) — Register/Unregister
+// IAMovieSetup (sub-vtable at object +0x10) â€” Register/Unregister
 //   Both fetch the setup blob through the primary +0x20 entry (GetSetupData,
-//   was Filter_v20 — the 0x100011D0 stub returning NULL), so both take the
-//   early-out and return S_FALSE before touching the mapper — kept
+//   was Filter_v20 â€” the 0x100011D0 stub returning NULL), so both take the
+//   early-out and return S_FALSE before touching the mapper â€” kept
 //   bit-faithful, full body ported.
 // =============================================================================
-
-// Faithful copy of 0x10003400 (RegisterFilterMapper1) — the original body
-// lives as a static inside dll_main.cpp and is not linkable from here.
-static HRESULT MMDxShow_RegisterFilterMapper1(const MMDXSHOW_FILTER_SETUP* pSetup,
-                                              IFilterMapper* pMapper, BOOL bRegister) {
-    if (pSetup == NULL)
-        return S_FALSE;
-
-    const CLSID clsid = *pSetup->clsID;
-    HRESULT hr = pMapper->UnregisterFilter(clsid); // +0x1C
-    if (bRegister) {
-        hr = pMapper->RegisterFilter(clsid, pSetup->szName, pSetup->dwMerit); // +0x0C
-        if (SUCCEEDED(hr)) {
-            for (UINT p = 0; p < pSetup->nPins; ++p) {
-                const MMDXSHOW_PIN_SETUP* pPin = &pSetup->lpPin[p];
-                hr = pMapper->RegisterPin(clsid, pPin->strName, // +0x14
-                                          pPin->bRendered, pPin->bOutput, pPin->bZero, pPin->bMany,
-                                          *pPin->clsConnectsToFilter, pPin->strConnectsToPin);
-                if (FAILED(hr))
-                    break;
-                for (UINT t = 0; t < pPin->nMediaTypes; ++t) {
-                    const MMDXSHOW_MEDIATYPE_SETUP* pMt = &pPin->lpMediaType[t];
-                    hr = pMapper->RegisterPinType(clsid, pPin->strName, // +0x18
-                                                  *pMt->clsMajorType, *pMt->clsSubType);
-                    if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND))
-                        return hr;
-                }
-            }
-        }
-    }
-    return (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) ? S_OK : hr;
-}
 
 // VA 0x10003A10 - Register (v1 IFilterMapper path; hr of the mapper call is
 // discarded, always returns S_OK when it gets that far).
@@ -858,7 +676,7 @@ STDMETHODIMP CBaseFilter::Register() {
     IFilterMapper* pMapper = NULL;
     if (CoCreateInstance(MMDXSHOW_CLSID_FilterMapper, NULL, CLSCTX_INPROC_SERVER,
                          MMDXSHOW_IID_IFilterMapper, (LPVOID*)&pMapper) >= 0) {
-        MMDxShow_RegisterFilterMapper1(pSetup, pMapper, TRUE); // 0x10003400
+        RegisterFilterMapper1(pSetup, pMapper, TRUE); // 0x10003400
         pMapper->Release();
     }
     CoFreeUnusedLibraries();
@@ -876,7 +694,7 @@ STDMETHODIMP CBaseFilter::Unregister() {
     HRESULT hr;
     if ((hr = CoCreateInstance(MMDXSHOW_CLSID_FilterMapper, NULL, CLSCTX_INPROC_SERVER,
                                MMDXSHOW_IID_IFilterMapper, (LPVOID*)&pMapper)) >= 0) {
-        hr = MMDxShow_RegisterFilterMapper1(pSetup, pMapper, FALSE); // 0x10003400
+        hr = RegisterFilterMapper1(pSetup, pMapper, FALSE); // 0x10003400
         pMapper->Release();
     }
     CoFreeUnusedLibraries();
@@ -885,7 +703,7 @@ STDMETHODIMP CBaseFilter::Unregister() {
 }
 
 // =============================================================================
-// CBaseFilter — NonDelegatingQueryInterface (primary +0x00) — VA 0x10002790
+// CBaseFilter â€” NonDelegatingQueryInterface (primary +0x00) â€” VA 0x10002790
 //   IBaseFilter (.rdata 0x10008600) / IMediaFilter (0x10008610) / IPersist
 //   (0x10008A1C) -> the +0x0C subobject;  IAMovieSetup (0x100085D0) -> +0x10;
 //   else the shared IUnknown tail.  (x64: IBaseFilter +0x18, IAMovieSetup +0x20.)
@@ -903,7 +721,7 @@ STDMETHODIMP CBaseFilter::NonDelegatingQueryInterface(REFIID riid, void** ppv) {
 }
 
 // =============================================================================
-// CSource — pin array + construction / destruction
+// CSource â€” pin array + construction / destruction
 //   ctor chain 0x10001A70 -> 0x10001E90 (CSource core) -> 0x100049B0
 //   (CBaseFilter core) -> 0x10005000 (CUnknown core: LockModule first).
 // =============================================================================
@@ -1012,13 +830,13 @@ void CSource::RemovePin(CSourceStream* pPin) {
 }
 
 // =============================================================================
-// CBasePin — construction / NonDelegating trio / primary-vtable slots
+// CBasePin â€” construction / NonDelegating trio / primary-vtable slots
 // =============================================================================
 
 // VA 0x100046B0 - CBasePin ctor core (original signature:
 // (pUnkOuter, pFilter, pLock, pName(LPCWSTR), dir); the header's is
-// (pName(char*), pFilter, phr) — see the deviations note up top).
-// The x64 rebuild's ctor is 0x180004720 — same member order, +0x28 name,
+// (pName(char*), pFilter, phr) â€” see the deviations note up top).
+// The x64 rebuild's ctor is 0x180004720 â€” same member order, +0x28 name,
 // +0x30 connected, +0x38 dir, +0x40 lock, +0x48 flags, +0x50 owner,
 // +0x58 qsink, +0x60 type version, +0x68 m_mt, +0xC0..+0xD0 segment cache,
 // +0xD8/+0xE0 allocator/input (the CBaseOutputPin layer zeroes those),
@@ -1090,134 +908,45 @@ LONG CBasePin::GetMediaTypeVersion() {
 
 // VA 0x10003040 - CBasePin::Run default (was mislabeled CompleteConnect;
 // primary vtable +0x1C): 5-byte stub (`xor eax,eax; ret 8`) succeeding
-// unconditionally — CBaseFilter::Run forwards tStart here and the default
+// unconditionally â€” CBaseFilter::Run forwards tStart here and the default
 // body ignores it, exactly like strmbase.
 HRESULT CBasePin::Run(REFERENCE_TIME /*tStart*/) {
     return S_OK;
 }
 
-// VA 0x10003330 - CommitAllocator: slot +0x98 allocator -> IMemAllocator
-// vtable +0x14 (Commit); VFW_E_NO_ALLOCATOR (0x8004020A) when absent.
-static HRESULT MMDxPin_CommitAllocator(CBasePin* pPin) {
-    if (MMDxShowStateAccess::P_alloc(pPin) != NULL)
-        return MMDxShowStateAccess::P_alloc(pPin)->Commit();
-    return (HRESULT)0x8004020A; // VFW_E_NO_ALLOCATOR
-}
-
-// VA 0x10003350 - the deactivate half: clear the +0x24 run flag, Decommit the
-// allocator (IMemAllocator vtable +0x18); VFW_E_NO_ALLOCATOR when absent.
-static HRESULT MMDxPin_DecommitAllocator(CBasePin* pPin) {
-    MMDxShowStateAccess::RunFlag(pPin) = 0; // 0x10003350
-    if (MMDxShowStateAccess::P_alloc(pPin) != NULL)
-        return MMDxShowStateAccess::P_alloc(pPin)->Decommit();
-    return (HRESULT)0x8004020A; // VFW_E_NO_ALLOCATOR
-}
-
-// VA 0x10002370 - CBasePin::Active (was mislabeled CheckConnect; primary
-// +0x14, ret 0 — CBaseFilter::Pause dispatches it with no stack argument):
-// the pin ACTIVATION.  Enters the filter critsec twice (m_pLock at +0x38
-// points at the same recursive CS), bails with S_FALSE when the filter is
-// already paused/running, S_OK when not connected; otherwise commits the
-// allocator, creates the worker thread (0x10005DD0 on pin-0x48) and pumps
-// commands 0 then 1 through it (0x10005E20).
-HRESULT CBasePin::Active() {
-    CRITICAL_SECTION* pcsFilter =
-        &m_pFilter->m_CritSec; // owner filter's critsec (+0x58 x86 / +0x88 x64)
-    EnterCriticalSection(pcsFilter);
-    EnterCriticalSection(F_pLock(m_pFilter));      // filter+0x38 (same CS, recursive)
-    const FILTER_STATE state = F_state(m_pFilter); // filter+0x14
-    const BOOL bActive = (state == State_Paused || state == State_Running);
-    LeaveCriticalSection(F_pLock(m_pFilter));
-    if (bActive) {
-        LeaveCriticalSection(pcsFilter);
-        return 1; // S_FALSE
-    }
-    if (m_Connected == NULL) {
-        LeaveCriticalSection(pcsFilter);
-        return 0; // S_OK
-    }
-    HRESULT hr = MMDxPin_CommitAllocator(this); // 0x10003330
-    if (hr < 0) {
-        LeaveCriticalSection(pcsFilter);
+HRESULT CSourceStream::Active() {
+    ScopedCriticalSection lock(m_pFilter->m_CritSec);
+    if (m_pFilter->m_State != State_Stopped)
+        return S_FALSE;
+    if (!m_Connected)
+        return S_OK;
+    if (!m_pAllocator)
+        return VFW_E_NO_ALLOCATOR;
+    HRESULT hr = m_pAllocator->Commit();
+    if (FAILED(hr))
         return hr;
-    }
-    if (MMDxShow_ThreadCreate(PinToThread(this))) { // 0x10005DD0(pin-0x48)
-        hr = (HRESULT)MMDxShow_ThreadCallWorker(PinToThread(this), 0);
-        if (hr < 0) {
-            LeaveCriticalSection(pcsFilter);
-            return hr;
-        }
-        const HRESULT hr2 = (HRESULT)MMDxShow_ThreadCallWorker(PinToThread(this), 1);
-        LeaveCriticalSection(pcsFilter);
-        return hr2;
-    }
-    LeaveCriticalSection(pcsFilter);
-    return E_FAIL; // 0x80004005 (0x10002458)
-}
-
-// VA 0x100024B0 - CBasePin::Inactive (was mislabeled BreakConnect; primary
-// +0x18, ret 0 — dispatched by CBaseFilter::Stop): the pin DEACTIVATION.
-// Decommit the allocator, park the worker (commands 3 then 4) and close its
-// handle (0x10001E60).  S_OK when not connected.
-HRESULT CBasePin::Inactive() {
-    CRITICAL_SECTION* pcsFilter =
-        &m_pFilter->m_CritSec; // owner filter's critsec (+0x58 x86 / +0x88 x64)
-    EnterCriticalSection(pcsFilter);
-    if (m_Connected != NULL) {
-        HRESULT hr = MMDxPin_DecommitAllocator(this); // 0x10003350
-        if (hr < 0) {
-            LeaveCriticalSection(pcsFilter);
-            return hr;
-        }
-        CAMThread* pThread = PinToThread(this);
-        if (MMDxShowStateAccess::ThreadHandle(pThread) != NULL) { // *(pin thread slot) == m_hThread
-            hr = (HRESULT)MMDxShow_ThreadCallWorker(pThread, 3);
-            if (hr < 0) {
-                LeaveCriticalSection(pcsFilter);
-                return hr;
-            }
-            hr = (HRESULT)MMDxShow_ThreadCallWorker(pThread, 4);
-            if (hr < 0) {
-                LeaveCriticalSection(pcsFilter);
-                return hr;
-            }
-            // 0x10001E60 (x64 0x180001B00): interlocked swap of m_hThread,
-            // wait, close — pointer-width interlock on both flavours
-            HANDLE hThread = (HANDLE)InterlockedExchangePointer(
-                reinterpret_cast<volatile PVOID*>(&MMDxShowStateAccess::ThreadHandle(pThread)),
-                NULL);
-            if (hThread != NULL) {
-                WaitForSingleObject(hThread, 0xFFFFFFFF);
-                CloseHandle(hThread);
-            }
-        }
-    }
-    LeaveCriticalSection(pcsFilter);
-    return 0; // S_OK
-}
-
-// VA 0x100022B0 - CBasePin::GetMediaType(int, pmt) (primary +0x34): locks the
-// FILTER critsec; iPosition < 0 -> E_INVALIDARG, iPosition > 0 -> raw
-// 0x40103 (VFW_S_NO_MORE_ITEMS), iPosition == 0 -> the single-arg GetMediaType
-// through the CAMThread-root vtable +0x1C of (this - 0x48) — the cross-base
-// dispatch, preserved exactly via the downcast + virtual call.
-HRESULT CBasePin::GetMediaType(int iPosition, AM_MEDIA_TYPE* pmt) {
-    CRITICAL_SECTION* pcsFilter =
-        &m_pFilter->m_CritSec; // owner filter's critsec (+0x58 x86 / +0x88 x64)
-    EnterCriticalSection(pcsFilter);
-    if (iPosition < 0) {
-        LeaveCriticalSection(pcsFilter);
-        return E_INVALIDARG; // 0x80070057
-    }
-    if (iPosition > 0) {
-        LeaveCriticalSection(pcsFilter);
-        return (HRESULT)0x40103; // VFW_S_NO_MORE_ITEMS
-    }
-    // iPosition == 0: (*(rootvtable + 0x1C))(pin - 0x48, pmt)
-    CSourceStream* pStream = static_cast<CSourceStream*>(this);
-    const HRESULT hr = pStream->GetMediaType1(pmt); // root vtable +0x1C
-    LeaveCriticalSection(pcsFilter);
+    hr = StartWorker();
+    if (FAILED(hr))
+        m_pAllocator->Decommit();
     return hr;
+}
+
+HRESULT CSourceStream::Inactive() {
+    ScopedCriticalSection lock(m_pFilter->m_CritSec);
+    if (!m_Connected)
+        return S_OK;
+    m_bRun = false;
+    const HRESULT hr = m_pAllocator ? m_pAllocator->Decommit() : VFW_E_NO_ALLOCATOR;
+    const HRESULT stopped = StopWorker();
+    return FAILED(hr) ? hr : stopped;
+}
+
+HRESULT CSourceStream::GetMediaType(int index, AM_MEDIA_TYPE* type) {
+    if (index < 0)
+        return E_INVALIDARG;
+    if (index > 0)
+        return VFW_S_NO_MORE_ITEMS;
+    return GetMediaType(type);
 }
 
 // VA 0x10002E90 (+0x10004F70 thunk -> 0x10004EC0) - SetMediaType (was
@@ -1233,7 +962,7 @@ HRESULT CBasePin::SetMediaType(const AM_MEDIA_TYPE* pmt) {
 
 // VA 0x100030F0 (+0x10002EB0) - CheckConnect (was Pin_v28): initialize the
 // connection with the peer: reject same-filter peers (the original compares
-// PIN_INFO.pFilter against the +0x1C slot — the DIRECTION member, an apparent
+// PIN_INFO.pFilter against the +0x1C slot â€” the DIRECTION member, an apparent
 // original bug kept bit-faithful; the error 0x80040208 is
 // VFW_E_INVALID_DIRECTION), then QI the peer for IMemInputPin into +0x9C.
 HRESULT CBasePin::CheckConnect(IPin* pPeer) {
@@ -1241,7 +970,7 @@ HRESULT CBasePin::CheckConnect(IPin* pPeer) {
     PIN_INFO info;
     pPeer->QueryPinInfo(&info); // IPin vtable +0x24
     IBaseFilter* pPeerFilter = info.pFilter;
-    // 0x10002eca: compare with the +0x1C slot (m_dir) — kept as-is
+    // 0x10002eca: compare with the +0x1C slot (m_dir) â€” kept as-is
     if (reinterpret_cast<IBaseFilter*>((INT_PTR)MMDxShowStateAccess::P_dir(this)) == pPeerFilter)
         return (HRESULT)0x80040208;
     // 0x10003102:
@@ -1250,7 +979,7 @@ HRESULT CBasePin::CheckConnect(IPin* pPeer) {
     return hr >= 0 ? S_OK : hr; // 0x10003117/0x1000311f
 }
 
-// VA 0x10003130 - BreakConnect (was Pin_v2C): connection teardown —
+// VA 0x10003130 - BreakConnect (was Pin_v2C): connection teardown â€”
 // Decommit+Release the allocator (+0x98), Release+NULL the IMemInputPin
 // (+0x9C).
 HRESULT CBasePin::BreakConnect() {
@@ -1270,7 +999,7 @@ HRESULT CBasePin::BreakConnect() {
 
 // VA 0x100030D0 - CompleteConnect (was Pin_v30; one ignored argument in the
 // binary, retn 4): tail-call DecideAllocator(m_pInputPin(+0x9C),
-// &m_pAllocator(+0x98)) — the allocator negotiation is finalized here, like
+// &m_pAllocator(+0x98)) â€” the allocator negotiation is finalized here, like
 // strmbase's CBaseOutputPin::CompleteConnect.
 HRESULT CBasePin::CompleteConnect(IPin* /*pReceivePin*/) {
     return DecideAllocator(m_pInputPin, &m_pAllocator);
@@ -1339,96 +1068,31 @@ HRESULT CBasePin::Deliver(IMediaSample* pSample) {
 
 // VA 0x10003190 (+0x10002770) - InitAllocator (was Pin_v48): CoCreateInstance(
 // CLSID_MemoryAllocator{1E651CC0-B199-11D0-8212-00C04FC32C45}, NULL,
-// CLSCTX_INPROC_SERVER, IID_IMemAllocator, ppAlloc) — the strmbase default
+// CLSCTX_INPROC_SERVER, IID_IMemAllocator, ppAlloc) â€” the strmbase default
 // InitAllocator/CreateMemoryAllocator shape.
 HRESULT CBasePin::InitAllocator(IMemAllocator** ppAlloc) {
     return CoCreateInstance(MMDXSHOW_CLSID_MemoryAllocator, NULL, CLSCTX_INPROC_SERVER,
                             MMDXSHOW_IID_IMemAllocator, (LPVOID*)ppAlloc);
 }
 
-// VA 0x10003310 / 0x10003380 / 0x100033A0 - DeliverEndOfStream (was Pin_v4C) /
-// DeliverBeginFlush (was Pin_v50) / DeliverEndFlush (was Pin_v54):
-// forward to the CONNECTED pin's IPin vtable +0x38 / +0x3C / +0x40
-// (EndOfStream / BeginFlush / EndFlush in the old ActiveMovie order) or
-// fail with VFW_E_NOT_CONNECTED.
-static HRESULT MMDxPin_ForwardToConnected(CBasePin* pPin, DWORD vtSlot) {
-    IPin* pConnected = MMDxShowStateAccess::P_connected(pPin);
-    if (pConnected != NULL)
-        return ((HRESULT(__stdcall*)(IPin*))(*(void***)pConnected)[vtSlot / 4])(pConnected);
-    return (HRESULT)0x80040209; // VFW_E_NOT_CONNECTED
-}
-
 HRESULT CBasePin::DeliverEndOfStream() {
-    return MMDxPin_ForwardToConnected(this, 0x38);
+    return m_Connected ? m_Connected->EndOfStream() : VFW_E_NOT_CONNECTED;
 }
+
 HRESULT CBasePin::DeliverBeginFlush() {
-    return MMDxPin_ForwardToConnected(this, 0x3C);
+    return m_Connected ? m_Connected->BeginFlush() : VFW_E_NOT_CONNECTED;
 }
+
 HRESULT CBasePin::DeliverEndFlush() {
-    return MMDxPin_ForwardToConnected(this, 0x40);
+    return m_Connected ? m_Connected->EndFlush() : VFW_E_NOT_CONNECTED;
 }
 
-// VA 0x100033C0 - DeliverNewSegment (was Pin_v58): forward
-// NewSegment(tStart, tStop, dRate) to the connected pin (IPin vtable +0x44).
-HRESULT CBasePin::DeliverNewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate) {
-    if (m_Connected != NULL)
-        return m_Connected->NewSegment(tStart, tStop, dRate);
-    return (HRESULT)0x80040209; // VFW_E_NOT_CONNECTED
+HRESULT CBasePin::DeliverNewSegment(REFERENCE_TIME start, REFERENCE_TIME stop, double rate) {
+    return m_Connected ? m_Connected->NewSegment(start, stop, rate) : VFW_E_NOT_CONNECTED;
 }
-
-// VA 0x10001310 - DecideBufferSize (was Pin_v3C; primary +0x3C; BOTH the
-// CSourceStream (0x10008444) and CPushPinDIBSq (0x100081E4) vtables point
-// here).  Locks the filter critsec via the m_pFilter back-pointer; E_POINTER on
-// null args; E_FAIL when the pin object is not bitmap-ready (bytes
-// object+0x5B3 / object+0x5B0 — CPushPinDIBSq's m_bStreamEnded /
-// m_bBitmapSet); raises the wanted buffer size from the connected format
-// block (m_mt.pbFormat at pin-primary +0x78; its +0x44 dword is
-// VIDEOINFOHEADER.bmiHeader.biSizeImage), SetProperties on the allocator
-// (IMemAllocator vtable +0x0C) and E_FAIL when the granted per-buffer size
-// falls short.
-HRESULT CBasePin::DecideBufferSize(IMemAllocator* pAlloc, ALLOCATOR_PROPERTIES* pProps) {
-    CRITICAL_SECTION* pcsFilter = &m_pFilter->m_CritSec; // owner filter lock
-    EnterCriticalSection(pcsFilter);
-    if (pAlloc == NULL || pProps == NULL) {
-        LeaveCriticalSection(pcsFilter);
-        return E_POINTER; // 0x80004003
-    }
-    // The pin object base is the CBasePin subobject - kPin_CBasePin (the
-    // same cross-base reach PinToThread performs); the binary reads the two
-    // state bytes there.  static_cast applies the same fixed adjustment.
-    CPushPinDIBSq* pPinObj = static_cast<CPushPinDIBSq*>(this);
-    // 0x100013af: m_bStreamEnded(object+0x5B3) || !m_bBitmapSet(object+0x5B0)
-    if (pPinObj->m_bStreamEnded != 0 || pPinObj->m_bBitmapSet == 0) {
-        LeaveCriticalSection(pcsFilter);
-        return E_FAIL; // 0x80004005
-    }
-    // 0x100013b8: the connected format block (m_mt.pbFormat == pin+0x78)
-    // is a VIDEOINFOHEADER; its +0x44 dword is bmiHeader.biSizeImage.
-    const VIDEOINFOHEADER* pVIH = (const VIDEOINFOHEADER*)MMDxShowStateAccess::P_mt(this).pbFormat;
-    const DWORD cbWanted = (DWORD)pVIH->bmiHeader.biSizeImage; // +0x44
-    pProps->cBuffers = 1;                                      // *a3 = 1
-    if (cbWanted > (DWORD)pProps->cbBuffer)
-        pProps->cbBuffer = (LONG)cbWanted;                     // 0x100013c7
-    ALLOCATOR_PROPERTIES actual;                               // granted properties out-param
-    const HRESULT hr = pAlloc->SetProperties(pProps, &actual); // vtable +0x0C
-    if (hr < 0) {
-        LeaveCriticalSection(pcsFilter);
-        return hr;
-    }
-    if (actual.cbBuffer < pProps->cbBuffer) {
-        LeaveCriticalSection(pcsFilter);
-        return E_FAIL; // 0x80004005 (LABEL_6)
-    }
-    LeaveCriticalSection(pcsFilter);
-    return S_OK;
-}
-
-// =============================================================================
-// CBasePin — IPin (sub-vtable at primary +0x0C)
-// =============================================================================
 
 // VA 0x10003ED0 - AgreeMediaType (helper of the connection machinery; the
-// original reaches the +0x24/+0x28/+0x30/+0x2C slots virtually — those
+// original reaches the +0x24/+0x28/+0x30/+0x2C slots virtually â€” those
 // dispatches are kept: SetMediaType/CheckConnect/CompleteConnect/BreakConnect).
 static HRESULT MMDxPin_AgreeMediaType(CBasePin* pPin, IPin* pReceivePin, const AM_MEDIA_TYPE* pmt) {
     HRESULT hr = pPin->CheckConnect(pReceivePin); // slot +0x28 (0x100030F0)
@@ -1737,7 +1401,7 @@ STDMETHODIMP CBasePin::EndFlush() {
 }
 
 // VA 0x10003090 - IPin::NewSegment: cache the segment in the pin
-// (+0x80/+0x88/+0x90) — nothing is forwarded here (DeliverNewSegment forwards).
+// (+0x80/+0x88/+0x90) â€” nothing is forwarded here (DeliverNewSegment forwards).
 STDMETHODIMP CBasePin::NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, double dRate) {
     MMDxShowStateAccess::P_tStart(this) = tStart; // +0x80
     MMDxShowStateAccess::P_tStop(this) = tStop;   // +0x88
@@ -1746,7 +1410,7 @@ STDMETHODIMP CBasePin::NewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop, d
 }
 
 // =============================================================================
-// CBasePin — IQualityControl (sub-vtable at primary +0x10)
+// CBasePin â€” IQualityControl (sub-vtable at primary +0x10)
 // =============================================================================
 
 // VA 0x100011E0 - SetSink: E_FAIL stub (the sink slot is only written by
@@ -1806,30 +1470,14 @@ CSourceStream::~CSourceStream() {
     // original ordering.
 }
 
-// VA 0x100021E0 - CSourceStream::CheckMediaType (primary +0x20): build our
-// preferred type through the root-vtable +0x1C single-arg GetMediaType (the
-// cross-base dispatch, this - 0x48) and compare it with 0x10004DD0.
-HRESULT CSourceStream::CheckMediaType(const AM_MEDIA_TYPE* pmt) {
-    CRITICAL_SECTION* pcsFilter =
-        &m_pFilter->m_CritSec; // owner filter's critsec (+0x58 x86 / +0x88 x64)
-    EnterCriticalSection(pcsFilter);
-    AM_MEDIA_TYPE mt;
-    MMDxShow_InitMediaType(&mt); // 0x10004DC0
-    // (*(rootvtable + 0x1C))(pin - 0x48, &mt)
-    this->GetMediaType1(&mt);
-    const BOOL bEqual = MMDxShow_MediaTypePartialEqual(&mt, pmt); // 0x10004DD0
-    MMDxShow_FreeMediaType(&mt);                                  // 0x10004DB0
-    LeaveCriticalSection(pcsFilter);
-    if (bEqual)
-        return S_OK; // v5 == 0 -> 0
-    return E_FAIL;   // 0x80004005 (0x10002284)
-}
-
-// VA 0x10003370 - CSourceStream default GetMediaType1 (root vtable +0x1C):
-// E_UNEXPECTED body (x64 0x180003C90); the binary shares this one body
-// with IPin::EndOfStream/BeginFlush/EndFlush.  CPushPinDIBSq overrides it
-// with 0x100011F0.
-HRESULT CSourceStream::GetMediaType1(AM_MEDIA_TYPE* pmt) {
-    (void)pmt;           // the original ignores the argument entirely
-    return E_UNEXPECTED; // mov eax, 0x8000FFFF; ret
+HRESULT CSourceStream::CheckMediaType(const AM_MEDIA_TYPE* type) {
+    if (!type)
+        return E_POINTER;
+    AM_MEDIA_TYPE expected;
+    MMDxShow_InitMediaType(&expected);
+    HRESULT hr = GetMediaType(&expected);
+    if (SUCCEEDED(hr) && !MMDxShow_MediaTypePartialEqual(&expected, type))
+        hr = E_FAIL;
+    MMDxShow_FreeMediaType(&expected);
+    return hr;
 }

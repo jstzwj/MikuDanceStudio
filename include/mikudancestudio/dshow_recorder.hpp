@@ -57,6 +57,16 @@ struct DShowRecorder {
     IPushSource* framePush;
 };
 
+class MMDApp;
+
+inline bool ValidRecordingRate(float fps) {
+    return fps >= 1.0f && fps <= 10000000.0f;
+}
+
+int FillCodecCombo(DShowRecorder* recorder, HWND combo, char english);
+void RebindCodecOnComboChange(DShowRecorder* recorder, int index, HWND button, char english);
+void ShowCodecConfigDialog(DShowRecorder* recorder, HWND dialog);
+bool WaitForRecordedFrame(MMDApp& app);
 bool BuildRecordingGraph(DShowRecorder* recorder, HWND window, unsigned char english,
                          const wchar_t* output, const BITMAPINFOHEADER& format, float fps,
                          const wchar_t* wavePath, float seconds);

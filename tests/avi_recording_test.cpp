@@ -1,5 +1,7 @@
 #include "scene_fixture.hpp"
 
+#include <algorithm>
+#include <dshow.h>
 #include <vfw.h>
 
 namespace {
@@ -14,6 +16,16 @@ struct RecordingDevice : SnapshotDeviceFixture {
     int frame = 0;
     bool stereo = false;
     bool failRight = false;
+    bool loseDevice = false;
+    HRESULT STDMETHODCALLTYPE Present(const RECT* from, const RECT* to, HWND window,
+                                      const RGNDATA* dirty) override {
+        if (loseDevice)
+            return D3DERR_DEVICELOST;
+        return real->Present(from, to, window, dirty);
+    }
+    HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override {
+        return loseDevice ? D3DERR_DEVICENOTRESET : real->TestCooperativeLevel();
+    }
 
     HRESULT STDMETHODCALLTYPE SetRenderTarget(DWORD slot, IDirect3DSurface9* target) override {
         ++binds;
@@ -250,7 +262,68 @@ void RecordWithWave(Fixture& f, RecordingDevice& device) {
     AVIStreamRelease(stream);
 }
 
-int Run(const wchar_t* appExe, const wchar_t* filter) {
+void CheckRecordingIntervals(Fixture& f, RecordingDevice& device) {
+    auto& app = *f.app;
+    DShowRecorder recorder{};
+    unsigned char ready = 1;
+    app.Recorder() = &recorder;
+    app.RecordingCompletionFlag() = &ready;
+    app.AviRecordStartFrame() = 3;
+    app.AviRecordEndFrame() = 7;
+    app.AviIncludeWave() = 1;
+    app.AviRecordFps() = 0.5f;
+    const auto previousSize = std::filesystem::file_size(app.AviOutputPath());
+    StartAviRecordWindow(&app);
+    Check(!app.RecordingWindow() && std::filesystem::file_size(app.AviOutputPath()) == previousSize,
+          "invalid frame interval leaves the previous output intact");
+
+    struct Rate { float fps; int frames; };
+    for (const auto [fps, frames] : {Rate{24, 4}, Rate{29.97f, 5}, Rate{60, 10}}) {
+        app.AviRecordFps() = fps;
+        StartAviRecordWindow(&app);
+        Check(recorder.framePush && !recorder.waveSource, "nonzero range omits the WAV stream");
+        AM_MEDIA_TYPE type{};
+        Check(recorder.sourceOutput->ConnectionMediaType(&type) == S_OK &&
+                  type.formattype == FORMAT_VideoInfo && type.cbFormat >= sizeof(VIDEOINFOHEADER) &&
+                  reinterpret_cast<VIDEOINFOHEADER*>(type.pbFormat)->AvgTimePerFrame ==
+                      10000000 / static_cast<int>(fps),
+              "negotiated timestamp interval truncates FPS before division");
+        CoTaskMemFree(type.pbFormat);
+        if (type.pUnk)
+            type.pUnk->Release();
+        BeginAviPlayback(app);
+        for (int i = 0; i < frames; ++i) {
+            Check(app.FrameStepPlayback() && RecordingReadbackPass(&app), "record frame in range");
+            PlaybackCatchup(&app, 0);
+        }
+        Check(!app.FrameStepPlayback() && !recorder.graph, "stop after the inclusive interval");
+        PAVISTREAM stream = nullptr;
+        Check(AVIStreamOpenFromFileW(&stream, app.AviOutputPath(), streamtypeVIDEO, 0, OF_READ,
+                                     nullptr) == 0 && AVIStreamLength(stream) == frames,
+              "AVI contains exactly the requested samples");
+        AVIStreamRelease(stream);
+    }
+    app.AviRecordStartFrame() = 0;
+    app.AviRecordEndFrame() = 1;
+    app.AviRecordFps() = 30;
+    app.AviIncludeWave() = 0;
+
+    app.Hwnd() = nullptr;
+    app.AviStereoOutput() = 1;
+    app.AviStereoWidthMultiplier() = 2;
+    StartAviRecordFullscreen(&app);
+    BeginAviPlayback(app);
+    device.loseDevice = true;
+    Check(recorder.graph && !RecordingReadbackPass(&app) && !recorder.graph &&
+              !app.FrameStepPlayback() && !app.CaptureReadbackPixels(),
+          "device loss restores the editor and frees the recording buffer");
+    device.loseDevice = false;
+    app.Hwnd() = f.window;
+    app.Recorder() = nullptr;
+    app.RecordingCompletionFlag() = nullptr;
+}
+
+int RecordWithDevice() {
     Fixture f;
     if (!f.ready)
         return 77;
@@ -297,10 +370,93 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
               !app.RecordingWindow() && !app.state.recordPlaybackStartPending,
           "failed startup restores the back buffer and keeps the reusable capture target");
 
-    const auto exe = f.directory / L"MikuDanceStudio.exe";
+    app.CurrentFrame() = 12;
+    app.EditMode() = ViewportEditMode::BoneBox;
+    Record(f, device, RecordingCase::CancelBeforeFirstFrame);
+    Record(f, device, RecordingCase::Windowed);
+    Check(!app.AviBackgroundTexture() && !dialogs,
+          "bone selection does not activate background video when stopping");
+    Record(f, device, RecordingCase::CancelWindowed);
+    Record(f, device, RecordingCase::CancelDuringDrain);
+    RecordWithWave(f, device);
+    CheckRecordingIntervals(f, device);
+    Record(f, device, RecordingCase::Stereo);
+    renderer.device = f.device;
+    return dialogs ? 1 : 0;
+}
+void CheckGraph(const std::filesystem::path& directory) {
+    auto app = std::make_unique<MMDApp>();
+    app->state = {};
+    DShowRecorder recorder{};
+    BYTE ready = 1;
+    app->Recorder() = &recorder;
+    app->RecordingCompletionFlag() = &ready;
+    auto combo = CreateWindowW(WC_COMBOBOXW, L"", CBS_DROPDOWNLIST, 0, 0, 0, 0,
+                               nullptr, nullptr, nullptr, nullptr);
+    Check(combo != nullptr, "codec list");
+    const int raw = FillCodecCombo(&recorder, combo, 1);
+    Check(raw >= 0 && raw == SendMessageW(combo, CB_GETCOUNT, 0, 0) - 1 &&
+              raw == SendMessageW(combo, CB_GETCURSEL, 0, 0), "uncompressed video is last and selected");
+    const int rawIndex = static_cast<int>(SendMessageW(combo, CB_GETITEMDATA, raw, 0));
+    Check(rawIndex == -1, "raw output is independent of the installed codec count");
+    RebindCodecOnComboChange(&recorder, rawIndex, combo, 1);
+    Check(!recorder.compressor && !recorder.compressorDialogs && !IsWindowEnabled(combo),
+          "raw selection has no codec settings");
+    DestroyWindow(combo);
+
+    BITMAPINFOHEADER format{};
+    format.biSize = sizeof format;
+    format.biWidth = eyeWidth;
+    format.biHeight = frameHeight;
+    format.biPlanes = 1;
+    format.biBitCount = 32;
+    format.biSizeImage = eyeWidth * frameHeight * 4;
+    const auto file = directory / L"graph.avi";
+    const auto start = [&] {
+        Check(BuildRecordingGraph(&recorder, nullptr, 1, file.c_str(), format, 30, nullptr, 0),
+              "start DirectShow capture without a display");
+    };
+
+    start();
+    app->FrameStepPlayback() = 1;
+    std::vector<DWORD> pixels(eyeWidth * frameHeight);
+    for (const auto& frame : colors) {
+        std::fill(pixels.begin(), pixels.end(), frame[0]);
+        Check(recorder.framePush->StartStreaming(reinterpret_cast<DWORD_PTR>(pixels.data())) == S_OK &&
+                  WaitForRecordedFrame(*app) && ready, "pin acknowledges the submitted buffer");
+    }
+    app->FrameStepPlayback() = 0;
+    TeardownDShowGraph(&recorder);
+    CheckAvi(file, false);
+
+    start();
+    Check(recorder.mediaControl && SUCCEEDED(recorder.mediaControl->Stop()),
+          "graph stops while its source is waiting for the first frame");
+    TeardownDShowGraph(&recorder);
+    Check(!recorder.graph, "stopped graph needs no completion event");
+
+    start();
+    IMediaEventSink* sink = nullptr;
+    Check(recorder.graph->QueryInterface(IID_PPV_ARGS(&sink)) == S_OK, "recording event sink");
+    Check(SUCCEEDED(sink->Notify(EC_ERRORABORT, E_FAIL, 0)), "inject encoder failure");
+    sink->Release();
+    Check(!WaitForRecordedFrame(*app) && !recorder.mediaEvent, "encoder failure interrupts frame wait");
+    TeardownDShowGraph(&recorder);
+    TeardownDShowGraph(&recorder);
+    Check(!recorder.graph && !recorder.framePush, "error teardown does not wait for a second event");
+}
+
+int Run(const wchar_t* appExe, const wchar_t* filter, bool graphOnly) {
+    wchar_t temp[MAX_PATH], unique[MAX_PATH];
+    Check(GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"mds", 0, unique),
+          "temporary manifest directory");
+    DeleteFileW(unique);
+    const std::filesystem::path directory = unique;
+    std::filesystem::create_directory(directory);
+    const auto exe = directory / L"MikuDanceStudio.exe";
     std::filesystem::copy_file(appExe, exe);
-    std::filesystem::create_directory(f.directory / L"Data");
-    std::filesystem::copy_file(filter, f.directory / L"Data/MMDxShow.dll");
+    std::filesystem::create_directory(directory / L"Data");
+    std::filesystem::copy_file(filter, directory / L"Data/MMDxShow.dll");
     ACTCTXW context{};
     context.cbSize = sizeof context;
     context.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
@@ -311,32 +467,30 @@ int Run(const wchar_t* appExe, const wchar_t* filter) {
     Check(handle != INVALID_HANDLE_VALUE && ActivateActCtx(handle, &cookie), "app COM manifest");
     Check(SUCCEEDED(CoInitialize(nullptr)), "COM initialization");
     AVIFileInit();
-    app.CurrentFrame() = 12;
-    app.EditMode() = ViewportEditMode::BoneBox;
-    Record(f, device, RecordingCase::CancelBeforeFirstFrame);
-    Record(f, device, RecordingCase::Windowed);
-    Check(!app.AviBackgroundTexture() && !dialogs,
-          "bone selection does not activate background video when stopping");
-    Record(f, device, RecordingCase::CancelWindowed);
-    Record(f, device, RecordingCase::CancelDuringDrain);
-    RecordWithWave(f, device);
-    Record(f, device, RecordingCase::Stereo);
+    int result = 0;
+    if (graphOnly) {
+        CheckGraph(directory);
+        result = dialogs ? 1 : 0;
+    } else {
+        result = RecordWithDevice();
+    }
     AVIFileExit();
     CoUninitialize();
     DeactivateActCtx(0, cookie);
     ReleaseActCtx(handle);
-    renderer.device = f.device;
-    return dialogs ? 1 : 0;
+    std::error_code ignored;
+    std::filesystem::remove_all(directory, ignored);
+    return result;
 }
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3)
+    if (argc != 3 && argc != 4)
         return 1;
     SetWindowsHookExW(WH_CBT, AnswerRecordingDialog, nullptr, GetCurrentThreadId());
     try {
         CheckShutdownWithRecordingBuffer();
-        return Run(argv[1], argv[2]);
+        return Run(argv[1], argv[2], argc == 4 && std::wcscmp(argv[3], L"--graph") == 0);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;

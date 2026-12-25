@@ -59,7 +59,6 @@
 #define NOMINMAX
 #include <Windows.h>
 #include <objbase.h> // CoUninitialize
-#include <dshow.h>   // IMediaControl/IMediaEvent complete types
 #include <vfw.h>     // AVIFile*/AVIStream*/DrawDib*
 
 #include <cstdint>
@@ -90,20 +89,6 @@ template <typename ComSlot> inline void ReleaseSlot(ComSlot& slot) {
     }
 }
 
-template <typename ComSlot> void ReleaseRecorderCom(ComSlot& slot) {
-    if (slot != nullptr) {
-        reinterpret_cast<IUnknown*>(slot)->Release();
-        slot = nullptr;
-    }
-}
-
-// ===========================================================================
-// VA 0x00409320 - TeardownDShowGraph and 0x004096C0 -
-// TeardownDShowGraphCoUninit now live at mikudancestudio:: scope below (the graph
-// builder in src/app/dshow_record_graph.cpp calls the teardown too).
-// =========================================================================//
-
-// ===========================================================================
 // VA 0x004C2C40 - DisposeAudioContext  (original: sub_4C2C40, __thiscall)
 // ===========================================================================
 // this = the 0x25C audio/data context at app+0xCC (kPtrSub025c).  Waits out
@@ -201,63 +186,6 @@ void DisposeRenderSubsystem(D3DRenderer* sub) {
 
 } // namespace
 
-void TeardownDShowGraph(DShowRecorder* rec) {
-    if (rec->framePush)
-        rec->framePush->BeginStreaming();
-
-    // End-of-stream is asynchronous. Keep dispatching window messages until
-    // the mux has written the AVI index or the graph reports an abort.
-    if (auto* events = rec->mediaEvent) {
-        for (;;) {
-            long code = 0;
-            LONG_PTR param1 = 0, param2 = 0;
-            const HRESULT hr = events->GetEvent(&code, &param1, &param2, 1);
-            if (hr == S_OK)
-                events->FreeEventParams(code, param1, param2);
-            else if (hr != E_ABORT)
-                break;
-
-            MSG msg;
-            while (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageA(&msg);
-            }
-            if (code == EC_COMPLETE || code == EC_USERABORT || code == EC_ERRORABORT)
-                break;
-        }
-    }
-    if (rec->mediaControl)
-        rec->mediaControl->Stop();
-
-    ReleaseRecorderCom(rec->mediaEvent);
-    ReleaseRecorderCom(rec->mediaControl);
-    ReleaseRecorderCom(rec->audioGrabber);
-    ReleaseRecorderCom(rec->audioGrabberInput);
-    ReleaseRecorderCom(rec->audioGrabberOutput);
-    ReleaseRecorderCom(rec->waveOutput);
-    ReleaseRecorderCom(rec->waveSource);
-    ReleaseRecorderCom(rec->muxAudioInput);
-    ReleaseRecorderCom(rec->reservedInput1);
-    ReleaseRecorderCom(rec->reservedInput0);
-    ReleaseRecorderCom(rec->muxVideoInput);
-    ReleaseRecorderCom(rec->compressorOutput);
-    ReleaseRecorderCom(rec->compressorInput);
-    ReleaseRecorderCom(rec->grabberOutput);
-    ReleaseRecorderCom(rec->grabberInput);
-    ReleaseRecorderCom(rec->sourceOutput);
-    ReleaseRecorderCom(rec->fileWriter);
-    ReleaseRecorderCom(rec->aviMux);
-    ReleaseRecorderCom(rec->videoGrabber);
-    ReleaseRecorderCom(rec->framePush);
-    ReleaseRecorderCom(rec->videoSource);
-    ReleaseRecorderCom(rec->graph);
-    std::free(rec->compressorState);
-    rec->compressorState = nullptr;
-    ReleaseRecorderCom(rec->compressorDialogs);
-    ReleaseRecorderCom(rec->compressor);
-}
-
-// ===========================================================================
 // VA 0x004096C0 - TeardownDShowGraphCoUninit  (original: sub_4096C0)
 // =========================================================================//
 void TeardownDShowGraphCoUninit(DShowRecorder* rec) {

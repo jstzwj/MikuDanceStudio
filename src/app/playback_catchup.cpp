@@ -93,22 +93,8 @@ void AdvanceRecordingCounter(MMDApp& app) {
 }
 
 void FrameStepBeyondEnd(MMDApp* app) {
-    auto* recorder = app->Recorder();
-    auto* push = recorder ? recorder->framePush : nullptr;
-    auto* complete = app->RecordingCompletionFlag();
-    if (push && complete) {
-        while (push->GetStreamingState(complete) == S_OK && !*complete) {
-            MSG message;
-            while (PeekMessageA(&message, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&message);
-                DispatchMessageA(&message);
-                // Esc or WM_CLOSE can finish recording and release the source.
-                if (!app->FrameStepPlayback())
-                    return;
-            }
-            Sleep(1);
-        }
-    }
+    if (!WaitForRecordedFrame(*app))
+        return;
     Sleep(500);
     FinishAviRecord(app);
 }

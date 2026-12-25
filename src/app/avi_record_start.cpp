@@ -196,7 +196,12 @@ void FinishAviRecord(MMDApp* app) {
 
 void StartAviRecordWindow(MMDApp* app) {
     auto& s = *app;
+    if (!ValidRecordingRate(s.AviRecordFps())) {
+        TeardownDShowGraph(s.Recorder());
+        return;
+    }
     if (!ProbeWritable(s.AviOutputPath())) {
+        TeardownDShowGraph(s.Recorder());
         const HWND main = static_cast<HWND>(s.state.hwnd);
         MessageBoxA(main, s.EnglishUI() != 0 ? kMsgSaveFailEn : kMsgSaveFailJp,
                     s.EnglishUI() != 0 ? kCaptionAviOutEn : kCaptionAviOutJp,
@@ -215,6 +220,7 @@ void StartAviRecordWindow(MMDApp* app) {
         rc.right - rc.left, rc.bottom - rc.top, nullptr, nullptr, hInst, nullptr);
     s.RecordingWindow() = recWnd;
     if (recWnd == nullptr) {
+        TeardownDShowGraph(s.Recorder());
         RestoreRecordingViewport(s);
         const HWND main = s.MainWindow();
         MessageBoxA(main, "CreateWindow failed",
@@ -243,12 +249,17 @@ void StartAviRecordWindow(MMDApp* app) {
 
 void StartAviRecordFullscreen(MMDApp* app) {
     auto& s = *app;
+    if (!ValidRecordingRate(s.AviRecordFps())) {
+        TeardownDShowGraph(s.Recorder());
+        return;
+    }
     const std::int32_t screenW = GetSystemMetrics(SM_CXSCREEN);
     const std::int32_t screenH = GetSystemMetrics(SM_CYSCREEN);
     const std::int32_t w = s.RenderWidth();
     const std::int32_t h = s.RenderHeight();
     const HWND main = static_cast<HWND>(s.state.hwnd);
     if (h > screenH || w > screenW) {
+        TeardownDShowGraph(s.Recorder());
         MessageBoxA(main,
                     s.EnglishUI() != 0 ? "output size must less than screen "
                                          "resolution in 3D Vision."

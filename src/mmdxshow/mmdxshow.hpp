@@ -1,5 +1,5 @@
 // =============================================================================
-// MMDxShow.dll — Phase A skeleton (MikuDanceStudio 1:1 replica)
+// MMDxShow.dll â€” Phase A skeleton (MikuDanceStudio 1:1 replica)
 // =============================================================================
 // Target binary : MikuMikuDanceE_v932/Data/MMDxShow.dll
 //               (32-bit x86, VC8 / MSVCR80, DirectShow push-source filter)
@@ -36,6 +36,8 @@
 
 #include <windows.h>
 #include <objbase.h>
+#include <atomic>
+#include <memory>
 #include <cstdio>
 #include <cstdarg>
 #include <cstdlib>
@@ -59,7 +61,7 @@ inline void MMDXTrace(const char* fmt, ...) {
 }
 
 // -----------------------------------------------------------------------------
-// IAMovieSetup — present in the binary's vtables (CSource/CBaseFilter third
+// IAMovieSetup â€” present in the binary's vtables (CSource/CBaseFilter third
 // interface at object offset +0x10) but no longer declared by modern SDK
 // headers; declare it only if the SDK has not.
 // vtable @0x100084C8 (CSource):  QI, AddRef, Release, Register, Unregister
@@ -96,7 +98,7 @@ DEFINE_GUID(MMDXSHOW_IID_IPushSource, 0xecfab031, 0x72ba, 0x4120, 0xb9, 0xf7, 0x
 
 // --- ActiveMovie-1.0-era IID_IEnumMediaTypes --------------------------------
 // .rdata 0x10008620.  NOTE: this is NOT the modern DirectShow
-// {89C31040-846B-11CE-8D43-00AA004CEC69} — the original DLL was compiled
+// {89C31040-846B-11CE-8D43-00AA004CEC69} â€” the original DLL was compiled
 // against old ActiveMovie headers and CEnumMediaTypes::QueryInterface
 // compares against THIS value only.  Kept bit-faithful.
 // {89C31040-846B-11CE-97D3-00AA0055595A}
@@ -111,7 +113,7 @@ DEFINE_GUID(MMDXSHOW_IID_IEnumMediaTypes, 0x89c31040, 0x846b, 0x11ce, 0x97, 0xd3
 // #include <initguid.h>.
 
 // =============================================================================
-// Module state — the original .data globals
+// Module state â€” the original .data globals
 // =============================================================================
 
 // .data 0x1000B2FC ("Addend").  Object/module reference count.
@@ -120,7 +122,7 @@ DEFINE_GUID(MMDXSHOW_IID_IEnumMediaTypes, 0x89c31040, 0x846b, 0x11ce, 0x97, 0xd3
 extern LONG g_cModuleRef;
 
 // .data 0x1000B3A4.  IClassFactory::LockServer(TRUE/FALSE) counter
-// (plain ++/--, NOT interlocked — faithful to 0x100058D0).
+// (plain ++/--, NOT interlocked â€” faithful to 0x100058D0).
 extern LONG g_cServerLocks;
 
 // .data 0x1000B310.  Instance handle stored by DllMain (0x10005930);
@@ -144,23 +146,23 @@ extern HMODULE g_hOle32Lib;
 void MMDxShow_LockModule(void);   // InterlockedIncrement(&g_cModuleRef)
 void MMDxShow_UnlockModule(void); // InterlockedDecrement + FreeLibrary shim
 
-// 0x10001000 — 16-byte comparator used everywhere the original compares
+// 0x10001000 â€” 16-byte comparator used everywhere the original compares
 // IIDs/CLSIDs.  Returns nonzero when the two GUIDs are EQUAL (the "lexicographic
 // diff" shape is just memcmp(a,b,16)==0 after inlining).  Kept as a bool here.
 bool MMDxShow_IsEqualGUID16(const GUID* a, const GUID* b);
 
-// 0x10004FD0 — shared "return this interface pointer" tail of every QI in
+// 0x10004FD0 â€” shared "return this interface pointer" tail of every QI in
 // this DLL:  if (!ppv) E_POINTER; *ppv = self; self->AddRef(); return S_OK.
 // (Implemented once in dll_main.cpp so all Phase-B QIs can reuse it.)
 HRESULT MMDxShow_ReturnSelf(void* pSelf, void** ppv);
 
 // =============================================================================
 // AMediaType helpers (strmbase CMediaType equivalents, C ABI)
-//   0x10004B80 / 0x10004DC0 : InitMediaType   — memset(0x48), bFixedSizeSamples
+//   0x10004B80 / 0x10004DC0 : InitMediaType   â€” memset(0x48), bFixedSizeSamples
 //                                                 = TRUE, lSampleSize = 1
-//   0x10004D70 / 0x10004DB0 : FreeMediaType   — frees pbFormat, releases pUnk
-//   0x10004D00              : CopyMediaType   — memcpy + deep copy + AddRef
-// (InitMediaType/FreeMediaType are defined in enumerators.cpp — Phase A —
+//   0x10004D70 / 0x10004DB0 : FreeMediaType   â€” frees pbFormat, releases pUnk
+//   0x10004D00              : CopyMediaType   â€” memcpy + deep copy + AddRef
+// (InitMediaType/FreeMediaType are defined in enumerators.cpp â€” Phase A â€”
 //  because the enumerators need them; Phase B code reuses them.)
 // =============================================================================
 void MMDxShow_InitMediaType(AM_MEDIA_TYPE* pmt);
@@ -168,7 +170,7 @@ void MMDxShow_FreeMediaType(AM_MEDIA_TYPE* pmt);
 HRESULT MMDxShow_CopyMediaType(AM_MEDIA_TYPE* pmtDst, const AM_MEDIA_TYPE* pmtSrc);
 
 // =============================================================================
-// Registration data — the original .rdata blob (addresses in comments)
+// Registration data â€” the original .rdata blob (addresses in comments)
 // =============================================================================
 
 // 0x10008394 : { &MEDIATYPE_Video (0x10008720), &GUID_NULL (0x100089EC) }
@@ -177,7 +179,7 @@ struct MMDXSHOW_MEDIATYPE_SETUP {
     const CLSID* clsSubType;   // 0x100089EC GUID_NULL (unspecified)
 };
 
-// 0x1000839C (36 bytes — identical layout to AMOVIESETUP_PIN / REGFILTERPINS)
+// 0x1000839C (36 bytes â€” identical layout to AMOVIESETUP_PIN / REGFILTERPINS)
 struct MMDXSHOW_PIN_SETUP {
     const WCHAR* strName;                        // 0x10008374 L"Output"
     BOOL bRendered;                              // FALSE
@@ -211,9 +213,11 @@ typedef CUnknown* (*MMDXSHOW_LPNEWCOMOBJECT)(LPUNKNOWN pUnkOuter, HRESULT* phr);
 
 // Phase B entry point (binary 0x10001B70): news 0x78 bytes and runs the
 // CPushSourceDIBSq constructor (0x10001A70).  Defined with the Phase-B filter.
+HRESULT RegisterFilterMapper1(const MMDXSHOW_FILTER_SETUP* setup, IFilterMapper* mapper,
+                              BOOL registerFilter);
 CUnknown* MMDxShow_NewPushSourceDIBSq(LPUNKNOWN pUnkOuter, HRESULT* phr);
 
-// 0x1000B208 — g_Templates; 0x1000B21C — g_cTemplates (= 1)
+// 0x1000B208 â€” g_Templates; 0x1000B21C â€” g_cTemplates (= 1)
 struct CFactoryTemplate {
     const WCHAR* m_Name;                                    // 0x1000B208 -> 0x10008328
     const CLSID* m_ClsID;                                   // 0x1000B20C -> 0x10008384
@@ -259,13 +263,13 @@ extern const int g_cTemplates;
 // =============================================================================
 
 // -----------------------------------------------------------------------------
-// CBaseObject — empty bookkeeping base in the original (RTTI only).  It
+// CBaseObject â€” empty bookkeeping base in the original (RTTI only).  It
 // carries no data and no vtable slot; omitted here so the CUnknown layout
 // matches the binary exactly.
 // -----------------------------------------------------------------------------
 
 // -----------------------------------------------------------------------------
-// INonDelegatingUnknown (RTTI TD 0x1000B0A0) — the strmbase "inner" IUnknown.
+// INonDelegatingUnknown (RTTI TD 0x1000B0A0) â€” the strmbase "inner" IUnknown.
 // The vtable at object offset +0x00 of every filter/pin IS this interface plus
 // whatever virtuals the derived classes append.
 // -----------------------------------------------------------------------------
@@ -338,14 +342,14 @@ protected:
 class CBaseFilter : public CUnknown, public IBaseFilter, public IAMovieSetup {
 public:
     // --- primary (INonDelegatingUnknown) vtable, continued ---
-    // StreamTime — was Filter_v10_StreamTime (primary vtable +0x10).  strmbase
+    // StreamTime â€” was Filter_v10_StreamTime (primary vtable +0x10).  strmbase
     // spells it StreamTime(CRefTime&); the binary ABI is the same single
     // pointer argument (retn 4) to the 64-bit time cell.
     virtual HRESULT StreamTime(REFERENCE_TIME* prtStream); // +0x10  0x100028B0
     virtual LONG GetPinVersion();                          // +0x14  0x10002AB0
     virtual int GetPinCount() = 0;                         // +0x18  CSource 0x10002090
     virtual class CBasePin* GetPin(int n) = 0;             // +0x1C  CSource 0x100020B0
-    // GetSetupData — was Filter_v20 (primary vtable +0x20).  strmbase:
+    // GetSetupData â€” was Filter_v20 (primary vtable +0x20).  strmbase:
     // virtual LPAMOVIESETUP_FILTER GetSetupData(); the 0x100011D0 stub is
     // `xor eax,eax; ret` -> NULL, so Register/Unregister take the S_FALSE path.
     virtual const MMDXSHOW_FILTER_SETUP* GetSetupData(); // +0x20  0x100011D0
@@ -381,9 +385,9 @@ protected:
     CBaseFilter(const char* pName, LPUNKNOWN pUnkOuter) : CUnknown(pName, pUnkOuter) {}
 
 public:
-    // Data members — byte layout pinned to the original 0x100049B0 ctor:
+    // Data members â€” byte layout pinned to the original 0x100049B0 ctor:
     //   +0x14 state, +0x18 clock, +0x20 tStart(8), +0x28 CLSID INLINE (16
-    //   bytes, +0x28..0x37 — GetClassID copies it out via this[7..10] of
+    //   bytes, +0x28..0x37 â€” GetClassID copies it out via this[7..10] of
     //   the +0x0C branch), +0x38 pLock (=&m_CritSec), +0x3C name,
     //   +0x40 graph, +0x44 event sink, +0x48 pin version(1), +0x50 pin
     //   count, +0x54 pin array, +0x58 critsec(24B) -> sizeof == 0x70.
@@ -470,37 +474,37 @@ static_assert(offsetof(CSource, m_CritSec) == 0x58, "m_CritSec");
 #endif
 
 // -----------------------------------------------------------------------------
-// IPushSource : IUnknown — the EXE-side frame contract (5 methods)
+// IPushSource : IUnknown â€” the EXE-side frame contract (5 methods)
 //   IID  {ECFAB031-72BA-4120-B9F7-8A3D5FD38DEC}   (.rdata 0x1000830C)
 //   vtable @0x10008268 (CPushSourceDIBSq):
 //     +0x00 QueryInterface   0x10001930
 //     +0x04 AddRef           0x10001910
 //     +0x08 Release          0x10001940
-//     +0x0C 0x10001730 — stores a 0x28-byte BITMAPINFOHEADER + int at the pin
+//     +0x0C 0x10001730 â€” stores a 0x28-byte BITMAPINFOHEADER + int at the pin
 //            (pin+1440), computes AvgTimePerFrame = 10000000/fps; fails with
 //            E_FAIL once streaming has started (pin+1459 flag).
-//     +0x10 0x100017D0 — streaming-state getter (corpus: GetStreamingState)
-//     +0x14 0x10001800 — StartStreaming (corpus name)
-//     +0x18 0x10001840 — corpus name: BeginStreaming
-//     +0x1C 0x10001880 — writes *pRate = 1.02 (double) when not streaming
+//     +0x10 0x100017D0 â€” streaming-state getter (corpus: GetStreamingState)
+//     +0x14 0x10001800 â€” StartStreaming (corpus name)
+//     +0x18 0x10001840 â€” corpus name: BeginStreaming
+//     +0x1C 0x10001880 â€” writes *pRate = 1.02 (double) when not streaming
 // -----------------------------------------------------------------------------
 interface IPushSource : public IUnknown {
     // (+0x00..+0x08 QI/AddRef/Release are per-class forwards:
     //  CPushSourceDIBSq provides 0x10001930/0x10001910/0x10001940.)
     virtual HRESULT STDMETHODCALLTYPE SetBitmapInfo(
         const void* pBitmapInfo, int n,
-        float fps) = 0; // 0x10001730 (retn 0x10) — was PushSource_v0C_SetBitmapInfo
+        float fps) = 0; // 0x10001730 (retn 0x10) â€” was PushSource_v0C_SetBitmapInfo
     virtual HRESULT STDMETHODCALLTYPE GetStreamingState(
-        void* pState) = 0; // 0x100017D0 — was PushSource_v10_GetStreamingState
+        void* pState) = 0; // 0x100017D0 â€” was PushSource_v10_GetStreamingState
     // StartStreaming's parameter is the EXE's frame-bits pointer: DWORD on
     // the x86 ABI, a full 8-byte store in the x64 rebuild (DWORD_PTR covers
     // both).  Stored verbatim at the pin's frame-bits slot.
     virtual HRESULT STDMETHODCALLTYPE StartStreaming(
-        DWORD_PTR dwBits) = 0; // 0x10001800 — was PushSource_v14_StartStreaming
+        DWORD_PTR dwBits) = 0; // 0x10001800 â€” was PushSource_v14_StartStreaming
     virtual HRESULT STDMETHODCALLTYPE BeginStreaming(
-        void) = 0; // 0x10001840 — was PushSource_v18_BeginStreaming
+        void) = 0; // 0x10001840 â€” was PushSource_v18_BeginStreaming
     virtual HRESULT STDMETHODCALLTYPE GetRate(
-        float* pRate) = 0; // 0x10001880 (fstp dword, 1.02f) — was PushSource_v1C_GetRate
+        float* pRate) = 0; // 0x10001880 (fstp dword, 1.02f) â€” was PushSource_v1C_GetRate
 };
 
 class CPushPinDIBSq; // forward: parked-pin member below
@@ -523,7 +527,7 @@ public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv);
     ULONG STDMETHODCALLTYPE AddRef();
     ULONG STDMETHODCALLTYPE Release();
-    // IPushSource (declared above) — Phase B defines:
+    // IPushSource (declared above) â€” Phase B defines:
     STDMETHODIMP SetBitmapInfo(const void* pBitmapInfo, int n, float fps) override;
     STDMETHODIMP GetStreamingState(void* pState) override;
     STDMETHODIMP StartStreaming(DWORD_PTR dwBits) override;
@@ -539,61 +543,50 @@ static_assert(offsetof(CPushSourceDIBSq, m_pPin) == 0xB8, "x64 m_pPin");
 static_assert(sizeof(CPushSourceDIBSq) == 0x78, "filter layout must match operator new(0x78)");
 #endif
 
-// -----------------------------------------------------------------------------
-// CAMThread — primary base of CSourceStream (object offset +0x00, size 0x48).
-//   Root vtable @0x100084A4 (CSourceStream) / @0x10008244 (CPushPinDIBSq):
-//     +0x00 ThreadProc           0x10002570 (SHARED GetRequest/Reply command
-//                                   pump — verified: GetRequest 0x10005E80
-//                                   waits +0x04 and returns +0x0C; cmds 1/2
-//                                   dispatch vtable+0x0C, exit vtable+0x10)
-//     +0x04 scalar deleting dtor 0x100021C0 / 0x10001A50 (per-class; CSource's
-//                                   dtor deletes pins through this slot)
-//     +0x08 FillBuffer (pure)    0x1000668A (_purecall) / 0x100014E0
-//     +0x0C OnThreadInit         0x100011D0 (stub returns 0 — NOT E_NOTIMPL;
-//                  was CamThread_v0C.  ThreadProc start hook: a negative
-//                  return aborts the pump with Reply(that value))
-//     +0x10 OnThreadExit         0x100011D0 (was CamThread_v10.  ThreadProc
-//                  exit hook: ThreadProc returns (hook() < 0))
-//     +0x14 OnLoopEnter          0x100011D0 (was CamThread_v14.  Called once
-//                  at the top of DoBufferProcessingLoop)
-//     +0x18 DoBufferProcessingLoop 0x10002630 (was CamThread_v18; the
-//                  strmbase CSourceStream::DoBufferProcessingLoop body)
-//     +0x1C GetMediaType(AM_MEDIA_TYPE*) 0x10003370 stub / 0x100011F0
-//   Data layout (verified from dtor core 0x10005D50: CAMEvent dtors on
-//   +0x04/+0x08, DeleteCriticalSection on +0x18/+0x30):
-//     +0x04 hEventSend | +0x08 hEventReply | +0x0C uParam | +0x10 uReply
-//     +0x14 hThread | +0x18 CritSec (24B) | +0x30 CritSec (24B) => 0x48
-//   x64 (ctor 0x180006080): +0x08/+0x10 events, +0x18/+0x1C params,
-//   +0x20 hThread, +0x28/+0x50 critsecs (40B each) => 0x78.
-// -----------------------------------------------------------------------------
+class ScopedCriticalSection {
+public:
+    explicit ScopedCriticalSection(CRITICAL_SECTION& lock) : lock_(lock) {
+        EnterCriticalSection(&lock_);
+    }
+    ~ScopedCriticalSection() { LeaveCriticalSection(&lock_); }
+    ScopedCriticalSection(const ScopedCriticalSection&) = delete;
+    ScopedCriticalSection& operator=(const ScopedCriticalSection&) = delete;
+
+private:
+    CRITICAL_SECTION& lock_;
+};
+
 class CAMThread {
     friend struct MMDxShowStateAccess;
 
 public:
-    virtual DWORD ThreadProc();                            // +0x00 0x10002570
-    virtual ~CAMThread();                                  // +0x04 per-class
-    virtual HRESULT FillBuffer(IMediaSample* pSample) = 0; // +0x08
-    virtual DWORD
-    OnThreadInit(); // +0x0C 0x100011D0 (was CamThread_v0C; name inferred from the ThreadProc call site — no strmbase counterpart survives)
-    virtual DWORD
-    OnThreadExit(); // +0x10 0x100011D0 (was CamThread_v10; name inferred from the ThreadProc call site)
-    virtual DWORD
-    OnLoopEnter(); // +0x14 0x100011D0 (was CamThread_v14; name inferred from the DoBufferProcessingLoop call site)
-    virtual DWORD
-    DoBufferProcessingLoop(); // +0x18 0x10002630 (was CamThread_v18; strmbase CSourceStream name)
-    // (+0x1C GetMediaType(CMediaType*) is introduced by CSourceStream because
-    //  CBasePin::GetMediaType dispatches it through the CAMThread-root vtable.)
-    // thread API (Phase B, source_base.cpp): GetRequest 0x10005E80 /
-    // CheckRequest / Reply 0x10005ED0 / CallWorker / CreateThread / Close
+    virtual DWORD ThreadProc();
+    virtual ~CAMThread();
+    virtual HRESULT FillBuffer(IMediaSample* sample) = 0;
+    virtual DWORD OnThreadInit() { return S_OK; }
+    virtual DWORD OnThreadExit() { return S_OK; }
+    virtual DWORD OnLoopEnter() { return S_OK; }
+    virtual DWORD DoBufferProcessingLoop() = 0;
+
 protected:
+    enum class Command : DWORD { Init, Pause, Run, Stop, Exit };
     CAMThread();
-    HANDLE m_hEventSend;             // +0x04 (auto-reset; waited by GetRequest) / x64 +0x08
-    HANDLE m_hEventReply;            // +0x08 / x64 +0x10
-    DWORD m_uParam;                  // +0x0C (read by GetRequest) / x64 +0x18
-    DWORD m_uReply;                  // +0x10 / x64 +0x1C
-    HANDLE m_hThread;                // +0x14 / x64 +0x20
-    CRITICAL_SECTION m_CritSecSend;  // +0x18 (24 bytes) / x64 +0x28 (40 bytes)
-    CRITICAL_SECTION m_CritSecReply; // +0x30 (24 bytes) / x64 +0x50 (40 bytes)
+    HRESULT StartWorker();
+    HRESULT StopWorker();
+    bool PendingCommand(DWORD timeout = 0) const;
+    Command Request() const { return m_uParam; }
+    void Reply(HRESULT result);
+
+private:
+    HRESULT CallWorker(Command cmd);
+    void JoinWorker();
+    HANDLE m_hEventSend;
+    HANDLE m_hEventReply;
+    Command m_uParam = Command::Init;
+    HRESULT m_uReply = S_OK;
+    HANDLE m_hThread = nullptr;
+    CRITICAL_SECTION m_CritSecSend;
+    CRITICAL_SECTION m_CritSecReply;
 };
 #if defined(_M_X64)
 static_assert(sizeof(CAMThread) == 0x78, "x64 CAMThread layout must match the VC10 rebuild");
@@ -644,7 +637,7 @@ static_assert(sizeof(CAMThread) == 0x48, "CAMThread layout must match the binary
 //     +0x50  DeliverBeginFlush                             0x10003380
 //     +0x54  DeliverEndFlush                               0x100033A0
 //     +0x58  DeliverNewSegment                             0x100033C0
-//   IPin vtable @0x10008194 — canonical order:
+//   IPin vtable @0x10008194 â€” canonical order:
 //     QI/AddRef/Release stubs (0x10001180/0x10001710/0x100011A0), Connect
 //     0x100047B0, ReceiveConnection 0x10004160, Disconnect 0x100042D0,
 //     ConnectedTo 0x10002F20, ConnectionMediaType 0x10004360, QueryPinInfo
@@ -660,47 +653,26 @@ class CBasePin : public CUnknown, public IPin, public IQualityControl {
 
 public:
     // --- primary (INonDelegatingUnknown) vtable, continued ---
-    virtual LONG GetMediaTypeVersion(); // +0x10 0x10003030
-    // Active — was mislabeled CheckConnect (vtable +0x14).  CBaseFilter::Pause
-    // dispatches this slot with NO stack argument (ret 0): allocator commit +
-    // worker-thread start.  strmbase: CBasePin::Active(void).
-    virtual HRESULT Active(); // +0x14 0x10002370
-    // Inactive — was mislabeled BreakConnect (vtable +0x18).  Dispatched by
-    // CBaseFilter::Stop (ret 0): allocator decommit + worker park.
-    virtual HRESULT Inactive(); // +0x18 0x100024B0
-    // Run — was mislabeled CompleteConnect (vtable +0x1C).  CBaseFilter::Run
-    // forwards tStart here; the 5-byte default body 0x10003040 ignores it
-    // (`xor eax,eax; ret 8` — one 64-bit argument, matching REFERENCE_TIME).
-    virtual HRESULT Run(REFERENCE_TIME tStart); // +0x1C 0x10003040
-    virtual HRESULT
-    CheckMediaType(const AM_MEDIA_TYPE* pmt) = 0; // +0x20 (derived: 0x100021E0/0x10001430)
-    virtual HRESULT SetMediaType(const AM_MEDIA_TYPE* pmt); // +0x24 0x10002E90 (was Pin_v24)
-    // CheckConnect — was Pin_v28 (vtable +0x28, 0x100030F0): validate the peer
-    // (QueryPinInfo + same-filter check via the +0x1C slot — an original bug
-    // kept bit-faithful) and QI it for IMemInputPin into +0x9C.
-    virtual HRESULT CheckConnect(IPin* pPeer); // +0x28 0x100030F0
-    virtual HRESULT BreakConnect();            // +0x2C 0x10003130 (was Pin_v2C)
-    virtual HRESULT CompleteConnect(
-        IPin* pReceivePin); // +0x30 0x100030D0 (was Pin_v30; delegates to the pin's +0x38 slot)
-    virtual HRESULT GetMediaType(int iPosition, AM_MEDIA_TYPE* pmt); // +0x34 0x100022B0
-    virtual HRESULT DecideAllocator(IMemInputPin* pPin,
-                                    IMemAllocator** ppAlloc); // +0x38 0x100031A0 (was Pin_v38)
-    virtual HRESULT DecideBufferSize(
-        IMemAllocator* pAlloc,
-        ALLOCATOR_PROPERTIES*
-            pProps); // +0x3C 0x10001310 (was Pin_v3C; pure in CBaseOutputPin, overridden by CPushPinDIBSq)
-    virtual HRESULT GetDeliveryBuffer(IMediaSample** ppSample, REFERENCE_TIME* pStartTime,
-                                      REFERENCE_TIME* pEndTime,
-                                      DWORD dwFlags); // +0x40 0x100032A0 (was Pin_v40)
-    virtual HRESULT Deliver(IMediaSample* pSample);   // +0x44 0x100032E0 (was Pin_v44)
-    virtual HRESULT InitAllocator(
-        IMemAllocator**
-            ppAlloc); // +0x48 0x10003190 (was Pin_v48; CoCreateInstance pull of CLSID_MemoryAllocator)
-    virtual HRESULT DeliverEndOfStream(); // +0x4C 0x10003310 (was Pin_v4C)
-    virtual HRESULT DeliverBeginFlush();  // +0x50 0x10003380 (was Pin_v50)
-    virtual HRESULT DeliverEndFlush();    // +0x54 0x100033A0 (was Pin_v54)
-    virtual HRESULT DeliverNewSegment(REFERENCE_TIME tStart, REFERENCE_TIME tStop,
-                                      double dRate); // +0x58 0x100033C0 (was Pin_v58)
+    virtual LONG GetMediaTypeVersion();
+    virtual HRESULT Active() = 0;
+    virtual HRESULT Inactive() = 0;
+    virtual HRESULT Run(REFERENCE_TIME start);
+    virtual HRESULT CheckMediaType(const AM_MEDIA_TYPE* type) = 0;
+    virtual HRESULT SetMediaType(const AM_MEDIA_TYPE* type);
+    virtual HRESULT CheckConnect(IPin* peer);
+    virtual HRESULT BreakConnect();
+    virtual HRESULT CompleteConnect(IPin* receiver);
+    virtual HRESULT GetMediaType(int index, AM_MEDIA_TYPE* type) = 0;
+    virtual HRESULT DecideAllocator(IMemInputPin* pin, IMemAllocator** allocator);
+    virtual HRESULT DecideBufferSize(IMemAllocator* allocator, ALLOCATOR_PROPERTIES* props) = 0;
+    virtual HRESULT GetDeliveryBuffer(IMediaSample** sample, REFERENCE_TIME* start,
+                                      REFERENCE_TIME* end, DWORD flags);
+    virtual HRESULT Deliver(IMediaSample* sample);
+    virtual HRESULT InitAllocator(IMemAllocator** allocator);
+    virtual HRESULT DeliverEndOfStream();
+    virtual HRESULT DeliverBeginFlush();
+    virtual HRESULT DeliverEndFlush();
+    virtual HRESULT DeliverNewSegment(REFERENCE_TIME start, REFERENCE_TIME stop, double rate);
 
     // --- IPin overrides (sub-vtable at object +0x0C, canonical order) ---
     // Delegating IUnknown for the IPin/IQualityControl branches
@@ -757,7 +729,7 @@ protected:
     CBaseFilter*
         m_pFilterOwner; // +0x28 owner filter: NonDelegating AddRef/Release and QueryPinInfo go through it (slot was mislabeled "m_pQSinkOwner" before)
     void*
-        m_pQSink; // +0x2C IQualityControl::Notify stores its pSender here (old-baseclasses shape; never read back — was m_pinPad2C)
+        m_pQSink; // +0x2C IQualityControl::Notify stores its pSender here (old-baseclasses shape; never read back â€” was m_pinPad2C)
     LONG m_TypeVersion; // +0x30
     AM_MEDIA_TYPE m_mediaType;
     REFERENCE_TIME m_tStart;
@@ -772,7 +744,7 @@ protected:
 #endif
 };
 
-// CBaseOutputPin : CBasePin — adds no vtable slots (its RTTI TD exists at
+// CBaseOutputPin : CBasePin â€” adds no vtable slots (its RTTI TD exists at
 // 0x1000B050 but its vtables equal CBasePin's).
 class CBaseOutputPin : public CBasePin {
 protected:
@@ -787,36 +759,27 @@ protected:
 // -----------------------------------------------------------------------------
 class CSourceStream : public CAMThread, public CBaseOutputPin {
 public:
-    CSourceStream(const char* pName, HRESULT* phr, CSource* pParent, LPCWSTR pName2);
-    // root vtable (deleting dtor lands at +0x04 automatically: 0x100021C0)
-    virtual DWORD ThreadProc() override; // +0x00 shared 0x10002570
-    virtual ~CSourceStream();            // root +0x04; core 0x10001DC0
-    virtual HRESULT CheckMediaType(const AM_MEDIA_TYPE* pmt) override; // primary +0x20, 0x100021E0
-    virtual HRESULT GetMediaType1(AM_MEDIA_TYPE* pmt);                 // root +0x1C 0x10003370 stub
-    // (FillBuffer stays pure here: root +0x08 = _purecall 0x1000668A in the
-    //  binary's CSourceStream vtable; only CPushPinDIBSq overrides it.)
+    CSourceStream(const char* name, HRESULT* result, CSource* parent, LPCWSTR pinName);
+    ~CSourceStream() override;
+    DWORD DoBufferProcessingLoop() override;
+    HRESULT Active() override;
+    HRESULT Inactive() override;
+    HRESULT CheckMediaType(const AM_MEDIA_TYPE* type) override;
+    HRESULT GetMediaType(int index, AM_MEDIA_TYPE* type) override;
+    virtual HRESULT GetMediaType(AM_MEDIA_TYPE* type) = 0;
 };
 
-// -----------------------------------------------------------------------------
-// CPushPinDIBSq : CSourceStream                        (Phase B)
-//   overrides: root+0x04 deleting dtor 0x10001A50, root+0x08 FillBuffer
-//   0x100014E0, root+0x1C GetMediaType1 0x100011F0, primary+0x20
-//   CheckMediaType 0x10001430, IPin sub-vtable overrides as listed for
-//   0x10008194.  (ThreadProc at root +0x00 stays the shared 0x10002570.)
-// -----------------------------------------------------------------------------
 class CPushPinDIBSq : public CSourceStream {
 public:
-    CPushPinDIBSq(HRESULT* phr, CSource* pParent); // 0x10001960 (binary param order)
-    virtual ~CPushPinDIBSq(); // primary +0x0C 0x10001950 / root +0x04 0x10001A50
-    virtual HRESULT FillBuffer(IMediaSample* pSample) override;        // 0x100014E0
-    virtual HRESULT GetMediaType1(AM_MEDIA_TYPE* pmt) override;        // 0x100011F0
-    virtual HRESULT CheckMediaType(const AM_MEDIA_TYPE* pmt) override; // 0x10001430
-    // DecideBufferSize — was Pin_v3C (primary vtable +0x3C, 0x10001310);
-    // CSourceStream leaves the slot pure, exactly like strmbase's
-    // CBaseOutputPin::DecideBufferSize PURE.
-    virtual HRESULT
-    DecideBufferSize(IMemAllocator* pAlloc,
-                     ALLOCATOR_PROPERTIES* pProps) override; // primary +0x3C 0x10001310
+    CPushPinDIBSq(HRESULT* result, CSource* parent);
+    ~CPushPinDIBSq() override;
+    HRESULT FillBuffer(IMediaSample* sample) override;
+    using CSourceStream::GetMediaType;
+    HRESULT GetMediaType(AM_MEDIA_TYPE* type) override;
+    HRESULT DecideBufferSize(IMemAllocator* allocator, ALLOCATOR_PROPERTIES* props) override;
+    HRESULT Configure(const BITMAPINFOHEADER& bitmap, int size, float fps);
+    HRESULT Submit(const void* pixels);
+    HRESULT EndStream();
 
     // ---- data members (absolute pin-object offsets; 0x48 CAMThread head,
     //      0xA8 CBasePin subobject ends at 0xF0) ----
@@ -843,14 +806,14 @@ public:
 #if !defined(_M_X64)
     void* m_pad59C;
 #endif
-    void* m_pPushCfg;             // Heap block: 0x2C allocated, 0x28-byte bitmap header copied.
-    int m_nPushExtra;             // +0x5A4 (SetBitmapInfo's n, pin-direct) / x64 +0x640
-    LONGLONG m_rtAvgPerFrame;     // +0x5A8 (10000000/(i64)(u64)fps, pin-direct) / x64 +0x648
-    unsigned char m_bBitmapSet;   // +0x5B0 / x64 +0x650
-    unsigned char m_bFrameAck;    // +0x5B1 / x64 +0x651
-    unsigned char m_bFrameReady;  // +0x5B2 / x64 +0x652
-    unsigned char m_bStreamEnded; // +0x5B3 / x64 +0x653
-    void* m_pFrameBits;           // +0x5B4  => sizeof == 0x5B8 / x64 +0x658 => 0x660
+    std::unique_ptr<BITMAPINFOHEADER> m_pPushCfg;
+    int m_nPushExtra = 0;
+    LONGLONG m_rtAvgPerFrame = 0;
+    bool m_bBitmapSet = false;
+    std::atomic<bool> m_bFrameAck{false};
+    std::atomic<bool> m_bFrameReady{false};
+    std::atomic<bool> m_bStreamEnded{false};
+    const void* m_pFrameBits = nullptr;
 };
 #if defined(_M_X64)
 static_assert(sizeof(CPushPinDIBSq) == 0x660, "x64 pin layout must match operator new(0x660)");
@@ -881,7 +844,7 @@ static_assert(offsetof(CPushPinDIBSq, m_pFrameBits) == 0x5B4, "m_pFrameBits");
 #endif
 
 // =============================================================================
-// CEnumPins : IEnumPins — Phase A, fully implemented (enumerators.cpp)
+// CEnumPins : IEnumPins â€” Phase A, fully implemented (enumerators.cpp)
 //   vtable @0x1000854C (8 slots):
 //     +0x00 QueryInterface  0x10002B40   +0x04 AddRef  0x10002BA0
 //     +0x08 Release         0x10002BC0   +0x0C Next    0x10003B20
@@ -890,7 +853,7 @@ static_assert(offsetof(CPushPinDIBSq, m_pFrameBits) == 0x5B4, "m_pFrameBits");
 //   object (0x30 bytes):
 //     +0x04 m_Position, +0x08 m_PinCount, +0x0C m_pFilter, +0x10 m_PinVersion,
 //     +0x14 m_cRef, +0x18 pin keep-alive/dedup list (24 bytes)
-//   x64 (ctor 0x1800042F0): 0x48 bytes — +0x08/+0x0C/+0x10/+0x18/+0x1C as
+//   x64 (ctor 0x1800042F0): 0x48 bytes â€” +0x08/+0x0C/+0x10/+0x18/+0x1C as
 //   above, +0x20 list (0x28 bytes: two pointers, three LONGs, pad, pointer).
 //   ctor 0x10004420(this, CBaseFilter*, CEnumPins* cloneSrc)
 // =============================================================================
@@ -948,7 +911,7 @@ static_assert(sizeof(CEnumPins) == 0x30,
 #endif
 
 // =============================================================================
-// CEnumMediaTypes : IEnumMediaTypes — Phase A, fully implemented (enumerators.cpp)
+// CEnumMediaTypes : IEnumMediaTypes â€” Phase A, fully implemented (enumerators.cpp)
 //   vtable @0x10008570 (8 slots):
 //     +0x00 QueryInterface  0x10002C80   +0x04 AddRef  0x10002CE0
 //     +0x08 Release         0x10002D00   +0x0C Next    0x10003C90
@@ -989,7 +952,7 @@ static_assert(sizeof(CEnumMediaTypes) == 0x14,
 #endif
 
 // =============================================================================
-// CClassFactory : IClassFactory — Phase A, fully implemented (dll_main.cpp)
+// CClassFactory : IClassFactory â€” Phase A, fully implemented (dll_main.cpp)
 //   vtable @0x10008798: QI 0x100059A0, AddRef 0x100058C0, Release 0x10005B00,
 //   CreateInstance 0x10005A00, LockServer 0x100058D0.
 //   object (0x0C): +0x04 m_pTemplate, +0x08 m_cRef (ctor sets 0;
