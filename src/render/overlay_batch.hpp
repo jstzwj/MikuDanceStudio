@@ -32,13 +32,7 @@ public:
                 float v1, D3DCOLOR color = 0xFFFFFFFFu) {
         if (count_ + 6 > capacity_)
             return;
-        auto* out = vertices_ + count_;
-        out[0] = {right, top, 0.0f, 1.0f, color, u1, v0};
-        out[1] = {right, bottom, 0.0f, 1.0f, color, u1, v1};
-        out[2] = {left, top, 0.0f, 1.0f, color, u0, v0};
-        out[3] = out[2];
-        out[4] = out[1];
-        out[5] = {left, bottom, 0.0f, 1.0f, color, u0, v1};
+        WriteScreenQuad(vertices_ + count_, left, top, right, bottom, u0, v0, u1, v1, color);
         count_ += 6;
     }
 

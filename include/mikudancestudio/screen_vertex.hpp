@@ -11,6 +11,16 @@ struct TexturedScreenVertex {
     float u, v;
 };
 
+inline void WriteScreenQuad(TexturedScreenVertex* out, float left, float top, float right,
+                            float bottom, float u0, float v0, float u1, float v1, D3DCOLOR color) {
+    out[0] = {right, top, 0.0f, 1.0f, color, u1, v0};
+    out[1] = {right, bottom, 0.0f, 1.0f, color, u1, v1};
+    out[2] = {left, top, 0.0f, 1.0f, color, u0, v0};
+    out[3] = out[2];
+    out[4] = out[1];
+    out[5] = {left, bottom, 0.0f, 1.0f, color, u0, v1};
+}
+
 struct ColoredScreenVertex {
     float x, y, z, reciprocalW;
     D3DCOLOR color;

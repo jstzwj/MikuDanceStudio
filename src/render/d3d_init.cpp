@@ -303,9 +303,9 @@ bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule) {
 
     renderer->aspectRatio =
         static_cast<float>(static_cast<double>(renderer->screenWidth) / renderer->screenHeight);
-    d3dx::D3DXMATRIXF projection;
-    d3dx::Api::perspectiveFovLH(&projection, 0.7853982f, renderer->aspectRatio, 1.0f, 10000.0f);
-    device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
+    D3DXMATRIX projection;
+    D3DXMatrixPerspectiveFovLH(&projection, 0.7853982f, renderer->aspectRatio, 1.0f, 10000.0f);
+    device->SetTransform(D3DTS_PROJECTION, &projection);
     InitRenderStates(app);
     renderer->viewScale = 1.0f;
     capture::BackBuffer(*renderer);

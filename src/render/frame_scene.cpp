@@ -36,24 +36,8 @@ void DrawLineOverlay(IDirect3DDevice9* device, IDirect3DVertexBuffer9* vertices,
     mme::DrawPrimitive(device, D3DPT_LINELIST, 0, lines);
 }
 
-// Porting-era screen-texture readback under
-// MIKUDANCESTUDIO_SCREEN_TEXTURE_DUMP_DIR (CMake option MIKUDANCESTUDIO_DIAG,
-// default OFF); the OFF stub below keeps the call sites valid and inlines
-// away to nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
-#pragma pack(push, 1)
-struct DumpBitmapFileHeader {
-    std::uint16_t type;
-    std::uint32_t size;
-    std::uint16_t reserved1;
-    std::uint16_t reserved2;
-    std::uint32_t bitsOffset;
-};
-#pragma pack(pop)
-
-// Test-only readback of the texture exposed to screen.bmp.  GetRenderTargetData
-// is deliberately issued after EndScene; doing it inside 0x46E025 changes the
-// D3D command boundary and can fail on real D3D9 drivers.
+// Read back screen.bmp only after EndScene so the render target is complete.
 void DumpAccessoryScreenTexture(MMDApp* app, IDirect3DDevice9* device) {
     char directory[MAX_PATH]{};
     const DWORD length =
@@ -120,11 +104,10 @@ void DumpAccessoryScreenTexture(MMDApp* app, IDirect3DDevice9* device) {
 
     if (fopen_s(&stream, bitmapPath, "wb") == 0 && stream != nullptr) {
         const DWORD pixelBytes = rowBytes * description.Height;
-        DumpBitmapFileHeader fileHeader{
+        BITMAPFILEHEADER fileHeader{
             0x4D42,
-            static_cast<DWORD>(sizeof(DumpBitmapFileHeader) + sizeof(BITMAPINFOHEADER) +
-                               pixelBytes),
-            0, 0, static_cast<DWORD>(sizeof(DumpBitmapFileHeader) + sizeof(BITMAPINFOHEADER))};
+            static_cast<DWORD>(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER) + pixelBytes), 0,
+            0, static_cast<DWORD>(sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER))};
         BITMAPINFOHEADER info{};
         info.biSize = sizeof(info);
         info.biWidth = static_cast<LONG>(description.Width);
@@ -182,17 +165,15 @@ inline void DumpAccessoryScreenTexture(MMDApp*, IDirect3DDevice9*) {
 }
 #endif
 
-void ComposeSelfShadow(MMDApp* app, D3DRenderer* sub,
-                       IDirect3DDevice9* device) { // 0x46DE61
+void ComposeSelfShadow(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice9* device) {
     if (app->SelfShadowCompositionEnabled() == 0 || app->SelfShadowMode() <= 0)
         return;
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-    DrawTexturedOverlay(device, sub->shadowMapTexture, app->LeftViewportVertices(), 2);
+    DrawTexturedOverlay(device, renderer->shadowMapTexture, app->LeftViewportVertices(), 2);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 }
 
-void ComposeCallbackTexture(MMDApp* app,
-                            IDirect3DDevice9* device) { // 0x46DF2A
+void ComposeCallbackTexture(MMDApp* app, IDirect3DDevice9* device) {
     if (app->DepthTextureCompositionEnabled() == 0 || app->DepthDeviceEnabled() == 0 ||
         app->FrameStepPlayback() != 0)
         return;
@@ -246,7 +227,6 @@ void DrawEditorOverlays(MMDApp* app, D3DRenderer* renderer, const float* world) 
         device->SetRenderState(D3DRS_LIGHTING, TRUE);
     }
 
-    // 0x46E556..0x46E592: selected-bone local/global operation axis.
     if (app->CameraMode() == 0 && app->PlaybackActive() == 0 &&
         app->FrameCopyOrPhysicsDialog() == 0) {
         DrawBoneOperationAxis(app, app->SelectedModel(), world);

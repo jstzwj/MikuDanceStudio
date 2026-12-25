@@ -1,7 +1,7 @@
 #pragma once
 
 #include "scene_render_fixture.hpp"
-#include "../src/render/fx_slots.hpp"
+#include "mikudancestudio/d3dx_api.hpp"
 #include "../src/render/device_lifecycle.hpp"
 #include "d3d9_device_fixture.hpp"
 #include "render_numeric_trace.hpp"

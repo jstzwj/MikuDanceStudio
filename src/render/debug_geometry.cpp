@@ -1,11 +1,3 @@
-// ===========================================================================
-// Debug geometry and operation-axis renderer
-//   0x00401400..0x00401D93  primitive helpers
-//   0x00406950              physics collision debug shapes
-//   0x00420F30              accessory/attachment debug shapes
-//   0x0042DB10              selected-bone operation axis
-//   0x004C4760/0x004C5150   embedded axis.x owner and loader
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -14,7 +6,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <new>
+#include <iterator>
+#include <memory>
+#include <wrl/client.h>
+
+#include "accessory_render.hpp"
+#include "../physics/scene_gizmo_data.hpp"
+#include "../model/vertex_layout.hpp"
 
 #include "btBulletDynamicsCommon.h"
 
@@ -29,130 +27,96 @@
 namespace mikudancestudio {
 namespace {
 
-using Matrix = d3dx::D3DXMATRIXF;
-
-IDirect3DDevice9* DeviceFromScene(PhysicsScene* scene) {
-    D3DRenderer* sub = scene->owner; // slot 0
-    return sub->device;
-}
-
-void Identity(Matrix* m) {
-    std::memset(m, 0, sizeof(*m));
-    m->m[0][0] = 1.0f;
-    m->m[1][1] = 1.0f;
-    m->m[2][2] = 1.0f;
-    m->m[3][3] = 1.0f;
+void SetVertexColor(IDirect3DVertexBuffer9* buffer, UINT count, D3DCOLOR color) {
+    void* data = nullptr;
+    if (!buffer || FAILED(buffer->Lock(0, count * sizeof(mdl::EdgeVertex), &data, 0)))
+        return;
+    auto* vertices = static_cast<mdl::EdgeVertex*>(data);
+    for (UINT i = 0; i < count; ++i)
+        vertices[i].diffuse = color;
+    buffer->Unlock();
 }
 
 void SetDebugColor(PhysicsScene* scene, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
-    const DWORD color = D3DCOLOR_ARGB(255, r, g, b);
-    // gizmo vertex buffers (scene slots 4/12/20/28)
-    IDirect3DVertexBuffer9* const vbs[] = {scene->gizmoSphereVB,   // 4
-                                           scene->gizmoCubeVB,     // 12
-                                           scene->gizmoSphere33VB, // 20
-                                           scene->gizmoArrowVB};   // 28
-    const UINT lengths[] = {928, 128, 528, 256};
-    for (int n = 0; n < 4; ++n) {
-        auto* vb = vbs[n];
-        unsigned char* data = nullptr;
-        vb->Lock(0, lengths[n], reinterpret_cast<void**>(&data), 0);
-        for (UINT offset = 12; offset < lengths[n]; offset += 16)
-            *reinterpret_cast<DWORD*>(data + offset) = color;
-        vb->Unlock();
-    }
+    const auto color = D3DCOLOR_XRGB(r, g, b);
+    SetVertexColor(scene->gizmoSphereVB, std::size(gizmo::kSphereVertices), color);
+    SetVertexColor(scene->gizmoCubeVB, std::size(gizmo::kBoxVertices), color);
+    SetVertexColor(scene->gizmoSphere33VB, std::size(gizmo::kHemisphereVertices), color);
+    SetVertexColor(scene->gizmoArrowVB, std::size(gizmo::kCylinderVertices), color);
 }
 
-void DrawIndexedLines(PhysicsScene* scene, IDirect3DVertexBuffer9* vb, IDirect3DIndexBuffer9* ib,
-                      UINT vertices, UINT primitives) {
-    auto* device = DeviceFromScene(scene);
-    device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
-    device->SetStreamSource(0, vb, 0, 16);
+void DrawGizmo(IDirect3DDevice9* device, IDirect3DVertexBuffer9* vb, IDirect3DIndexBuffer9* ib,
+               UINT vertices, UINT indices, D3DPRIMITIVETYPE type = D3DPT_LINELIST) {
+    device->SetFVF(mdl::kEdgeFormat.fvf);
+    device->SetStreamSource(0, vb, 0, mdl::kEdgeFormat.stride);
     device->SetIndices(ib);
-    // [0x7FF7CB426FD8 sphere / 0x7FF7CB4272F4+0x7FF7CB4273E2+0x7FF7CB4274B2 capsule]
-    // Through the MME bridge: ownerless DIP (no ActiveRenderObject) -> drawType=0 background
-    // semantics. When effects are active, MME runs the post-processing chain before forwarding, placing debug lines over the composited
-    // result, matching original MMHack interception through the wrapped device vtable.
-    mme::DrawIndexedPrimitive(device, D3DPT_LINELIST, 0, 0, vertices, 0, primitives);
+    const UINT primitives = indices / (type == D3DPT_LINELIST ? 2 : 3);
+    mme::DrawIndexedPrimitive(device, type, 0, 0, vertices, 0, primitives);
 }
 
-void DrawSphere(PhysicsScene* scene, float scale, const Matrix& transform) {
-    auto* device = DeviceFromScene(scene);
-    Matrix oldWorld;
-    Matrix world;
-    d3dx::Api::scaling(&world, scale, scale, scale);
-    d3dx::Api::multiply(&world, &world, &transform);
-    device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-    d3dx::Api::multiply(&world, &world, &oldWorld);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
+void DrawSphere(PhysicsScene* scene, float radius, const D3DXMATRIX& transform) {
+    auto* device = scene->owner->device;
+    D3DXMATRIX world, previous;
+    D3DXMatrixScaling(&world, radius, radius, radius);
+    D3DXMatrixMultiply(&world, &world, &transform);
+    device->GetTransform(D3DTS_WORLD, &previous);
+    D3DXMatrixMultiply(&world, &world, &previous);
+    device->SetTransform(D3DTS_WORLD, &world);
     device->SetTexture(0, nullptr);
-    DrawIndexedLines(scene, scene->gizmoSphereVB,    // 4
-                     scene->gizmoSphereIB, 58, 120); // 8
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&oldWorld));
+    DrawGizmo(device, scene->gizmoSphereVB, scene->gizmoSphereIB, std::size(gizmo::kSphereVertices),
+              std::size(gizmo::kSphereIndices));
+    device->SetTransform(D3DTS_WORLD, &previous);
 }
 
-void DrawBox(PhysicsScene* scene, float x, float y, float z, const Matrix& transform) {
-    auto* device = DeviceFromScene(scene);
-    Matrix oldWorld;
-    Matrix world;
-    d3dx::Api::scaling(&world, x * 2.0f, y * 2.0f, z * 2.0f);
-    d3dx::Api::multiply(&world, &world, &transform);
-    device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-    d3dx::Api::multiply(&world, &world, &oldWorld);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
-    device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
-    device->SetStreamSource(0, scene->gizmoCubeVB, 0, 16); // 12
-    device->SetIndices(scene->gizmoCubeIB);                // 16
-    // [0x7FF7CB427150] Forward through the MME bridge; ownerless DIP semantics match DrawIndexedLines.
-    mme::DrawIndexedPrimitive(device, D3DPT_LINELIST, 0, 0, 8, 0, 12);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&oldWorld));
+void DrawBox(PhysicsScene* scene, float x, float y, float z, const D3DXMATRIX& transform) {
+    auto* device = scene->owner->device;
+    D3DXMATRIX world, previous;
+    D3DXMatrixScaling(&world, x * 2.0f, y * 2.0f, z * 2.0f);
+    D3DXMatrixMultiply(&world, &world, &transform);
+    device->GetTransform(D3DTS_WORLD, &previous);
+    D3DXMatrixMultiply(&world, &world, &previous);
+    device->SetTransform(D3DTS_WORLD, &world);
+    DrawGizmo(device, scene->gizmoCubeVB, scene->gizmoCubeIB, std::size(gizmo::kBoxVertices),
+              std::size(gizmo::kBoxIndices));
+    device->SetTransform(D3DTS_WORLD, &previous);
 }
 
-void DrawCapsule(PhysicsScene* scene, float radius, float halfHeight, const Matrix& transform) {
-    auto* device = DeviceFromScene(scene);
-    Matrix oldWorld;
-    Matrix base;
-    device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-    d3dx::Api::multiply(&base, &transform, &oldWorld);
+void DrawCapsule(PhysicsScene* scene, float radius, float halfHeight, const D3DXMATRIX& transform) {
+    auto* device = scene->owner->device;
+    D3DXMATRIX previous, base, world;
+    device->GetTransform(D3DTS_WORLD, &previous);
+    D3DXMatrixMultiply(&base, &transform, &previous);
 
-    Matrix scale;
-    Matrix translation;
-    Matrix world;
-    d3dx::Api::scaling(&scale, -radius, -radius, -radius);
-    d3dx::Api::translation(&translation, 0.0f, -halfHeight, 0.0f);
-    d3dx::Api::multiply(&world, &scale, &translation);
-    d3dx::Api::multiply(&world, &world, &base);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
-    DrawIndexedLines(scene, scene->gizmoSphere33VB,   // 20
-                     scene->gizmoSphere33IB, 33, 64); // 24
+    const auto drawEnd = [&](float scale, float height) {
+        D3DXMATRIX scaling, translation;
+        D3DXMatrixScaling(&scaling, scale, scale, scale);
+        D3DXMatrixTranslation(&translation, 0.0f, height, 0.0f);
+        D3DXMatrixMultiply(&world, &scaling, &translation);
+        D3DXMatrixMultiply(&world, &world, &base);
+        device->SetTransform(D3DTS_WORLD, &world);
+        DrawGizmo(device, scene->gizmoSphere33VB, scene->gizmoSphere33IB,
+                  std::size(gizmo::kHemisphereVertices), std::size(gizmo::kHemisphereIndices));
+    };
+    drawEnd(-radius, -halfHeight);
+    drawEnd(radius, halfHeight);
 
-    d3dx::Api::scaling(&scale, radius, radius, radius);
-    d3dx::Api::translation(&translation, 0.0f, halfHeight, 0.0f);
-    d3dx::Api::multiply(&world, &scale, &translation);
-    d3dx::Api::multiply(&world, &world, &base);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
-    DrawIndexedLines(scene, scene->gizmoSphere33VB,   // 20
-                     scene->gizmoSphere33IB, 33, 64); // 24
-
-    d3dx::Api::scaling(&world, radius, halfHeight * 2.0f, radius);
-    d3dx::Api::multiply(&world, &world, &base);
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
-    DrawIndexedLines(scene, scene->gizmoArrowVB,     // 28
-                     scene->gizmoIdentityIB, 16, 8); // 32
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&oldWorld));
+    D3DXMatrixScaling(&world, radius, halfHeight * 2.0f, radius);
+    D3DXMatrixMultiply(&world, &world, &base);
+    device->SetTransform(D3DTS_WORLD, &world);
+    DrawGizmo(device, scene->gizmoArrowVB, scene->gizmoIdentityIB,
+              std::size(gizmo::kCylinderVertices), std::size(gizmo::kCylinderIndices));
+    device->SetTransform(D3DTS_WORLD, &previous);
 }
 
 void DrawSelectionBox(PhysicsScene* scene) {
-    auto* device = DeviceFromScene(scene);
-    device->SetFVF(D3DFVF_XYZ | D3DFVF_DIFFUSE);
-    device->SetStreamSource(0, scene->gizmoBoxSelVB, 0, 16); // 36
-    device->SetIndices(scene->gizmoBoxSelIB);                // 40
-    // [0x7FF7CB42771B] The selection box (solid triangle faces) also uses the MME bridge, with the same ownerless
-    // DIP semantics as DrawIndexedLines.
-    mme::DrawIndexedPrimitive(device, D3DPT_TRIANGLELIST, 0, 0, 72, 0, 24);
+    // The selection draw submits the index count as the vertex range as well.
+    constexpr UINT count = std::size(gizmo::kSelectionIndices);
+    DrawGizmo(scene->owner->device, scene->gizmoBoxSelVB, scene->gizmoBoxSelIB, count, count,
+              D3DPT_TRIANGLELIST);
 }
 
-void BulletTransformToMatrix(const btTransform& source, Matrix* out) {
-    Identity(out);
+void BulletTransformToMatrix(const btTransform& source, D3DXMATRIX* out) {
+    D3DXMatrixIdentity(out);
     const btMatrix3x3& basis = source.getBasis();
     for (int row = 0; row < 3; ++row)
         for (int column = 0; column < 3; ++column)
@@ -161,11 +125,6 @@ void BulletTransformToMatrix(const btTransform& source, Matrix* out) {
     out->m[3][0] = origin.x();
     out->m[3][1] = origin.y();
     out->m[3][2] = origin.z();
-}
-
-void ReleaseCom(IUnknown* object) {
-    if (object != nullptr)
-        object->Release(); // vtable slot 2
 }
 
 void DrawAxisMesh(mdl::AccessoryRecord* axis, MMDApp* app) {
@@ -181,14 +140,6 @@ void DrawAxisMesh(mdl::AccessoryRecord* axis, MMDApp* app) {
     }
 }
 
-mdl::ModelRecord* CurrentModel(MMDApp* app) {
-    return app->SelectedModel();
-}
-
-const Matrix* BoneMatrix(const mdl::BoneRecord* bone) {
-    return reinterpret_cast<const Matrix*>(bone->matInit);
-}
-
 void BoneWorldPosition(const mdl::BoneRecord& bone, float position[3]) {
     for (int row = 0; row < 3; ++row) {
         position[row] = bone.matInit[row] * bone.position[0] +
@@ -197,14 +148,30 @@ void BoneWorldPosition(const mdl::BoneRecord& bone, float position[3]) {
     }
 }
 
-void AttachToBone(MMDApp* app, Matrix* world, int boneIndex) {
-    mdl::ModelRecord* model = CurrentModel(app);
-    auto* bones = model->boneTable;
-    mikudancestudio::mdl::BoneRecord* bone = &bones[(boneIndex < 0 ? 0 : boneIndex)];
-    Matrix translation;
-    d3dx::Api::translation(&translation, bone->position[0], bone->position[1], bone->position[2]);
-    d3dx::Api::multiply(world, world, &translation);
-    d3dx::Api::multiply(world, world, BoneMatrix(bone));
+void AttachToBone(MMDApp* app, D3DXMATRIX* world, int boneIndex) {
+    const auto* model = app->SelectedModel();
+    const auto& bone = model->boneTable[boneIndex < 0 ? 0 : boneIndex];
+    const auto pose = d3dx::LoadMatrix(bone.matInit);
+    D3DXMATRIX translation;
+    D3DXMatrixTranslation(&translation, bone.position[0], bone.position[1], bone.position[2]);
+    D3DXMatrixMultiply(world, world, &translation);
+    D3DXMatrixMultiply(world, world, &pose);
+}
+
+D3DXMATRIX DebugTransform(const float* rotation, const float* position, bool joint) {
+    D3DXMATRIX world, part;
+    D3DXMatrixRotationZ(&world, rotation[2]);
+    D3DXMatrixRotationX(&part, rotation[0]);
+    D3DXMatrixMultiply(&world, &world, &part);
+    if (joint) {
+        D3DXMatrixScaling(&part, 1.5f, 1.5f, 1.5f);
+        D3DXMatrixMultiply(&world, &part, &world);
+    }
+    D3DXMatrixRotationY(&part, rotation[1]);
+    D3DXMatrixMultiply(&world, &world, &part);
+    D3DXMatrixTranslation(&part, position[0], position[1], position[2]);
+    D3DXMatrixMultiply(&world, &world, &part);
+    return world;
 }
 
 } // namespace
@@ -231,53 +198,50 @@ void InitAccessoryRecord(mdl::AccessoryRecord* object) {
 }
 
 bool InitAxisMesh(MMDApp* app) {
-    mdl::AccessoryRecord& gizmo = *app->state.axisMeshObject;
-    ReleaseCom(gizmo.mesh);
-    gizmo.mesh = nullptr;
-
-    HRSRC resource = FindResourceA(nullptr, MAKEINTRESOURCEA(0x73), "XFILE");
-    DWORD size = SizeofResource(nullptr, resource);
-    HGLOBAL loaded = LoadResource(nullptr, resource);
-    void* data = LockResource(loaded);
-    ID3DXBuffer* materialBuffer = nullptr;
-    DWORD materialCount = 0;
-    ID3DXMesh* mesh = nullptr;
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    if (D3DXLoadMeshFromXInMemory(data, size, 544, device, nullptr, &materialBuffer, nullptr,
-                                  &materialCount, &mesh) != D3D_OK) {
+    constexpr int kAxisResource = 115;
+    const HRSRC resource = FindResourceA(nullptr, MAKEINTRESOURCEA(kAxisResource), "XFILE");
+    const DWORD size = SizeofResource(nullptr, resource);
+    const void* data = LockResource(LoadResource(nullptr, resource));
+    Microsoft::WRL::ComPtr<ID3DXBuffer> materialBuffer;
+    Microsoft::WRL::ComPtr<ID3DXMesh> mesh;
+    DWORD count = 0;
+    if (!data ||
+        D3DXLoadMeshFromXInMemory(data, size, kManagedMeshOptions, app->Renderer()->device, nullptr,
+                                  &materialBuffer, nullptr, &count, &mesh) != D3D_OK ||
+        !mesh || (count && !materialBuffer)) {
         MessageBoxA(nullptr, "failed load axis.x from memory!", "", MB_OK);
         return false;
     }
 
-    gizmo.mesh = mesh;
-    gizmo.materialCount = materialCount;
-    auto* materials =
-        static_cast<D3DMATERIAL9*>(::operator new(sizeof(D3DMATERIAL9) * materialCount));
-    gizmo.materials = materials;
-    if (materials == nullptr)
-        return false;
-    const auto* source = static_cast<const D3DXMATERIAL*>(materialBuffer->GetBufferPointer());
-    for (DWORD i = 0; i < materialCount; ++i)
-        materials[i] = source[i].MatD3D;
-    materialBuffer->Release();
+    auto materials = std::make_unique<D3DMATERIAL9[]>(count);
+    if (count) {
+        const auto* source = static_cast<const D3DXMATERIAL*>(materialBuffer->GetBufferPointer());
+        for (DWORD i = 0; i < count; ++i)
+            materials[i] = source[i].MatD3D;
+    }
+    auto* axis = app->AxisMeshObject();
+    DisposeAccessory(axis);
+    axis->mesh = mesh.Detach();
+    axis->materials = materials.release();
+    axis->materialCount = count;
     return true;
 }
 
 void DrawPhysicsCollisionDebug(PhysicsScene* scene) {
-    auto* world = scene->world; // slot 64 / 0x40
-    SetDebugColor(scene, 255, 0, 0);
-    for (int pass = 0; pass < 2; ++pass) {
-        if (pass == 1)
+    auto* world = scene->world;
+    for (bool dynamic : {true, false}) {
+        if (dynamic)
+            SetDebugColor(scene, 255, 0, 0);
+        else
             SetDebugColor(scene, 155, 255, 0);
         const int count = world->getNumCollisionObjects();
         for (int i = 0; i < count; ++i) {
             btCollisionObject* object = world->getCollisionObjectArray()[i];
             btRigidBody* body = btRigidBody::upcast(object);
-            if (body == nullptr || ((body->getInvMass() != 0.0f) != (pass == 0)))
+            if (body == nullptr || ((body->getInvMass() != 0.0f) != dynamic))
                 continue;
             btCollisionShape* shape = body->getCollisionShape();
-            Matrix transform;
+            D3DXMATRIX transform;
             BulletTransformToMatrix(body->getWorldTransform(), &transform);
             if (shape->getShapeType() == SPHERE_SHAPE_PROXYTYPE) {
                 auto* sphere = static_cast<btSphereShape*>(shape);
@@ -303,34 +267,22 @@ constexpr int kDebugRecordCapacity = 10000;
 #endif
 
 void DrawAccessoryDebug(MMDApp* app) {
-    PhysicsScene* scene = app->Physics(); // +650672 (kPtrSub048)
-    // The physics-model editor's scratch arrays double as the draw source:
-    // rigidScratchArray = rigid bodies (mdl::RigidRecord), jointScratchArray =
-    // joints (mdl::JointRecord).  While the dialog is open the records'
-    // bodyId / constraint slots hold the combo index (-1 = deleted slot).
-    auto* bodies = static_cast<mikudancestudio::mdl::RigidRecord*>(app->RigidScratchArray());
-    auto* joints = static_cast<mikudancestudio::mdl::JointRecord*>(app->JointScratchArray());
+    auto* scene = app->Physics();
+    auto* bodies = static_cast<mdl::RigidRecord*>(app->RigidScratchArray());
+    auto* joints = static_cast<mdl::JointRecord*>(app->JointScratchArray());
     const bool dialogSelection = app->state.physicsEditorJointPage != 0;
     for (int index = 0; index < kDebugRecordCapacity; ++index) {
-        mikudancestudio::mdl::RigidRecord* record = &bodies[index];
+        mdl::RigidRecord* record = &bodies[index];
         const int comboSlot = static_cast<int>(record->bodyId);
         if (comboSlot >= 0) {
-            Matrix world;
-            Matrix temp;
-            d3dx::Api::rotZ(&world, record->rotation[2]);
-            d3dx::Api::rotX(&temp, record->rotation[0]);
-            d3dx::Api::multiply(&world, &world, &temp);
-            d3dx::Api::rotY(&temp, record->rotation[1]);
-            d3dx::Api::multiply(&world, &world, &temp);
-            d3dx::Api::translation(&temp, record->position[0], record->position[1], record->position[2]);
-            d3dx::Api::multiply(&world, &world, &temp);
+            auto world = DebugTransform(record->rotation, record->position, false);
             AttachToBone(app, &world, record->boneIndex);
 
             bool selected = false;
             if (dialogSelection) {
                 const int linkIndex = app->state.selectedJointIndex;
                 if (linkIndex >= 0) {
-                    const mikudancestudio::mdl::JointRecord* link = &joints[linkIndex];
+                    const mdl::JointRecord* link = &joints[linkIndex];
                     selected = index == link->rigidA || index == link->rigidB;
                 }
             } else {
@@ -350,25 +302,15 @@ void DrawAccessoryDebug(MMDApp* app) {
                 SetDebugColor(scene, 155, 255, 0);
         }
 
-        mikudancestudio::mdl::JointRecord* link = &joints[index];
+        mdl::JointRecord* link = &joints[index];
         if (link->constraint < 0)
             continue;
-        Matrix world;
-        Matrix temp;
-        d3dx::Api::rotZ(&world, link->rotation[2]);
-        d3dx::Api::rotX(&temp, link->rotation[0]);
-        d3dx::Api::multiply(&world, &world, &temp);
-        d3dx::Api::scaling(&temp, 1.5f, 1.5f, 1.5f);
-        d3dx::Api::multiply(&world, &temp, &world);
-        d3dx::Api::rotY(&temp, link->rotation[1]);
-        d3dx::Api::multiply(&world, &world, &temp);
-        d3dx::Api::translation(&temp, link->position[0], link->position[1], link->position[2]);
-        d3dx::Api::multiply(&world, &world, &temp);
-        auto* device = DeviceFromScene(scene);
-        Matrix oldWorld;
-        device->GetTransform(D3DTS_WORLD, reinterpret_cast<D3DMATRIX*>(&oldWorld));
-        d3dx::Api::multiply(&world, &world, &oldWorld);
-        device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
+        auto world = DebugTransform(link->rotation, link->position, true);
+        auto* device = scene->owner->device;
+        D3DXMATRIX oldWorld;
+        device->GetTransform(D3DTS_WORLD, &oldWorld);
+        D3DXMatrixMultiply(&world, &world, &oldWorld);
+        device->SetTransform(D3DTS_WORLD, &world);
         if (dialogSelection && index == app->state.selectedJointIndex) {
             device->SetRenderState(D3DRS_ZENABLE, TRUE);
             device->SetRenderState(D3DRS_LIGHTING, TRUE);
@@ -379,7 +321,7 @@ void DrawAccessoryDebug(MMDApp* app) {
         } else {
             DrawSelectionBox(scene);
         }
-        device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&oldWorld));
+        device->SetTransform(D3DTS_WORLD, &oldWorld);
     }
 }
 
@@ -403,50 +345,39 @@ void DrawBoneOperationAxis(MMDApp* app, const mdl::ModelRecord* model,
           (mode >= Drag::AxisMoveX && mode <= Drag::AxisMoveZ)))
         return;
 
-    Matrix world;
-    Matrix translation;
-    d3dx::Api::translation(&translation, bone->position[0], bone->position[1], bone->position[2]);
+    const auto pose = d3dx::LoadMatrix(bone->matInit);
+    D3DXMATRIX world, translation;
+    D3DXMatrixTranslation(&translation, bone->position[0], bone->position[1], bone->position[2]);
     if (app->state.coordinateSystem == ViewportCoordinates::World) {
-        d3dx::Api::multiply(&world, &translation, BoneMatrix(bone));
-        const float x = world.m[3][0];
-        const float y = world.m[3][1];
-        const float z = world.m[3][2];
-        Identity(&world);
-        world.m[3][0] = x;
-        world.m[3][1] = y;
-        world.m[3][2] = z;
+        D3DXMatrixMultiply(&world, &translation, &pose);
+        D3DXMatrixTranslation(&world, world._41, world._42, world._43);
     } else {
-        Matrix basis;
+        D3DXMATRIX basis;
         BoneLocalAxes(model, &basis.m[0][0]);
-        d3dx::Api::multiply(&world, &basis, &translation);
-        d3dx::Api::multiply(&world, &world, BoneMatrix(bone));
+        D3DXMatrixMultiply(&world, &basis, &translation);
+        D3DXMatrixMultiply(&world, &world, &pose);
     }
-    const auto* frame = reinterpret_cast<const Matrix*>(frameMatrix);
-    d3dx::Api::multiply(&world, &world, frame);
+    const auto frame = d3dx::LoadMatrix(frameMatrix);
+    D3DXMatrixMultiply(&world, &world, &frame);
 
-    const float px = bone->matInit[0] * bone->position[0] + bone->matInit[4] * bone->position[1] +
-                     bone->matInit[8] * bone->position[2] + bone->matInit[12];
-    const float py = bone->matInit[1] * bone->position[0] + bone->matInit[5] * bone->position[1] +
-                     bone->matInit[9] * bone->position[2] + bone->matInit[13];
-    const float pz = bone->matInit[2] * bone->position[0] + bone->matInit[6] * bone->position[1] +
-                     bone->matInit[10] * bone->position[2] + bone->matInit[14];
-    const float pw = bone->matInit[3] * bone->position[0] + bone->matInit[7] * bone->position[1] +
-                     bone->matInit[11] * bone->position[2] + bone->matInit[15];
-    const float tx =
-        px * frame->m[0][0] + py * frame->m[1][0] + pz * frame->m[2][0] + pw * frame->m[3][0];
-    const float ty =
-        px * frame->m[0][1] + py * frame->m[1][1] + pz * frame->m[2][1] + pw * frame->m[3][1];
-    const float tz =
-        px * frame->m[0][2] + py * frame->m[1][2] + pz * frame->m[2][2] + pw * frame->m[3][2];
-    const float dx = tx - app->ViewOffsetX();
-    const float dy = ty - app->ViewOffsetY();
-    const float dz = tz - app->CameraDistance();
+    const auto component = [&](int column) {
+        return pose.m[0][column] * bone->position[0] + pose.m[1][column] * bone->position[1] +
+               pose.m[2][column] * bone->position[2] + pose.m[3][column];
+    };
+    const float x = component(0), y = component(1), z = component(2), w = component(3);
+    const auto transform = [&](int column) {
+        return x * frame.m[0][column] + y * frame.m[1][column] + z * frame.m[2][column] +
+               w * frame.m[3][column];
+    };
+    const float dx = transform(0) - app->ViewOffsetX();
+    const float dy = transform(1) - app->ViewOffsetY();
+    const float dz = transform(2) - app->CameraDistance();
     const float scale = std::sqrt(dx * dx + dy * dy + dz * dz) * (app->CameraFov() * 0.001f);
-    Matrix scaleMatrix;
-    d3dx::Api::scaling(&scaleMatrix, scale, scale, scale);
-    d3dx::Api::multiply(&world, &scaleMatrix, &world);
-    auto* device = DeviceFromScene(app->Physics());
-    device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&world));
+    D3DXMATRIX scaleMatrix;
+    D3DXMatrixScaling(&scaleMatrix, scale, scale, scale);
+    D3DXMatrixMultiply(&world, &scaleMatrix, &world);
+    auto* device = app->Physics()->owner->device;
+    device->SetTransform(D3DTS_WORLD, &world);
     device->Clear(0, nullptr, D3DCLEAR_ZBUFFER, 0x00FFFFFF, 1.0f, 0);
     DrawAxisMesh(app->state.axisMeshObject, app);
 }

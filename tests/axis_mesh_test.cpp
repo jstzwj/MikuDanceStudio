@@ -46,6 +46,10 @@ int main() {
     mdl::AccessoryRecord axis{};
     app->AxisMeshObject() = &axis;
     if (!InitAxisMesh(app.get())) return 1;
+    Com<ID3DXMesh> first;
+    first.p = axis.mesh;
+    first.p->AddRef();
+    if (!InitAxisMesh(app.get()) || first.p == axis.mesh) return 1;
 
     HRSRC resource = FindResourceA(nullptr, MAKEINTRESOURCEA(115), "XFILE");
     const void* bytes = LockResource(LoadResource(nullptr, resource));
@@ -65,5 +69,5 @@ int main() {
             }
     }
     DisposeAccessory(&axis);
-    return equal ? 0 : 1;
+    return equal && !axis.mesh && !axis.materials && axis.materialCount == 0 ? 0 : 1;
 }

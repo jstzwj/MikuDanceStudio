@@ -10,7 +10,7 @@
 #include "../third_party/mmeffect/src/mmeffect/model_name_registry.h"
 #include "../third_party/mmeffect/src/mmeffect/object_plan_state.h"
 #include "../src/render/mme/mesh_subset.hpp"
-#include "../src/render/fx_slots.hpp"
+#include <d3dx9.h>
 
 #define CHECK(expr) do { if (!(expr)) { std::fprintf(stderr, "%s:%d: %s\n", \
     __FILE__, __LINE__, #expr); std::exit(1); } } while (0)
@@ -225,26 +225,25 @@ void TestRuntimeMeshAbi() {
     ID3DXBuffer* errors = nullptr;
     CHECK(SUCCEEDED(createEffect(device, source, sizeof(source) - 1, nullptr,
         nullptr, 0, nullptr, &effect, &errors)));
-    namespace fx = mikudancestudio::fx;
-    mikudancestudio::d3dx::D3DXMATRIXF written = {}, read = {};
+    D3DMATRIX written = {}, read = {};
     for (int r = 0; r != 4; ++r)
         for (int c = 0; c != 4; ++c) written.m[r][c] = static_cast<float>(r * 4 + c);
-    CHECK(SUCCEEDED(fx::SetMatrix(effect, "TestMatrix", &written)));
-    CHECK(SUCCEEDED(fx::GetMatrix(effect, "TestMatrix", &read)));
+    CHECK(SUCCEEDED(effect->SetMatrix("TestMatrix", &written)));
+    CHECK(SUCCEEDED(effect->GetMatrix("TestMatrix", &read)));
     CHECK(std::memcmp(&written, &read, sizeof(read)) == 0);
-    CHECK(SUCCEEDED(fx::SetBool(effect, "Toggle", TRUE)));
+    CHECK(SUCCEEDED(effect->SetBool("Toggle", TRUE)));
     BOOL toggle = FALSE;
     CHECK(SUCCEEDED(effect->GetBool("Toggle", &toggle)) && toggle);
     const float values[4] = {1, 2, 3, 4};
-    CHECK(SUCCEEDED(fx::SetFloatArray(effect, "Values", values, 4)));
-    CHECK(SUCCEEDED(fx::SetTechnique(effect, "Test")));
+    CHECK(SUCCEEDED(effect->SetFloatArray("Values", values, 4)));
+    CHECK(SUCCEEDED(effect->SetTechnique("Test")));
     UINT passes = 0;
-    CHECK(SUCCEEDED(fx::Begin(effect, &passes)) && passes == 1);
-    CHECK(SUCCEEDED(fx::BeginPass(effect)));
-    CHECK(SUCCEEDED(fx::EndPass(effect)));
-    CHECK(SUCCEEDED(fx::End(effect)));
-    CHECK(SUCCEEDED(fx::OnLostDevice(effect)));
-    CHECK(SUCCEEDED(fx::OnResetDevice(effect)));
+    CHECK(SUCCEEDED(effect->Begin(&passes, 0)) && passes == 1);
+    CHECK(SUCCEEDED(effect->BeginPass(0)));
+    CHECK(SUCCEEDED(effect->EndPass()));
+    CHECK(SUCCEEDED(effect->End()));
+    CHECK(SUCCEEDED(effect->OnLostDevice()));
+    CHECK(SUCCEEDED(effect->OnResetDevice()));
     effect->Release();
     if (errors != nullptr) errors->Release();
     ID3DXMesh* mesh = nullptr;

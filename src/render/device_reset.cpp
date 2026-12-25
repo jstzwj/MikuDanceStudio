@@ -10,7 +10,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
-#include "fx_slots.hpp"
+#include <d3dx9.h>
 #include "shadow_resources.hpp"
 
 namespace mikudancestudio {
@@ -47,7 +47,7 @@ bool PostDeviceReset(MMDApp* app) {
     ReleaseDeviceSurfaces(*app);
     if (firstAttempt) {
         if (renderer->effect)
-            fx::OnLostDevice(renderer->effect);
+            renderer->effect->OnLostDevice();
         mme::OnLostDevice(app);
     }
 
@@ -67,7 +67,7 @@ bool PostDeviceReset(MMDApp* app) {
     const auto flags = GetMenuState(menu, MDS_CMD_TOGGLE_ANTIALIASING, MF_BYCOMMAND);
     device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, (flags & MF_CHECKED) != 0);
     if (renderer->effect)
-        fx::OnResetDevice(renderer->effect);
+        renderer->effect->OnResetDevice();
 
     if (app->FullscreenMode())
         RefreshSeparateWindowViewport(app);

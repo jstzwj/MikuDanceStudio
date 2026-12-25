@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <cstring>
 
-#include "fx_slots.hpp"
 #include "model_materials.hpp"
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
@@ -31,11 +30,6 @@
 namespace mikudancestudio {
 namespace {
 
-using Matrix = d3dx::D3DXMATRIXF;
-
-// Porting-era material-state capture under MIKUDANCESTUDIO_VB_DUMP_DIR
-// (CMake option MIKUDANCESTUDIO_DIAG, default OFF); the OFF stubs below
-// keep the call sites valid and inline away to nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
 struct MaterialStateCapture {
     FILE* stream = nullptr;
@@ -123,7 +117,6 @@ void DumpMaterialState(MMDApp* app, IDirect3DDevice9* device, const mdl::ModelRe
         return;
 
     int slot = -1;
-    // port diagnostic: bound = model-slot capacity (kModelSlotCount)
     for (int i = 0; i < kModelSlotCount; ++i) {
         if (app->ModelSlot(i) == model) {
             slot = i;
@@ -197,9 +190,6 @@ void DumpMaterialState(MMDApp* app, IDirect3DDevice9* device, const mdl::ModelRe
                  RenderState(device, D3DRS_ALPHABLENDENABLE),
                  RenderState(device, D3DRS_ALPHATESTENABLE), RenderState(device, D3DRS_SRCBLEND),
                  RenderState(device, D3DRS_DESTBLEND), RenderState(device, D3DRS_LIGHTING));
-    // Emit the actual typed light record.  Reading this as independent x86
-    // dwords bypassed the x64 state-layout translation and made the capture
-    // itself report unrelated values.
     DWORD lightBits[sizeof(D3DLIGHT9) / sizeof(DWORD)]{};
     const D3DLIGHT9& sceneLight = app->SceneLight();
     std::memcpy(lightBits, &sceneLight, sizeof(lightBits));
@@ -281,13 +271,13 @@ void Cross3(float out[3], const float left[3], const float right[3]) {
 #endif
 }
 
-void BuildToonTransform(MMDApp* app, Matrix* result) {
+void BuildToonTransform(MMDApp* app, D3DXMATRIX* result) {
     const D3DVECTOR& lightDirection = app->SceneLight().Direction;
     float direction[3] = {-lightDirection.x, -lightDirection.y, -lightDirection.z};
     d3dx::Api::vec3Normalize(direction, direction);
 
-    const float vertical[3] = {0.0f, direction[0] == 0.0f && direction[2] == 0.0f ? 0.0f : 1.0f,
-                               direction[0] == 0.0f && direction[2] == 0.0f ? -1.0f : 0.0f};
+    const bool verticalLight = direction[0] == 0.0f && direction[2] == 0.0f;
+    const float vertical[3] = {0.0f, verticalLight ? 0.0f : 1.0f, verticalLight ? -1.0f : 0.0f};
     float horizontal[3]{};
     Cross3(horizontal, vertical, direction);
     d3dx::Api::vec3Normalize(horizontal, horizontal);
@@ -295,7 +285,7 @@ void BuildToonTransform(MMDApp* app, Matrix* result) {
     Cross3(correctedVertical, direction, horizontal);
     d3dx::Api::vec3Normalize(correctedVertical, correctedVertical);
 
-    Matrix basis{};
+    D3DXMATRIX basis(D3DMATRIX{});
     for (int row = 0; row < 3; ++row) {
         basis.m[row][0] = horizontal[row];
         basis.m[row][1] = correctedVertical[row];
@@ -303,25 +293,14 @@ void BuildToonTransform(MMDApp* app, Matrix* result) {
     }
     basis.m[3][3] = 1.0f;
 
-    Matrix rotation;
-    Matrix scaling;
-    Matrix translation;
-    Matrix temporary;
-    Matrix projected;
-    // flt_530E00 = -(3.141592f * 0.5f) (pi/2 in the original's float
-    // precision).  C++17 has no std::bit_cast; MSVC's __builtin_bit_cast
-    // is accepted in constant expressions, so the static_assert pins the
-    // literal to the original .rdata bit pattern.
-    constexpr float kRotationAngle = -(3.141592f * 0.5f);
-    static_assert(__builtin_bit_cast(std::uint32_t, kRotationAngle) == 0xBFC90FD8u,
-                  "flt_530E00 bit-exact");
-    float rotationAngle = kRotationAngle; // 0x530E00
-    d3dx::Api::rotX(&rotation, rotationAngle);
-    d3dx::Api::scaling(&scaling, 0.5f, -0.5f, 1.0f);
-    d3dx::Api::translation(&translation, 0.5f, 0.5f, 0.0f);
-    d3dx::Api::multiply(&temporary, &basis, &rotation);
-    d3dx::Api::multiply(&projected, &temporary, &scaling);
-    d3dx::Api::multiply(result, &projected, &translation);
+    D3DXMATRIX rotation, scaling, translation, temporary, projected;
+    constexpr float kToonRotation = -(3.141592f * 0.5f);
+    D3DXMatrixRotationX(&rotation, kToonRotation);
+    D3DXMatrixScaling(&scaling, 0.5f, -0.5f, 1.0f);
+    D3DXMatrixTranslation(&translation, 0.5f, 0.5f, 0.0f);
+    D3DXMatrixMultiply(&temporary, &basis, &rotation);
+    D3DXMatrixMultiply(&projected, &temporary, &scaling);
+    D3DXMatrixMultiply(result, &projected, &translation);
 }
 
 bool ContainsTextureMarker(const wchar_t* value, const wchar_t* lower, const wchar_t* upper) {
@@ -396,21 +375,21 @@ void BindPmdStages(IDirect3DDevice9* device, D3DRenderer* renderer,
     device->SetTexture(2, renderer->FindTexture(sphere));
 }
 
-void ConfigureMaterialStages(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device,
+void ConfigureMaterialStages(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice9* device,
                              const mdl::ModelRecord* model,
                              const mdl::ModelMaterialRecord& record) {
     if (model->physicsMode == 2)
-        BindPmxStages(device, sub, record);
+        BindPmxStages(device, renderer, record);
     else
-        BindPmdStages(device, sub, record);
+        BindPmdStages(device, renderer, record);
 
-    Matrix toonTransform;
+    D3DXMATRIX toonTransform;
     BuildToonTransform(app, &toonTransform);
-    device->SetTransform(D3DTS_TEXTURE0, reinterpret_cast<const D3DMATRIX*>(&toonTransform));
+    device->SetTransform(D3DTS_TEXTURE0, &toonTransform);
     SetTextureCoordinates(device, 0, D3DTSS_TCI_CAMERASPACENORMAL);
     device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
     device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
-    device->SetTexture(0, ToonTexture(app, sub, model, record));
+    device->SetTexture(0, ToonTexture(app, renderer, model, record));
 }
 
 void ResetSphereStageAfterDraw(IDirect3DDevice9* device, const mdl::ModelMaterialRecord& record) {
@@ -425,7 +404,7 @@ void SetEffectColor(ID3DXEffect* effect, const char* name, const float source[4]
     float value[4] = {source[0], source[1], source[2], source[3]};
     for (float& channel : value)
         channel = std::min(channel, 1.0f);
-    fx::SetFloatArray(effect, name, value, 4);
+    effect->SetFloatArray(name, value, 4);
 }
 
 void SelectPmxTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEffect* effect,
@@ -439,16 +418,16 @@ void SelectPmxTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEf
     if (sphere) {
         device->SetTexture(diffuse ? 2 : 1, sphere);
         if (mode == Multiply || mode == Add) {
-            fx::SetTechnique(effect, diffuse ? "BShadowSphiaTextureTec" : "BShadowSphiaTec");
-            fx::SetBool(effect, "spadd", mode == Add);
+            effect->SetTechnique(diffuse ? "BShadowSphiaTextureTec" : "BShadowSphiaTec");
+            effect->SetBool("spadd", mode == Add);
             return;
         }
         if (mode == AdditionalUV) {
-            fx::SetTechnique(effect, diffuse ? "BShadowTextureTexCd2Tec" : "BShadowTexCd2Tec");
+            effect->SetTechnique(diffuse ? "BShadowTextureTexCd2Tec" : "BShadowTexCd2Tec");
             return;
         }
     }
-    fx::SetTechnique(effect, diffuse ? "BShadowTextureTec" : "BufferShadowTec");
+    effect->SetTechnique(diffuse ? "BShadowTextureTec" : "BufferShadowTec");
 }
 
 void SelectPmdTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEffect* effect,
@@ -458,23 +437,23 @@ void SelectPmdTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEf
     device->SetTexture(1, texture);
     device->SetTexture(2, nullptr);
     if (!texture) {
-        fx::SetTechnique(effect, "BufferShadowTec");
+        effect->SetTechnique("BufferShadowTec");
         return;
     }
     const bool multiply = ContainsTextureMarker(path, L".sph", L".SPH");
     if (multiply || ContainsTextureMarker(path, L".spa", L".SPA")) {
-        fx::SetTechnique(effect, "BShadowSphiaTec");
-        fx::SetBool(effect, "spadd", !multiply);
+        effect->SetTechnique("BShadowSphiaTec");
+        effect->SetBool("spadd", !multiply);
     } else if (auto* sphere = renderer->FindTexture(material.spherePath)) {
         device->SetTexture(2, sphere);
-        fx::SetTechnique(effect, "BShadowSphiaTextureTec");
-        fx::SetBool(effect, "spadd", ContainsTextureMarker(material.spherePath, L".spa", L".SPA"));
+        effect->SetTechnique("BShadowSphiaTextureTec");
+        effect->SetBool("spadd", ContainsTextureMarker(material.spherePath, L".spa", L".SPA"));
     } else {
-        fx::SetTechnique(effect, "BShadowTextureTec");
+        effect->SetTechnique("BShadowTextureTec");
     }
 }
 
-void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device,
+void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice9* device,
                              ID3DXEffect* effect, const mdl::ModelRecord* model,
                              const mdl::ModelMaterialRecord& record, UINT materialIndex) {
     const float alpha = record.diffuse[3];
@@ -494,7 +473,7 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
     SetEffectColor(effect, "MatSpcColor", specular);
 
     float toon[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    ToonTexture(app, sub, model, record, toon);
+    ToonTexture(app, renderer, model, record, toon);
     if (model->physicsMode == 2) {
         const mdl::MaterialMorphChannels& add =
             model->materialMorphPools.additive[materialIndex].channels;
@@ -504,14 +483,14 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
             toon[i] = toon[i] * mul.toonTint[i] + add.toonTint[i];
         toon[3] = add.toonTint[3] + mul.toonTint[3];
     }
-    fx::SetFloatArray(effect, "ToonColor", toon, 4);
+    effect->SetFloatArray("ToonColor", toon, 4);
 
     const D3DCOLORVALUE& lightSpecular = app->SceneLight().Specular;
     float litSpecular[4] = {specular[0] * lightSpecular.r, specular[1] * lightSpecular.g,
                             specular[2] * lightSpecular.b, record.specularPower};
     if (litSpecular[3] == 0.0f)
         litSpecular[3] = 0.1f;
-    fx::SetFloatArray(effect, "SpcColor", litSpecular, 4);
+    effect->SetFloatArray("SpcColor", litSpecular, 4);
 
     const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
@@ -520,17 +499,17 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* de
             model->materialMorphPools.additive[materialIndex].channels;
         const mdl::MaterialMorphChannels& mul =
             model->materialMorphPools.multiplicative[materialIndex].channels;
-        fx::SetFloatArray(effect, "TexCAdd", add.textureTint, 4);
-        fx::SetFloatArray(effect, "TexCMul", mul.textureTint, 4);
-        fx::SetFloatArray(effect, "SphCAdd", add.sphereTint, 4);
-        fx::SetFloatArray(effect, "SphCMul", mul.sphereTint, 4);
-        SelectPmxTechnique(sub, device, effect, record);
+        effect->SetFloatArray("TexCAdd", add.textureTint, 4);
+        effect->SetFloatArray("TexCMul", mul.textureTint, 4);
+        effect->SetFloatArray("SphCAdd", add.sphereTint, 4);
+        effect->SetFloatArray("SphCMul", mul.sphereTint, 4);
+        SelectPmxTechnique(renderer, device, effect, record);
     } else {
-        fx::SetFloatArray(effect, "TexCAdd", zero, 4);
-        fx::SetFloatArray(effect, "TexCMul", one, 4);
-        fx::SetFloatArray(effect, "SphCAdd", zero, 4);
-        fx::SetFloatArray(effect, "SphCMul", one, 4);
-        SelectPmdTechnique(sub, device, effect, record);
+        effect->SetFloatArray("TexCAdd", zero, 4);
+        effect->SetFloatArray("TexCMul", one, 4);
+        effect->SetFloatArray("SphCAdd", zero, 4);
+        effect->SetFloatArray("SphCMul", one, 4);
+        SelectPmdTechnique(renderer, device, effect, record);
     }
 }
 
@@ -651,14 +630,14 @@ void DrawModelEffectMaterials(MMDApp* app, mdl::ModelRecord* model) {
             ConfigureEffectMaterial(app, renderer, device, effect, model, record,
                                     model->currentMaterial);
             UINT passes = 0;
-            fx::Begin(effect, &passes);
+            effect->Begin(&passes, 0);
             const bool receivesShadow = !pmx || (record.flags & 8) != 0;
             auto* shadow = receivesShadow ? renderer->shadowMapTexture : renderer->shadowFallbackTexture;
             device->SetTexture(0, shadow);
-            fx::BeginPass(effect, 0);
+            effect->BeginPass(0);
             DrawSurface(device, *model, firstIndex, primitiveCount);
-            fx::EndPass(effect);
-            fx::End(effect);
+            effect->EndPass();
+            effect->End();
             if (doubleSided)
                 device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
         });
@@ -680,9 +659,9 @@ void DrawModelShadowCasters(MMDApp* app, mdl::ModelRecord* model) {
                 return;
 
             device->SetRenderState(D3DRS_CULLMODE, record.doubleSided ? D3DCULL_NONE : D3DCULL_CCW);
-            fx::BeginPass(effect, 0);
+            effect->BeginPass(0);
             DrawSurface(device, *model, firstIndex, primitiveCount);
-            fx::EndPass(effect);
+            effect->EndPass();
         });
 }
 
@@ -706,9 +685,9 @@ void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedS
                 if (!record.doubleSided)
                     return;
                 if (useEdgeColor) {
-                    fx::EndPass(renderer->effect);
-                    fx::SetFloatArray(renderer->effect, "EgColor", record.edgeColor, 4);
-                    fx::BeginPass(renderer->effect, 0);
+                    renderer->effect->EndPass();
+                    renderer->effect->SetFloatArray("EgColor", record.edgeColor, 4);
+                    renderer->effect->BeginPass(0);
                 }
             }
             device->SetFVF(mdl::kEdgeFormat.fvf);
@@ -759,32 +738,32 @@ void RenderProjectedGroundShadowPass(MMDApp* app, IDirect3DDevice9* device,
     device->SetTransform(D3DTS_WORLD, &frameWorld);
 }
 
-void SetProjectedStencil(D3DRenderer* sub, IDirect3DDevice9* device, bool projectedPass) {
-    if (sub->stencilAvailable == 0)
+void SetProjectedStencil(D3DRenderer* renderer, IDirect3DDevice9* device, bool projectedPass) {
+    if (renderer->stencilAvailable == 0)
         return;
     device->SetRenderState(D3DRS_STENCILFUNC, projectedPass ? D3DCMP_GREATER : D3DCMP_ALWAYS);
     device->SetRenderState(D3DRS_STENCILREF, projectedPass ? 2 : 1);
     device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
 }
 
-void BeginProjectedShadowPass(D3DRenderer* sub, IDirect3DDevice9* device) {
+void BeginProjectedShadowPass(D3DRenderer* renderer, IDirect3DDevice9* device) {
     device->SetRenderState(D3DRS_FILLMODE, D3DFILL_SOLID);
-    SetProjectedStencil(sub, device, true);
+    SetProjectedStencil(renderer, device, true);
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
     device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESS);
     device->SetTexture(0, nullptr);
 }
 
 void DrawModelOutlines(MMDApp* app, bool effectEdge) {
-    D3DRenderer* sub = app->Renderer();
-    auto* device = sub->device;
-    ID3DXEffect* effect = sub->effect;
+    D3DRenderer* renderer = app->Renderer();
+    auto* device = renderer->device;
+    ID3DXEffect* effect = renderer->effect;
     UINT passes = 0;
     if (effectEdge) {
         if (effect == nullptr)
             return;
-        fx::SetTechnique(effect, "ColorRenderTec");
-        fx::Begin(effect, &passes);
+        effect->SetTechnique("ColorRenderTec");
+        effect->Begin(&passes, 0);
     }
     ForEachModelInDrawOrder(app, [&](mdl::ModelRecord* model) {
         if (model->edgeScale <= 0.0f || model->additiveBlend != 0)
@@ -797,15 +776,15 @@ void DrawModelOutlines(MMDApp* app, bool effectEdge) {
             const float edge[4] = {app->ModelOutlineColorRed() * (1.0f / 256.0f),
                                    app->ModelOutlineColorGreen() * (1.0f / 256.0f),
                                    app->ModelOutlineColorBlue() * (1.0f / 256.0f), 1.0f};
-            fx::SetFloatArray(effect, "EgColor", edge, 4);
-            fx::BeginPass(effect, 0);
+            effect->SetFloatArray("EgColor", edge, 4);
+            effect->BeginPass(0);
         }
         DrawModelEdgeGeometry(app, model, false);
         if (effectEdge)
-            fx::EndPass(effect);
+            effect->EndPass();
     });
     if (effectEdge) {
-        fx::End(effect);
+        effect->End();
         device->SetVertexShader(nullptr);
         device->SetPixelShader(nullptr);
     }
@@ -826,8 +805,8 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
     }
 
     device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-    D3DRenderer* sub = app->Renderer();
-    const bool stencil = sub != nullptr && sub->stencilAvailable != 0;
+    D3DRenderer* renderer = app->Renderer();
+    const bool stencil = renderer != nullptr && renderer->stencilAvailable != 0;
     if (stencil)
         device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
     auto* plane = app->GroundPlaneVertices();
@@ -916,7 +895,7 @@ void BeginModelMaterials(MMDApp* app, D3DRenderer* renderer, ID3DXEffect* effect
     device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
     device->SetTexture(0, renderer->shadowMapTexture);
     BindModelProjections(*effect, *app);
-    fx::SetBool(effect, "transp", app->state.characterTransparentMode != 0);
+    effect->SetBool("transp", app->state.characterTransparentMode != 0);
     device->SetRenderState(D3DRS_ZFUNC, D3DCMP_LESSEQUAL);
     device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
@@ -938,7 +917,7 @@ void DrawOrderedMaterials(MMDApp* app, ID3DXEffect* effect) {
     if (capture)
         EndMaterialStateCapture();
     if (effect) {
-        fx::SetBool(effect, "transp", FALSE);
+        effect->SetBool("transp", FALSE);
         app->Renderer()->device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
     }
 }
@@ -1111,27 +1090,27 @@ bool PrepareShadowTargets(D3DRenderer& renderer) {
 } // namespace
 
 void RenderShadowMap(MMDApp* app, const FrameTransforms& frame) {
-    auto* sub = app->Renderer();
-    auto* device = sub->device;
-    auto* effect = sub->effect;
-    if (!device || !effect || !PrepareShadowTargets(*sub))
+    auto* renderer = app->Renderer();
+    auto* device = renderer->device;
+    auto* effect = renderer->effect;
+    if (!device || !effect || !PrepareShadowTargets(*renderer))
         return;
 
     D3DVIEWPORT9 oldViewport;
     if (FAILED(device->GetViewport(&oldViewport)))
         return;
-    const UINT width = sub->renderTargetWidth;
-    const UINT height = sub->renderTargetHeight;
-    fx::SetTechnique(effect, "ZValuePlotTec");
+    const UINT width = renderer->renderTargetWidth;
+    const UINT height = renderer->renderTargetHeight;
+    effect->SetTechnique("ZValuePlotTec");
     device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
     device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 2);
     IDirect3DSurface9* targetSurface =
-        sub->multisampleAvailable == 0 && app->RecordingWindow() != nullptr
-            ? sub->captureSurface
-            : sub->backbufferSurface;
-    if (FAILED(device->SetRenderTarget(0, sub->shadowSurface)))
+        renderer->multisampleAvailable == 0 && app->RecordingWindow() != nullptr
+            ? renderer->captureSurface
+            : renderer->backbufferSurface;
+    if (FAILED(device->SetRenderTarget(0, renderer->shadowSurface)))
         return;
-    if (FAILED(device->SetDepthStencilSurface(sub->shadowDepthSurface))) {
+    if (FAILED(device->SetDepthStencilSurface(renderer->shadowDepthSurface))) {
         device->SetRenderTarget(0, targetSurface);
         device->SetViewport(&oldViewport);
         return;
@@ -1147,7 +1126,7 @@ void RenderShadowMap(MMDApp* app, const FrameTransforms& frame) {
 
     UINT passes = 0;
     app->ActiveRenderPass() = AccessoryRenderPass::ModelEffect;
-    if (SUCCEEDED(fx::Begin(effect, &passes))) {
+    if (SUCCEEDED(effect->Begin(&passes, 0))) {
         RenderAccessoriesShadow(app);
         effect->SetMatrix("matLightViewProj", &app->LightViewProjection());
         app->WorldViewProjection() = WorldViewProjection(frame.world, frame.view, projection);
@@ -1161,13 +1140,13 @@ void RenderShadowMap(MMDApp* app, const FrameTransforms& frame) {
             DrawModelShadowCasters(app, model);
             app->ActiveRenderObject() = nullptr;
         }
-        fx::End(effect);
+        effect->End();
     }
     app->ActiveRenderPass() = AccessoryRenderPass::None;
     device->SetVertexShader(nullptr);
     device->SetPixelShader(nullptr);
     device->SetRenderTarget(0, targetSurface);
-    device->SetDepthStencilSurface(sub->depthStencilSurface);
+    device->SetDepthStencilSurface(renderer->depthStencilSurface);
     device->SetViewport(&oldViewport);
     device->SetTransform(D3DTS_PROJECTION, &projection);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
