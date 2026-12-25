@@ -2,6 +2,7 @@
 
 #include "scene_render_fixture.hpp"
 #include "../src/render/fx_slots.hpp"
+#include "../src/render/device_lifecycle.hpp"
 #include "d3d9_device_fixture.hpp"
 #include "render_numeric_trace.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
@@ -293,6 +294,7 @@ struct RecoveryDevice : SnapshotDeviceFixture {
     MMDApp& app;
     unsigned presents = 0, polls = 0, resets = 0;
     bool injectLoss = false;
+    bool failNextReset = false;
     HRESULT resetResult = E_PENDING;
     RecoveryDevice(Fixture& f) : SnapshotDeviceFixture(f.device), app(*f.app) {}
     HRESULT STDMETHODCALLTYPE Present(const RECT* source, const RECT* destination, HWND window,
@@ -312,6 +314,12 @@ struct RecoveryDevice : SnapshotDeviceFixture {
                   !r->backbufferSurface && !r->depthStencilSurface && !r->shadowSurface &&
                   !r->hdrTexture && !r->shadowDepthSurface,
               "resources released before Reset");
+        if (failNextReset) {
+            failNextReset = false;
+            Check(!PostDeviceReset(&app), "ignore reentrant Reset during message dispatch");
+            parameters->BackBufferWidth = parameters->BackBufferHeight = 0;
+            return resetResult = D3DERR_DEVICELOST;
+        }
         resetResult = real->Reset(parameters);
         return resetResult;
     }
@@ -539,6 +547,29 @@ void VerifyReset(Fixture& f, StandardEffect& effect, const D3DXMATRIX& view,
     Check(device.presents == 1 && device.polls == 3 && device.resets == resets + 1,
           "frame driver recovery sequence");
     Hr(device.resetResult, "frame driver real Reset");
+
+    device.failNextReset = true;
+    const auto requested = pp;
+    strcpy_s(app.RecentFile(0), 256, "pending");
+    Check(!PostDeviceReset(&app) && app.ResetState() == DeviceResetState::Pending &&
+              pp.BackBufferWidth == requested.BackBufferWidth &&
+              pp.BackBufferHeight == requested.BackBufferHeight && app.RecentFile(0)[0],
+          "failed Reset preserves the requested size and defers completion");
+    device.injectLoss = false;
+    device.polls = 0;
+    FrameDriver(&app);
+    FrameDriver(&app);
+    Check(device.polls == 2 && device.presents == 1 && device.resets == resets + 2 &&
+              !r.hdrTexture && !r.backbufferSurface,
+          "lost device skips drawing and Present while awaiting retry");
+    FrameDriver(&app);
+    Check(device.polls == 3 && device.presents == 2 && device.resets == resets + 3 &&
+              app.ResetState() == DeviceResetState::Ready && !app.RecentFile(0)[0],
+          "frame driver resumes after a successful retry");
+    Hr(device.resetResult, "retried production Reset");
+    // The resumed frame caches owned swap-chain references. Draw borrows its own targets.
+    ReleaseResource(r.backbufferSurface);
+    ReleaseResource(r.depthStencilSurface);
     app.PlaybackActive() = 1;
     const auto recovered = Draw(f, effect, view, projection, world, output, prefix + "_recovered");
     if (requireIdentical)

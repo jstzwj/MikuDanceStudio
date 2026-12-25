@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "../render/capture.hpp"
+#include "../render/device_lifecycle.hpp"
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
@@ -117,17 +118,8 @@ bool RecordingReadbackPass(MMDApp* app) {
     // Only the stereo driver needs Present before the copy.
     if (stereo) {
         if (mme::Present(app, device, nullptr, nullptr, nullptr, nullptr) == D3DERR_DEVICELOST) {
-            while (device->TestCooperativeLevel() == D3DERR_DEVICELOST) {
-                Sleep(1);
-                MSG msg;
-                if (PeekMessageA(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                    TranslateMessage(&msg);
-                    DispatchMessageA(&msg);
-                    if (!app->FrameStepPlayback())
-                        return false;
-                }
-            }
-            // Leaving fullscreen resets the device and discards both capture surfaces.
+            if (!WaitForDeviceReset(*app))
+                return false;
             return fail("Present", D3DERR_DEVICELOST);
         }
         StereoActivationToggle(reinterpret_cast<unsigned char*>(renderer), 1);

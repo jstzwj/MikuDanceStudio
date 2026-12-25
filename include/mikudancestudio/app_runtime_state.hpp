@@ -95,7 +95,10 @@ struct SelectionRuntimeState {
     unsigned char panelRowFlags[204]{};
 };
 
+enum class DeviceResetState { Ready, Resetting, Pending };
+
 struct RenderRuntimeState {
+    DeviceResetState resetState = DeviceResetState::Ready;
     float lightDirection[3]{};
     D3DLIGHT9 sceneLight{};
     D3DMATRIX lightViewProjection{};

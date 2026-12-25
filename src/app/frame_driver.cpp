@@ -7,6 +7,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "../render/capture.hpp"
+#include "../render/device_lifecycle.hpp"
 #include "image_capture.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/globals.hpp"
@@ -44,9 +46,44 @@ void AdvanceFrameRenderGate(MMDApp* app) {
         state = 0;
 }
 
+HRESULT PresentFrame(MMDApp& app, IDirect3DDevice9* device) {
+    if (app.FullscreenMode())
+        return mme::Present(&app, device, nullptr, nullptr, nullptr, nullptr);
+
+    RECT area = app.ViewportRect();
+    HWND window = app.FloatingWindow() ? app.FloatingWindow() : app.MainWindow();
+    if (app.RecordingWindow()) {
+        area = {0, 0, app.RenderWidth(), app.RenderHeight()};
+        window = app.RecordingWindow();
+    }
+    return mme::Present(&app, device, &area, &area, window, nullptr);
+}
+
+bool RestoreRecordingTarget(MMDApp& app) {
+    if (!app.RecordingWindow() || capture::BindTarget(*app.Renderer()))
+        return true;
+    FinishAviRecord(&app);
+    return false;
+}
+
+bool RecoverPresentation(MMDApp& app) {
+    if (!WaitForDeviceReset(app))
+        return false;
+    if (app.ImageCaptureActive()) {
+        CancelImageCapture(app, true);
+        return false;
+    }
+    return PostDeviceReset(&app) && RestoreRecordingTarget(app);
+}
+
 } // namespace
 
 void FrameDriver(MMDApp* app) {
+    if (app->ResetState() != DeviceResetState::Ready) {
+        if (!ResumeRendering(*app) || !RestoreRecordingTarget(*app))
+            return;
+        app->MessageSeen() = 1;
+    }
 #ifdef MIKUDANCESTUDIO_DIAG
     // DIAGNOSTIC ONLY: append a tick per pass to prove liveness of the
     // frame driver in real-time runs (stderr is unavailable in the GUI
@@ -109,6 +146,8 @@ void FrameDriver(MMDApp* app) {
 
     PollFrameInput(app);
     ConsumeFrameInput(app);
+    if (s.ResetState() != DeviceResetState::Ready)
+        return;
 #ifdef MIKUDANCESTUDIO_DIAG
     TraceOperationInput(app, "before");
 #endif
@@ -220,6 +259,8 @@ void FrameDriver(MMDApp* app) {
     PrepareFrameLineOverlay(app);
 
     AdvanceImageCapture(s);
+    if (s.ResetState() != DeviceResetState::Ready)
+        return;
 
     // ---- 8. reload path (0x47989D..0x4798CB) ----------------------------
     if (s.state.modelReloadPending != 0) {
@@ -240,69 +281,19 @@ void FrameDriver(MMDApp* app) {
         s.state.modelReloadPending = 0;
     }
 
-    // ---- 9. Present + device-lost recovery (0x479B23..0x479CB9) ----------
-    // NOT a Reset dance (phase-A misread): the vtable call is slot +0x44 =
-    // 17 = Present (Reset is slot 16 - adjacent, hence the confusion).
-    // Gate: A0D6C != 0 && A0D61 == 0 (the skip path reuses a stale local
-    // hr in the original; the port keeps last frame's value).
-    //   A0274 != 0                 -> Present(NULL, NULL, NULL, NULL)
-    //   else A0D24 != 0            -> Present(&r{0,0,A08D4,A08D8}, same,
-    //                                   hwnd A0D24, NULL)
-    //   else A0D38 != 0            -> Present(&RECT@A0D40, same, A0D38, NULL)
-    //   else                       -> Present(&RECT@A0D40, same, A06B8, NULL)
-    // On D3DERR_DEVICELOST: while (TestCooperativeLevel() != NOTRESET)
-    //   { Sleep(1); if (A0274) pump one message; } then 0x440DB0.
-    IDirect3DDevice9* device = nullptr;
-    if (s.Renderer() != nullptr)
-        device = s.Renderer()->device; // +0x1D4E0
-    static HRESULT hr = D3D_OK;        // stale-local equivalent
-    bool presented = false;
-    if (device != nullptr) {
-        if (s.state.messageSeen != 0 && s.AviStereoOutput() == 0) {
-            presented = true;
-            if (s.FullscreenMode() != 0) {
-                hr = mme::Present(app, device, nullptr, nullptr, nullptr, nullptr);
-            } else if (s.RecordingWindow() != nullptr) { // 0xA0D24
-                RECT r;
-                r.left = 0;
-                r.top = 0;
-                // 0xA08D4/0xA08D8 = render size (literals were decimal
-                // slips landing inside the dirModel path buffer)
-                r.right = static_cast<LONG>(s.RenderWidth());
-                r.bottom = static_cast<LONG>(s.RenderHeight());
-                hr = mme::Present(app, device, &r, &r, s.RecordingWindow(), nullptr);
-            } else if (s.FloatingWindow() != nullptr) {
-                RECT r = s.ViewportRect(); // 0xA0D40
-                hr = mme::Present(app, device, &r, &r, s.state.floatingWindow, nullptr);
-            } else {
-                RECT r = s.ViewportRect(); // 0xA0D40
-                hr = mme::Present(app, device, &r, &r, static_cast<HWND>(s.Hwnd()), nullptr);
-            }
-            if (hr == D3DERR_DEVICELOST) {
-                while (device->TestCooperativeLevel() == D3DERR_DEVICELOST) {
-                    Sleep(1);
-                    if (s.FullscreenMode() != 0) {
-                        MSG recovery;
-                        if (PeekMessageA(&recovery, nullptr, 0, 0, PM_REMOVE)) {
-                            TranslateMessage(&recovery);
-                            DispatchMessageA(&recovery);
-                        }
-                    }
-                }
-                if (s.ImageCaptureActive())
-                    CancelImageCapture(s, true);
-                else
-                    PostDeviceReset(app);
-            }
-        }
-    }
+    auto* renderer = s.Renderer();
+    if (renderer && renderer->device && s.MessageSeen() && !s.AviStereoOutput()) {
+        const HRESULT hr = PresentFrame(s, renderer->device);
+        if (hr == D3DERR_DEVICELOST && !RecoverPresentation(s))
+            return;
 #ifdef MIKUDANCESTUDIO_DIAG
-    if (presented && SUCCEEDED(hr)) {
-        if (requireLineEnabled && lineModeRequested != 0)
-            ActivateRefreshedVbCapture();
-        HoldPresentCaptureFence();
-    }
+        if (SUCCEEDED(hr)) {
+            if (requireLineEnabled && lineModeRequested != 0)
+                ActivateRefreshedVbCapture();
+            HoldPresentCaptureFence();
+        }
 #endif
+    }
 
     if (s.state.recordPlaybackStartPending)
         BeginAviPlayback(s);

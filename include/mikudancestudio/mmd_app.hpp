@@ -313,6 +313,7 @@ public:
         return reinterpret_cast<std::int32_t&>(state.currentFrame);
     }
     HWND& MainWindow() { return state.hwnd; }
+    DeviceResetState& ResetState() { return m_runtime.render.resetState; }
     float* LightDirection() { return m_runtime.render.lightDirection; }
     // Original x64 app+0x9F070 and x86 app+0x9E1A4 are Ambient.rgb,
     // including PMM reads/writes. Keep one live value instead of synchronizing copies.

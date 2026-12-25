@@ -404,6 +404,11 @@ HRESULT __cdecl MmeHostDrawIndexedPrimitive(IDirect3DDevice9* device,
 // ---------------------------------------------------------------------------
 void __cdecl MmeHostOnLostDevice(IDirect3DDevice9* device)
 {
+    g_host.trackedRT = nullptr;
+    g_host.endSceneFired = false;
+    // BeginScene still reports the last object and draw type after a reset.
+    g_mmh.textures.base = nullptr;
+    g_mmh.textures.sphere = nullptr;
     if (!g_host.initialization.IsReady())
         return;
     OnLostDevice(device);
