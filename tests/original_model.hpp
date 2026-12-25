@@ -14,7 +14,7 @@ struct OriginalModelScene {
         : module(binary) {
         module.RenderWorkers(threads);
         renderer->device = port.device;
-        renderer->postProcessEnabled = postProcess;
+        renderer->standardEffectAvailable = postProcess;
 #if defined(_M_X64)
         const auto locale = reinterpret_cast<_locale_t (*)(int, const char*)>(
             GetProcAddress(GetModuleHandleW(L"msvcr90.dll"), "_create_locale"));

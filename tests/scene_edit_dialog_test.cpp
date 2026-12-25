@@ -433,7 +433,7 @@ void DeleteSelfShadowKeys(Fixture& f) {
     app.CameraMode() = 1;
     app.CurrentFrame() = 0;
     for (std::uint8_t effectFlag : {0, 0xff}) {
-        f.renderer->postProcessEnabled = effectFlag;
+        f.renderer->standardEffectAvailable = effectFlag;
         const std::uint8_t expectedMode = effectFlag != 0;
         const std::uint8_t sceneMode = effectFlag ? 0 : 2;
         app.SelfShadowMode() = sceneMode;
@@ -456,7 +456,7 @@ void DeleteSelfShadowKeys(Fixture& f) {
                   app.SelfShadowMode() == head.mode,
               "deleting frame zero restores the renderer default on the track and in the panel");
         f.Save(L"shadow-delete.pmm");
-        f.renderer->postProcessEnabled = !effectFlag;
+        f.renderer->standardEffectAvailable = !effectFlag;
         f.Reload(L"shadow-delete.pmm");
         const auto& saved = app.ShadowKeys()[0];
         Check(saved.mode == expectedMode && saved.distance == 0.01125f && !saved.next,

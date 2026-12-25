@@ -17,9 +17,6 @@
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
-
-int StereoActivationToggle(unsigned char* wrapper, std::uint8_t enable);
-
 namespace {
 
 // MIKUDANCESTUDIO_TRACE_REC diagnostic (CMake option MIKUDANCESTUDIO_DIAG,
@@ -122,7 +119,7 @@ bool RecordingReadbackPass(MMDApp* app) {
                 return false;
             return fail("Present", D3DERR_DEVICELOST);
         }
-        StereoActivationToggle(reinterpret_cast<unsigned char*>(renderer), 1);
+        SetStereoReverseBlit(*renderer, true);
     }
 
     HRESULT hr;
@@ -134,7 +131,7 @@ bool RecordingReadbackPass(MMDApp* app) {
         hr = capture::CopyRect(device, backBuffer, source, target, &output);
     }
     if (stereo)
-        StereoActivationToggle(reinterpret_cast<unsigned char*>(renderer), 0);
+        SetStereoReverseBlit(*renderer, false);
     if (hr != D3D_OK)
         return fail("StretchRect", hr);
 

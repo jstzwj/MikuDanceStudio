@@ -406,7 +406,7 @@ void TestEffectAndShadows() {
     Check(f.device.draws.size() == 1 && f.device.draws[0].start == 9 &&
               f.device.draws[0].material == 3 && f.device.draws[0].cull == D3DCULL_NONE,
           "shadow map gates flags, special alpha and edge alpha without losing index ranges");
-    f.renderer->postProcessEnabled = 0;
+    f.renderer->standardEffectAvailable = 0;
     f.device.draws.clear();
     DrawModelEdgeGeometry(f.app.get(), f.model.get(), false);
     Check(f.device.draws.size() == 1 && f.device.draws[0].start == 9 &&

@@ -157,7 +157,7 @@ void CreateDefaultTracks(MMDApp* app) {
     lightKey.direction[0] = -0.5f;
     lightKey.direction[1] = -1.0f;
     lightKey.direction[2] = 0.5f;
-    app->ShadowKeys()[0].mode = static_cast<std::uint8_t>(app->Renderer()->postProcessEnabled != 0);
+    app->ShadowKeys()[0].mode = static_cast<std::uint8_t>(app->Renderer()->standardEffectAvailable != 0);
     app->ShadowKeys()[0].distance = 0.01125f;
     auto& gravity = app->GravityKeys()[0];
     gravity.noiseEnabled = 0;

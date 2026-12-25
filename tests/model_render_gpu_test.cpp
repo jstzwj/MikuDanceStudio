@@ -232,7 +232,7 @@ int main() {
     renderer->device = &clearDevice;
     renderer->backbufferFormat = pp.BackBufferFormat;
     for (int stencil : {0, 1}) {
-        renderer->d3dInitialized = static_cast<unsigned char>(stencil);
+        renderer->stencilAvailable = static_cast<unsigned char>(stencil);
         for (int black : {0, 1}) {
             app->state.blackBackgroundEnabled = static_cast<unsigned char>(black);
             REQUIRE(device->Clear(0, nullptr, D3DCLEAR_TARGET, 0xFFFF00FF, 1, 0));

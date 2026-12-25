@@ -30,7 +30,7 @@ const char kJpCannotOpenAcc[] = "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x83\x7
 void AllocateTracks(MMDApp& app) {
     AllocateGlobalTimelineTracks(app);
     auto& shadow = app.ShadowKeys()[0];
-    shadow.mode = app.Renderer()->postProcessEnabled ? 1 : 0;
+    shadow.mode = app.Renderer()->standardEffectAvailable ? 1 : 0;
     shadow.distance = 0.01125f;
     app.SelfShadowMode() = 1;
     app.state.selfShadowEnabled = 0;
@@ -430,7 +430,7 @@ void RepairKeyChains(MMDApp& app) {
 
 void RestoreSceneEnvironment(MMDApp& app) {
     const HWND main = app.MainWindow();
-    if (app.Renderer()->postProcessEnabled != 0) {
+    if (app.Renderer()->standardEffectAvailable != 0) {
         RefreshSelfShadowPanel(&app);
     } else {
         app.state.selfShadowEnabled = 0;

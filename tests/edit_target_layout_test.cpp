@@ -80,6 +80,9 @@ void ApplyUiFontToControl(MMDApp*, HWND, int) {
 void SetSelfShadowDistanceControls(HWND, float) {
     std::abort();
 }
+bool D3DRenderer::LoadPngResource(HMODULE, int, IDirect3DTexture9*&) const {
+    std::abort();
+}
 bool InitToonTextures(MMDApp*) {
     std::abort();
 }

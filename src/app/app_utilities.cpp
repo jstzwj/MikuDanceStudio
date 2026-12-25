@@ -23,9 +23,6 @@
 //     port src/render/grid_geometry.cpp (InitGridGeometry) covers only the
 //     line VB/IB, drops the ground-quad VB at app+651560 and the Japanese
 //     message variant - keep both until callers are rewired.
-//   * JumpNextKeyframe / JumpPrevKeyframe are the REAL bodies behind the
-//     no-op stubs 0x441070 / 0x4414C0 in src/app/late_ports.cpp; the
-//     stub symbols still exist, so these live under new names.
 // =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -42,6 +39,16 @@
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
+
+int GetPmdNum(MMDApp* app) {
+    int count = 0;
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (app->ModelSlot(slot) != nullptr)
+            ++count;
+    }
+    return count;
+}
+
 
 // Already-ported callees (real bodies; PostViewRefresh is declared in
 // ported_funcs.hpp, RefreshAfterFrameApply lives in
@@ -315,13 +322,13 @@ HRESULT DrawGridLines(MMDApp* app) { // 0x40E4E0
 std::uintptr_t DrawGroundPolygon(MMDApp* app) { // 0x40E5A0
     D3DRenderer* r = app->Renderer();
     IDirect3DDevice9* device = r->device; // +120032 (0x1D4E0)
-    if (r->d3dInitialized != 0)           // wrapper+120164 (0x1D564)          0x40e5a9
+    if (r->stencilAvailable != 0)           // wrapper+120164 (0x1D564)          0x40e5a9
         device->SetRenderState(D3DRS_STENCILENABLE /*52*/, 0);
     device->SetStreamSource(0, app->GroundPlaneVertices() /*651560*/, 0, 16); // 0x40e5eb
     device->SetFVF(0x42);                                                     // 0x40e604
     device->DrawPrimitive(D3DPT_TRIANGLELIST /*4*/, 0, 2);                    // 0x40e621
     device->SetRenderState(D3DRS_ALPHABLENDENABLE /*27*/, 0);                 // 0x40e63c
-    if (r->d3dInitialized != 0) // wrapper+120164 (0x1D564)        // 0x40e644
+    if (r->stencilAvailable != 0) // wrapper+120164 (0x1D564)        // 0x40e644
         return static_cast<std::uintptr_t>(device->SetRenderState(D3DRS_STENCILENABLE /*52*/, 1));
     return reinterpret_cast<std::uintptr_t>(r);
 }

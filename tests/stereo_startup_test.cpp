@@ -39,6 +39,21 @@ int wmain(int argc, wchar_t** argv) {
             if (locale)
                 _free_locale(locale);
     }
+    for (char failure : {'C', char(0)}) {
+        configure(failure);
+        auto app = std::make_unique<MMDApp>();
+        app->state = {};
+        auto* renderer = app->Renderer() = new D3DRenderer{};
+        RendererInit(renderer);
+        if (CreateStereoHandle(*renderer) != (failure == 0))
+            ++failures;
+        SetStereoReverseBlit(*renderer, true);
+        SetStereoReverseBlit(*renderer, false);
+        ShutdownCleanup(app.get());
+        ShutdownCleanup(app.get());
+        if (std::strcmp(calls(), failure ? "IPEC" : "IPECBbD"))
+            ++failures;
+    }
     FreeLibrary(fixture);
     return failures ? 1 : 0;
 }

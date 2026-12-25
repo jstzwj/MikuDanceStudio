@@ -1,7 +1,9 @@
 #include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/image_resources.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "device_lifecycle.hpp"
 #include "texture_sample.hpp"
 
 #include <algorithm>
@@ -12,7 +14,6 @@ namespace mikudancestudio {
 namespace {
 
 constexpr UINT kDefault = UINT(-1);
-constexpr int kFirstToonResource = 103;
 constexpr float kEdgeColors[30] = {
     0.80078101f, 0.80078101f, 0.80078101f,
     0.95703101f, 0.87890601f, 0.87890601f,
@@ -26,20 +27,6 @@ constexpr float kEdgeColors[30] = {
     1.0f,        1.0f,        1.0f,
 };
 
-bool LoadEmbeddedToon(MMDApp& app, int index) {
-    const auto module = static_cast<HMODULE>(app.HInstance());
-    const auto resource = FindResourceA(module, MAKEINTRESOURCEA(kFirstToonResource + index), "PNG");
-    if (!resource)
-        return false;
-    const auto size = SizeofResource(module, resource);
-    const auto* data = LockResource(LoadResource(module, resource));
-    if (!data || !size)
-        return false;
-    return SUCCEEDED(d3dx::Api::fromMemEx(
-        app.Renderer()->device, data, size, kDefault, kDefault, 1, 0, D3DFMT_UNKNOWN,
-        D3DPOOL_MANAGED, kDefault, kDefault, 0, nullptr, nullptr, &app.ToonTexture(index)));
-}
-
 } // namespace
 
 bool InitToonTextures(MMDApp* app) {
@@ -49,13 +36,11 @@ bool InitToonTextures(MMDApp* app) {
 
     SetCurrentDirectoryW(app->ExeDir());
     auto& slots = app->state.toonTextures;
-    for (auto& texture : slots) {
-        if (texture)
-            texture->Release();
-        texture = nullptr;
-    }
+    for (auto& texture : slots)
+        ReleaseResource(texture);
 
-    bool complete = LoadEmbeddedToon(*app, 0);
+    const auto module = static_cast<HMODULE>(app->HInstance());
+    bool complete = renderer->LoadPngResource(module, image::kFirstToon, slots[0]);
     auto& colors = app->state.toonEdgeTable;
     std::copy(std::begin(kEdgeColors), std::end(kEdgeColors), colors);
     for (int i = 1; i <= 10; ++i) {
@@ -69,11 +54,8 @@ bool InitToonTextures(MMDApp* app) {
             D3DPOOL_MANAGED, kDefault, kDefault, 0, &info, nullptr, &slots[i]);
         mme::RecordTexture(widePath, slots[i], slots);
         if (hr != S_OK || !slots[i]) {
-            if (slots[i]) {
-                slots[i]->Release();
-                slots[i] = nullptr;
-            }
-            if (!LoadEmbeddedToon(*app, i))
+            ReleaseResource(slots[i]);
+            if (!renderer->LoadPngResource(module, image::kFirstToon + i, slots[i]))
                 complete = false;
             continue;
         }

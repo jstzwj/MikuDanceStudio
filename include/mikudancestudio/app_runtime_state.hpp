@@ -109,6 +109,8 @@ struct RenderRuntimeState {
 };
 
 struct PlatformRuntimeState {
+    bool comInitialized = false;
+    bool aviInitialized = false;
     void* instance = nullptr;
     OpenNiApi openNi;
     WINDOWPLACEMENT savedPlacement{};

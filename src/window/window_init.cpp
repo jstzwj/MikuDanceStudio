@@ -76,7 +76,7 @@ void ShowRegistrationError(MMDApp& app, const char* english, const wchar_t* japa
 
 } // namespace
 
-bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
+WindowStartup InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     (void)nShowCmd;
     auto& s = *app;
 
@@ -280,7 +280,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     mainClass.lpszMenuName = s.EnglishUI() ? "SAMPLE02E" : "SAMPLE02";
     if (!RegisterClassA(&mainClass)) {
         ShowRegistrationError(s, "RegisterClass failed", L"RegisterClass failed");
-        return false;
+        return WindowStartup::WindowFailed;
     }
 
     WNDCLASSA auxiliary{};
@@ -290,22 +290,24 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
     auxiliary.lpszClassName = "RecWindow";
     if (!RegisterClassA(&auxiliary)) {
         ShowRegistrationError(s, "RecWindow failed", L"録画用ウィンドウ登録失敗");
-        return false;
+        return WindowStartup::WindowFailed;
     }
 
     auxiliary.lpfnWndProc = MicWndProc;
     auxiliary.lpszClassName = "MicWindow";
     if (!RegisterClassA(&auxiliary)) {
         ShowRegistrationError(s, "MicWindow failed", L"別窓登録失敗");
-        return false;
+        return WindowStartup::WindowFailed;
     }
 
-    HWND hwnd = CreateWindowExA(0, mainClass.lpszClassName, "MikuDanceStudio", WS_OVERLAPPEDWINDOW,
-                                X, Y, nWidth, nHeight, nullptr, nullptr, hInstance, nullptr);
-    s.Hwnd() = hwnd;
-    if (!hwnd) {
-        MessageBoxA(nullptr, "RegisterClass failed", "create main window", MB_OK);
-        return false;
+    auto startup = WindowStartup::WindowFailed;
+    s.MainWindow() = CreateWindowExA(0, mainClass.lpszClassName, "MikuDanceStudio",
+                                   WS_OVERLAPPEDWINDOW, X, Y, nWidth, nHeight, nullptr, nullptr,
+                                   hInstance, &startup);
+    if (!s.MainWindow()) {
+        if (startup == WindowStartup::WindowFailed)
+            MessageBoxA(nullptr, "RegisterClass failed", "create main window", MB_OK);
+        return startup;
     }
 
     // ---- phase 7: UI language pass + startup file dispatch + placement --
@@ -313,11 +315,9 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
 
     files::OpenStartupFile(*app);
 
-    WINDOWPLACEMENT wndpl; // 0x47BF79
-    std::memset(&wndpl, 0, sizeof(wndpl));
-    wndpl.length = 44;
-    wndpl.flags = 2;                        // WPF_SETMINPOSITION? original: 2
-    wndpl.showCmd = 2 * startMaximized + 1; // SW_SHOWNORMAL / SW_SHOWMAXIMIZED
+    WINDOWPLACEMENT wndpl{sizeof(WINDOWPLACEMENT)};
+    wndpl.flags = WPF_RESTORETOMAXIMIZED;
+    wndpl.showCmd = startMaximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
     wndpl.rcNormalPosition.left = X;
     wndpl.rcNormalPosition.top = Y;
     wndpl.rcNormalPosition.right = X + nWidth;
@@ -340,7 +340,7 @@ bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd) {
         SendMessageA(item, BM_SETCHECK, 1, 0);
     }
     InvalidateRect(static_cast<HWND>(s.Hwnd()), nullptr, FALSE);
-    return true;
+    return WindowStartup::Ready;
 }
 
 } // namespace mikudancestudio

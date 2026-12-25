@@ -2,7 +2,7 @@
 // VA 0x00466D20 - CreateUIControls  (original: sub_466D20, 0x436B bytes)
 // ===========================================================================
 // Called from WM_CREATE in the main WndProc (0x004C3A10); returning false
-// terminates the process (original: `if (!sub_466D20(hWnd)) exit(1);`).
+// aborts creation and returns ownership to WinMain.
 //
 // PHASE A (this file): drag-and-drop acceptance + the full 168-control
 // creation sequence (recovered table in ui_controls.inc - ids,
@@ -35,7 +35,6 @@
 #include <cstring>
 #include <new>
 
-#include "mikudancestudio/d3dx_api.hpp"
 #include "../model/global_key_track.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
@@ -187,21 +186,36 @@ void ClearTimelineAndCurveDCs(MMDApp* app) {
     DeleteObject(blackPen);
 }
 
-static bool LoadPngTexture(MMDApp* app, IDirect3DDevice9* device, WORD resourceId,
-                           IDirect3DTexture9** output) {
-    HMODULE module = static_cast<HMODULE>(app->HInstance());
-    HRSRC info = FindResourceA(module, MAKEINTRESOURCEA(resourceId), "PNG");
-    if (info == nullptr)
+static bool CreateOverlayResources(MMDApp& app, HWND hwnd) {
+    auto& renderer = *app.Renderer();
+    const auto createBuffer = [&](IDirect3DVertexBuffer9*& buffer, UINT bytes, DWORD format) {
+        return renderer.device->CreateVertexBuffer(bytes, D3DUSAGE_WRITEONLY, format,
+                                                    D3DPOOL_MANAGED, &buffer, nullptr);
+    };
+    if (FAILED(createBuffer(app.OverlayVertices(),
+                            kTextOverlayVertexCapacity * sizeof(TexturedScreenVertex),
+                            kTexturedScreenVertexFvf)))
         return false;
-    HGLOBAL resource = LoadResource(module, info);
-    const void* bytes = resource != nullptr ? LockResource(resource) : nullptr;
-    const DWORD size = SizeofResource(module, info);
-    if (bytes == nullptr || size == 0)
-        return false;
-    return SUCCEEDED(d3dx::Api::fromMemEx(device, bytes, size, static_cast<UINT>(-1),
-                                   static_cast<UINT>(-1), 1, 0, D3DFMT_UNKNOWN, D3DPOOL_MANAGED,
-                                   static_cast<DWORD>(-1), static_cast<DWORD>(-1), 0, nullptr,
-                                   nullptr, output));
+
+    createBuffer(app.LeftViewportVertices(), kBackgroundQuadBytes, kTexturedScreenVertexFvf);
+    createBuffer(app.RightViewportVertices(), kBackgroundQuadBytes, kTexturedScreenVertexFvf);
+    app.AviDrawDib() = DrawDibOpen();
+    createBuffer(app.AviOverlayVertices(), kBackgroundQuadBytes, kTexturedScreenVertexFvf);
+    createBuffer(app.PictureOverlayVertices(), kBackgroundQuadBytes, kTexturedScreenVertexFvf);
+    createBuffer(app.SpriteOverlayVertices(),
+                 kSpriteOverlayVertexCapacity * sizeof(TexturedScreenVertex),
+                 kTexturedScreenVertexFvf);
+    createBuffer(renderer.lineVertexBuffer, kLineOverlayVertexCapacity * sizeof(ColoredScreenVertex),
+                 kColoredScreenVertexFvf);
+
+    const auto module = static_cast<HMODULE>(app.HInstance());
+    if (!renderer.LoadPngResource(module, image::kHudSprites, app.OverlayTexture())) {
+        static const char kJpHudSheetLoadFailed[] = "splite.tga\x93\xC7\x8D\x9E\x8E\xB8\x94\x73";
+        MessageBoxA(hwnd, app.EnglishUI() ? "cannot load splite.tga" : kJpHudSheetLoadFailed,
+                    "InitFont", MB_OK);
+    }
+    renderer.LoadPngResource(module, image::kAccessoryHelper, app.ProjectedShadowRestoreTexture());
+    return true;
 }
 
 bool CreateUIControls(MMDApp* app, HWND hwnd) {
@@ -337,6 +351,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // unconditionally, so this allocation is what keeps those paths alive.
     // The fresh-heap byte reads as 0 in practice; we zero it explicitly so
     // the port stays deterministic.
+    s.ComInitialized() = true;
     s.RecordingCompletionFlag() = new unsigned char(0);
 
     // 0x46733C..0x467375: material used for projected accessory shadows.
@@ -349,62 +364,9 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     s.ProjectedShadowDiffuseAlpha() = 0.5f;
     s.ProjectedShadowSpecularAlpha() = 1.0f;
 
-    // 0x46737B: colored world axes and 5-unit ground grid.
-    if (!MakeLineGeometry(app))
+    if (!MakeLineGeometry(app) || !CreateOverlayResources(s, hwnd))
         return false;
 
-    // 0x467384..0x4674A6: dynamic text/sprite/line batches plus the two
-    // post-process quads. RefreshMainWindowViewport rewrites the latter after every resize.
-    IDirect3DDevice9* device = wrap->device;
-    if (device != nullptr) {
-        if (FAILED(device->CreateVertexBuffer(
-                kTextOverlayVertexCapacity * sizeof(TexturedScreenVertex), D3DUSAGE_WRITEONLY,
-                kTexturedScreenVertexFvf, D3DPOOL_MANAGED, &s.OverlayVertices(), nullptr)))
-            return false;
-        device->CreateVertexBuffer(kBackgroundQuadBytes, D3DUSAGE_WRITEONLY,
-                                   kTexturedScreenVertexFvf, D3DPOOL_MANAGED,
-                                   &s.LeftViewportVertices(), nullptr);
-        device->CreateVertexBuffer(kBackgroundQuadBytes, D3DUSAGE_WRITEONLY,
-                                   kTexturedScreenVertexFvf, D3DPOOL_MANAGED,
-                                   &s.RightViewportVertices(), nullptr);
-        // PMM picture/AVI background refreshes write one 6-vertex textured
-        // quad per layer.  These are distinct scene resources (and are
-        // released independently at shutdown), not aliases of the viewport
-        // post-process quads.
-        s.AviDrawDib() = DrawDibOpen();
-        device->CreateVertexBuffer(kBackgroundQuadBytes, D3DUSAGE_WRITEONLY,
-                                   kTexturedScreenVertexFvf, D3DPOOL_MANAGED,
-                                   &s.AviOverlayVertices(), nullptr);
-        device->CreateVertexBuffer(kBackgroundQuadBytes, D3DUSAGE_WRITEONLY,
-                                   kTexturedScreenVertexFvf, D3DPOOL_MANAGED,
-                                   &s.PictureOverlayVertices(), nullptr);
-        device->CreateVertexBuffer(kSpriteOverlayVertexCapacity * sizeof(TexturedScreenVertex),
-                                   D3DUSAGE_WRITEONLY, kTexturedScreenVertexFvf, D3DPOOL_MANAGED,
-                                   &s.SpriteOverlayVertices(), nullptr);
-        device->CreateVertexBuffer(kLineOverlayVertexCapacity * sizeof(ColoredScreenVertex),
-                                   D3DUSAGE_WRITEONLY, kColoredScreenVertexFvf, D3DPOOL_MANAGED,
-                                   &wrap->lineVertexBuffer, nullptr);
-
-        // 0x467509 and 0x46759E: the HUD sprite sheet and accessory helper
-        // texture are PNG resources 102 and 114 in the original image.
-        // PNG 102 load failure gets the original's error box (x64
-        // 0x7FF7CB4328EE, caption "InitFont"): EN "cannot load splite.tga"
-        // / JP "Failed to load splite.tga" (0x7FF7CB54B4C0/B4D9). The original
-        // asset was named splite.tga; preserve the original message even
-        // though the embedded sheet is maintained as hud_sprites.png.
-        // Non-fatal: the original shows the box and falls through to
-        // PNG 114 (only 102 has a failure box).
-        if (!LoadPngTexture(app, device, image::kHudSprites, &s.OverlayTexture())) {
-            static const char kJpHudSheetLoadFailed[] =
-                "splite.tga\x93\xC7\x8D\x9E\x8E\xB8\x94\x73";
-            MessageBoxA(hwnd,
-                        app->EnglishUI() != 0 ? "cannot load splite.tga" : kJpHudSheetLoadFailed,
-                        "InitFont", MB_OK);
-        }
-        LoadPngTexture(app, device, image::kAccessoryHelper, &s.ProjectedShadowRestoreTexture());
-    }
-
-    // ---- 0x467637..0x467674: default-checked menu items -------------------
     HMENU menu = GetMenu(hwnd);
     CheckMenuItem(menu, MDS_CMD_TOGGLE_COORDINATE_AXIS, MF_CHECKED);
     CheckMenuItem(menu, MDS_CMD_TOGGLE_GROUND_SHADOW, MF_CHECKED);
@@ -478,7 +440,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     trkLight[0].direction[0] = -0.5f;
     trkLight[0].direction[1] = -1.0f;
     trkLight[0].direction[2] = 0.5f;
-    trkShadow[0].mode = w->postProcessEnabled != 0 ? 1 : 0;
+    trkShadow[0].mode = w->standardEffectAvailable != 0 ? 1 : 0;
     trkShadow[0].distance = 0.01125f; // flt_52A1D8
     trkPhys[0].noise = 10;
     trkPhys[0].acceleration = 9.8000002f; // flt_52A1DC
@@ -491,6 +453,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // Every child then receives its font/range/subclass messages immediately
     // at its own creation site.
     AVIFileInit();
+    s.AviInitialized() = true;
     CreateUiFont(app, hwnd);
 
     for (const ui::ControlSpec& c : ui::kControls) {
@@ -507,7 +470,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
                                              reinterpret_cast<HMENU>(static_cast<INT_PTR>(c.id)),
                                              hInst, nullptr);
         if (control == nullptr)
-            return false; // original exits the process from WM_CREATE
+            return false;
         ApplyUiFontToControl(app, control, c.id);
         if (auto* binding = panel::FindSlider(c.id); binding && binding->slider == c.id) {
             SendMessageA(control, TBM_SETRANGEMIN, FALSE, binding->minimum);
@@ -598,7 +561,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     else
         CheckMenuItem(menu, MDS_CMD_TOGGLE_ANTIALIASING, MF_BYCOMMAND | MF_CHECKED);
 
-    if (w->postProcessEnabled == 0) {
+    if (w->standardEffectAvailable == 0) {
         EnableMenuItem(menu, MDS_CMD_TOGGLE_SELF_SHADOW, MF_BYCOMMAND | MF_GRAYED);
         s.SelfShadowMode() = 0;
         s.state.selfShadowEnabled = 0;

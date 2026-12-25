@@ -20,6 +20,7 @@
 #include "mikudancestudio/model.hpp"
 #include "../model/vertex_layout.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "capture.hpp"
 #include "shadow_resources.hpp"
 #include "texture_sample.hpp"
 
@@ -797,7 +798,7 @@ void DrawModelEffectMaterials(MMDApp* app, mdl::ModelRecord* model) {
             UINT passes = 0;
             fx::Begin(effect, &passes);
             const bool receivesShadow = !pmx || (record.flags & 8) != 0;
-            device->SetTexture(0, receivesShadow ? renderer->hdrTexture : renderer->spriteTexture);
+            device->SetTexture(0, receivesShadow ? renderer->shadowMapTexture : renderer->shadowFallbackTexture);
             fx::BeginPass(effect, 0);
             DrawSurface(device, *model, firstIndex, primitiveCount);
             fx::EndPass(effect);
@@ -837,7 +838,7 @@ void DrawModelEdgeGeometry(MMDApp* app, mdl::ModelRecord* model, bool projectedS
         return;
 
     const bool pmx = model->physicsMode == 2;
-    const bool useEdgeColor = pmx && renderer->postProcessEnabled;
+    const bool useEdgeColor = pmx && renderer->standardEffectAvailable;
     ForEachMaterial(
         *model, [&](const mdl::ModelMaterialRecord& record, UINT firstIndex, UINT primitiveCount) {
             if (projectedShadow) {
@@ -906,7 +907,7 @@ void RenderProjectedGroundShadowPass(MMDApp* app, IDirect3DDevice9* device,
 }
 
 void SetProjectedStencil(D3DRenderer* sub, IDirect3DDevice9* device, bool projectedPass) {
-    if (sub->d3dInitialized == 0)
+    if (sub->stencilAvailable == 0)
         return;
     device->SetRenderState(D3DRS_STENCILFUNC, projectedPass ? D3DCMP_GREATER : D3DCMP_ALWAYS);
     device->SetRenderState(D3DRS_STENCILREF, projectedPass ? 2 : 1);
@@ -994,7 +995,7 @@ void DrawGroundGeometry(MMDApp* app, IDirect3DDevice9* device) {
 
     device->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
     D3DRenderer* sub = app->Renderer();
-    const bool stencil = sub != nullptr && sub->d3dInitialized != 0;
+    const bool stencil = sub != nullptr && sub->stencilAvailable != 0;
     if (stencil)
         device->SetRenderState(D3DRS_STENCILENABLE, FALSE);
     auto* plane = app->GroundPlaneVertices();
@@ -1049,7 +1050,7 @@ void RenderModelsFixed(MMDApp* app, const D3DMATRIX& frameWorld) {
     // remains inside ConfigureMaterialStages' per-material loop (per-material behavior at 0x491470..).
     //
     device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 0x10000);
-    if (sub->d3dInitialized != 0) {
+    if (sub->stencilAvailable != 0) {
         device->SetRenderState(D3DRS_STENCILFUNC, D3DCMP_ALWAYS);
         device->SetRenderState(D3DRS_STENCILREF, 1);
         device->SetRenderState(D3DRS_STENCILPASS, D3DSTENCILOP_REPLACE);
@@ -1170,7 +1171,7 @@ void RenderModelsEffect(MMDApp* app, const D3DMATRIX& frameWorld) {
     device->SetRenderState(
         D3DRS_FILLMODE, app->WireframeRenderingEnabled() == 0 ? D3DFILL_SOLID : D3DFILL_WIREFRAME);
     device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
-    device->SetTexture(0, sub->hdrTexture);
+    device->SetTexture(0, sub->shadowMapTexture);
     // The leading accessories leave their local projections in the effect.
     BindModelProjections(*effect, *app);
     fx::SetBool(effect, "transp", app->state.characterTransparentMode != 0);
@@ -1318,8 +1319,7 @@ bool PrepareShadowTargets(D3DRenderer& renderer) {
     if (!EnsureShadowTexture(renderer) || !EnsureShadowSurfaces(renderer))
         return false;
     auto* device = renderer.device;
-    if (!renderer.backbufferSurface &&
-        FAILED(device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &renderer.backbufferSurface)))
+    if (!capture::BackBuffer(renderer))
         return false;
     if (!renderer.depthStencilSurface &&
         FAILED(device->GetDepthStencilSurface(&renderer.depthStencilSurface)))
@@ -1344,10 +1344,14 @@ void RenderShadowMap(MMDApp* app, const FrameTransforms& frame) {
     fx::SetTechnique(effect, "ZValuePlotTec");
     device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
     device->SetTextureStageState(2, D3DTSS_TEXCOORDINDEX, 2);
+    IDirect3DSurface9* targetSurface =
+        sub->multisampleAvailable == 0 && app->RecordingWindow() != nullptr
+            ? sub->captureSurface
+            : sub->backbufferSurface;
     if (FAILED(device->SetRenderTarget(0, sub->shadowSurface)))
         return;
     if (FAILED(device->SetDepthStencilSurface(sub->shadowDepthSurface))) {
-        device->SetRenderTarget(0, sub->backbufferSurface);
+        device->SetRenderTarget(0, targetSurface);
         device->SetViewport(&oldViewport);
         return;
     }
@@ -1381,10 +1385,6 @@ void RenderShadowMap(MMDApp* app, const FrameTransforms& frame) {
     app->ActiveRenderPass() = AccessoryRenderPass::None;
     device->SetVertexShader(nullptr);
     device->SetPixelShader(nullptr);
-    IDirect3DSurface9* targetSurface =
-        sub->multisampleAvailable == 0 && app->RecordingWindow() != nullptr
-            ? sub->captureSurface
-            : sub->backbufferSurface;
     device->SetRenderTarget(0, targetSurface);
     device->SetDepthStencilSurface(sub->depthStencilSurface);
     device->SetViewport(&oldViewport);

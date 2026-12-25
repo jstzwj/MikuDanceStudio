@@ -694,6 +694,8 @@ public:
 
     // Main window (0x0047A5B0)
     void*& Hwnd() { return reinterpret_cast<void*&>(state.hwnd); } // 657080
+    bool& ComInitialized() { return m_runtime.platform.comInitialized; }
+    bool& AviInitialized() { return m_runtime.platform.aviInitialized; }
     void*& HInstance() { return m_runtime.platform.instance; }
     // Kinect capture-stage byte (x64 0xA1E14 / x86 0xA0D68; verified to be
     // state.autoRepeat itself: menu 0x124/WM_COMMAND 292 sets it to 1; WM_TIMER 0x65

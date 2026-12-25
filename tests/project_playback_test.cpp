@@ -151,8 +151,8 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
         Hr(f->device->GetDeviceCaps(&caps), "device caps");
         if (!numericOnly && caps.DeviceType == D3DDEVTYPE_NULLREF)
             return 77;
-        f->renderer->shaderModelCaps = caps.MaxAnisotropy;
-        f->renderer->postProcessEnabled = 0;
+        f->renderer->maxAnisotropy = caps.MaxAnisotropy;
+        f->renderer->standardEffectAvailable = 0;
     }
     image.RenderWorkers(1);
     auto& app = *port.app;

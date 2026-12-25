@@ -1,93 +1,25 @@
-// ===========================================================================
-// VA 0x00462C40 - ShutdownCleanup  (original: sub_462C40, 0x6A8 bytes)
-// ===========================================================================
-// The full pre-free teardown chain WinMain (0x4C4460) drives after WM_QUIT,
-// before operator delete(Block).  Original call order, all on this = app:
-//
-//   1. flag @+656312 -> indirect call through fn-ptr @+656324, clear flag
-//   2. FreeLibrary(hmodule @+656316)
-//   3. recording active (@+658724) -> TeardownDShowGraph(*(+657088))
-//      (run-and-drain of the DirectShow graph; 0x409320 below)
-//   4. separate window (@+658744) -> SaveFlagSubsystem (mic_window.cpp)
-//   5. AVI background playback: AVIStreamGetFrameClose(+648196),
-//      AVIStreamRelease(+648192), AVIFileRelease(+648188), AVIFileExit,
-//      DrawDibClose(+648172) (the last one without a null guard)
-//   6. free +652084; Release() on +655624/+655628/+651560; 11 toon-texture
-//      slots at +650720 (kPtrToontex); +651568
-//   7. free +650708 and +658300 (accessory records base)
-//   8. Release() pairs +772/+768; render-side slots +650776/+650764/
-//      +650784/+650772; +650120/+650124/+650112; AVI config +648180/
-//      +648184/+648240/+648236/+648176
-//   9. free the four buffers +884/+888/+892/+896
-//  10. 255 accessory slots at +646512: DisposeAccessory (0x4C4700, real
-//      body in src/render/accessory.cpp) then free; the twin track array
-//      at +900 (kBufAcctrk) entries are just freed
-//  11. 100 model slots at +1920: ModelDispose (0x48F830,
-//      src/model/model_dispose.cpp) then free
-//  12. accessory-record pool (+860, count +645680, stride 24): free
-//      record +12 and +20, then the pool and the singles +868/+864/+856/
-//      +872/+876/+880/+852/+848
-//  13. free the seven config pointers +656400/+656408/+656368/+656376/
-//      +656424/+656384/+656416
-//  14. DeleteDC on +736/+724/+744 (no null guards)
-//  15. 0x048 physics wrapper (+650672): DisposePhysicsWorld (0x4030F0)
-//      then free; AxisMeshObject (+650656): DisposeAccessory then free;
-//      0x06C recorder (+657088): TeardownDShowGraphCoUninit (0x4096C0)
-//      then free; 0x025C audio ctx (+204): DisposeAudioContext
-//      (0x4C2C40) then free; 0x1D574 render wrapper (+657092):
-//      DisposeRenderSubsystem (0x406BE0) then free
-//  16. tail: nullsub_1(this + 652088) - empty function at 0x4D5AE0, no-op
-//
-// Bodies ported here (originals were __thiscall, this = sub-object):
-//   0x00409320 TeardownDShowGraph - drain the running capture graph
-//              (IMediaEvent::GetEvent loop + message pump) then Release()
-//              every COM interface of the 0x6C recorder object
-//   0x004096C0 TeardownDShowGraphCoUninit - 0x409320 + CoUninitialize
-//   0x004030F0 DisposePhysicsWorld - typed Bullet world teardown,
-//              implemented in src/physics/scene_dispose.cpp
-//   0x004C2C40 DisposeAudioContext - CloseDataFile (0x4C2680) + Release()
-//              of the two COM members + free of the two path buffers
-//   0x00406BE0 DisposeRenderSubsystem - Release() run over the render
-//              wrapper's interface slots, the 10000-entry locale table
-//              (12-byte entries: free +4, Release +8) and, when stereo
-//              was activated (+120166), 0x4CB4F0 on the NVAPI stereo
-//              handle at +120020
-//   0x004CB4F0 NvapiStereoDestroyHandle - NvAPI_Stereo_DestroyHandle
-//              (QueryInterface id 974467380 = 0x3A153134)
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#include <objbase.h> // CoUninitialize
-#include <vfw.h>     // AVIFile*/AVIStream*/DrawDib*
+#include <objbase.h>
+#include <vfw.h>
 
 #include <cstdint>
 #include <cstdlib>
 #include <new>
 
+#include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "../render/device_lifecycle.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 
 namespace mikudancestudio {
 
-// 0x4C4700 real body lives in src/render/accessory.cpp (not yet declared
-// in ported_funcs.hpp; the no-op stub for it in stubs.cpp is superseded).
 void DisposeAccessory(mdl::AccessoryRecord* accessory);
 
 namespace {
-
-// Same release for a typed wrapper (D3DRenderer) slot.  reinterpret_cast to
-// IUnknown* keeps the forward-declared ID3DXEffect* member usable without
-// including d3dx9.h - Release stays vtable slot 2 (byte +8), exactly like
-// the raw-pointer ReleaseField above.
-template <typename ComSlot> inline void ReleaseSlot(ComSlot& slot) {
-    if (slot != nullptr) {
-        reinterpret_cast<IUnknown*>(slot)->Release();
-        slot = nullptr;
-    }
-}
 
 void DisposeAudioContext(WaveAudioContext* audio) {
     CloseDataFile(audio);
@@ -97,245 +29,124 @@ void DisposeAudioContext(WaveAudioContext* audio) {
     std::free(audio->waveformMin);
 }
 
-// VA 0x004CB4F0 - NvapiStereoDestroyHandle  (original: sub_4CB4F0, __cdecl)
-// ===========================================================================
-// NvAPI_Stereo_DestroyHandle, resolved through nvapi_QueryInterface with id
-// 974467380 (0x3A153134).  The original caches the resolved pointer in the
-// .data globals @0x5425A8/@0x5425AC and consults the init-time pointer
-// @0x545944 (set by the 0x4C6940 nvapi init chain); the port resolves
-// lazily through the same LoadLibrary("nvapi.dll") path used by
-// src/render/stereo_nvapi.cpp.  The two conditional trace hooks
-// (dword_545948/dword_54594C) are always-null instrumentation in the
-// original and are omitted.
-// =========================================================================//
-
-// NVAPI interface id resolved through nvapi_QueryInterface (opaque
-// selector, kept in hex).
-constexpr std::uint32_t kNvapiStereoDestroyHandleId = 0x3A153134u;
-
-int NvapiStereoDestroyHandle(void* stereoHandle) {
-    using QueryInterface = void*(__cdecl*)(std::uint32_t);
-    using DestroyHandle = int(__cdecl*)(void*);
-    static DestroyHandle destroy = nullptr; // mirrors 0x5425A8 cache
-    static bool resolved = false;           // mirrors 0x5425AC flag
-    if (!resolved) {
-        resolved = true;
-        // arch-split library name, as in stereo_nvapi.cpp (x64 original:
-        // sub_7FF7CB4FEA80 loads "nvapi64.dll")
-        HMODULE module = LoadLibraryA(sizeof(void*) == 8 ? "nvapi64.dll" : "nvapi.dll");
-        if (module != nullptr) {
-            auto query =
-                reinterpret_cast<QueryInterface>(GetProcAddress(module, "nvapi_QueryInterface"));
-            if (query != nullptr)
-                destroy = reinterpret_cast<DestroyHandle>(query(kNvapiStereoDestroyHandleId));
-        }
-    }
-    if (destroy == nullptr)
-        return -3;                // 0x4CB536
-    return destroy(stereoHandle); // 0x4CB579
-}
-
-// ===========================================================================
-// VA 0x00406BE0 - DisposeRenderSubsystem  (original: sub_406BE0, __thiscall)
-// ===========================================================================
-// this = the 0x1D574 render/locale wrapper at app+0xA06C4,
-// restored as D3DRenderer (d3d_wrapper.hpp).  Member names below carry the
-// original x86 offsets:
-//   * Release() run over the interface slots effect(+120160), shadowSurface
-//     (+120144), hdrTexture(+120136), spriteTexture(+120140),
-//     shadowDepthSurface(+120148), depthStencilSurface(+120124),
-//     backbufferSurface(+120120), captureSurface(+120116), lineVertexBuffer(+120052),
-//     device(+120032), d3d9(+120028) - the same slots the render-wrapper init function seeds;
-//   * free the path and release the texture in every shared cache entry;
-//   * if stereo was activated (byte +120166, probed by 0x406E18..0x406E42),
-//     destroy the NVAPI stereo handle stored at +120020 (0x4CB4F0).
-// =========================================================================//
-void DisposeRenderSubsystem(D3DRenderer* sub) {
-    ReleaseSlot(sub->effect);              // +120160  0x406BF8
-    ReleaseSlot(sub->shadowSurface);       // +120144
-    ReleaseSlot(sub->hdrTexture);          // +120136
-    ReleaseSlot(sub->spriteTexture);       // +120140
-    ReleaseSlot(sub->shadowDepthSurface);  // +120148
-    ReleaseSlot(sub->depthStencilSurface); // +120124
-    ReleaseSlot(sub->backbufferSurface);   // +120120
-    ReleaseSlot(sub->captureSurface);      // +120116
-    ReleaseSlot(sub->lineVertexBuffer);    // +120052
-    ReleaseSlot(sub->device);              // +120032
-    ReleaseSlot(sub->d3d9);                // +120028  0x406CE8
-
-    for (auto& entry : sub->resourcePool) {
+void DisposeRenderer(D3DRenderer& renderer) {
+    ReleaseResource(renderer.effect);
+    ReleaseResource(renderer.shadowFallbackTexture);
+    ReleaseResource(renderer.lineVertexBuffer);
+    for (auto& entry : renderer.resourcePool) {
         std::free(entry.path);
-        entry.path = nullptr;
-        ReleaseSlot(entry.texture);
+        ReleaseResource(entry.texture);
     }
-
-    if (sub->stereoEnabled != 0)                     // +120166  0x406D23
-        NvapiStereoDestroyHandle(sub->stereoHandle); // +120020  0x406D32
+    for (auto locale : renderer.localeTable)
+        if (locale)
+            _free_locale(locale);
+    DestroyStereoHandle(renderer);
+    ReleaseResource(renderer.device);
+    ReleaseResource(renderer.d3d9);
 }
 
 } // namespace
 
-// VA 0x004096C0 - TeardownDShowGraphCoUninit  (original: sub_4096C0)
-// =========================================================================//
-void TeardownDShowGraphCoUninit(DShowRecorder* rec) {
-    TeardownDShowGraph(rec); // 0x4096C0
-    CoUninitialize();        // 0x4096C5
-}
-
-// ===========================================================================
-// VA 0x00462C40 - ShutdownCleanup  (original: sub_462C40, __thiscall, app)
-// =========================================================================//
 void ShutdownCleanup(MMDApp* app) {
     auto& s = *app;
 
-    // A modal-dialog abort can bypass its command's normal cleanup.
-    // The application owns the remaining external-parent working copy.
     delete[] s.SelectNavRecords();
     s.SelectNavRecords() = nullptr;
 
-    // ---- 1/2: flag-gated callback + module unload ------------------------
-    if (s.state.depthDeviceEnabled != 0) { // 0x462C6F
-        s.OpenNi().clean();                // 0x462C81
+    if (s.state.depthDeviceEnabled != 0) {
+        s.OpenNi().clean();
         s.state.depthDeviceEnabled = 0;
     }
-    if (HMODULE mod = s.state.oniModule) { // 0x462C89
-        FreeLibrary(mod);                  // 0x462C94
+    if (HMODULE mod = s.state.oniModule) {
+        FreeLibrary(mod);
         s.state.oniModule = nullptr;
         s.OpenNi() = {};
     }
 
-    // ---- 3/4: capture graph + separate ("Mic") window --------------------
-    if (s.RecordingWindow() != nullptr)   // 0x462CA0
-        TeardownDShowGraph(s.Recorder()); // 0x462CAE
-    if (s.FloatingWindow() != nullptr)    // 0x462CB3
-        SaveFlagSubsystem(app);           // 0x462CBD
+    if (auto* recorder = std::exchange(s.Recorder(), nullptr)) {
+        TeardownDShowGraph(recorder);
+        delete recorder;
+    }
+    if (s.FloatingWindow() != nullptr)
+        SaveFlagSubsystem(app);
 
-    // ---- 5: AVI background playback handles ------------------------------
     CloseSceneVideo(s);
-    AVIFileExit();
+    if (std::exchange(s.AviInitialized(), false))
+        AVIFileExit();
     if (s.AviDrawDib()) {
         DrawDibClose(static_cast<HDRAWDIB>(s.AviDrawDib()));
         s.AviDrawDib() = nullptr;
     }
 
-    // ---- 6: toon texture slots and the first Release() run ---------------
+    mme::OnDeviceDestroyed(app);
+    ReleaseDeviceSurfaces(s);
     s.ReleaseCaptureReadbackPixels();
-    ReleaseSlot(s.LeftViewportVertices());          // 0x462D2C
-    ReleaseSlot(s.RightViewportVertices());         // 0x462D44
-    ReleaseSlot(s.GroundPlaneVertices());           // 0x462D5C
-    for (int i = 0; i < 11; ++i)                    // 0x462D64
-        ReleaseSlot(s.ToonTexture(i));              // 0x462D7C
-    ReleaseSlot(s.ProjectedShadowRestoreTexture()); // 0x462D98
+    ReleaseResource(s.LeftViewportVertices());
+    ReleaseResource(s.RightViewportVertices());
+    ReleaseResource(s.GroundPlaneVertices());
+    for (int i = 0; i < 11; ++i)
+        ReleaseResource(s.ToonTexture(i));
+    ReleaseResource(s.ProjectedShadowRestoreTexture());
 
-    // ---- 7: accessory-record base + misc frees ----------------------------
-    delete s.RecordingCompletionFlag(); // 0x462DAB
+    delete s.RecordingCompletionFlag();
     s.RecordingCompletionFlag() = nullptr;
-    if (s.RigidScratchArray() != nullptr) { // 0x462DC4
-        std::free(s.RigidScratchArray());
-        s.RigidScratchArray() = nullptr;
-    }
-    std::free(s.JointScratchArray());
-    s.JointScratchArray() = nullptr;
+    std::free(std::exchange(s.RigidScratchArray(), nullptr));
+    std::free(std::exchange(s.JointScratchArray(), nullptr));
     ::operator delete(s.SelectableBoneIndices());
     s.SelectableBoneIndices() = nullptr;
 
-    // ---- 8: render-side and AVI-config Release() run ----------------------
-    ReleaseSlot(s.GroundGridIndices());        // 0x462DE2
-    ReleaseSlot(s.GroundGridVertices());       // 0x462DFA
-    ReleaseSlot(s.OverlayVertices());          // 0x462E12
-    ReleaseSlot(s.SpriteOverlayVertices());    // 0x462E2A
-    ReleaseSlot(s.SceneFontTexture());         // 0x462E42
-    ReleaseSlot(s.OverlayTexture());           // 0x462E5A
-    ReleaseSlot(s.CaptureRenderTarget());      // 0x462E72
-    ReleaseSlot(s.CaptureSystemSurface());     // 0x462E8A
-    ReleaseSlot(s.CaptureTexture());           // 0x462EA2
-    ReleaseSlot(s.AviBackgroundSurface());     // 0x462EBA
-    ReleaseSlot(s.AviOverlayVertices());       // 0x462ED2
-    ReleaseSlot(s.PictureOverlayVertices());   // 0x462EEA
-    ReleaseSlot(s.PictureBackgroundTexture()); // 0x462F02
-    if (s.AviBackgroundTexture() != nullptr) { // 0x462F1A
-        s.AviBackgroundTexture()->Release();
-        s.AviBackgroundTexture() = nullptr;
-    }
+    ReleaseResource(s.GroundGridIndices());
+    ReleaseResource(s.GroundGridVertices());
+    ReleaseResource(s.OverlayVertices());
+    ReleaseResource(s.SpriteOverlayVertices());
+    ReleaseResource(s.SceneFontTexture());
+    ReleaseResource(s.OverlayTexture());
+    ReleaseResource(s.AviOverlayVertices());
+    ReleaseResource(s.PictureOverlayVertices());
+    ReleaseResource(s.PictureBackgroundTexture());
 
-    // ---- 9: four global keyframe tracks -----------------------------------
-    ::operator delete(s.CameraKeys()); // 0x462F2D
-    s.CameraKeys() = nullptr;
-    ::operator delete(s.LightKeys()); // 0x462F46
-    s.LightKeys() = nullptr;
-    ::operator delete(s.ShadowKeys()); // 0x462F5F
-    s.ShadowKeys() = nullptr;
-    ::operator delete(s.GravityKeys()); // 0x462F78
-    s.GravityKeys() = nullptr;
-
-    // ---- 10: 255 accessory slots + twin track array ------------------------
-    for (int i = 0; i < 255; ++i) {                            // 0x462F8C
-        mdl::AccessoryRecord*& accessory = s.AccessorySlot(i); // 0x462F94
-        if (accessory != nullptr) {
-            DisposeAccessory(accessory);  // 0x462F9C
-            ::operator delete(accessory); // 0x462FA2
-            accessory = nullptr;
-        }
-        mdl::AccessoryKey*& track = s.AccessoryKeys(i);
-        if (track != nullptr) {
-            ::operator delete(track); // 0x462FB7
-            track = nullptr;
-        }
-    }
-
-    // ---- 11: model slots (x64 walks 255; x86 twin 0x462FD5 walks 100) ----
-    for (int i = 0; i < kModelSlotCount; ++i) { // 0x462FD5
-        mdl::ModelRecord*& model = s.ModelSlot(i);
-        if (model != nullptr) {       // 0x462FE0
-            ModelDispose(model);      // 0x462FE9
-            ::operator delete(model); // 0x462FEF
-            model = nullptr;
-        }
-    }
-
-    // ---- 12: clipboard arrays and singles ----------------------------------
+    ReleaseGlobalTimelineTracks(s);
+    ReleaseAccessoriesAndTracks(s);
+    ReleaseSceneModels(s);
     s.ReleaseClipboardBuffers();
-
-    // ---- 13: selection-record buffers -------------------------------------
     s.ReleaseTimelineSelectionRecords();
 
-    // ---- 14: GDI DCs (no null guards in the original) -----------------------
-    DeleteDC(s.TimelineDC()); // 0x46320D
-    DeleteDC(s.PanelDC());    // 0x463216
-    DeleteDC(s.CurveDC());    // 0x46321F
+    DeleteDC(std::exchange(s.TimelineDC(), nullptr));
+    DeleteDC(std::exchange(s.PanelDC(), nullptr));
+    DeleteDC(std::exchange(s.CurveDC(), nullptr));
+    DeleteObject(std::exchange(s.TimelineBitmap(), nullptr));
+    DeleteObject(std::exchange(s.PanelBitmap(), nullptr));
+    DeleteObject(std::exchange(s.PanelSpareBitmap(), nullptr));
+    DeleteObject(std::exchange(s.CurveBitmap(), nullptr));
+    DeleteObject(std::exchange(s.state.bmpRes101, nullptr));
+    DeleteObject(std::exchange(s.state.bmpRes119, nullptr));
+    DeleteObject(std::exchange(s.state.hFontUI, nullptr));
+    for (auto& brush : s.state.brushes)
+        if (brush)
+            DeleteObject(std::exchange(brush, nullptr));
 
-    // ---- 15: subsystem objects ----------------------------------------------
-    if (PhysicsScene* phys = s.Physics()) { // 0x463221
-        DisposePhysicsWorld(phys);          // 0x46322D
-        delete phys;            // 0x463233
+    if (PhysicsScene* phys = s.Physics()) {
+        DisposePhysicsWorld(phys);
+        delete phys;
         s.Physics() = nullptr;
     }
-    if (auto* acc = s.AxisMeshObject()) { // 0x463241
-        DisposeAccessory(acc);            // 0x46324D
-        delete acc;           // 0x463253
+    if (auto* acc = s.AxisMeshObject()) {
+        DisposeAccessory(acc);
+        delete acc;
         s.AxisMeshObject() = nullptr;
     }
-    if (DShowRecorder* rec = s.Recorder()) { // 0x463261
-        TeardownDShowGraphCoUninit(rec);     // 0x46326D
-        delete rec;              // 0x463273
-        s.Recorder() = nullptr;
-    }
-    if (WaveAudioContext* audio = s.Audio()) { // 0x463281
-        DisposeAudioContext(audio);            // 0x46328D
-        delete audio;              // 0x463293
+    if (WaveAudioContext* audio = s.Audio()) {
+        DisposeAudioContext(audio);
+        delete audio;
         s.Audio() = nullptr;
     }
-    if (D3DRenderer* render = s.Renderer()) { // 0x4632A1
-        // Embedded MMEffect: Cleanup before device destruction (corresponding to the original MMHack destruction hook
-        // on the device Release-to-zero path).
-        mme::OnDeviceDestroyed(app);
-        DisposeRenderSubsystem(render); // 0x4632AD
-        delete render;      // 0x4632B3
+    if (auto* renderer = s.Renderer()) {
+        DisposeRenderer(*renderer);
+        delete renderer;
         s.Renderer() = nullptr;
     }
-
-    // 0x4632CF: nullsub_1(this + 652088) - empty function at 0x4D5AE0,
-    // (the inline font sub-object at kBufFontsub); intentionally nothing.
+    if (std::exchange(s.ComInitialized(), false))
+        CoUninitialize();
 }
 
 } // namespace mikudancestudio

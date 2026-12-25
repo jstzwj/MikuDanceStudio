@@ -1,4 +1,5 @@
 #include "d3d9_device_fixture.hpp"
+#include "../src/render/device_lifecycle.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -17,6 +18,8 @@ struct Device : SnapshotDeviceFixture {
     Device() : SnapshotDeviceFixture(nullptr) {}
     D3DPRESENT_PARAMETERS* resetAddress = nullptr;
     D3DPRESENT_PARAMETERS reset{};
+    HRESULT status = D3D_OK;
+    HRESULT STDMETHODCALLTYPE TestCooperativeLevel() override { return status; }
 
     HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* pp) override {
         resetAddress = pp;
@@ -60,6 +63,7 @@ struct Adapter : IDirect3D9 {
     Device device;
     size_t successOn;
     D3DFORMAT preferred;
+    D3DFORMAT depthFormat = D3DFMT_D24X8;
     D3DMULTISAMPLE_TYPE supported;
     std::vector<Attempt> attempts;
     std::vector<std::pair<D3DFORMAT, D3DMULTISAMPLE_TYPE>> probes;
@@ -74,7 +78,7 @@ struct Adapter : IDirect3D9 {
     }
     HRESULT STDMETHODCALLTYPE CheckDepthStencilMatch(UINT, D3DDEVTYPE, D3DFORMAT, D3DFORMAT,
                                                      D3DFORMAT depth) override {
-        return depth == D3DFMT_D24X8 ? D3D_OK : D3DERR_NOTAVAILABLE;
+        return depth == depthFormat ? D3D_OK : D3DERR_NOTAVAILABLE;
     }
     HRESULT STDMETHODCALLTYPE CheckDeviceMultiSampleType(UINT, D3DDEVTYPE, D3DFORMAT format, BOOL,
                                                          D3DMULTISAMPLE_TYPE ms,
@@ -84,7 +88,7 @@ struct Adapter : IDirect3D9 {
         // At 8x only one of the surfaces supports MSAA.
         const bool supportedByOneSurface =
             ms == D3DMULTISAMPLE_8_SAMPLES &&
-            (supported == D3DMULTISAMPLE_4_SAMPLES ? format == preferred : format == D3DFMT_D24X8);
+            (supported == D3DMULTISAMPLE_4_SAMPLES ? format == preferred : format == depthFormat);
         return ms == supported || supportedByOneSurface ? D3D_OK : D3DERR_NOTAVAILABLE;
     }
     HRESULT STDMETHODCALLTYPE CreateDevice(UINT, D3DDEVTYPE type, HWND, DWORD behavior,
@@ -148,12 +152,14 @@ void CALLBACK DismissCreateError(HWND, UINT, UINT_PTR, DWORD) {
     EnumThreadWindows(GetCurrentThreadId(), CloseCreateError, 0);
 }
 
-bool Exercise(size_t successOn, D3DFORMAT preferred, D3DMULTISAMPLE_TYPE supported) {
+bool Exercise(size_t successOn, D3DFORMAT preferred, D3DMULTISAMPLE_TYPE supported,
+              D3DFORMAT depth = D3DFMT_D24X8) {
     auto app = std::make_unique<MMDApp>();
     auto renderer = std::make_unique<D3DRenderer>();
     app->state = {};
     app->Renderer() = renderer.get();
     Adapter driver(renderer.get(), successOn, preferred, supported);
+    driver.depthFormat = depth;
     driver.device.colorResults.push_back(D3DERR_NOTAVAILABLE);
     adapter = &driver;
     errorDialogs = 0;
@@ -168,11 +174,14 @@ bool Exercise(size_t successOn, D3DFORMAT preferred, D3DMULTISAMPLE_TYPE support
     for (auto ms : {D3DMULTISAMPLE_8_SAMPLES, D3DMULTISAMPLE_4_SAMPLES, D3DMULTISAMPLE_2_SAMPLES,
                     D3DMULTISAMPLE_NONMASKABLE}) {
         probes.emplace_back(preferred, ms);
-        probes.emplace_back(D3DFMT_D24X8, ms);
+        probes.emplace_back(depth, ms);
         if (ms == supported)
             break;
     }
     ok &= driver.probes == probes;
+    ok &= renderer->stencilAvailable == (depth == D3DFMT_D24S8);
+    ok &= renderer->d3d9 == (created ? &driver : nullptr);
+    ok &= renderer->device == (created ? &driver.device : nullptr);
     const struct {
         D3DFORMAT format;
         D3DDEVTYPE type;
@@ -194,7 +203,7 @@ bool Exercise(size_t successOn, D3DFORMAT preferred, D3DMULTISAMPLE_TYPE support
         ok &= attempt.usesRendererParameters && attempt.type == expected[i].type &&
               attempt.behavior == expected[i].behavior &&
               pp.BackBufferFormat == expected[i].format &&
-              pp.AutoDepthStencilFormat == D3DFMT_D24X8 &&
+              pp.AutoDepthStencilFormat == depth &&
               pp.SwapEffect == (multisampled ? D3DSWAPEFFECT_DISCARD : D3DSWAPEFFECT_COPY) &&
               pp.MultiSampleType == (multisampled ? supported : D3DMULTISAMPLE_NONE) &&
               pp.MultiSampleQuality == (multisampled ? 2u : 0u) &&
@@ -209,7 +218,21 @@ bool Exercise(size_t successOn, D3DFORMAT preferred, D3DMULTISAMPLE_TYPE support
               reset.BackBufferFormat == pp.BackBufferFormat && reset.SwapEffect == pp.SwapEffect &&
               reset.MultiSampleType == pp.MultiSampleType &&
               reset.MultiSampleQuality == pp.MultiSampleQuality && reset.Flags == pp.Flags;
+        if (successOn == 1) {
+            ok &= !WaitForDeviceReset(*app);
+            driver.device.status = D3DERR_DEVICELOST;
+            app->FullscreenMode() = 1;
+            PostQuitMessage(42);
+            ok &= !WaitForDeviceReset(*app);
+            MSG message{};
+            ok &= PeekMessageW(&message, nullptr, WM_QUIT, WM_QUIT, PM_REMOVE) &&
+                  message.message == WM_QUIT && message.wParam == 42;
+        }
         mme::OnDeviceDestroyed(app.get());
+    } else {
+        renderer.release();
+        ShutdownCleanup(app.get());
+        ok &= app->Renderer() == nullptr && driver.releases == 1;
     }
     if (!ok)
         std::fprintf(
@@ -232,6 +255,8 @@ int main() {
     for (size_t attempt = 1; attempt <= 9; ++attempt)
         ok &= Exercise(attempt, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_4_SAMPLES);
     ok &= Exercise(1, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONE);
+    ok &= Exercise(1, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_8_SAMPLES, D3DFMT_D24S8);
+    ok &= Exercise(1, D3DFMT_X8R8G8B8, D3DMULTISAMPLE_NONMASKABLE, D3DFMT_D16);
     KillTimer(nullptr, timer);
     return ok ? 0 : 1;
 }

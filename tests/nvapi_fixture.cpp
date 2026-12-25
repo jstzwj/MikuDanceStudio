@@ -16,6 +16,18 @@ int __cdecl Initialize() {
 int __cdecl CreateProfile(int profile) {
     return Record(profile == 1 ? 'P' : '?');
 }
+int __cdecl CreateHandle(void*, void** handle) {
+    *handle = &calls;
+    return Record('C');
+}
+int __cdecl ReverseBlit(void* handle, unsigned enabled) {
+    if (handle != &calls)
+        return Record('?');
+    return Record(enabled ? 'B' : 'b');
+}
+int __cdecl DestroyHandle(void* handle) {
+    return Record(handle == &calls ? 'D' : '?');
+}
 int __cdecl EnableStereo() {
     return Record('E');
 }
@@ -38,6 +50,12 @@ extern "C" __declspec(dllexport) void* __cdecl nvapi_QueryInterface(std::uint32_
         return reinterpret_cast<void*>(&CreateProfile);
     case 0x239C4545:
         return reinterpret_cast<void*>(&EnableStereo);
+    case 0xAC7E37F4:
+        return reinterpret_cast<void*>(&CreateHandle);
+    case 0x3CD58F89:
+        return reinterpret_cast<void*>(&ReverseBlit);
+    case 0x3A153134:
+        return reinterpret_cast<void*>(&DestroyHandle);
     default:
         return nullptr;
     }

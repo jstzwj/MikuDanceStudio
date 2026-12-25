@@ -1,16 +1,3 @@
-// ===========================================================================
-// VA 0x004C4460 - WinMain  (original: _WinMain@16)
-// ===========================================================================
-// Full 1:1 port.  Flow (verified against decompilation + disassembly):
-//   1. operator new(0xA4530) -> ctor (0x42AE60) -> Block (0x54593C)
-//      -> memset 0 -> InitDefaults (0x40A730)
-//   2. command line -> ConvertAnsiToWide (0x407A70) into wchar_t[256]
-//      @ this+0xA0900. Clear the path when the command line is empty.
-//   3. InitMainWindowAndD3D (0x47A5B0);  failure -> return 0.
-//   4. FPS-capped PeekMessage loop; idle branch computes the frame delta
-//      from timeGetTime() and calls the frame driver (0x46B090).
-//   5. WM_QUIT -> ShutdownCleanup (0x462C40) -> free(Block), Block = 0.
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -19,6 +6,7 @@
 #include <cstdint>
 #include <cwchar>
 #include <cstdio>
+#include <memory>
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -38,20 +26,22 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
     } effectRuntime(hInstance);
 #endif
 
-    // operator new(0xA4530), then ctor 0x42AE60 and the global Block
-    // assignment.  The x64 original calls THROWING operator new
-    // (__imp_??2@YAPEAX_K@Z at 0x7FF7CB4FB31F, size 0xA55E0) and never
-    // null-checks - an OOM propagates bad_alloc.
-    MMDApp* app = new MMDApp();
-    g_Block = app;
-    app->state = MMDAppState{}; // original: memset(p, 0, 0xA4530)
-    app->InitDefaults();        // 0x40A730
+    const auto destroyApp = [](MMDApp* app) {
+        ShutdownCleanup(app);
+        g_Block = nullptr;
+        delete app;
+    };
+    std::unique_ptr<MMDApp, decltype(destroyApp)> app(new MMDApp(), destroyApp);
+    g_Block = app.get();
+    app->state = MMDAppState{};
+    app->InitDefaults();
 
     auto& startupPath = app->state.envFileName;
     ConvertAnsiToWide(app->Renderer(), lpCmdLine, startupPath, _countof(startupPath));
 
-    if (!InitMainWindowAndD3D(g_Block, hInstance, nShowCmd)) // 0x47A5B0
-        return 0;
+    const auto startup = InitMainWindowAndD3D(app.get(), hInstance, nShowCmd);
+    if (startup != WindowStartup::Ready)
+        return startup == WindowStartup::ControlsFailed ? 1 : 0;
 
     MSG msg;
     std::uint64_t previousTick = timeGetTime();
@@ -107,7 +97,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
 #ifdef MIKUDANCESTUDIO_DIAG
             DWORD pumpT0 = pumpStats != nullptr ? timeGetTime() : 0;
 #endif
-            FrameDriver(g_Block); // 0x46B090
+            FrameDriver(app.get());
 #ifdef MIKUDANCESTUDIO_DIAG
             if (pumpStats != nullptr) {
                 statsPumpMs += timeGetTime() - pumpT0;
@@ -135,11 +125,5 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         std::fclose(pumpStats);
 #endif
 
-    if (g_Block != nullptr) {
-        MMDApp* victim = g_Block;
-        ShutdownCleanup(g_Block); // 0x462C40
-        delete victim;
-        g_Block = nullptr;
-    }
     return static_cast<int>(msg.wParam);
 }

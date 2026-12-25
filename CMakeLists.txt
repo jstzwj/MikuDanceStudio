@@ -137,7 +137,6 @@ add_library(mikudancestudio_core STATIC
     src/window/frame_range_apply.cpp
     src/io/pmm_save.cpp
     src/io/pmd_save.cpp
-    src/io/io_device_helpers.cpp
     src/io/vpd_file.cpp
     src/io/vmd_load.cpp
     src/io/vmd_save.cpp
@@ -201,7 +200,6 @@ add_library(mikudancestudio_core STATIC
     src/render/toon_textures.cpp
     src/render/scene_font.cpp
     src/exports/effect_api.cpp
-    src/app/late_ports.cpp
 )
 
 target_include_directories(mikudancestudio_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

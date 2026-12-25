@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "window_commands.hpp"
+#include "../render/shadow_resources.hpp"
 
 #include <cstdlib>
 
@@ -81,14 +82,7 @@ void ToggleModelEdit(MMDApp& app) {
 void ResizeShadowMap(D3DRenderer& renderer, HWND window) {
     const bool large = IsDlgButtonChecked(window, panel::kSelfShadowCheckbox) == BST_CHECKED;
     renderer.renderTargetWidth = renderer.renderTargetHeight = large ? 4096 : 2048;
-    IUnknown* resources[] = {renderer.hdrTexture, renderer.shadowDepthSurface,
-                             renderer.shadowSurface};
-    for (auto* resource : resources)
-        if (resource)
-            resource->Release();
-    renderer.hdrTexture = nullptr;
-    renderer.shadowDepthSurface = nullptr;
-    renderer.shadowSurface = nullptr;
+    ReleaseShadowResources(renderer);
 }
 
 } // namespace

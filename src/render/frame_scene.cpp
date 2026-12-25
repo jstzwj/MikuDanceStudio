@@ -217,7 +217,7 @@ void ComposeSelfShadow(MMDApp* app, D3DRenderer* sub,
     if (app->SelfShadowCompositionEnabled() == 0 || app->SelfShadowMode() <= 0)
         return;
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-    DrawFullscreenQuad(device, sub->hdrTexture, app->LeftViewportVertices());
+    DrawFullscreenQuad(device, sub->shadowMapTexture, app->LeftViewportVertices());
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 }
 
@@ -264,7 +264,7 @@ bool RenderFrameScene(MMDApp* app) {
     }
 
     DWORD clearFlags = D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER;
-    if (sub->d3dInitialized != 0)
+    if (sub->stencilAvailable != 0)
         clearFlags |= D3DCLEAR_STENCIL;
     // x86 0x46DC2D/0x46DC32, x64 0x7FF7CB44A2A2/0x7FF7CB44A2B1:
     // both backgrounds retain zero alpha, including image-file capture.

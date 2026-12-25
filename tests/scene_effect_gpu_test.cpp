@@ -81,7 +81,7 @@ int RunEffects(const std::filesystem::path& path, const std::filesystem::path& e
     app.CameraDistance() = 0;
     app.state.selfShadowEnabled = 1;
     app.SetSelectedModelSlot(0);
-    f.renderer->shaderModelCaps = caps.MaxAnisotropy;
+    f.renderer->maxAnisotropy = caps.MaxAnisotropy;
     SeekModelFrame(model, 0, 0);
     ModelApplyMorphs(&model);
     SetPhysicsMode(&model, 0, app.ModelSlots(), 0);

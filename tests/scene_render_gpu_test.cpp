@@ -47,8 +47,8 @@ int Run(const std::filesystem::path& modelPath, const std::filesystem::path& ori
     app.ResetSceneLight();
     app.CameraFov() = 30;
     app.state.selfShadowEnabled = 0;
-    f.renderer->postProcessEnabled = 0; // Exercise the fixed-function material/edge path.
-    f.renderer->shaderModelCaps = caps.MaxAnisotropy;
+    f.renderer->standardEffectAvailable = 0; // Exercise the fixed-function material/edge path.
+    f.renderer->maxAnisotropy = caps.MaxAnisotropy;
     app.SetSelectedModelSlot(0);
     SeekModelFrame(model, 0, 0);
     ModelApplyMorphs(&model);

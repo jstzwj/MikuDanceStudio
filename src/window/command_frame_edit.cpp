@@ -91,7 +91,7 @@ static void ResetLightRecord(mdl::LightKey& key, bool head) {
 
 static void ResetShadowRecord(MMDApp* app, mdl::SelfShadowKey& key) {
     key.next = 0;
-    key.mode = app->Renderer()->postProcessEnabled != 0 ? 1 : 0;
+    key.mode = app->Renderer()->standardEffectAvailable != 0 ? 1 : 0;
     key.distance = 0.01125f;
 }
 

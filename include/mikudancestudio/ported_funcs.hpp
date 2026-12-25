@@ -50,7 +50,8 @@ class PhysicsScene; // physics_scene.hpp (the "0x48" physics scene wrapper)
 
 // ---- startup chain --------------------------------------------------------
 // VA 0x0047A5B0 - subsystem alloc + config load + window classes + window.
-bool InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd);
+enum class WindowStartup { Ready, WindowFailed, ControlsFailed };
+WindowStartup InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCmd);
 
 // VA 0x0046B090 - per-frame driver (60 KB in the original; ported in phases).
 void FrameDriver(MMDApp* app);
@@ -287,7 +288,9 @@ void RenderAccessoriesEffectRange(MMDApp*, int, int);
 // ---- D3D subsystem (phase 5) -----------------------------------------------
 bool InitD3D(MMDApp* app, HWND hwnd, bool english, HMODULE hModule); // 0x00408020
 void InitRenderStates(MMDApp*);                                      // VA 0x00406E90
-bool ProbeStereo3D(IDirect3DDevice9* device, void** handleSlot);     // VA 0x004CB430
+void SetStereoReverseBlit(D3DRenderer& renderer, bool enabled);
+void DestroyStereoHandle(D3DRenderer& renderer);
+bool CreateStereoHandle(D3DRenderer& renderer);
 void UpdateFrameStereo(MMDApp* app);                                 // VA 0x0046DC75
 bool InitializeStereoDriver();
 void PostViewRefresh(MMDApp*);                                       // VA 0x0040D130

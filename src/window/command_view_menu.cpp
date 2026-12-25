@@ -85,9 +85,11 @@ static mdl::ModelRecord* ActiveModel(MMDApp* app) {
     return app->SelectedModel();
 }
 
-void SetMultisampleAntialias(MMDApp* app, int on) {
-    D3DRenderer* locale = app->Renderer();
-    locale->device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, static_cast<DWORD>(on));
+bool ToggleMenuCheck(HWND window, UINT command) {
+    const auto menu = GetMenu(window);
+    const bool enabled = !(GetMenuState(menu, command, MF_BYCOMMAND) & MF_CHECKED);
+    CheckMenuItem(menu, command, enabled ? MF_CHECKED : MF_UNCHECKED);
+    return enabled;
 }
 
 // Shared tail of cases 300/302 (0x48A805): D3DXQuaternionRotationMatrix of
@@ -846,13 +848,10 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     }
     case MDS_CMD_TOGGLE_ANTIALIASING: {
         app->LetterKeyState(LetterKey::H) = 1;
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_ANTIALIASING, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_ANTIALIASING, MF_CHECKED);
-            SetMultisampleAntialias(app, 1);
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_ANTIALIASING, MF_UNCHECKED);
-            SetMultisampleAntialias(app, 0);
-        }
+        const bool enabled = ToggleMenuCheck(hwnd, MDS_CMD_TOGGLE_ANTIALIASING);
+        auto* renderer = app->Renderer();
+        if (renderer && renderer->device && app->ResetState() == DeviceResetState::Ready)
+            renderer->device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, enabled);
         return;
     }
 
@@ -1150,23 +1149,11 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     }
 
     // ------------------------------------------------------------------
-    // 298 (0x0048BD18): render-mode toggle - menu 0x12A, locale byte
-    // runtimeToggle (+0x1D570) mirrors, InitRenderStates (0x406E90) on the
-    // locale subobject (the ported helper takes the app).
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_MIPMAP: {
-        D3DRenderer* locale = app->Renderer();
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_MIPMAP, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MIPMAP, MF_CHECKED);
-            locale->runtimeToggle = 1; // 0x1D570
-            InitRenderStates(app);     // 0x406E90 (orig: thiscall(locale))
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MIPMAP, MF_UNCHECKED);
-            locale->runtimeToggle = 0; // 0x1D570
+    case MDS_CMD_TOGGLE_MIPMAP:
+        app->Renderer()->anisotropicFiltering = ToggleMenuCheck(hwnd, MDS_CMD_TOGGLE_MIPMAP);
+        if (app->ResetState() == DeviceResetState::Ready)
             InitRenderStates(app);
-        }
         return;
-    }
 
     case MDS_CMD_TOGGLE_LOW_POWER:
         ToggleLowPower(*app, app->FloatingWindow() ? app->FloatingWindow() : hwnd);

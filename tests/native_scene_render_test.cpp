@@ -386,7 +386,7 @@ int RunScene(const std::filesystem::path& executable, const std::filesystem::pat
     app.CameraFov() = 30;
     app.ShadowDistance() = .01125f;
     app.SelfShadowMode() = 2;
-    f.renderer->shaderModelCaps = caps.MaxAnisotropy;
+    f.renderer->maxAnisotropy = caps.MaxAnisotropy;
     app.CameraDistance() = 0;
     const bool pmx = model.physicsMode == 2;
     app.ViewOffsetX() = pmx ? 0.0f : 1.0f;

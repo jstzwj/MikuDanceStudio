@@ -34,7 +34,7 @@ struct StandardEffect {
                          static_cast<const char*>(errors->GetBufferPointer()));
         Hr(result, "compile standard effect");
         renderer.effect = effect.p;
-        renderer.postProcessEnabled = 1;
+        renderer.standardEffectAvailable = 1;
         renderer.shaderModel3 = 1;
         renderer.renderTargetWidth = renderer.renderTargetHeight = kSize;
         Hr(device->CreateTexture(1, 1, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, white.Out(),
@@ -44,7 +44,7 @@ struct StandardEffect {
         Hr(white->LockRect(0, &lock, nullptr, 0), "white lock");
         *static_cast<DWORD*>(lock.pBits) = 0xFFFFFFFF;
         Hr(white->UnlockRect(0), "white unlock");
-        renderer.spriteTexture = white.p;
+        renderer.shadowFallbackTexture = white.p;
         if (shaderModel == 2)
             Hr(effect->SetInt("SKII1", 600), "SM2 R32F constant");
     }
@@ -55,16 +55,16 @@ struct StandardEffect {
                 *slot = nullptr;
             }
         }
-        if (renderer.hdrTexture) {
-            renderer.hdrTexture->Release();
-            renderer.hdrTexture = nullptr;
+        if (renderer.shadowMapTexture) {
+            renderer.shadowMapTexture->Release();
+            renderer.shadowMapTexture = nullptr;
         }
         renderer.backbufferSurface = renderer.depthStencilSurface = nullptr;
     }
     ~StandardEffect() {
         ReleaseTargets();
         renderer.effect = nullptr;
-        renderer.spriteTexture = nullptr;
+        renderer.shadowFallbackTexture = nullptr;
     }
 };
 // The oracle executes the original application ABI. Only this fixture writes
@@ -312,7 +312,7 @@ struct RecoveryDevice : SnapshotDeviceFixture {
         Check(!app.CaptureTexture() && !app.AviBackgroundTexture() && !app.AviBackgroundSurface() &&
                   !app.CaptureRenderTarget() && !app.CaptureSystemSurface() && !r->captureSurface &&
                   !r->backbufferSurface && !r->depthStencilSurface && !r->shadowSurface &&
-                  !r->hdrTexture && !r->shadowDepthSurface,
+                  !r->shadowMapTexture && !r->shadowDepthSurface,
               "resources released before Reset");
         if (failNextReset) {
             failNextReset = false;
@@ -530,7 +530,7 @@ void VerifyReset(Fixture& f, StandardEffect& effect, const D3DXMATRIX& view,
     Check(antialias == FALSE, "Reset restores unchecked antialiasing menu state");
     for (int i = 0; i < 3; ++i)
         Check(app.RecentFile(i)[0] == 0, "reset clears three recent paths");
-    Check(r.shadowSurface == nullptr && r.hdrTexture == nullptr, "shadow targets recreated lazily");
+    Check(r.shadowSurface == nullptr && r.shadowMapTexture == nullptr, "shadow targets recreated lazily");
     const auto after = Draw(f, effect, view, projection, world, output, prefix + "_after");
     if (requireIdentical)
         SameImage(before, after, "production Reset changed the effect frame");
@@ -560,7 +560,7 @@ void VerifyReset(Fixture& f, StandardEffect& effect, const D3DXMATRIX& view,
     FrameDriver(&app);
     FrameDriver(&app);
     Check(device.polls == 2 && device.presents == 1 && device.resets == resets + 2 &&
-              !r.hdrTexture && !r.backbufferSurface,
+              !r.shadowMapTexture && !r.backbufferSurface,
           "lost device skips drawing and Present while awaiting retry");
     FrameDriver(&app);
     Check(device.polls == 3 && device.presents == 2 && device.resets == resets + 3 &&

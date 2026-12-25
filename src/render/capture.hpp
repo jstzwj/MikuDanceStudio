@@ -9,6 +9,7 @@ class MMDApp;
 namespace capture {
 
 bool PrepareSize(MMDApp& app);
+bool PrepareTarget(D3DRenderer& renderer);
 bool BindTarget(D3DRenderer& renderer);
 IDirect3DSurface9* BackBuffer(D3DRenderer& renderer);
 bool RestoreTarget(D3DRenderer& renderer);

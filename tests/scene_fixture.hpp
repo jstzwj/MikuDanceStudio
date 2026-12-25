@@ -690,7 +690,7 @@ struct Fixture {
         renderer->device = device;
         renderer->screenWidth = renderer->screenHeight = 900;
         renderer->aspectRatio = 1;
-        renderer->postProcessEnabled = 1;
+        renderer->standardEffectAvailable = 1;
         g_Block = app.get();
         Check(SceneConstruct(physics.get(), renderer.get()), "construct physics world");
         for (int id = 400; id < 700; ++id) {

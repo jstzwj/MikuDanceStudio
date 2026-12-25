@@ -71,7 +71,7 @@ void RestoreSize(MMDApp& app, bool resetRequired) {
         Resize(app, width, height);
 }
 
-bool BindTarget(D3DRenderer& renderer) {
+bool PrepareTarget(D3DRenderer& renderer) {
     auto* device = renderer.device;
     if (!device)
         return false;
@@ -87,8 +87,14 @@ bool BindTarget(D3DRenderer& renderer) {
         renderer.multisampleAvailable = 1;
         return true;
     }
-    return renderer.captureSurface &&
-           SUCCEEDED(device->SetRenderTarget(0, renderer.captureSurface));
+    return renderer.captureSurface != nullptr;
+}
+
+bool BindTarget(D3DRenderer& renderer) {
+    if (!PrepareTarget(renderer))
+        return false;
+    return renderer.multisampleAvailable ||
+           SUCCEEDED(renderer.device->SetRenderTarget(0, renderer.captureSurface));
 }
 
 IDirect3DSurface9* BackBuffer(D3DRenderer& renderer) {

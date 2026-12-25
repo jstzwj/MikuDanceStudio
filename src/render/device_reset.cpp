@@ -17,7 +17,7 @@ namespace mikudancestudio {
 
 void ReleaseShadowResources(D3DRenderer& renderer) {
     ReleaseResource(renderer.shadowSurface);
-    ReleaseResource(renderer.hdrTexture);
+    ReleaseResource(renderer.shadowMapTexture);
     ReleaseResource(renderer.shadowDepthSurface);
 }
 

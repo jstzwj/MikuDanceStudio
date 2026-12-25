@@ -78,15 +78,21 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     auto* app = g_Block;
     app->MessageSeen() = 1;
     switch (msg) {
-    case WM_CREATE:
-        if (!CreateUIControls(app, hwnd))
-            std::exit(1);
-        return 0;
+    case WM_CREATE: {
+        if (CreateUIControls(app, hwnd))
+            return 0;
+        auto* create = reinterpret_cast<CREATESTRUCTA*>(lParam);
+        if (create && create->lpCreateParams)
+            *static_cast<WindowStartup*>(create->lpCreateParams) = WindowStartup::ControlsFailed;
+        return -1;
+    }
     case WM_CLOSE:
         if (!files::ConfirmClose(*app))
             return 0;
         break;
     case WM_DESTROY:
+        if (!app->MainWindow())
+            return 0;
         SaveWindowSettings(*app, hwnd);
         PostQuitMessage(0);
         return 0;

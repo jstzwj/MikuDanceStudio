@@ -765,7 +765,7 @@ void RenderAccessoriesEffectRange(MMDApp* app, int firstOrder, int lastOrder) {
             continue;
         }
         app->ActiveRenderPass() = AccessoryRenderPass::Effect;
-        device->SetTexture(0, sub->hdrTexture);
+        device->SetTexture(0, sub->shadowMapTexture);
         device->SetTextureStageState(1, D3DTSS_TEXCOORDINDEX, 1);
         BindAccessoryTransforms(*effect, *app, *accessory);
         device->SetRenderState(D3DRS_DESTBLEND,
