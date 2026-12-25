@@ -1,29 +1,11 @@
-// ===========================================================================
-// VA 0x0042AE80 - InitSceneFontTexture  (original: sub_42AE80, 0x12C0 bytes)
-// ===========================================================================
-// Builds the in-scene HUD font atlas: a 512x512 A8R8G8B8 texture whose DC is
-// filled with the overlay character set (verified draw list):
-//   row 0   : axes glyphs + "Model:" "Bone:"
-//   row 32  : "camera/light/accessory"
-//   row 64  : "center" "X:" "angle" "X:" "distance" "Y:" "Z:"
-//   row 96  : digits, "X:", ".", "X:"
-//   row 128 : "global" "local" "Recording(Esc:Stop)" "Playing"
-//   row 192 : digits "fps" "." "-"
-//   row 224 : "1fps or less" "1fps "
-//   row 256 : digits "frame ("
-// then re-locks the destination texture and converts pixels to white with
-// alpha = source blue channel.
-//
-// Original quirk (not replicated): the pixel loop writes past the declared
-// stack frame via the return-address slot - a Ghidra artifact of a 1MB stack
-// buffer.  The port uses an explicit heap buffer.
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 #include <d3d9.h>
 
-#include <cstdint>
+#include <wrl/client.h>
+
+#include "device_lifecycle.hpp"
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -32,13 +14,11 @@ namespace mikudancestudio {
 namespace {
 
 struct Glyph {
-    const char* s;
+    const char* text;
     short x, y;
 };
 
-// exact draw list from the decompilation (size 30, color 255,255,255, normal);
-// SJIS bytes decoded from the original .rdata (row 0 spells
-// camera/lighting/accessory glyph-by-glyph for per-char positioning)
+constexpr int kAtlasSize = 512;
 constexpr Glyph kAtlas[] = {
     {"\xb6", 0, 0},
     {"\xd2", 16, 0},
@@ -156,7 +136,7 @@ constexpr Glyph kAtlas[] = {
     {".", 208, 192},
     {"-", 224, 192},
     {"1fps or less", 0, 224},
-    {"1fps \x96\xA2\x96\xBA", 208, 224}, // JP "less than" (x64 0x7FF7CB54B430)
+    {"1fps \x96\xA2\x96\xBA", 208, 224},
 
     {"0", 0, 256},
     {"1", 16, 256},
@@ -174,95 +154,64 @@ constexpr Glyph kAtlas[] = {
     {")", 384, 256},
 };
 
-IDirect3DDevice9* DeviceOf(MMDApp* app) {
-    D3DRenderer* sub = app->Renderer();
-    if (sub == nullptr)
-        return nullptr;
-    return sub->device;
+bool DrawFontAtlas(MMDApp& app, IDirect3DTexture9& source) {
+    Microsoft::WRL::ComPtr<IDirect3DSurface9> surface;
+    if (FAILED(source.GetSurfaceLevel(0, &surface)))
+        return false;
+    HDC hdc = nullptr;
+    if (FAILED(surface->GetDC(&hdc)))
+        return false;
+
+    PatBlt(hdc, 0, 0, kAtlasSize, kAtlasSize, BLACKNESS);
+    for (const auto& glyph : kAtlas)
+        DrawGlyph(&app, glyph.text, hdc, 30, glyph.x, glyph.y, 0, 0, 255, 1);
+    return SUCCEEDED(surface->ReleaseDC(hdc));
+}
+
+bool CopyGlyphAlpha(IDirect3DTexture9& source, IDirect3DTexture9& destination) {
+    D3DLOCKED_RECT src{}, dst{};
+    if (FAILED(source.LockRect(0, &src, nullptr, D3DLOCK_READONLY)))
+        return false;
+    if (FAILED(destination.LockRect(0, &dst, nullptr, 0))) {
+        source.UnlockRect(0);
+        return false;
+    }
+
+    for (int y = 0; y < kAtlasSize; ++y) {
+        auto* input = static_cast<const BYTE*>(src.pBits) + y * src.Pitch;
+        auto* output = static_cast<BYTE*>(dst.pBits) + y * dst.Pitch;
+        for (int x = 0; x < kAtlasSize; ++x) {
+            const BYTE alpha = input[4 * x];
+            output[4 * x] = output[4 * x + 1] = output[4 * x + 2] = 255;
+            output[4 * x + 3] = alpha;
+        }
+    }
+    const HRESULT written = destination.UnlockRect(0);
+    const HRESULT read = source.UnlockRect(0);
+    return SUCCEEDED(written) && SUCCEEDED(read);
 }
 
 } // namespace
 
 bool InitSceneFontTexture(MMDApp* app) {
-    auto& s = *app;
-    IDirect3DDevice9* device = DeviceOf(app);
-    if (device == nullptr)
-        return false; // original returns 0 when surface creation fails
-
-    // The original creates a SYSTEMMEM X8R8G8B8 texture, obtains level 0,
-    // and lets GDI draw into that surface.  Keeping the texture alive is
-    // essential: its pixels are the source of the conversion pass below.
-    IDirect3DTexture9* sourceTex = nullptr;
-    if (FAILED(device->CreateTexture(512, 512, 1, 0, D3DFMT_X8R8G8B8 /*22*/,
-                                     D3DPOOL_SYSTEMMEM /*2*/, &sourceTex, nullptr)))
+    auto* renderer = app->Renderer();
+    if (!renderer || !renderer->device)
         return false;
 
-    IDirect3DSurface9* surface = nullptr;
-    if (FAILED(sourceTex->GetSurfaceLevel(0, &surface))) {
-        sourceTex->Release();
+    auto* device = renderer->device;
+    Microsoft::WRL::ComPtr<IDirect3DTexture9> source;
+    if (FAILED(device->CreateTexture(kAtlasSize, kAtlasSize, 1, 0, D3DFMT_X8R8G8B8,
+                                     D3DPOOL_SYSTEMMEM, &source, nullptr)) ||
+        !DrawFontAtlas(*app, *source.Get()))
         return false;
-    }
 
-    HDC hdc = nullptr;
-    if (FAILED(surface->GetDC(&hdc))) {
-        surface->Release();
-        sourceTex->Release();
+    ReleaseResource(app->TextOverlayTexture());
+    Microsoft::WRL::ComPtr<IDirect3DTexture9> font;
+    if (FAILED(device->CreateTexture(kAtlasSize, kAtlasSize, 1, 0, D3DFMT_A8R8G8B8,
+                                     D3DPOOL_MANAGED, &font, nullptr)) ||
+        !CopyGlyphAlpha(*source.Get(), *font.Get()))
         return false;
-    }
-
-    HPEN pen = CreatePen(PS_SOLID /*0*/, 1, 0);
-    HBRUSH brush = CreateSolidBrush(0);
-    HGDIOBJ prevPen = SelectObject(hdc, pen);
-    HGDIOBJ prevBrush = SelectObject(hdc, brush);
-    Rectangle(hdc, 0, 0, 512, 512);
-    SelectObject(hdc, prevBrush);
-    DeleteObject(brush);
-    SelectObject(hdc, prevPen);
-    DeleteObject(pen);
-
-    for (const Glyph& g : kAtlas)
-        DrawGlyph(app, g.s, hdc, 30, g.x, g.y, 0, 0, 255, 1);
-
-    surface->ReleaseDC(hdc);
-    DeleteDC(hdc);
-    surface->Release();
-
-    // destination texture slot (this+650784), recreated as SYSTEMMEM
-    if (s.state.sceneFontTexture != nullptr) {
-        reinterpret_cast<IDirect3DTexture9*>(s.state.sceneFontTexture)->Release();
-        s.state.sceneFontTexture = nullptr;
-    }
-    IDirect3DTexture9* fontTex = nullptr;
-    if (FAILED(device->CreateTexture(512, 512, 1, 0, D3DFMT_A8R8G8B8 /*21*/, D3DPOOL_MANAGED /*1*/,
-                                     &fontTex, nullptr))) {
-        sourceTex->Release();
-        return false;
-    }
-    s.state.sceneFontTexture = fontTex;
-
-    // 0x42C0B0..0x42C124: destination RGB is white and alpha comes from the
-    // pure-blue GDI glyph coverage in byte 0 of X8R8G8B8 pixels.
-    D3DLOCKED_RECT srcRect{};
-    D3DLOCKED_RECT dstRect{};
-    const HRESULT srcHr = sourceTex->LockRect(0, &srcRect, nullptr, D3DLOCK_READONLY);
-    const HRESULT dstHr = fontTex->LockRect(0, &dstRect, nullptr, 0);
-    if (SUCCEEDED(srcHr) && SUCCEEDED(dstHr)) {
-        for (int row = 0; row < 512; ++row) {
-            auto* src = static_cast<const unsigned char*>(srcRect.pBits) + row * srcRect.Pitch;
-            auto* dst = static_cast<unsigned char*>(dstRect.pBits) + row * dstRect.Pitch;
-            for (int col = 0; col < 512; ++col) {
-                const unsigned char alpha = src[col * 4];
-                unsigned char* out = dst + col * 4;
-                out[0] = out[1] = out[2] = 0xFF;
-                out[3] = alpha;
-            }
-        }
-    }
-    if (SUCCEEDED(dstHr))
-        fontTex->UnlockRect(0);
-    if (SUCCEEDED(srcHr))
-        sourceTex->UnlockRect(0);
-    sourceTex->Release();
+    app->TextOverlayTexture() = font.Detach();
     return true;
 }
 

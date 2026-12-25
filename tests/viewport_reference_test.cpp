@@ -156,26 +156,41 @@ void Run(OriginalPhysicsModule& original) {
     bones[2].physicsDisabled = 1;
     D3DXMATRIX vp;
     D3DXMatrixMultiply(&vp, &device.view, &device.projection);
-    for (int test = 0; test < 144; ++test) {
+    for (int test = 0; test < 288; ++test) {
+        const unsigned incoming = test < 144 ? 0 : 4;
+        if (test == 144) {
+            app->ViewportInputActive() = 1;
+            app->LeftMouseButtonState() = 3;
+            app->BoneBoxSelectionActive() = 1;
+            app->BoneBoxStartX() = 70;
+            app->BoneBoxStartY() = 55;
+            app->MouseX() = 21;
+            app->MouseY() = 9;
+            for (auto* buffer : {&lines, &nativeLines}) {
+                renderer->lineVertexBuffer = buffer;
+                PrepareFrameLineOverlay(app.get());
+                Check(app->LineOverlayPrimitiveCount() == incoming, "prepare selection border");
+            }
+        }
         model->selectedBone = test % 8;
-        app->EditMode() = static_cast<ViewportEditMode>(test / 24);
+        app->EditMode() = static_cast<ViewportEditMode>(test / 24 % 6);
         app->PlaybackPhysicsMode() = test / 8 % 3;
         MarkerResult marker{};
         renderer->lineVertexBuffer = &nativeLines;
         project(model.get(), &marker, renderer.get(), vp, device.world, int(app->EditMode()),
-                app->PlaybackPhysicsMode(), app->ViewportRect(), nativeSprites.data(), 0);
+                app->PlaybackPhysicsMode(), app->ViewportRect(), nativeSprites.data(), incoming);
         renderer->lineVertexBuffer = &lines;
-        app->LineOverlayPrimitiveCount() = 0;
+        app->LineOverlayPrimitiveCount() = incoming;
         PrepareFrameSpriteOverlay(app.get());
         const auto panels = 6 + (app->EditMode() == ViewportEditMode::Move ||
                                          app->EditMode() == ViewportEditMode::Rotate
                                      ? 2
                                      : 0);
         const auto count = app->SpriteOverlayPrimitiveCount() - panels;
-        if (marker.sprites != count || app->LineOverlayPrimitiveCount() != marker.lines) {
+        if (marker.sprites != count || app->LineOverlayPrimitiveCount() != incoming + marker.lines) {
             if (++markerErrors <= 4)
                 std::fprintf(stderr, "case %d: %u sprites %u lines, native %u %u\n", test, count,
-                             app->LineOverlayPrimitiveCount(), marker.sprites, marker.lines);
+                             app->LineOverlayPrimitiveCount(), marker.sprites, incoming + marker.lines);
             continue;
         }
         void* data;

@@ -17,53 +17,23 @@
 namespace mikudancestudio {
 namespace {
 
-void DrawTextOverlay(MMDApp* app, IDirect3DDevice9* device) {
-    const UINT count = app->TextOverlayPrimitiveCount();
-    auto* vb = app->OverlayVertices();
-    if (count == 0 || vb == nullptr)
+void DrawTexturedOverlay(IDirect3DDevice9* device, IDirect3DBaseTexture9* texture,
+                         IDirect3DVertexBuffer9* vertices, UINT triangles) {
+    if (!vertices || !triangles)
         return;
-
-    device->SetTexture(0, app->TextOverlayTexture());
-    device->SetStreamSource(0, vb, 0, sizeof(TexturedScreenVertex));
-    device->SetFVF(kTexturedScreenVertexFvf);
-    mme::DrawPrimitive(device, D3DPT_TRIANGLELIST, 0, count);
-}
-
-void DrawLineOverlay(MMDApp* app, D3DRenderer* sub, IDirect3DDevice9* device) {
-    const UINT count = app->LineOverlayPrimitiveCount();
-    // The renderer owns the selection and guide-line vertex buffer.
-    auto* vb = sub->lineVertexBuffer;
-    if (count == 0 || vb == nullptr)
-        return;
-
-    // The original explicitly unbinds stage 0 before the line batch (SetTexture(0,NULL) at x64 0x7FF7CB44AF44,
-    // after the text batch and before the line batch); otherwise lines inherit the text batch's font atlas texture.
-    device->SetTexture(0, nullptr);
-    device->SetStreamSource(0, vb, 0, sizeof(ColoredScreenVertex));
-    device->SetFVF(kColoredScreenVertexFvf);
-    // MME: the original line batch (x64 at 0x44AFB4), like text/sprite overlays, issues draws through the device vtable's
-    // DrawPrimitive slot (visible to MMHack's wrapper), so it also uses the bridge.
-    mme::DrawPrimitive(device, D3DPT_LINELIST, 0, count);
-}
-
-void DrawSpriteOverlay(MMDApp* app, IDirect3DDevice9* device) {
-    const UINT count = app->SpriteOverlayPrimitiveCount();
-    auto* vb = app->SpriteOverlayVertices();
-    if (count == 0 || vb == nullptr)
-        return;
-
-    device->SetTexture(0, app->OverlayTexture());
-    device->SetStreamSource(0, vb, 0, sizeof(TexturedScreenVertex));
-    device->SetFVF(kTexturedScreenVertexFvf);
-    mme::DrawPrimitive(device, D3DPT_TRIANGLELIST, 0, count);
-}
-
-void DrawFullscreenQuad(IDirect3DDevice9* device, IDirect3DBaseTexture9* texture,
-                        IDirect3DVertexBuffer9* vertices) {
     device->SetTexture(0, texture);
     device->SetStreamSource(0, vertices, 0, sizeof(TexturedScreenVertex));
     device->SetFVF(kTexturedScreenVertexFvf);
-    mme::DrawPrimitive(device, D3DPT_TRIANGLELIST, 0, 2);
+    mme::DrawPrimitive(device, D3DPT_TRIANGLELIST, 0, triangles);
+}
+
+void DrawLineOverlay(IDirect3DDevice9* device, IDirect3DVertexBuffer9* vertices, UINT lines) {
+    if (!vertices || !lines)
+        return;
+    device->SetTexture(0, nullptr);
+    device->SetStreamSource(0, vertices, 0, sizeof(ColoredScreenVertex));
+    device->SetFVF(kColoredScreenVertexFvf);
+    mme::DrawPrimitive(device, D3DPT_LINELIST, 0, lines);
 }
 
 // Porting-era screen-texture readback under
@@ -217,7 +187,7 @@ void ComposeSelfShadow(MMDApp* app, D3DRenderer* sub,
     if (app->SelfShadowCompositionEnabled() == 0 || app->SelfShadowMode() <= 0)
         return;
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
-    DrawFullscreenQuad(device, sub->shadowMapTexture, app->LeftViewportVertices());
+    DrawTexturedOverlay(device, sub->shadowMapTexture, app->LeftViewportVertices(), 2);
     device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 }
 
@@ -231,7 +201,7 @@ void ComposeCallbackTexture(MMDApp* app,
         return;
     IDirect3DTexture9* texture = nullptr;
     callback(&texture);
-    DrawFullscreenQuad(device, texture, app->RightViewportVertices());
+    DrawTexturedOverlay(device, texture, app->RightViewportVertices(), 2);
 }
 
 bool BeginFrameScene(MMDApp* app, D3DRenderer* renderer) {
@@ -286,9 +256,11 @@ void DrawEditorOverlays(MMDApp* app, D3DRenderer* renderer, const float* world) 
     device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
     device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
 
-    DrawTextOverlay(app, device);
-    DrawLineOverlay(app, renderer, device);
-    DrawSpriteOverlay(app, device);
+    DrawTexturedOverlay(device, app->TextOverlayTexture(), app->OverlayVertices(),
+                        app->TextOverlayPrimitiveCount());
+    DrawLineOverlay(device, renderer->lineVertexBuffer, app->LineOverlayPrimitiveCount());
+    DrawTexturedOverlay(device, app->OverlayTexture(), app->SpriteOverlayVertices(),
+                        app->SpriteOverlayPrimitiveCount());
 }
 
 } // namespace
