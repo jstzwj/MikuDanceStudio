@@ -308,14 +308,17 @@ MaterialBinding* MmePrepareModelDraw(ModelData* model, const RenderSnapshot& sna
     return binding;
 }
 
-static int MmeFirstSceneTechnique(SasEffect* sas) {
-    if (sas == nullptr || sas->scriptClass == kSasClassObject) return -1;
-    for (D3DXHANDLE handle : sas->techniqueOrder) {
-        for (size_t index = 0; index < sas->techniques.size(); ++index) {
-            const SasTechnique& technique = sas->techniques[index];
-            if (technique.handle == handle && !technique.empty && technique.hardwareOk)
-                return static_cast<int>(index);
-        }
+static int MmeFirstSceneTechnique(const SasEffect* sas) {
+    if (!sas || sas->scriptClass == kSasClassObject)
+        return -1;
+    for (auto handle : sas->techniqueOrder) {
+        const int index = SasFindTechniqueIndex(sas, handle);
+        if (index < 0)
+            continue;
+        const auto& technique = sas->techniques[index];
+        // A scene script can initialize render targets without issuing any draws.
+        if (technique.hardwareOk && (technique.script || !technique.passes.empty()))
+            return index;
     }
     return -1;
 }

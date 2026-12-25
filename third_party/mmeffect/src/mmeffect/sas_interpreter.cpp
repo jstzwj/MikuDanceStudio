@@ -315,7 +315,6 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
         return false;
     }
     tech.name = (td.Name != nullptr) ? td.Name : "";
-    tech.empty = (td.Passes == 0);  // "empty technique" convention
 
     // SkipValidation uses shader capabilities independently of ValidateTechnique.
     tech.hardwareOk = (effect->ValidateTechnique(hTech) == S_OK);

@@ -63,6 +63,7 @@ int main() {
         ~Files() {
             std::filesystem::remove(directory / "parent.fx");
             std::filesystem::remove(directory / "child.fx");
+            std::filesystem::remove(directory / "prepare.fx");
             std::filesystem::remove(directory / "MMEffect.ini");
             std::filesystem::remove(directory);
         }
@@ -83,6 +84,33 @@ int main() {
     auto check = [&](bool ok, const char* message) {
         if (!ok) { ++failures; std::fprintf(stderr, "%s\n", message); }
     };
+    // A preprocess technique may consist entirely of a script, with no D3DX passes.
+    const auto prepare = (directory / "prepare.x").string();
+    std::ofstream(directory / "prepare.fx") << R"FX(
+        float Script : STANDARDSGLOBAL < string ScriptClass="scene";
+            string ScriptOrder="preprocess"; string ScriptOutput="color"; > = 0.8;
+        float4 Tint = float4(1,0,1,1);
+        technique Prepare < string Script="ClearSetColor=Tint;Clear=Color;"; > {}
+    )FX";
+    mme::MmeRegisterModelData(4, prepare.c_str(), 0, 1, nullptr);
+    auto* carrier = ctx->findModel(4);
+    carrier->setPlan({1});
+    mme::MmeBuildRenderPlan(ctx, {{1, carrier}});
+    mme::MmeBeginSceneEffects(ctx);
+    Com<IDirect3DSurface9> target, pixels;
+    D3DLOCKED_RECT lock{};
+    if (FAILED(device->GetRenderTarget(0, &target.p)) ||
+        FAILED(device->CreateOffscreenPlainSurface(64, 64, D3DFMT_A8R8G8B8,
+                                                   D3DPOOL_SYSTEMMEM, &pixels.p, nullptr)) ||
+        FAILED(device->GetRenderTargetData(target.p, pixels.p)) ||
+        FAILED(pixels->LockRect(&lock, nullptr, D3DLOCK_READONLY)))
+        return 1;
+    check(*static_cast<const DWORD*>(lock.pBits) == 0xFFFF00FF,
+          "A script-only scene technique clears the target before geometry");
+    pixels->UnlockRect();
+    mme::MmeUnregisterModelData(4);
+    mme::MmeResetRenderPass(ctx);
+
     const auto file = (directory / "child.pmx").string();
     for (int cycle = 0; cycle < 2; ++cycle) {
         mme::MmeRegisterModelData(5, file.c_str(), 0, 2, nullptr);

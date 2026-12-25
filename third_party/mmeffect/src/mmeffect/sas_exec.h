@@ -162,7 +162,6 @@ struct SasTechnique {
     bool hardwareOk = true;
     bool shaderMixOk = true;
     bool shaderCapsOk = true;
-    bool empty = false;
     bool allSubsets = true;
     std::map<int, int> subsets;
     std::vector<SasPass> passes;
