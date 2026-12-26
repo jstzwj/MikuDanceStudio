@@ -3,6 +3,7 @@
 #include "../app/image_capture.hpp"
 #include "file_dialog.hpp"
 #include "window_commands.hpp"
+#include "menu_state.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
@@ -81,14 +82,10 @@ float DialogRadians(float degrees, DialogAngle pi) {
 }
 
 // Active model = slot array at app+0x780 indexed by byte app+0x910.
-static mdl::ModelRecord* ActiveModel(MMDApp* app) {
-    return app->SelectedModel();
-}
-
 bool ToggleMenuCheck(HWND window, UINT command) {
     const auto menu = GetMenu(window);
     const bool enabled = !(GetMenuState(menu, command, MF_BYCOMMAND) & MF_CHECKED);
-    CheckMenuItem(menu, command, enabled ? MF_CHECKED : MF_UNCHECKED);
+    menu::Check(menu, command, enabled);
     return enabled;
 }
 
@@ -96,7 +93,7 @@ bool ToggleMenuCheck(HWND window, UINT command) {
 // the current bone's quaternion from `m`, frameFlag[curBone] = 1,
 // dirty = 1, PostViewRefresh.
 void BoneRotationWriteback(MMDApp* app, const d3dx::D3DXMATRIXF& m) {
-    mdl::ModelRecord* model = ActiveModel(app);
+    mdl::ModelRecord* model = app->SelectedModel();
     const std::int32_t cur = model->selectedBone;
     mdl::BoneRecord* const bones = model->boneTable;
     float quat[4];
@@ -428,55 +425,157 @@ void SetPhysicsFloor(MMDApp& app, bool enabled) {
     app.Physics()->groundBody->setCollisionFlags(enabled ? 1 : -1);
 }
 
-void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
+namespace {
+
+void SetFrameRate(MMDApp& app, float limit) {
+    app.state.fpsLimit = limit;
+    menu::CheckFrameRate(GetMenu(app.MainWindow()), limit);
+}
+
+void SetCaptureMode(MMDApp& app, ScreenCaptureMode mode) {
+    app.CaptureMode() = mode;
+    menu::CheckCaptureMode(GetMenu(app.MainWindow()), mode);
+}
+
+void SetPlaybackPhysicsMode(MMDApp& app, HWND window, int mode) {
+    app.PlaybackPhysicsMode() = mode;
+    menu::CheckPhysicsMode(GetMenu(window), mode);
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (auto* model = app.ModelSlot(slot))
+            ApplyModelBonePhysicsMode(model, mode);
+    }
+    if (mode != 0)
+        app.PhysicsResetPending() = 1;
+}
+
+void SelectPhysicsBones(MMDApp& app) {
+    if (app.CameraMode())
+        return;
+    auto* model = app.SelectedModel();
+    if (!model)
+        return;
+    app.LetterKeyState(LetterKey::B) = 1;
+    for (std::uint32_t bone = 0; bone < model->boneCount; ++bone) {
+        model->boneSelection[bone] = model->boneTable[bone].hasRigidBody != 0;
+        if (model->boneSelection[bone])
+            model->selectedBone = bone;
+    }
+    RebuildTimelineTrackPanel(&app);
+    InvalidateSelectionReadouts(&app);
+}
+
+void ChooseEdgeColor(MMDApp& app, HWND window) {
+    app.LetterKeyState(LetterKey::B) = 1;
+    app.state.enterKeyState = 1;
+    auto& state = app.state;
+    CHOOSECOLORA color{};
+    color.lStructSize = sizeof color;
+    color.hwndOwner = window;
+    color.rgbResult =
+        RGB(state.modelOutlineColorRed, state.modelOutlineColorGreen, state.modelOutlineColorBlue);
+    color.lpCustColors = state.customColorTable;
+    color.Flags = CC_RGBINIT | CC_FULLOPEN;
+    if (!ChooseColorA(&color))
+        return;
+
+    state.modelOutlineColorRed = GetRValue(color.rgbResult);
+    state.modelOutlineColorGreen = GetGValue(color.rgbResult);
+    state.modelOutlineColorBlue = GetBValue(color.rgbResult);
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (auto* model = app.ModelSlot(slot))
+            SetModelColor(model, state.modelOutlineColorRed, state.modelOutlineColorGreen,
+                          state.modelOutlineColorBlue);
+    }
+}
+
+} // namespace
+
+bool CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     HINSTANCE hInst = static_cast<HINSTANCE>(app->HInstance());
     const bool english = app->state.englishUI != 0;
 
     switch (id) {
-    // ------------------------------------------------------------------
-    // 251 (0x0048A1CC): bone-frame multiply dialog (0x294 EN / 0x27C JP).
-    // Gate: app+0x2F8 must be clear; closes with 2 -> return, else the
-    // default handler (no-op for menu ids).
-    // ------------------------------------------------------------------
-    case MDS_CMD_MULTIPLY_BONE_FRAMES: {
-        if (app->CameraMode() != 0) {
-            return;
+    case MDS_CMD_TOGGLE_INFORMATION:
+        app->LetterKeyState(LetterKey::D) = 1;
+        ToggleInformation(*app);
+        CheckDlgButton(app->FloatingWindow() ? app->FloatingWindow() : hwnd, panel::kInfoCheckbox,
+                       app->FpsOverlayEnabled());
+        break;
+    case MDS_CMD_TOGGLE_COORDINATE_AXIS:
+        app->LetterKeyState(LetterKey::G) = 1;
+        ToggleCoordinateAxis(*app);
+        CheckDlgButton(app->FloatingWindow() ? app->FloatingWindow() : hwnd,
+                       panel::kCoordAxisCheckbox, app->GroundGridEnabled());
+        break;
+    case MDS_CMD_TOGGLE_MODEL_TRANSPARENCY:
+        app->LetterKeyState(LetterKey::V) = 1;
+        ToggleModelTransparency(*app);
+        break;
+    case MDS_CMD_TOGGLE_BACKGROUND_VIDEO: {
+        app->LetterKeyState(LetterKey::A) = 1;
+        auto& enabled = app->state.aviBackgroundEnabled;
+        if (enabled == 1 || app->state.aviStream) {
+            enabled = enabled != 1;
+            menu::Check(GetMenu(hwnd), id, enabled != 0);
         }
-        app->state.enterKeyState = 1;
-        if (DialogBoxParamA(hInst,
+        break;
+    }
+    case MDS_CMD_TOGGLE_BACKGROUND_IMAGE:
+        app->LetterKeyState(LetterKey::P) = 1;
+        if (app->state.pictureBackgroundEnabled || app->PictureBackgroundTexture())
+            menu::ToggleFlag(hwnd, id, app->state.pictureBackgroundEnabled);
+        break;
+    case MDS_CMD_TOGGLE_GROUND_SHADOW:
+        app->LetterKeyState(LetterKey::S) = 1;
+        menu::ToggleFlag(hwnd, id, app->state.groundShadowEnabled);
+        break;
+    case MDS_CMD_TOGGLE_CAMERA_TRACKING:
+        ToggleCameraTracking(*app);
+        break;
+    case MDS_CMD_FPS_UNLIMITED:
+        SetFrameRate(*app, 1000.0f);
+        break;
+    case MDS_CMD_FPS_30:
+        SetFrameRate(*app, 30.0f);
+        break;
+    case MDS_CMD_FPS_60:
+        SetFrameRate(*app, 60.0f);
+        break;
+    case MDS_CMD_SCREEN_CAPTURE_OFF:
+        app->LetterKeyState(LetterKey::V) = 1;
+        SetCaptureMode(*app, ScreenCaptureMode::Disabled);
+        break;
+    case MDS_CMD_SCREEN_CAPTURE_MODE_1:
+        SetCaptureMode(*app, ScreenCaptureMode::FullFrame);
+        break;
+    case MDS_CMD_SCREEN_CAPTURE_MODE_2:
+        SetCaptureMode(*app, ScreenCaptureMode::CropFourByThree);
+        break;
+    case MDS_CMD_SCREEN_CAPTURE_MODE_3:
+        app->LetterKeyState(LetterKey::B) = 1;
+        SetCaptureMode(*app, ScreenCaptureMode::BackgroundRefresh);
+        break;
+    case MDS_CMD_MULTIPLY_BONE_FRAMES:
+        if (!app->CameraMode()) {
+            app->state.enterKeyState = 1;
+            DialogBoxParamA(hInst,
                             MAKEINTRESOURCEA(english ? MDS_DLG_BONE_FRAME_MULTIPLY_EN
                                                      : MDS_DLG_BONE_FRAME_MULTIPLY_JP),
-                            hwnd, BoneFrameMultiplyDlgProc, 0) == IDCANCEL) {
-            return;
+                            hwnd, BoneFrameMultiplyDlgProc, 0);
         }
         break;
-    }
-
-    // ------------------------------------------------------------------
-    // 252 (0x0048A219): facial-multiply dialog 0x295 EN / 0x283 JP
-    //                    (sub_44D510).
-    // ------------------------------------------------------------------
-    case MDS_CMD_MULTIPLY_MORPH_FRAMES: {
-        if (app->CameraMode() != 0) {
-            return;
-        }
-        app->state.enterKeyState = 1;
-        if (DialogBoxParamA(
+    case MDS_CMD_MULTIPLY_MORPH_FRAMES:
+        if (!app->CameraMode()) {
+            app->state.enterKeyState = 1;
+            DialogBoxParamA(
                 hInst,
                 MAKEINTRESOURCEA(english ? MDS_DLG_MORPH_MULTIPLY_EN : MDS_DLG_MORPH_MULTIPLY_JP),
-                hwnd, FacialMultiplyDlgProc, 0) == IDCANCEL) {
-            return;
+                hwnd, FacialMultiplyDlgProc, 0);
         }
         break;
-    }
-
-    // ------------------------------------------------------------------
-    // 253 (0x00489FC8): edge-thickness dialog (0x296 EN / 0x285 JP,
-    // sub_44C7F0) as a modeless window stored at app+0xA0B44.
-    // ------------------------------------------------------------------
     case MDS_CMD_EDGE_THICKNESS: {
         if (app->EdgeThicknessDialog() != nullptr) {
-            break; // jnz def_47E903 (no-op)
+            break;
         }
         if (app->CameraMode() != 0) {
             break;
@@ -490,61 +589,9 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         UpdateWindow(dlg);
         break;
     }
-
-    // ------------------------------------------------------------------
-    // 254 (0x0048A26A): toggle physics-display flag app+0x9ED9A and menu
-    // item 0xFE (same flag as menu 0xD8 / CmdTogglePhysicsDisplay).
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY: {
-        if (app->state.projectedShadowBlendEnabled != 0) {
-            app->state.projectedShadowBlendEnabled = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY, MF_UNCHECKED);
-        } else {
-            app->state.projectedShadowBlendEnabled = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY, MF_CHECKED);
-        }
+    case MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY:
+        menu::ToggleFlag(hwnd, id, app->state.projectedShadowBlendEnabled);
         break;
-    }
-
-    // ------------------------------------------------------------------
-    // 255..258 (0x0048A883/0x48A89B/0x48A8B3/0x48A8CB): open the four
-    // frame-edit dialogs: flag 0x54/0x5C/0x64/0x68 = 1, helper call,
-    // dirty 0xA0B0D = 1.  Table-driven: the four bodies are identical
-    // except for the flag index and the frame-line helper called.
-    // ------------------------------------------------------------------
-    case MDS_CMD_INSERT_BONE_CAMERA_FRAME_LINE:
-    case MDS_CMD_DELETE_BONE_CAMERA_FRAME_LINE:
-    case MDS_CMD_INSERT_MORPH_LIGHT_FRAME_LINE:
-    case MDS_CMD_DELETE_MORPH_LIGHT_FRAME_LINE: {
-        static const struct {
-            int id;
-            LetterKey letterKey;
-            void (*frameLineOp)(MMDApp*);
-        } kFrameEditDialogs[] = {
-            {MDS_CMD_INSERT_BONE_CAMERA_FRAME_LINE, LetterKey::I,
-             InsertBoneCameraFrameLine}, // 0x439E40
-            {MDS_CMD_DELETE_BONE_CAMERA_FRAME_LINE, LetterKey::K,
-             DeleteBoneCameraFrameLine}, // 0x43A650
-            {MDS_CMD_INSERT_MORPH_LIGHT_FRAME_LINE, LetterKey::U,
-             InsertFacialLightFrameLine}, // 0x43B720
-            {MDS_CMD_DELETE_MORPH_LIGHT_FRAME_LINE, LetterKey::J,
-             DeleteFacialLightFrameLine}, // 0x43BB30
-        };
-        for (const auto& entry : kFrameEditDialogs) {
-            if (entry.id == id) {
-                app->LetterKeyState(entry.letterKey) = 1;
-                entry.frameLineOp(app);
-                app->SceneModified() = 1;
-                return;
-            }
-        }
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 259 (0x0048A8E3): English-name dialog (0x29A EN / 0x299 JP,
-    // sub_464BD0) at app+0xA0B50.
-    // ------------------------------------------------------------------
     case MDS_CMD_EDIT_ENGLISH_NAMES: {
         if (app->EnglishNameDialog() != nullptr) {
             break;
@@ -558,36 +605,25 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         app->EnglishNameDialog() = dlg;
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
-        return;
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 260 (0x0048A862): toggle English UI (byte 0xA0B4C), then the
-    // language sweep (0x441AD0 LocalizeUI) and UI refresh (0x40B5A0).
-    // ------------------------------------------------------------------
     case MDS_CMD_TOGGLE_UI_LANGUAGE: {
         const std::uint8_t cur = app->state.englishUI;
         app->state.englishUI = (cur == 0) ? 1 : 0;
-        LocalizeUI(app);          // 0x441AD0
-        RefreshMenuLanguage(app); // 0x40B5A0
-        return;
+        LocalizeUI(app);
+        RefreshMenuLanguage(app);
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 261 (0x0048A958): enhance-model dialog (0x2AA EN / 0x2A9 JP,
-    // sub_43C9A0); on close (result != 2) the save reminder box,
-    // then 0xA0B64 = 1.
-    // ------------------------------------------------------------------
     case MDS_CMD_TOON_TEXTURES: {
         if (app->CameraMode() != 0) {
-            return;
+            break;
         }
         app->state.enterKeyState = 1;
         const INT_PTR r = DialogBoxParamA(
             hInst, MAKEINTRESOURCEA(english ? MDS_DLG_TOON_TEXTURE_EN : MDS_DLG_TOON_TEXTURE_JP),
             hwnd, EnhanceModelDlgProc, 0);
         if (r == IDCANCEL) {
-            return;
+            break;
         }
         if (english) {
             MessageBoxA(hwnd,
@@ -598,19 +634,14 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
             MessageBoxA(hwnd, kMsgEnhanceModelJp, kCaptionEnhanceModelJp, MB_TOPMOST);
         }
         app->EnhancedModelDirty() = 1;
-        return;
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 262 (0x0048A9EC): frame-edit dialog (0x2AC EN / 0x2AB JP,
-    // sub_465020) at app+0xA0B74.
-    // ------------------------------------------------------------------
     case MDS_CMD_PHYSICS_MODEL: {
         if (app->FrameCopyOrPhysicsDialog() != nullptr) {
             break;
         }
         if (app->CameraMode() != 0) {
-            return;
+            break;
         }
         app->LetterKeyState(LetterKey::B) = 1;
         app->state.enterKeyState = 1;
@@ -620,113 +651,35 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         app->FrameCopyOrPhysicsDialog() = dlg;
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
-        return;
+        break;
     }
-
     case MDS_CMD_SAVE_ENHANCED_MODEL: {
         app->LetterKeyState(LetterKey::P) = 1;
         app->state.enterKeyState = 1;
         files::Path path;
         if (files::ChooseOutput(*app, files::Output::Model, path))
             SaveEnhancedModel(app, path);
-        return;
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 264 (0x0048ABB0): toggle byte app+0xA0CC8 with CheckMenuItem 0x108.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_PHYSICS_BODIES: {
+    case MDS_CMD_TOGGLE_PHYSICS_BODIES:
         app->LetterKeyState(LetterKey::D) = 1;
-        if (app->state.rigidBodyDisplayEnabled != 0) {
-            app->state.rigidBodyDisplayEnabled = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PHYSICS_BODIES, MF_UNCHECKED);
-        } else {
-            app->state.rigidBodyDisplayEnabled = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PHYSICS_BODIES, MF_CHECKED);
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // 265/269/270/272 (0x0048ACA7/0x48AC0E/0x48AD38/0x48ADCC): view-mode
-    // radios - app+0xA0CC4 = 1/2/3/0, the matching menu item
-    // (0x109/0x10D/0x10E/0x110) is checked, the other three unchecked,
-    // then ApplyModelBonePhysicsMode (0x4B2210, thiscall(model, app+0xA0CC4))
-    // over the 100 model slots.  Cases 265/269/270 set 0x9EDB5 = 1.
-    // ------------------------------------------------------------------
-    case MDS_CMD_PHYSICS_ALWAYS: {
-        app->PlaybackPhysicsMode() = 1;
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ON_OFF, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ALWAYS, MF_CHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_TRACE, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_DISABLED, MF_UNCHECKED);
-        // x64 dispatcher sub_7FF7CB45F550 case 265 twin walks all 255 slots
-        // (mov r13d, 0FFh ... dec r13 at 0x7FF7CB46F309..0x7FF7CB46F32D).
-        for (int i = 0; i < kModelSlotCount; ++i) {
-            mdl::ModelRecord* model = app->ModelSlot(i);
-            if (model != nullptr) {
-                ApplyModelBonePhysicsMode(
-                    model, app->PlaybackPhysicsMode()); // orig: thiscall(model, 0xA0CC4)
-            }
-        }
-        app->PhysicsResetPending() = 1;
-        return;
-    }
-
-    case MDS_CMD_PHYSICS_ON_OFF: {
-        app->PlaybackPhysicsMode() = 2;
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ON_OFF, MF_CHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ALWAYS, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_TRACE, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_DISABLED, MF_UNCHECKED);
-        for (int i = 0; i < kModelSlotCount; ++i) {
-            mdl::ModelRecord* model = app->ModelSlot(i);
-            if (model != nullptr) {
-                ApplyModelBonePhysicsMode(model, app->PlaybackPhysicsMode());
-            }
-        }
-        app->PhysicsResetPending() = 1;
-        return;
-    }
-
-    case MDS_CMD_PHYSICS_TRACE: {
-        app->PlaybackPhysicsMode() = 3;
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ON_OFF, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ALWAYS, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_TRACE, MF_CHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_DISABLED, MF_UNCHECKED);
-        for (int i = 0; i < kModelSlotCount; ++i) {
-            mdl::ModelRecord* model = app->ModelSlot(i);
-            if (model != nullptr) {
-                ApplyModelBonePhysicsMode(model, app->PlaybackPhysicsMode());
-            }
-        }
-        app->PhysicsResetPending() = 1;
-        return;
-    }
-
-    case MDS_CMD_PHYSICS_DISABLED: {
-        app->PlaybackPhysicsMode() = 0;
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ON_OFF, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_ALWAYS, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_TRACE, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_PHYSICS_DISABLED, MF_CHECKED);
-        for (int i = 0; i < kModelSlotCount; ++i) {
-            mdl::ModelRecord* model = app->ModelSlot(i);
-            if (model != nullptr) {
-                ApplyModelBonePhysicsMode(model, app->PlaybackPhysicsMode());
-            }
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // 266 (0x0048AEE1): gravity-setting dialog (0x323 EN / 0x322 JP,
-    // sub_479E90) at app+0xA0CCC.
-    // ------------------------------------------------------------------
+        menu::ToggleFlag(hwnd, id, app->state.rigidBodyDisplayEnabled);
+        break;
+    case MDS_CMD_PHYSICS_ALWAYS:
+        SetPlaybackPhysicsMode(*app, hwnd, 1);
+        break;
+    case MDS_CMD_PHYSICS_ON_OFF:
+        SetPlaybackPhysicsMode(*app, hwnd, 2);
+        break;
+    case MDS_CMD_PHYSICS_TRACE:
+        SetPlaybackPhysicsMode(*app, hwnd, 3);
+        break;
+    case MDS_CMD_PHYSICS_DISABLED:
+        SetPlaybackPhysicsMode(*app, hwnd, 0);
+        break;
     case MDS_CMD_GRAVITY_SETTINGS: {
         if (app->GravitySettingDialog() != 0) {
-            return;
+            break;
         }
         app->LetterKeyState(LetterKey::G) = 1;
         app->state.enterKeyState = 1;
@@ -736,99 +689,35 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         app->GravitySettingDialog() = dlg;
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
-        return;
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 267 (0x0048AF57): physical-engine about box.
-    // ------------------------------------------------------------------
-    case MDS_CMD_ABOUT_PHYSICS: {
+    case MDS_CMD_ABOUT_PHYSICS:
         app->LetterKeyState(LetterKey::A) = 1;
-        if (english) {
-            MessageBoxA(hwnd,
-                        "Bullet Physics Library Ver.2.75\n\n"
-                        "http://www.bulletphysics.com/",
-                        "about physical engine", MB_TOPMOST);
-        } else {
-            MessageBoxA(hwnd,
-                        "Bullet Physics Library Ver.2.75\n\n"
-                        "http://www.bulletphysics.com/",
-                        kCaptionPhysEngineJp, MB_TOPMOST);
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // 268 (0x0048AECE): 0x54 = 1, undo-available byte 0x9EDB5 = 1.
-    // ------------------------------------------------------------------
+        MessageBoxA(hwnd, "Bullet Physics Library Ver.2.75\n\nhttp://www.bulletphysics.com/",
+                    english ? "about physical engine" : kCaptionPhysEngineJp, MB_TOPMOST);
+        break;
     case MDS_CMD_RESET_PHYSICS_BODIES:
         app->LetterKeyState(LetterKey::I) = 1;
         app->PhysicsResetPending() = 1;
-        return;
-
-    // ------------------------------------------------------------------
-    // 271 (0x0048AE60): toggle menu 0x10F (IK display) from its own
-    // GetMenuState bit 8; byte app+0xA066D mirrors the checked state.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_PLAYBACK_PHYSICS_ON_OFF: {
+        break;
+    case MDS_CMD_TOGGLE_PLAYBACK_PHYSICS_ON_OFF:
         app->LetterKeyState(LetterKey::P) = 1;
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PLAYBACK_PHYSICS_ON_OFF, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PLAYBACK_PHYSICS_ON_OFF, MF_CHECKED);
-            app->state.playbackAlwaysOnOffMode = 1;
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PLAYBACK_PHYSICS_ON_OFF, MF_UNCHECKED);
-            app->state.playbackAlwaysOnOffMode = 0;
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // 273 (0x0048DBFF): bone visibility -> selection: sel[i] = 1 and
-    // curBone = i for every bone whose frame visibility byte +0x1EC is
-    // set, then the language sweeps (0x42F1E0 / 0x40D070).
-    // ------------------------------------------------------------------
-    case MDS_CMD_SELECT_PHYSICS_BONES: {
-        if (app->CameraMode() != 0) {
-            return;
-        }
-        app->LetterKeyState(LetterKey::B) = 1;
-        mdl::ModelRecord* model = ActiveModel(app);
-        const std::int32_t boneCount = static_cast<std::int32_t>(model->boneCount);
-        if (boneCount > 0) {
-            mdl::BoneRecord* const bones = model->boneTable;
-            unsigned char* sel = model->boneSelection;
-            for (std::int32_t i = 0; i < boneCount; ++i) {
-                if (bones[i].hasRigidBody != 0) {
-                    sel[i] = 1;
-                    model->selectedBone = i;
-                } else {
-                    sel[i] = 0;
-                }
-            }
-        }
-        RebuildTimelineTrackPanel(app);   // 0x42F1E0
-        InvalidateSelectionReadouts(app); // 0x40D070
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // Select physics-enabled keys of bones that have rigid bodies.
-    // The model helper owns the three key-pool sweeps and linked-key walk.
-    // ------------------------------------------------------------------
+        app->state.playbackAlwaysOnOffMode = ToggleMenuCheck(hwnd, id);
+        break;
+    case MDS_CMD_SELECT_PHYSICS_BONES:
+        SelectPhysicsBones(*app);
+        break;
     case MDS_CMD_SELECT_PHYSICS_ON_FRAMES: {
         if (app->CameraMode() != 0) {
-            return;
+            break;
         }
         app->LetterKeyState(LetterKey::X) = 1;
-        mdl::SelectPhysicsOnBoneKeys(*ActiveModel(app));
-        PanelPaint(app); // 0x414610
-        return;
+        if (auto* model = app->SelectedModel()) {
+            mdl::SelectPhysicsOnBoneKeys(*model);
+            PanelPaint(app);
+        }
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 275 (0x0048DE30): modal dialog 0x32D EN / 0x32C JP (sub_461CE0);
-    // no close handling in the original (always returns).
-    // ------------------------------------------------------------------
     case MDS_CMD_TOGGLE_FRAME_PHYSICS:
         app->LetterKeyState(LetterKey::C) = 1;
         app->state.enterKeyState = 1;
@@ -836,182 +725,75 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
                         MAKEINTRESOURCEA(english ? MDS_DLG_PHYSICS_FRAME_CONVERSION_EN
                                                  : MDS_DLG_PHYSICS_FRAME_CONVERSION_JP),
                         hwnd, PhysicsOnOffFrameDlgProc, 0);
-        return;
-
+        break;
     case MDS_CMD_RENDER_IMAGE: {
         app->LetterKeyState(LetterKey::B) = 1;
         app->state.enterKeyState = 1;
         files::Path path;
         if (files::ChooseOutput(*app, files::Output::Picture, path))
             StartImageCapture(*app, path);
-        return;
+        break;
     }
     case MDS_CMD_TOGGLE_ANTIALIASING: {
         app->LetterKeyState(LetterKey::H) = 1;
-        const bool enabled = ToggleMenuCheck(hwnd, MDS_CMD_TOGGLE_ANTIALIASING);
+        const bool enabled = ToggleMenuCheck(hwnd, id);
         auto* renderer = app->Renderer();
         if (renderer && renderer->device && app->ResetState() == DeviceResetState::Ready)
             renderer->device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, enabled);
-        return;
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 278 (0x0048B401): reload the toon texture set (0x424DC0
-    // InitToonTextures), then the locale refresh sub_4076E0.
-    // ------------------------------------------------------------------
     case MDS_CMD_RESTORE_TEXTURES:
-        InitToonTextures(app);               // 0x424DC0
-        ReloadTextureCache(app->Renderer()); // 0x4076E0
-        return;
-
-    // ------------------------------------------------------------------
-    // 279 (0x0048B393): self-shadow toggle - menu 0x117, byte
-    // app+0xA0188 mirrors.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_SELF_SHADOW: {
+        InitToonTextures(app);
+        ReloadTextureCache(app->Renderer());
+        break;
+    case MDS_CMD_TOGGLE_SELF_SHADOW:
         app->LetterKeyState(LetterKey::P) = 1;
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_SELF_SHADOW, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_SELF_SHADOW, MF_CHECKED);
-            app->state.selfShadowEnabled = 1;
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_SELF_SHADOW, MF_UNCHECKED);
-            app->state.selfShadowEnabled = 0;
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
+        app->state.selfShadowEnabled = ToggleMenuCheck(hwnd, id);
+        break;
     case MDS_CMD_TOGGLE_SEPARATE_WINDOW:
         if (app->FloatingWindow())
             CloseSeparateWindow(app);
         else
             OpenSeparateWindow(app);
-        return;
-
+        break;
     case MDS_CMD_TOGGLE_ALWAYS_ON_TOP: {
         app->LetterKeyState(LetterKey::F) = 1;
-        const bool topmost = ToggleMenuCheck(hwnd, MDS_CMD_TOGGLE_ALWAYS_ON_TOP);
+        const bool topmost = ToggleMenuCheck(hwnd, id);
         if (auto window = app->FloatingWindow())
             SetWindowPos(window, topmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                          SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW);
-        return;
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 282..285 (0x0048B624/0x48B682/0x48B6E0/0x48B73E): option toggles -
-    // bytes app+0xA0194..0xA0197 mirrored by menu items 0x11A..0x11D.
-    // Case 285 additionally replaces the ground body's collision flags with 1 / -1.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_BLACK_BACKGROUND: {
+    case MDS_CMD_TOGGLE_BLACK_BACKGROUND:
         app->LetterKeyState(LetterKey::D) = 1;
-        if (app->state.blackBackgroundEnabled != 0) {
-            app->state.blackBackgroundEnabled = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BLACK_BACKGROUND, MF_UNCHECKED);
-        } else {
-            app->state.blackBackgroundEnabled = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BLACK_BACKGROUND, MF_CHECKED);
-        }
-        return;
-    }
-
-    case MDS_CMD_TOGGLE_MODEL_NON_DISPLAY: {
+        menu::ToggleFlag(hwnd, id, app->state.blackBackgroundEnabled);
+        break;
+    case MDS_CMD_TOGGLE_MODEL_NON_DISPLAY:
         app->LetterKeyState(LetterKey::A) = 1;
-        if (app->state.modelNonDisplayMode != 0) {
-            app->state.modelNonDisplayMode = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MODEL_NON_DISPLAY, MF_UNCHECKED);
-        } else {
-            app->state.modelNonDisplayMode = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MODEL_NON_DISPLAY, MF_CHECKED);
-        }
-        return;
-    }
-
-    case MDS_CMD_TOGGLE_WAVE_ON_FRAME: {
+        menu::ToggleFlag(hwnd, id, app->state.modelNonDisplayMode);
+        break;
+    case MDS_CMD_TOGGLE_WAVE_ON_FRAME:
         app->LetterKeyState(LetterKey::F) = 1;
-        if (app->state.wavPlaysOnFrameMove != 0) {
-            app->state.wavPlaysOnFrameMove = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_WAVE_ON_FRAME, MF_UNCHECKED);
-        } else {
-            app->state.wavPlaysOnFrameMove = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_WAVE_ON_FRAME, MF_CHECKED);
-        }
-        return;
-    }
-
+        menu::ToggleFlag(hwnd, id, app->state.wavPlaysOnFrameMove);
+        break;
     case MDS_CMD_TOGGLE_PHYSICS_FLOOR:
         app->LetterKeyState(LetterKey::F) = 1;
         SetPhysicsFloor(*app, !app->state.floorVisible);
-        return;
-
-    // ------------------------------------------------------------------
-    // 286 (0x0048B7B8): edge-color picker - ChooseColorA with the
-    // current R/G/B from app+0xA0198/0xA019C/0xA01A0, custom colors at
-    // app+0xA01A4, flags 3; the new color is written back and applied
-    // via SetModelColor(model, r, g, b) over the 100 model slots.
-    // ------------------------------------------------------------------
-    case MDS_CMD_EDGE_COLOR: {
-        app->LetterKeyState(LetterKey::B) = 1;
-        app->state.enterKeyState = 1;
-        CHOOSECOLORA cc;
-        std::memset(&cc, 0, sizeof(cc));
-        cc.lStructSize = sizeof(cc);
-        cc.hwndOwner = hwnd;
-        const std::uint8_t r = app->state.modelOutlineColorRed;
-        const std::uint16_t g = app->state.modelOutlineColorGreen;
-        const std::uint8_t b = app->state.modelOutlineColorBlue;
-        cc.rgbResult = (static_cast<COLORREF>(b) << 16) | (static_cast<COLORREF>(g) << 8) | r;
-        cc.lpCustColors = app->state.customColorTable;
-        cc.Flags = 3; // CC_RGBINIT | CC_FULLOPEN
-        if (!ChooseColorA(&cc)) {
-            return;
-        }
-        const std::uint8_t nr = cc.rgbResult & 0xFF;
-        const std::uint8_t ng = (cc.rgbResult >> 8) & 0xFF;
-        const std::uint8_t nb = (cc.rgbResult >> 16) & 0xFF;
-        app->state.modelOutlineColorRed = nr;
-        app->state.modelOutlineColorGreen = ng;
-        app->state.modelOutlineColorBlue = nb;
-        // x64 dispatcher twin (0x7FF7CB4701EF..0x7FF7CB470228) walks all
-        // 255 slots before each SetModelColor (sub_7FF7CB4F2240) call.
-        for (int i = 0; i < kModelSlotCount; ++i) {
-            mdl::ModelRecord* model = app->ModelSlot(i);
-            if (model != nullptr) {
-                SetModelColor(model, nr, ng, nb);
-            }
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // 287 (0x0048B8CF): toggle byte app+0xA01E4 with CheckMenuItem 0x11F.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_WIREFRAME: {
-        if (app->WireframeRenderingEnabled() != 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_WIREFRAME, MF_UNCHECKED);
-            app->WireframeRenderingEnabled() = 0;
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_WIREFRAME, MF_CHECKED);
-            app->WireframeRenderingEnabled() = 1;
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // 288 (0x0048A08F): modal dialog 0x325 EN / 0x324 JP (sub_4641F0);
-    // return when closed.
-    // ------------------------------------------------------------------
+        break;
+    case MDS_CMD_EDGE_COLOR:
+        ChooseEdgeColor(*app, hwnd);
+        break;
+    case MDS_CMD_TOGGLE_WIREFRAME:
+        menu::Check(GetMenu(hwnd), id, !app->WireframeRenderingEnabled());
+        app->WireframeRenderingEnabled() = !app->WireframeRenderingEnabled();
+        break;
     case MDS_CMD_MODEL_DRAW_ORDER:
         app->state.enterKeyState = 1;
         DialogBoxParamA(
             hInst,
             MAKEINTRESOURCEA(english ? MDS_DLG_MODEL_DRAW_ORDER_EN : MDS_DLG_MODEL_DRAW_ORDER_JP),
             hwnd, ModelDisplayOrderDlgProc, 0);
-        return;
-
-    // ------------------------------------------------------------------
-    // 289 (0x0048A0DF): modal dialog 0x32B EN / 0x32A JP (sub_42E370);
-    // return when closed.
-    // ------------------------------------------------------------------
+        break;
     case MDS_CMD_MODEL_CALCULATION_ORDER:
         app->LetterKeyState(LetterKey::C) = 1;
         app->state.enterKeyState = 1;
@@ -1019,32 +801,18 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
                         MAKEINTRESOURCEA(english ? MDS_DLG_MODEL_CALCULATE_ORDER_EN
                                                  : MDS_DLG_MODEL_CALCULATE_ORDER_JP),
                         hwnd, ModelCalculateOrderDlgProc, 0);
-        return;
-
-    // ------------------------------------------------------------------
+        break;
     case MDS_CMD_TOGGLE_FULL_SCREEN:
         SetFullscreenMode(*app, true);
-        return;
-
-    // ------------------------------------------------------------------
-    // 291 (0x0048B93E): open-ONI gate - app+0xA03B8 selects between the
-    // plugin loader (0x42A020) and the OpenNi init (0x429CB0, arg 0).
-    // ------------------------------------------------------------------
+        break;
     case MDS_CMD_TOGGLE_KINECT:
         app->LetterKeyState(LetterKey::K) = 1;
         if (app->state.depthDeviceEnabled != 0) {
-            DisableKinect(app); // 0x42A020
+            DisableKinect(app);
         } else {
-            OpenNiInit(app, nullptr); // 0x429CB0
+            OpenNiInit(app, nullptr);
         }
-        return;
-
-    // ------------------------------------------------------------------
-    // 292 (0x0048B964): auto-frame-record toggle (byte app+0xA0D68):
-    // on - CheckMenuItem 0x124, SetTimer(hwnd, 0x65, 0x5DC, 0), per-slot
-    // model+0x38FD = app+0xA03EA, 0x9EDB5 = 1; off - KillTimer(0x65),
-    // uncheck, dirty + 0x9EDB5 = 1.
-    // ------------------------------------------------------------------
+        break;
     case MDS_CMD_TOGGLE_MOTION_CAPTURE: {
         app->LetterKeyState(LetterKey::C) = 1;
         if (app->state.autoRepeat == 0) {
@@ -1052,8 +820,6 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
             app->state.autoRepeat = 1;
             SetTimer(hwnd, timer::kMotionCapture, timer::kMotionCaptureIntervalMs, nullptr);
             app->PhysicsResetPending() = 1;
-            // x64 dispatcher twin (0x7FF7CB470326..0x7FF7CB47034F) walks all
-            // 255 slots (movzx eax,[rbx+0A137Eh]; mov [rcx+3CA5h],al).
             for (int i = 0; i < kModelSlotCount; ++i) {
                 mdl::ModelRecord* model = app->ModelSlot(i);
                 if (model != nullptr) {
@@ -1067,79 +833,37 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
             app->SceneModified() = 1;
             app->PhysicsResetPending() = 1;
         }
-        return;
+        break;
     }
-
-    // ------------------------------------------------------------------
-    // 293/294/295 (0x0048BA1E/0x48BA75/0x48BAD3): option toggles - bytes
-    // app+0xA03DC/0xA03DD/0xA03DE mirrored by menu items 0x125..0x127.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_CAPTURE_MIRROR: {
-        if (app->state.kinectMirrorEnabled != 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_CAPTURE_MIRROR, MF_UNCHECKED);
-            app->state.kinectMirrorEnabled = 0;
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_CAPTURE_MIRROR, MF_CHECKED);
-            app->state.kinectMirrorEnabled = 1;
-        }
-        return;
-    }
-
-    case MDS_CMD_TOGGLE_LOST_BONE_RESET: {
+    case MDS_CMD_TOGGLE_CAPTURE_MIRROR:
+        menu::Check(GetMenu(hwnd), id, !app->state.kinectMirrorEnabled);
+        app->state.kinectMirrorEnabled = !app->state.kinectMirrorEnabled;
+        break;
+    case MDS_CMD_TOGGLE_LOST_BONE_RESET:
         app->LetterKeyState(LetterKey::L) = 1;
-        if (app->state.kinectInitLostBone != 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_LOST_BONE_RESET, MF_UNCHECKED);
-            app->state.kinectInitLostBone = 0;
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_LOST_BONE_RESET, MF_CHECKED);
-            app->state.kinectInitLostBone = 1;
-        }
-        return;
-    }
-
-    case MDS_CMD_TOGGLE_CAPTURE_SKELETON: {
+        menu::Check(GetMenu(hwnd), id, !app->state.kinectInitLostBone);
+        app->state.kinectInitLostBone = !app->state.kinectInitLostBone;
+        break;
+    case MDS_CMD_TOGGLE_CAPTURE_SKELETON:
         app->LetterKeyState(LetterKey::D) = 1;
-        if (app->state.depthTextureCompositionEnabled != 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_CAPTURE_SKELETON, MF_UNCHECKED);
-            app->state.depthTextureCompositionEnabled = 0;
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_CAPTURE_SKELETON, MF_CHECKED);
-            app->state.depthTextureCompositionEnabled = 1;
-        }
-        return;
-    }
-
+        menu::Check(GetMenu(hwnd), id, !app->state.depthTextureCompositionEnabled);
+        app->state.depthTextureCompositionEnabled = !app->state.depthTextureCompositionEnabled;
+        break;
     case MDS_CMD_LOAD_ONI:
         files::Open(*app, files::Type::OpenNI);
-        return;
-
-    // ------------------------------------------------------------------
-    // 297 (0x0048BC9B): toggle byte app+0xA03E9 with CheckMenuItem 0x129.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_WAVE_DISABLED: {
+        break;
+    case MDS_CMD_TOGGLE_WAVE_DISABLED:
         app->LetterKeyState(LetterKey::D) = 1;
-        if (app->state.automaticFrameAdvanceEnabled != 0) {
-            app->state.automaticFrameAdvanceEnabled = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_WAVE_DISABLED, MF_UNCHECKED);
-        } else {
-            app->state.automaticFrameAdvanceEnabled = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_WAVE_DISABLED, MF_CHECKED);
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
+        menu::ToggleFlag(hwnd, id, app->state.automaticFrameAdvanceEnabled);
+        break;
     case MDS_CMD_TOGGLE_MIPMAP:
-        app->Renderer()->anisotropicFiltering = ToggleMenuCheck(hwnd, MDS_CMD_TOGGLE_MIPMAP);
+        app->Renderer()->anisotropicFiltering = ToggleMenuCheck(hwnd, id);
         if (app->ResetState() == DeviceResetState::Ready)
             InitRenderStates(app);
-        return;
-
+        break;
     case MDS_CMD_TOGGLE_LOW_POWER:
         ToggleLowPower(*app, app->FloatingWindow() ? app->FloatingWindow() : hwnd);
-        return;
-
-    // ------------------------------------------------------------------
+        break;
     case MDS_CMD_NUMERIC_INPUT:
         app->state.enterKeyState = 1;
         if (app->CameraMode() != 0) {
@@ -1151,26 +875,10 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
                                  english ? MDS_DLG_BONE_NUMERIC_INPUT_EN
                                          : MDS_DLG_BONE_NUMERIC_INPUT_JP);
         }
-        return;
-
-    // ------------------------------------------------------------------
-    // 301 (0x0048D700): menu 0x12D (enhanced-mode) toggle only.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_PREVIOUS_FOLDER: {
-        if ((GetMenuState(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, 0) & 8) == 0) {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_CHECKED);
-        } else {
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_PREVIOUS_FOLDER, MF_UNCHECKED);
-        }
-        return;
-    }
-
-    // ------------------------------------------------------------------
-    // 302 (0x0048E0A6): reset rotation.  app+0x2F8 set: cam2/3/4 = 0,
-    // dirty, PostViewRefresh.  else: current bone (2D90 != -1),
-    // PushBoneEditUndo, identity matrix, quaternion writeback via the shared
-    // tail (0x48A805), frameFlag[cur] = 1, dirty, PostViewRefresh.
-    // ------------------------------------------------------------------
+        break;
+    case MDS_CMD_TOGGLE_PREVIOUS_FOLDER:
+        ToggleMenuCheck(hwnd, id);
+        break;
     case MDS_CMD_RESET_BONE_CAMERA_ROTATION: {
         app->LetterKeyState(LetterKey::Z) = 1;
         if (app->CameraMode() != 0) {
@@ -1179,24 +887,25 @@ void CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
             app->CameraRoll() = 0.0f;
             app->SceneModified() = 1;
             PostViewRefresh(app);
-            return;
+            break;
         }
-        mdl::ModelRecord* model = ActiveModel(app);
-        if (model->selectedBone == -1) {
-            return;
+        mdl::ModelRecord* model = app->SelectedModel();
+        if (!model || model->selectedBone == -1) {
+            break;
         }
-        PushBoneEditUndo(app); // 0x42D6E0
+        PushBoneEditUndo(app);
         d3dx::D3DXMATRIXF ident{};
         for (int i = 0; i < 4; ++i) {
             ident.m[i][i] = 1.0f;
         }
         BoneRotationWriteback(app, ident);
-        return;
+        break;
     }
 
     default:
-        break;
+        return false;
     }
+    return true;
 }
 
 } // namespace mikudancestudio

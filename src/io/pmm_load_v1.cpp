@@ -2,7 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "../window/file_dialog.hpp"
-#include "mikudancestudio/menu_commands.h"
+#include "../window/menu_state.hpp"
 #include <Windows.h>
 #include <commctrl.h>
 #include <cmath>
@@ -524,51 +524,10 @@ static void ReadLegacyConfiguration(PmmV1LoadContext& ctx, int fd) {
     LogV1Stage("config-done", _tell(fd));
     // FPS menu (0x45CF3F..0x45D02A); float compares against the 1000.0/30.0
     // double constants at 0x52BA60/0x52BA68.
-    Rd(fd, &s->state.fpsLimit, 4); // 0x45CF3F
-    {
-        const float v = s->state.fpsLimit;
-        if (v == 1000.0f) {
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_30, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_60, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_UNLIMITED, 8);
-        } else if (v == 30.0f) {
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_UNLIMITED, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_60, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_30, 8);
-        } else {
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_30, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_UNLIMITED, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_60, 8);
-        }
-    }
-    // screen-capture mode (0x45D03D..0x45D1CF)
-    Rd(fd, &reinterpret_cast<ScreenCaptureMode&>(s->state.captureMode), 4); // 0x45D03D
-    switch (static_cast<std::int32_t>(s->state.captureMode)) {
-    case 0:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 0);
-        break;
-    case 1:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 0);
-        break;
-    case 2:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 0);
-        break;
-    default:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 8);
-        break;
-    }
+    Rd(fd, &s->state.fpsLimit, sizeof s->state.fpsLimit);
+    menu::CheckFrameRate(GetMenu(main), s->state.fpsLimit);
+    Rd(fd, &s->state.captureMode, sizeof s->state.captureMode);
+    menu::CheckCaptureMode(GetMenu(main), s->CaptureMode());
     ResetPhysicsSettings(*s, PmmStream::V1);
     LogV1Stage("physics-defaults-done", _tell(fd));
 }

@@ -4,7 +4,7 @@
 #define NOMINMAX
 #include "../window/file_dialog.hpp"
 #include "mikudancestudio/dialog_resources.h"
-#include "mikudancestudio/menu_commands.h"
+#include "../window/menu_state.hpp"
 #include <Windows.h>
 #include <commctrl.h>
 #include <cmath>
@@ -1034,56 +1034,11 @@ static void RestoreSceneDisplay(PmmV2LoadContext& ctx, int fd, unsigned char& b)
     Rd(fd, &b, 1);                            // 0x45707D
     s->state.groundShadowEnabled = b ? 1 : 0; // 0x918
     CheckMenuItem(GetMenu(main), MDS_CMD_TOGGLE_GROUND_SHADOW, b ? 8 : 0);
-    Rd(fd, &s->state.fpsLimit, 4); // 0x4570CF
-    {
-        const float v = s->state.fpsLimit;
-        if (v == 1000.0f) {
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_30, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_60, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_UNLIMITED, 8);
-        } else if (v == 30.0f) {
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_UNLIMITED, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_60, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_30, 8);
-        } else {
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_30, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_UNLIMITED, 0);
-            CheckMenuItem(GetMenu(main), MDS_CMD_FPS_60, 8);
-        }
-    }
-    std::int32_t sm = 0;
-    Rd(fd, &sm, 4); // 0x4571CF
-    // The original reads the four bytes directly into app+0x9EB84.
-    // Keeping the value only in a local makes the menu look correct but
-    // leaves the renderer in mode 0, so accessories using screen.bmp see
-    // a null screen texture instead of the previous-frame capture.
-    s->state.captureMode = static_cast<std::uint32_t>(sm);
-    switch (sm) {
-    case 0:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 0);
-        break;
-    case 1:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 0);
-        break;
-    case 2:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 8);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 0);
-        break;
-    default:
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_OFF, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_1, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_2, 0);
-        CheckMenuItem(GetMenu(main), MDS_CMD_SCREEN_CAPTURE_MODE_3, 8);
-        break;
-    }
+    Rd(fd, &s->state.fpsLimit, sizeof s->state.fpsLimit);
+    menu::CheckFrameRate(GetMenu(main), s->state.fpsLimit);
+    s->state.captureMode = 0;
+    Rd(fd, &s->state.captureMode, sizeof s->state.captureMode);
+    menu::CheckCaptureMode(GetMenu(main), s->CaptureMode());
 }
 
 static void RestoreScenePhysics(PmmV2LoadContext& ctx, int fd, unsigned char& b) {

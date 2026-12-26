@@ -218,11 +218,6 @@ void EditFrameLine(MMDApp& app, FrameGroup group, FrameEdit edit) {
     app.SceneModified() = 1;
 }
 
-template <class Key> void SelectAll(Key* keys, std::size_t capacity, std::size_t roots) {
-    for (std::size_t i = 0; i < capacity; ++i)
-        keys[i].allocated = i < roots || keys[i].frame != 0;
-}
-
 } // namespace
 
 void InsertBoneCameraFrameLine(MMDApp* app) {
@@ -239,21 +234,6 @@ void InsertFacialLightFrameLine(MMDApp* app) {
 
 void DeleteFacialLightFrameLine(MMDApp* app) {
     EditFrameLine(*app, FrameGroup::Morph, FrameEdit::Delete);
-}
-
-void SelectFrameGroup(MMDApp* app, FrameGroup group) {
-    auto* model = app->SelectedModel();
-    if (!model)
-        return;
-    if (group == FrameGroup::Bone)
-        SelectAll(model->boneKeys, mdl::kBoneKeyCapacity, model->boneCount);
-    else if (group == FrameGroup::Display)
-        SelectAll(model->displayKeys, mdl::kDisplayKeyCapacity, 1);
-    else
-        SelectAll(model->morphKeys, mdl::kMorphKeyCapacity, model->morphCount);
-
-    PanelPaint(app);
-    SelectionReeval(app);
 }
 
 } // namespace mikudancestudio

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 
@@ -61,6 +62,15 @@ void VisitSelection(MMDApp& app, int selected, Visit visit, bool firstOnly = fal
         VisitKeys(model->boneKeys, mdl::kBoneKeyCapacity, &mdl::BoneKey::allocated, {selected, 4},
                   visit, firstOnly);
     }
+}
+
+template <class Key> InterpolationCurve PreviewWithoutChannel(const Key& key) {
+    // Switching modes can remove the selected combo item. MMD then previews the byte
+    // immediately before each interpolation row, all within the same key record.
+    constexpr auto stride = sizeof(key.interpolation) / 4;
+    const auto* bytes = reinterpret_cast<const unsigned char*>(&key);
+    const auto* first = bytes + offsetof(Key, interpolation) - 1;
+    return {{first[0], first[stride]}, {first[2 * stride], first[3 * stride]}};
 }
 
 void ClearPanel(HDC dc) {
@@ -149,10 +159,11 @@ void SelectionReeval(MMDApp* app) {
     InterpolationCurve baseline{};
     bool found = false;
     const int selected = ChannelSelection(window);
-    bool matchingChannels = selected >= 0;
-    VisitSelection(*app, selected, [&](auto& key, Channels channels) {
+    const bool noChannel = selected == CB_ERR;
+    bool matchingChannels = true;
+    VisitSelection(*app, noChannel ? 0 : selected, [&](auto& key, Channels channels) {
         for (int c = channels.first; c < channels.end; ++c) {
-            const auto curve = mdl::CurveAt(key, c).Read();
+            const auto curve = noChannel ? PreviewWithoutChannel(key) : mdl::CurveAt(key, c).Read();
             if (!found)
                 firstKey[c] = curve;
             else if (curve != firstKey[c])

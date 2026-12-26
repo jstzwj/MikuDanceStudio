@@ -20,14 +20,10 @@ namespace {
 
 bool DispatchCommand(MMDApp& app, std::uint16_t id) {
     const HWND window = app.MainWindow();
-    if (id >= MDS_CMD_EXIT && id <= MDS_CMD_PASTE_AT_DIFFERENT_FRAME) {
-        CmdFileMenu(&app, window, id);
-        return true;
-    }
-    if (id >= MDS_CMD_MULTIPLY_BONE_FRAMES && id <= MDS_CMD_RESET_BONE_CAMERA_ROTATION) {
-        CmdViewMenu(&app, window, id);
-        return true;
-    }
+    if (id >= MDS_CMD_EXIT && id <= MDS_CMD_RESET_BONE_CAMERA_ROTATION)
+        return HandleFrameMenu(app, id) || CmdFileMenu(&app, window, id) ||
+               CmdViewMenu(&app, window, id);
+
     if (id >= panel::kUndoButton && id <= panel::kMainComboNormal)
         return HandleFrameEditControl(&app, window, id);
     if (id >= panel::kCollapseCameraPanelButton && id <= panel::kExpandSelfShadowPanelButton &&

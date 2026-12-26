@@ -10,7 +10,7 @@
 #include <cstring>
 
 #include "mikudancestudio/d3dx_api.hpp"
-#include "mikudancestudio/menu_commands.h"
+#include "../window/menu_state.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -309,13 +309,8 @@ void ReadPhysicsSettings(MMDApp& app, int fd, PmmStream version, unsigned char n
     Rd(fd, &mode, 1);
     app.PlaybackPhysicsMode() = mode;
     // PMM 1.0 has no trace mode. Unknown values leave its menu unchanged.
-    if (mode <= 2 || version == PmmStream::V2) {
-        const auto menu = GetMenu(app.MainWindow());
-        CheckMenuItem(menu, MDS_CMD_PHYSICS_ON_OFF, mode == 2 ? MF_CHECKED : MF_UNCHECKED);
-        CheckMenuItem(menu, MDS_CMD_PHYSICS_ALWAYS, mode == 1 ? MF_CHECKED : MF_UNCHECKED);
-        CheckMenuItem(menu, MDS_CMD_PHYSICS_TRACE, mode > 2 ? MF_CHECKED : MF_UNCHECKED);
-        CheckMenuItem(menu, MDS_CMD_PHYSICS_DISABLED, mode == 0 ? MF_CHECKED : MF_UNCHECKED);
-    }
+    if (mode <= 2 || version == PmmStream::V2)
+        menu::CheckPhysicsMode(GetMenu(app.MainWindow()), mode);
     if (version == PmmStream::V2) {
         for (int i = 0; i < kModelSlotCount; ++i) {
             if (auto* model = app.ModelSlot(i))

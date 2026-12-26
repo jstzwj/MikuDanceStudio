@@ -19,6 +19,8 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "editor_state.hpp"
+#include "frame_clipboard.hpp"
+#include "menu_state.hpp"
 #include "window_commands.hpp"
 
 namespace mikudancestudio {
@@ -74,9 +76,19 @@ constexpr PanelGroup kModelPanels[] = {
      panel::kExpandMorphPanelButton},
 };
 
-void EnableMenuCommands(HMENU menu, const int* ids, std::size_t count, UINT state) {
-    for (std::size_t i = 0; i < count; ++i)
-        EnableMenuItem(menu, ids[i], state);
+void RefreshEditCommands(MMDApp& app) {
+    const HWND window = app.MainWindow();
+    const HMENU menu = GetMenu(window);
+    const bool camera = app.CameraMode() != 0;
+    menu::EnableModelEditing(menu, !camera);
+    editor::RefreshPasteAtFrameMenu(app);
+    for (UINT id = MDS_CMD_SELECT_ALL_CAMERA_FRAMES; id <= MDS_CMD_MULTIPLY_CAMERA_FRAMES; ++id)
+        EnableMenuItem(menu, id, camera ? MF_ENABLED : MF_GRAYED);
+
+    EnableWindow(GetDlgItem(window, panel::kExpandShrinkButton), !camera);
+    if (!camera)
+        EnableWindow(GetDlgItem(window, panel::kPasteButton), FALSE);
+    RefreshPasteButtons(app, window);
 }
 
 void SetPhysicsMenuState(HWND hwnd, UINT state) {
@@ -372,19 +384,6 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     const int selection = static_cast<int>(
         SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_GETCURSEL, 0, 0));
-    static constexpr int kModeCommands[] = {
-        MDS_CMD_EDGE_THICKNESS,
-        MDS_CMD_SELECT_ALL_BONE_FRAMES,
-        MDS_CMD_SELECT_ALL_MORPH_FRAMES,
-        MDS_CMD_SELECT_ALL_DISPLAY_FRAMES,
-        MDS_CMD_LOAD_POSE,
-        MDS_CMD_SAVE_POSE,
-        MDS_CMD_CENTER_POSITION_BIAS,
-        MDS_CMD_DELETE_UNUSED_FRAMES,
-        MDS_CMD_MULTIPLY_BONE_FRAMES,
-        MDS_CMD_MULTIPLY_MORPH_FRAMES,
-    };
-
     if (selection == 0) {
         if (app->CameraMode() == 0) {
             SendMessageA(GetDlgItem(hwnd, panel::kIkChainCombo), CB_RESETCONTENT, 0, 0);
@@ -430,24 +429,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
             InvalidateRect(hwnd, nullptr, FALSE);
         }
 
-        HMENU menu = GetMenu(hwnd);
-        EnableMenuCommands(menu, kModeCommands, sizeof(kModeCommands) / sizeof(kModeCommands[0]),
-                           MF_GRAYED);
-        editor::RefreshPasteAtFrameMenu(*app);
-        for (int id = MDS_CMD_LOAD_LIP_SYNC; id <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-        for (int id = MDS_CMD_SELECT_PHYSICS_BONES; id <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-        for (int id = MDS_CMD_SELECT_ALL_CAMERA_FRAMES; id <= MDS_CMD_MULTIPLY_CAMERA_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-
-        EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), FALSE);
-        const bool canRegister =
-            app->ClipboardCounts().accessories != 0 || app->ClipboardCounts().lights != 0 ||
-            app->ClipboardCounts().shadows != 0 || app->ClipboardCounts().cameras != 0 ||
-            app->ClipboardCounts().gravity != 0;
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), canRegister ? TRUE : FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), FALSE);
+        RefreshEditCommands(*app);
         SendMessageA(GetDlgItem(hwnd, panel::kShadowCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
         SendMessageA(GetDlgItem(hwnd, panel::kAddBlendCheckbox), BM_SETCHECK, BST_UNCHECKED, 0);
         HWND optionWindow = app->EdgeThicknessDialog();
@@ -502,26 +484,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, BST_CHECKED, 0);
         app->EditMode() = ViewportEditMode::Bone;
 
-        HMENU menu = GetMenu(hwnd);
-        EnableMenuCommands(menu, kModeCommands, sizeof(kModeCommands) / sizeof(kModeCommands[0]),
-                           MF_ENABLED);
-        editor::RefreshPasteAtFrameMenu(*app);
-        for (int id = MDS_CMD_LOAD_LIP_SYNC; id <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-        for (int id = MDS_CMD_SELECT_PHYSICS_BONES; id <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++id)
-            EnableMenuItem(menu, id, MF_ENABLED);
-        for (int id = MDS_CMD_SELECT_ALL_CAMERA_FRAMES; id <= MDS_CMD_MULTIPLY_CAMERA_FRAMES; ++id)
-            EnableMenuItem(menu, id, MF_GRAYED);
-
-        EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), TRUE);
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), FALSE);
-        const bool hasMainSelection = app->ClipboardCounts().bones != 0;
-        const bool hasOtherSelection =
-            app->ClipboardCounts().morphs != 0 || app->ClipboardCounts().displays != 0;
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton),
-                     (hasOtherSelection || hasMainSelection) ? TRUE : FALSE);
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), hasMainSelection ? TRUE : FALSE);
-
+        RefreshEditCommands(*app);
         mdl::ModelRecord* model = app->SelectedModel();
         HWND optionWindow = app->EdgeThicknessDialog();
         if (optionWindow != nullptr && model != nullptr) {

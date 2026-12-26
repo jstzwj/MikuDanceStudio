@@ -22,6 +22,7 @@
 
 #include "dialog_scaffold.hpp"
 #include "frame_clipboard.hpp"
+#include "panel_input.hpp"
 #include "../model/selected_keys.hpp"
 
 namespace mikudancestudio {
@@ -175,59 +176,17 @@ static const wchar_t kAccTypeGravityJp[] = L"\x91CD\x529B";                // gr
 // this address directly as lpCaption).
 static const char kEmptyCaption[] = "";
 
-// ---------------------------------------------------------------------------
-// External targets ported in other translation units (declared here with
-// their original VAs; not yet registered in ported_funcs.hpp).
-// ---------------------------------------------------------------------------
-void PanelPaint(MMDApp* app);      // VA 0x00414610
-void SelectionReeval(MMDApp* app); // VA 0x00430510 (stubs.cpp)
+void LayoutViewportPanels(MMDApp* app);
 
-// ---------------------------------------------------------------------------
-// Unported dependencies - kept as file-local external stubs with the call
-// sites intact (stubs.cpp must not be touched).  TODO(port): replace with
-// real bodies as the corresponding functions are ported.  The dialog procs
-// are now implemented below ("Dialog proc implementations").
-// ---------------------------------------------------------------------------
-void RefreshMainWindowViewport(MMDApp* app);          // VA 0x0042C810 viewport refresh
-void AviBgOverlayRefresh(MMDApp* app);                // VA 0x004168D0 (bg_overlay.cpp)
-void PicBgOverlayRefresh(MMDApp* app);                // VA 0x00417130 (bg_overlay.cpp)
-void LayoutViewportPanels(MMDApp* app);               // VA 0x0040CAC0
-                                                      // (ui_viewport_layout.cpp)
-void DeleteMarkedKeyframes(MMDApp* app);              // VA 0x004316B0 frame
-                                                      // cleanup (delete unused)
-void StartAviRecordFullscreen(MMDApp* app);      // VA 0x00464760 (avi_record_start.cpp)
-void StartAviRecordWindow(MMDApp* app);          // VA 0x0045E820 (avi_record_start.cpp)
-void RefreshLightPanel(MMDApp* app);             // VA 0x00411070 undo chain
-void RefreshSelfShadowPanel(MMDApp* app);        // VA 0x00411B90 undo chain
-void ApplyGravityTrack(MMDApp* app);             // VA 0x00412330 undo chain
-void ApplyAccessoryTrack(MMDApp* app, int slot); // VA 0x00413120 accessory
-                                                 // reload (undo chain)
-void SyncAccessoryEditPanel(MMDApp* app);        // VA 0x004134E0 undo chain
+namespace {
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-// Active model = slot array at this+0x780 indexed by byte this+0x910
-// (sub_47E8A0 pattern; the original re-derives it on every use).
-static mdl::ModelRecord* ActiveModel(MMDApp* app) {
-    return app->SelectedModel();
+void RefreshMorphFrames(MMDApp& app, mdl::ModelRecord& model) {
+    SeekModelFrame(model, app.CurrentFrame(), app.PlaybackPhysicsMode());
+    RefreshFrameSelection(app);
+    app.SceneModified() = 1;
 }
 
-HWND MainHwnd(MMDApp* app) {
-    return static_cast<HWND>(app->Hwnd()); // app+0xA06B8
-}
-
-// Shared tail of the morph-frame purge cases 226/228/231 (and the 225
-// variant): undo record, panel repaint, selection re-eval, dirty flag.
-void FramePurgeTail(MMDApp* app) {
-    mdl::ModelRecord* model = ActiveModel(app);
-    SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
-    PanelPaint(app);      // 0x414610
-    SelectionReeval(app); // 0x430510
-    app->SceneModified() = 1;
-}
-
-static void ClearMorphKey(mdl::MorphKey& key) {
+void ClearMorphKey(mdl::MorphKey& key) {
     key.frame = 0;
     key.previous = 0;
     key.next = 0;
@@ -235,9 +194,8 @@ static void ClearMorphKey(mdl::MorphKey& key) {
     key.allocated = 0;
 }
 
-static void ShiftMouthFrames(mdl::ModelRecord& model, std::int32_t offset) {
-    const auto morphCount = static_cast<std::int32_t>(model.morphCount);
-    for (std::uint16_t morph = 0; morph < morphCount; ++morph) {
+void ShiftMouthFrames(mdl::ModelRecord& model, std::int32_t offset) {
+    for (std::uint32_t morph = 0; morph < model.morphCount; ++morph) {
         if (model.morphs[morph].panel != mdl::MorphPanel::mouth)
             continue;
 
@@ -257,9 +215,8 @@ static void ShiftMouthFrames(mdl::ModelRecord& model, std::int32_t offset) {
     }
 }
 
-static void PurgeMorphFrames(mdl::ModelRecord& model, mdl::MorphPanel panel) {
-    const auto morphCount = static_cast<std::int32_t>(model.morphCount);
-    for (std::uint16_t morph = 0; morph < morphCount; ++morph) {
+void PurgeMorphFrames(mdl::ModelRecord& model, mdl::MorphPanel panel) {
+    for (std::uint32_t morph = 0; morph < model.morphCount; ++morph) {
         if (model.morphs[morph].panel != panel)
             continue;
 
@@ -272,14 +229,7 @@ static void PurgeMorphFrames(mdl::ModelRecord& model, mdl::MorphPanel panel) {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Dialog proc implementations - original VAs recorded.  All procs reach the
-// app state through the g_Block global (the original's `Block` at 0x54593C,
-// ebp of sub_47E8A0); every message returns 0 unless noted, exactly like
-// the original (no DefDlgProc anywhere).  The "owned-mode topmost" dance is
-// the original's SetWindowPos(hDlg, HWND_TOPMOST, 0,0,0,0, 3) gated on the
-// app+0xA0D38 owner-handle byte.
-// ---------------------------------------------------------------------------
+} // namespace
 
 void ApplyCameraFrameScaleAdd(MMDApp* app, HWND hDlg);          // VA 0x0043DAD0 (misc_dialogs.cpp)
 void BuildAccessoryOrderArray(MMDApp* app, int count);          // VA 0x00439C90
@@ -421,7 +371,7 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     char text[0x100];
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
-        const HWND main = MainHwnd(app);
+        const HWND main = app->MainWindow();
         GetWindowTextA(GetDlgItem(main, panel::kPlayStartFrameEdit), text, 8);
         PrefillEdit(hDlg, panel::kAviStartFrameEdit, text);
         GetWindowTextA(GetDlgItem(main, panel::kPlayStopFrameEdit), text, 8);
@@ -622,7 +572,7 @@ INT_PTR __stdcall AccessorySettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     char text[0x100];
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
-        const HWND main = MainHwnd(app);
+        const HWND main = app->MainWindow();
         g_accOrderCount = static_cast<int>(
             SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_GETCOUNT, 0, 0));
         app->DialogOrders().accessoryIndices.reset(
@@ -672,7 +622,7 @@ INT_PTR __stdcall AccessorySettingsDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             app->state.accessoryRenderSplitOrder =
                 ReadIntFromEdit(hDlg, panel::kAccessoryOrderEdit, 256);
             ApplyAccessorySettingsDialog(app, g_accOrderCount, hDlg);
-            const HWND main = MainHwnd(app);
+            const HWND main = app->MainWindow();
             SendMessageA(GetDlgItem(main, panel::kAccessoryCombo), CB_RESETCONTENT, 0, 0);
             for (int j = 0; j < g_accOrderCount; ++j) {
                 SendMessageA(GetDlgItem(hDlg, panel::kOrderListBox), LB_GETTEXT, j, (LPARAM)text);
@@ -872,7 +822,193 @@ LRESULT __stdcall GroundShadowColorEditSubclassProc(HWND hWnd, UINT uMsg, WPARAM
     return 0;
 }
 
-void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
+namespace {
+
+void OffsetRootBones(MMDApp& app) {
+    if (app.CameraMode())
+        return;
+    app.LetterKeyState(LetterKey::B) = 1;
+    app.state.enterKeyState = 1;
+    const int dialog =
+        app.EnglishUI() ? MDS_DLG_CENTER_POSITION_BIAS_EN : MDS_DLG_CENTER_POSITION_BIAS_JP;
+    if (DialogBoxParamA(static_cast<HINSTANCE>(app.HInstance()), MAKEINTRESOURCEA(dialog),
+                        app.MainWindow(), ModelOffsetDlgProc, 0) == IDCANCEL)
+        return;
+
+    auto* model = app.SelectedModel();
+    if (!model)
+        return;
+    SnapshotSelectedKeysForUndo(model, app.CurrentFrame());
+    for (std::uint32_t slot = 0; slot < mdl::kBoneKeyCapacity; ++slot) {
+        auto& key = model->boneKeys[slot];
+        if (!key.allocated)
+            continue;
+        const auto bone =
+            mdl::TrackRoot(model->boneKeys, slot, model->boneCount, mdl::kBoneKeyCapacity);
+        if (bone >= model->boneCount || model->boneTable[bone].parent != -1)
+            continue;
+        key.position[0] += app.state.modelOffsetX;
+        key.position[1] += app.state.modelOffsetY;
+        key.position[2] += app.state.modelOffsetZ;
+    }
+    RefreshFrameSelection(app);
+    SeekModelFrame(*model, app.CurrentFrame(), app.PlaybackPhysicsMode());
+    app.SceneModified() = 1;
+    app.PhysicsResetPending() = 1;
+}
+
+void DeleteMorphFrames(MMDApp& app, mdl::MorphPanel panel, const char* message,
+                       const char* japanese) {
+    if (app.CameraMode())
+        return;
+    app.state.enterKeyState = 1;
+    const char* caption = panel == mdl::MorphPanel::mouth ? kCaptionDelLipJp : kCaptionNewJp;
+    if (MessageBoxA(app.MainWindow(), app.EnglishUI() ? message : japanese,
+                    app.EnglishUI() ? "delete lip frame" : caption,
+                    MB_OKCANCEL | MB_TOPMOST) != IDOK)
+        return;
+    if (auto* model = app.SelectedModel()) {
+        PurgeMorphFrames(*model, panel);
+        RefreshMorphFrames(app, *model);
+    }
+}
+
+void RegisterBlinking(MMDApp& app) {
+    if (app.CameraMode())
+        return;
+    auto* model = app.SelectedModel();
+    if (!model)
+        return;
+    std::uint32_t blink = 0;
+    while (blink < model->morphCount && std::memcmp(model->morphs[blink].name, kNameMabataki, 9))
+        ++blink;
+    app.state.enterKeyState = 1;
+    if (blink == model->morphCount) {
+        MessageBoxA(app.MainWindow(),
+                    app.EnglishUI() ? "You cannot register blinking because this model has "
+                                      "not facial motion of 'blink'."
+                                    : kMsgNoBlinkMorphJp,
+                    app.EnglishUI() ? "randomly register blinking" : kCaptionRegBlinkJp,
+                    MB_TOPMOST);
+        return;
+    }
+    const int dialog =
+        app.EnglishUI() ? MDS_DLG_REGISTER_BLINKING_EN : MDS_DLG_REGISTER_BLINKING_JP;
+    if (DialogBoxParamA(static_cast<HINSTANCE>(app.HInstance()), MAKEINTRESOURCEA(dialog),
+                        app.MainWindow(), BlinkRegisterDlgProc, 0) == IDCANCEL)
+        return;
+
+    model = app.SelectedModel();
+    if (!model || blink >= model->morphCount)
+        return;
+    const auto registerKey = [&](std::uint32_t frame, float weight) {
+        model->morphs[blink].value = weight;
+        RegisterMorphKeyCurrent(model, blink, frame);
+    };
+    auto frame = static_cast<std::uint32_t>(app.BlinkStartFrame());
+    int count = 0;
+    while (frame < static_cast<std::uint32_t>(app.BlinkEndFrame())) {
+        const int interval = std::rand() * 230 / RAND_MAX;
+        const auto phase = static_cast<std::int8_t>(app.state.blinkPhase);
+        if (interval < 90 && phase <= 0) {
+            frame += 7;
+            app.state.blinkPhase = 3;
+        } else if (interval > 50) {
+            frame += interval;
+            app.state.blinkPhase = static_cast<std::uint8_t>(phase - 1);
+        } else {
+            continue;
+        }
+        registerKey(frame, 0.0f);
+        registerKey(frame + 2, 1.0f);
+        registerKey(frame + 3, 1.0f);
+        registerKey(frame + 6, 0.0f);
+        ++count;
+    }
+    if (app.LastRegisteredFrame() < model->maxFrame)
+        app.LastRegisteredFrame() = model->maxFrame;
+    app.state.enterKeyState = 1;
+    char text[256];
+    sprintf_s(text, app.EnglishUI() ? "%d blinking is registerd" : kFmtBlinksAddedJp, count);
+    MessageBoxA(app.MainWindow(), text, app.EnglishUI() ? "register blinking" : kCaptionBlinkCntJp,
+                MB_TOPMOST);
+    app.SceneModified() = 1;
+}
+
+void RegisterAllMorphFrames(MMDApp& app) {
+    if (app.CameraMode())
+        return;
+    auto* model = app.SelectedModel();
+    if (!model)
+        return;
+    app.SceneModified() = 1;
+    mdl::ClearModelKeySelection(*model);
+    for (std::uint32_t i = 0; i < model->morphCount; ++i) {
+        RegisterMorphKeyCurrent(model, i, app.CurrentFrame());
+        if (app.LastRegisteredFrame() < model->maxFrame)
+            app.LastRegisteredFrame() = model->maxFrame;
+    }
+    RefreshMorphFrames(app, *model);
+}
+
+void ResetMorphWeights(MMDApp& app) {
+    if (app.CameraMode())
+        return;
+    auto* model = app.SelectedModel();
+    if (!model)
+        return;
+    if (model->morphs) {
+        for (std::uint32_t i = 0; i < model->morphCount; ++i)
+            model->morphs[i].value = 0.0f;
+    }
+    for (const auto& row : panel::kMorphRows)
+        SetDlgItemTextA(app.MainWindow(), row.weight.edit, "0.00000");
+    for (const auto& row : panel::kMorphRows)
+        SendDlgItemMessageA(app.MainWindow(), row.weight.slider, TBM_SETPOS, TRUE, 0);
+}
+
+void PasteToDifferentTarget(MMDApp& app) {
+    app.LetterKeyState(LetterKey::F) = 1;
+    const bool accessory = app.CameraMode() != 0;
+    const auto& copied = app.ClipboardCounts();
+    if (accessory ? !copied.accessories : !copied.bones)
+        return;
+
+    const char* message = accessory ? kMsgPasteAccJp : kMsgPasteBoneJp;
+    if (app.EnglishUI()) {
+        message = accessory ? "Trying to paste accessary flame data to difference accessary\n"
+                              "which is selected for manipulate.\n\nAre you ok?"
+                            : "Trying to paste flame data to difference bone\n"
+                              "which is selected for manipulate.\n\nAre you ok?";
+    }
+    const char* caption = app.EnglishUI() ? "paste to difference flame" : kCaptionPasteJp;
+    const UINT flags = app.FloatingWindow() ? MB_TOPMOST : 0;
+    if (MessageBoxA(app.MainWindow(), message, caption, MB_OKCANCEL | flags) != IDOK)
+        return;
+
+    if (accessory) {
+        if (!app.AccessorySlot(app.SelectedAccessorySlot())) {
+            MessageBoxA(app.MainWindow(),
+                        app.EnglishUI() ? "Please select accessary." : kMsgSelectAccJp, caption,
+                        flags);
+            return;
+        }
+    } else {
+        const auto* model = app.SelectedModel();
+        if (!model || model->selectedBone == -1) {
+            MessageBoxA(app.MainWindow(),
+                        app.EnglishUI() ? "Please select bone." : kMsgSelectBoneJp, caption, flags);
+            return;
+        }
+    }
+    PasteKeyframesToSelectedTarget(&app, app.MainWindow());
+}
+
+} // namespace
+
+bool CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
+    const auto instance = static_cast<HINSTANCE>(app->HInstance());
+    const bool english = app->EnglishUI() != 0;
     switch (id) {
     case MDS_CMD_EXIT:
         app->LetterKeyState(LetterKey::X) = 1;
@@ -888,7 +1024,7 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
 #else
         constexpr auto arch = "(DirectX9 Version)";
 #endif
-        const char* author = app->EnglishUI() ? "Yu Higuchi" : "\x94\xF3\x8C\xFB\x97\x44";
+        const char* author = english ? "Yu Higuchi" : "\x94\xF3\x8C\xFB\x97\x44";
         sprintf_s(text, "MikuDanceStudio Ver.%s\n  %s\n\nprogrammed by %s", kVersion, arch, author);
         const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : hwnd;
         MessageBoxA(owner, text, "About", MB_OK);
@@ -928,192 +1064,55 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
     case MDS_CMD_SAVE_MOTION:
         files::SaveMotion(*app);
         break;
-    case MDS_CMD_TOGGLE_INFORMATION: {
-        app->LetterKeyState(LetterKey::D) = 1;
-        ToggleInformation(*app);
-        const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : hwnd;
-        CheckDlgButton(owner, panel::kInfoCheckbox, app->FpsOverlayEnabled());
-        break;
-    }
     case MDS_CMD_LOAD_BACKGROUND_VIDEO:
         app->LetterKeyState(LetterKey::L) = 1;
         app->state.enterKeyState = 1;
         files::Open(*app, files::Type::Video);
         break;
-    case MDS_CMD_TOGGLE_MODEL_TRANSPARENCY: {
-        auto& flag = app->state.characterTransparentMode;
-        flag = flag ? 0 : 1;
-        CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_MODEL_TRANSPARENCY,
-                      flag ? MF_CHECKED : MF_UNCHECKED);
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            mdl::ModelRecord* model = app->ModelSlot(slot);
-            if (model != nullptr)
-                model->displayState = flag;
-        }
+    case MDS_CMD_LOAD_BACKGROUND_IMAGE:
+        app->state.enterKeyState = 1;
+        files::Open(*app, files::Type::Picture);
         break;
-    }
-    case MDS_CMD_TOGGLE_COORDINATE_AXIS: {
-        ToggleCoordinateAxis(*app);
-        const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : hwnd;
-        CheckDlgButton(owner, panel::kCoordAxisCheckbox, app->GroundGridEnabled());
-        break;
-    }
-    case MDS_CMD_TOGGLE_BACKGROUND_VIDEO: {
-        auto& flag = app->state.aviBackgroundEnabled;
-        if (flag == 1) {
-            flag = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, MF_UNCHECKED);
-        } else if (app->state.aviStream != 0) {
-            flag = 1;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_BACKGROUND_VIDEO, MF_CHECKED);
-        }
-        break;
-    }
-    case MDS_CMD_SELECT_ALL_BONE_FRAMES:
-        SelectFrameGroup(app, FrameGroup::Bone);
-        break;
-    case MDS_CMD_SELECT_ALL_DISPLAY_FRAMES:
-        SelectFrameGroup(app, FrameGroup::Display);
-        break;
-    case MDS_CMD_SELECT_ALL_MORPH_FRAMES:
-        SelectFrameGroup(app, FrameGroup::Morph);
-        break;
-    // ------------------------------------------------------------------
-    // 212 (0x0047E90A): screen-size dialog.  DialogBoxParamA template
-    // 0x28D (EN) / 0x25F (JP), proc sub_40ECE0 which stores the typed
-    // width/height into app+0xA08D4/0xA08D8 and returns 1 (OK) / 2
-    // (cancel).  On OK the whole model/render chain is re-initialised.
-    // ------------------------------------------------------------------
     case MDS_CMD_SCREEN_SIZE: {
-        app->state.enterKeyState = 1; // 0xBC
-        const std::intptr_t result =
-            DialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()), // this+0 hInstance
-                            MAKEINTRESOURCEA(app->EnglishUI() != 0 ? MDS_DLG_SCREEN_SIZE_EN
-                                                                   : MDS_DLG_SCREEN_SIZE_JP),
-                            MainHwnd(app), ScreenSizeDlgProc, 0);
-        if (result == IDCANCEL) { // IDCANCEL
-            break;
-        }
-        app->SceneModified() = 1;
-        RefreshMainWindowViewport(app); // model init
-        if (app->state.aviBackgroundEnabled == 1) {
-            AviBgOverlayRefresh(app); // AVI bg overlay
-        }
-        if (app->state.pictureBackgroundEnabled != 0) {
-            PicBgOverlayRefresh(app); // picture bg overlay
-        }
-        LayoutViewportPanels(app); // render ops
-        InvalidateRect(MainHwnd(app), nullptr, FALSE);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 219 (0x0048817E): model-offset dialog.  DialogBoxParamA template
-    // 0x28B (EN) / 0x258 (JP), proc sub_40EEF0 which stores three floats
-    // into app+0xA08E4/0xA08E8/0xA08EC.  On OK every existing root-bone
-    // frame of the active model gets the offset added to its stored
-    // position (+0x1C/+0x20/+0x24); PanelPaint + SelectionReeval +
-    // undo-record + dirty + undo-available flags follow.  The bone index
-    // for a frame is the key's `previous` link field; frames whose bone is not a root
-    // (parent != -1) are skipped; the parent chain is walked when the
-    // frame counter exceeds the bone count.
-    // ------------------------------------------------------------------
-    case MDS_CMD_CENTER_POSITION_BIAS: {
-        if (app->CameraMode() != 0) { // 0x2F8
-            break;
-        }
-        app->LetterKeyState(LetterKey::B) = 1;
         app->state.enterKeyState = 1;
         const std::intptr_t result = DialogBoxParamA(
-            static_cast<HINSTANCE>(app->HInstance()),
-            MAKEINTRESOURCEA(app->EnglishUI() != 0 ? MDS_DLG_CENTER_POSITION_BIAS_EN
-                                                   : MDS_DLG_CENTER_POSITION_BIAS_JP),
-            MainHwnd(app), ModelOffsetDlgProc, 0);
-        if (result == IDCANCEL) { // IDCANCEL
+            instance, MAKEINTRESOURCEA(english ? MDS_DLG_SCREEN_SIZE_EN : MDS_DLG_SCREEN_SIZE_JP),
+            hwnd, ScreenSizeDlgProc, 0);
+        if (result == IDCANCEL) {
             break;
         }
-        mdl::ModelRecord* model = ActiveModel(app);
-        SnapshotSelectedKeysForUndo(model, app->state.currentFrame);
-        std::int32_t frameIdx = 0; // ebx: counts frames (incl. skipped)
-        for (std::size_t frameIdx = 0; frameIdx < mdl::kBoneKeyCapacity; ++frameIdx) {
-            model = ActiveModel(app);
-            mdl::BoneKey* const keys = model->boneKeys;
-            mdl::BoneKey& key = keys[frameIdx];
-            if (key.allocated != 0) {
-                const std::int32_t boneCount = static_cast<std::int32_t>(model->boneCount);
-                std::int32_t bone = static_cast<std::int32_t>(frameIdx);
-                if (bone >= boneCount) {
-                    do {
-                        bone = static_cast<std::int32_t>(keys[bone].previous);
-                    } while (bone >= boneCount);
-                }
-                const mdl::BoneRecord* const bones = model->boneTable;
-                // root bone only (parent == -1); 0x48824B tests the
-                // RESOLVED bone (uVar22 after the previous-chain walk)
-                if (bones[bone].parent == -1) {
-                    key.position[0] += app->state.modelOffsetX;
-                    key.position[1] += app->state.modelOffsetY;
-                    key.position[2] += app->state.modelOffsetZ;
-                }
-            }
-        }
-        PanelPaint(app);      // 0x414610
-        SelectionReeval(app); // 0x430510
-        model = ActiveModel(app);
-        SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
         app->SceneModified() = 1;
-        app->PhysicsResetPending() = 1;
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 221 (0x0047FC97): model-panel display toggle.  Flips app+0x918 and
-    // the 0xDD menu checkmark.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_GROUND_SHADOW: {
-        app->LetterKeyState(LetterKey::S) = 1;
-        if (app->state.groundShadowEnabled != 0) {
-            app->state.groundShadowEnabled = 0;
-            CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_GROUND_SHADOW, MF_UNCHECKED);
-        } else {
-            app->state.groundShadowEnabled = 1;
-            CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_GROUND_SHADOW, MF_CHECKED);
+        RefreshMainWindowViewport(app);
+        if (app->state.aviBackgroundEnabled == 1) {
+            AviBgOverlayRefresh(app);
         }
+        if (app->state.pictureBackgroundEnabled != 0) {
+            PicBgOverlayRefresh(app);
+        }
+        LayoutViewportPanels(app);
+        InvalidateRect(hwnd, nullptr, FALSE);
         break;
     }
-
-    // ------------------------------------------------------------------
-    // 222 (0x0048835D): delete unused frames.  Clears the used flag of
-    // every model key, then walks the bone/morph/display key chains and
-    // marks an interior key when its pose, value or display state
-    // EQUALS both neighbours: each component test is
-    //   flag=1; fucompp; test $0x44; jnp keep-1; flag=0
-    // i.e. equal (C3 alone -> odd parity -> keep 1), unequal or unordered
-    // (NaN -> 0); all 14 per-component flags AND to 1 only for exact
-    // duplicates.  DeleteMarkedKeyframes then purges the marked frames and a MessageBox
-    // reports the count.
-    // ------------------------------------------------------------------
+    case MDS_CMD_CENTER_POSITION_BIAS:
+        OffsetRootBones(*app);
+        break;
     case MDS_CMD_DELETE_UNUSED_FRAMES: {
         app->LetterKeyState(LetterKey::D) = 1;
-        if (app->CameraMode() != 0)
+        if (app->CameraMode())
             break;
-        const std::int32_t deleted = mdl::MarkRedundantModelKeys(*ActiveModel(app));
+        auto* model = app->SelectedModel();
+        if (!model)
+            break;
+        const auto deleted = mdl::MarkRedundantModelKeys(*model);
 
-        // ---- purge marked frames and report --------------------------
-        DeleteMarkedKeyframes(app); // 0x4316B0
+        DeleteMarkedKeyframes(app);
         app->state.enterKeyState = 1;
-        char text[0x100];
-        if (app->EnglishUI() != 0) {
-            sprintf_s(text, 0x100, "%d point was deleted.", deleted);
-            MessageBoxA(MainHwnd(app), text, "delete unused frame", MB_TOPMOST);
-        } else {
-            sprintf_s(text, 0x100, kFmtPointsDeletedJp, deleted);
-            MessageBoxA(MainHwnd(app), text, kCaptionDelUnusedJp, MB_TOPMOST);
-        }
+        char text[256];
+        sprintf_s(text, english ? "%d point was deleted." : kFmtPointsDeletedJp, deleted);
+        MessageBoxA(hwnd, text, english ? "delete unused frame" : kCaptionDelUnusedJp, MB_TOPMOST);
         app->SceneModified() = 1;
         break;
     }
-
     case MDS_CMD_LOAD_LIP_SYNC:
         files::Open(*app, files::Type::LipSync);
         break;
@@ -1127,597 +1126,106 @@ void CmdFileMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         wcscpy_s(app->AviOutputPath(), _countof(path), path);
         app->state.enterKeyState = 1;
         const std::intptr_t r = DialogBoxParamA(
-            static_cast<HINSTANCE>(app->HInstance()),
-            MAKEINTRESOURCEA(app->EnglishUI() != 0 ? MDS_DLG_AVI_OUTPUT_EN : MDS_DLG_AVI_OUTPUT_JP),
-            MainHwnd(app), AviOutDlgProc, 0);
-        if (r == IDCANCEL) { // IDCANCEL
+            instance, MAKEINTRESOURCEA(english ? MDS_DLG_AVI_OUTPUT_EN : MDS_DLG_AVI_OUTPUT_JP),
+            hwnd, AviOutDlgProc, 0);
+        if (r == IDCANCEL) {
             break;
         }
         if (app->AviStereoOutput() != 0) {
-            StartAviRecordFullscreen(app); // 0x464760
+            StartAviRecordFullscreen(app);
         } else {
-            StartAviRecordWindow(app); // 0x45E820
+            StartAviRecordWindow(app);
         }
         break;
     }
-
-    // ------------------------------------------------------------------
-    // 225 (0x00488DDE): shift mouth frames.
-    // ------------------------------------------------------------------
     case MDS_CMD_SHIFT_MOUTH_FRAMES: {
-        if (app->CameraMode() != 0) { // 0x2F8
+        if (app->CameraMode() != 0) {
             break;
         }
         app->state.enterKeyState = 1;
-        const std::intptr_t r =
-            DialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
-                            MAKEINTRESOURCEA(app->EnglishUI() != 0 ? MDS_DLG_FRAME_SHIFT_EN
-                                                                   : MDS_DLG_FRAME_SHIFT_JP),
-                            MainHwnd(app), FrameShiftDlgProc, 0);
-        if (r == IDCANCEL) { // IDCANCEL
+        const std::intptr_t r = DialogBoxParamA(
+            instance, MAKEINTRESOURCEA(english ? MDS_DLG_FRAME_SHIFT_EN : MDS_DLG_FRAME_SHIFT_JP),
+            hwnd, FrameShiftDlgProc, 0);
+        if (r == IDCANCEL) {
             break;
         }
-        ShiftMouthFrames(*ActiveModel(app), app->MorphFrameShift());
-        FramePurgeTail(app);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 226 (0x00488BD4): delete all lip frames.  Confirmation MessageBox
-    // (EN "Trying to delete all lip frame...", JP) with MB_OKCANCEL +
-    // MB_TOPMOST, then clear the mouth panel and refresh the timeline.
-    // ------------------------------------------------------------------
-    case MDS_CMD_DELETE_MOUTH_FRAMES: {
-        if (app->CameraMode() != 0) { // 0x2F8
-            break;
-        }
-        app->state.enterKeyState = 1;
-        const int r =
-            MessageBoxA(MainHwnd(app),
-                        app->EnglishUI() != 0 ? "Trying to delete all lip frame.\n"
-                                                "You cannot undo this oparation.\n\nAre you OK?"
-                                              : kMsgDelLipJp,
-                        app->EnglishUI() != 0 ? "delete lip frame" : kCaptionDelLipJp,
-                        (MB_OKCANCEL | MB_TOPMOST));
-        if (r != IDOK) {
-            break;
-        }
-        PurgeMorphFrames(*ActiveModel(app), mdl::MorphPanel::mouth);
-        FramePurgeTail(app);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 227 (0x0048944B): randomly register blinking.  Searches the morph
-    // table for the 9-byte "まばたき" name; without it an error MessageBox
-    // is shown.  Otherwise the blink dialog (sub_40F1E0, tpl 0x290 EN /
-    // 0x269 JP) supplies the frame range app+0xA08F8..0xA08FC; for each
-    // accepted random step a blink sequence of 4 keyframes
-    // (value 0/1/1/0 at frame, +2, +3, +6) is registered on the blink
-    // morph via RegisterMorphKeyCurrent, using the app+0x9EB7F blink-phase byte.
-    // ------------------------------------------------------------------
-    case MDS_CMD_REGISTER_BLINKING: {
-        if (app->CameraMode() != 0) { // 0x2F8
-            break;
-        }
-        mdl::ModelRecord* model = ActiveModel(app);
-        const std::int32_t morphCount = static_cast<std::int32_t>(model->morphCount);
-        std::int32_t blinkMorph = -1; // ebx = (uint16) search index
-        if (morphCount > 0) {
-            const mdl::MorphRecord* const morphs = model->morphs;
-            for (std::uint16_t m = 0; static_cast<std::int32_t>(m) < morphCount; ++m) {
-                if (memcmp(morphs[m].name, kNameMabataki, 9) == 0) {
-                    blinkMorph = m;
-                    break;
-                }
-            }
-        }
-        if (blinkMorph < 0) {
-            app->state.enterKeyState = 1;
-            MessageBoxA(MainHwnd(app),
-                        app->EnglishUI() != 0
-                            ? "You cannot register blinking because this model has "
-                              "not facial motion of 'blink'."
-                            : kMsgNoBlinkMorphJp,
-                        app->EnglishUI() != 0 ? "randomly register blinking" : kCaptionRegBlinkJp,
-                        MB_TOPMOST);
-            break;
-        }
-        app->state.enterKeyState = 1;
-        const std::intptr_t r =
-            DialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
-                            MAKEINTRESOURCEA(app->EnglishUI() != 0 ? MDS_DLG_REGISTER_BLINKING_EN
-                                                                   : MDS_DLG_REGISTER_BLINKING_JP),
-                            MainHwnd(app), BlinkRegisterDlgProc, 0);
-        if (r == IDCANCEL) { // IDCANCEL
-            break;
-        }
-        auto frame = static_cast<std::uint32_t>(app->BlinkStartFrame());
-        std::int32_t count = 0;
-        while (frame < static_cast<std::uint32_t>(app->BlinkEndFrame())) {
-            const int interval = std::rand() * 230 / RAND_MAX;
-            const std::int8_t phase = static_cast<std::int8_t>(app->state.blinkPhase);
-            bool registerKeys = false;
-            if (interval < 90 && phase <= 0) {
-                frame += 7;
-                app->state.blinkPhase = 3;
-                registerKeys = true;
-            } else if (interval > 50) {
-                frame += interval;
-                app->state.blinkPhase = static_cast<std::uint8_t>(phase - 1);
-                registerKeys = true;
-            }
-            if (registerKeys) {
-                model = ActiveModel(app);
-                model->morphs[blinkMorph].value = 0.0f;
-                RegisterMorphKeyCurrent(model, blinkMorph, frame);
-                model = ActiveModel(app);
-                model->morphs[blinkMorph].value = 1.0f;
-                RegisterMorphKeyCurrent(model, blinkMorph, frame + 2);
-                model = ActiveModel(app);
-                model->morphs[blinkMorph].value = 1.0f;
-                RegisterMorphKeyCurrent(model, blinkMorph, frame + 3);
-                model = ActiveModel(app);
-                model->morphs[blinkMorph].value = 0.0f;
-                RegisterMorphKeyCurrent(model, blinkMorph, frame + 6);
-                ++count;
-            }
-        }
-        model = ActiveModel(app);
-        if (app->LastRegisteredFrame() < model->maxFrame) {
-            app->LastRegisteredFrame() = model->maxFrame;
-        }
-        app->state.enterKeyState = 1;
-        char text[0x100];
-        if (app->EnglishUI() != 0) {
-            sprintf_s(text, 0x100, "%d blinking is registerd", count);
-            MessageBoxA(MainHwnd(app), text, "register blinking", MB_TOPMOST);
-        } else {
-            sprintf_s(text, 0x100, kFmtBlinksAddedJp, count);
-            MessageBoxA(MainHwnd(app), text, kCaptionBlinkCntJp, MB_TOPMOST);
-        }
-        app->SceneModified() = 1;
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 228 (0x004890A7): delete all eye frames.
-    // ------------------------------------------------------------------
-    case MDS_CMD_DELETE_EYE_FRAMES: {
-        if (app->CameraMode() != 0) { // 0x2F8
-            break;
-        }
-        app->state.enterKeyState = 1;
-        const int r = MessageBoxA(
-            MainHwnd(app),
-            app->EnglishUI() != 0 ? "Trying to delete all eyes frame.\n"
-                                    "You cannot undo this oparation.\n\nAre you OK?"
-                                  : kMsgDelEyesJp,
-            app->EnglishUI() != 0 ? "delete lip frame" : kCaptionNewJp, (MB_OKCANCEL | MB_TOPMOST));
-        if (r != IDOK) {
-            break;
-        }
-        PurgeMorphFrames(*ActiveModel(app), mdl::MorphPanel::eye);
-        FramePurgeTail(app);
-        break;
-    }
-
-    case MDS_CMD_PASTE_AT_DIFFERENT_FRAME: {
-        app->LetterKeyState(LetterKey::F) = 1;
-        const bool isAcc = app->CameraMode() != 0;
-        const auto& clipboardCounts = app->ClipboardCounts();
-        if (isAcc ? clipboardCounts.accessories == 0 : clipboardCounts.bones == 0) {
-            break;
-        }
-        const char* msg = app->EnglishUI() != 0 ? (isAcc ? "Trying to paste accessary flame data "
-                                                           "to difference accessary\nwhich is "
-                                                           "selected for manipulate.\n\nAre you ok?"
-                                                         : "Trying to paste flame data to "
-                                                           "difference bone\nwhich is selected "
-                                                           "for manipulate.\n\nAre you ok?")
-                                                : (isAcc ? kMsgPasteAccJp : kMsgPasteBoneJp);
-        const char* cap = app->EnglishUI() != 0 ? "paste to difference flame" : kCaptionPasteJp;
-        const std::uint32_t flags =
-            app->state.floatingWindow != 0 ? (MB_OKCANCEL | MB_TOPMOST) : MB_OKCANCEL;
-        if (MessageBoxA(MainHwnd(app), msg, cap, flags) != IDOK) {
-            break;
-        }
-        if (!isAcc) {
-            const auto* model = ActiveModel(app);
-            if (!model || model->selectedBone == -1) {
-                MessageBoxA(MainHwnd(app),
-                            app->EnglishUI() != 0 ? "Please select bone." : kMsgSelectBoneJp, cap,
-                            app->state.floatingWindow != 0 ? MB_TOPMOST : MB_OK);
-                break;
-            }
-        } else if (!app->AccessorySlot(app->SelectedAccessorySlot())) {
-            MessageBoxA(MainHwnd(app),
-                        app->EnglishUI() != 0 ? "Please select accessary." : kMsgSelectAccJp, cap,
-                        app->state.floatingWindow != 0 ? MB_TOPMOST : MB_OK);
-            break;
-        }
-        PasteKeyframesToSelectedTarget(app, MainHwnd(app));
-        break;
-    }
-
-    case MDS_CMD_REGISTER_ALL_MORPH_FRAMES: {
-        if (app->CameraMode())
-            break;
-        auto* model = app->SelectedModel();
-        if (!model)
-            break;
-        app->SceneModified() = 1;
-        mdl::ClearModelKeySelection(*model);
-        for (std::uint32_t i = 0; i < model->morphCount; ++i) {
-            RegisterMorphKeyCurrent(model, static_cast<int>(i), app->CurrentFrame());
-            if (app->LastRegisteredFrame() < model->maxFrame)
-                app->LastRegisteredFrame() = model->maxFrame;
-        }
-        SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
-        PanelPaint(app);      // 0x414610
-        SelectionReeval(app); // 0x430510
-        app->SceneModified() = 1;
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 230 (0x0048DACB): reset morph weights (0xE6).  Gate app+0x2F8; when
-    // the morph table (model+0x26C4) exists and the morph count
-    // (model+0x2D80) is positive, every morph's weight float (+0x30,
-    // 0x88 stride) is zeroed (model re-derived per step); then the panel
-    // morph controls reset: the four weight edits 0x1FA/0x1FF/0x204/0x209
-    // get "0.00000" and the four sliders 0x1F9/0x1FE/0x203/0x208 get
-    // position 0 (TBM_SETPOS redraw, lParam 0).  No dirty flag, no
-    // repaint - the case ends here (0x48DACB..0x48DBFA).
-    // ------------------------------------------------------------------
-    case MDS_CMD_RESET_MORPHS: {
-        if (app->CameraMode() != 0) { // 0x2F8
-            break;
-        }
-        mdl::ModelRecord* model = ActiveModel(app);
-        const std::int32_t morphCount = static_cast<std::int32_t>(model->morphCount);
-        if (model->morphs != nullptr && morphCount > 0) {
-            for (std::int32_t i = 0; i < morphCount; ++i) {
-                model = ActiveModel(app);
-                model->morphs[i].value = 0.0f;
-            }
-        }
-        const HWND main = MainHwnd(app);
-        SetWindowTextA(GetDlgItem(main, panel::kMorphEdit0), "0.00000");
-        SetWindowTextA(GetDlgItem(main, panel::kMorphEdit1), "0.00000");
-        SetWindowTextA(GetDlgItem(main, panel::kMorphEdit2), "0.00000");
-        SetWindowTextA(GetDlgItem(main, panel::kMorphEdit3), "0.00000");
-        SendMessageA(GetDlgItem(main, panel::kMorphSlider0), TBM_SETPOS, 1, 0);
-        SendMessageA(GetDlgItem(main, panel::kMorphSlider1), TBM_SETPOS, 1, 0);
-        SendMessageA(GetDlgItem(main, panel::kMorphSlider2), TBM_SETPOS, 1, 0);
-        SendMessageA(GetDlgItem(main, panel::kMorphSlider3), TBM_SETPOS, 1, 0);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 231 (0x00489279): delete all eyebrow frames.
-    // ------------------------------------------------------------------
-    case MDS_CMD_DELETE_EYEBROW_FRAMES: {
-        if (app->CameraMode() != 0) { // 0x2F8
-            break;
-        }
-        app->state.enterKeyState = 1;
-        const int r = MessageBoxA(
-            MainHwnd(app),
-            app->EnglishUI() != 0 ? "Trying to delete all eyebrow frame.\n"
-                                    "You cannot undo this oparation.\n\nAre you OK?"
-                                  : kMsgDelEyebrowJp,
-            app->EnglishUI() != 0 ? "delete lip frame" : kCaptionNewJp, (MB_OKCANCEL | MB_TOPMOST));
-        if (r != IDOK) {
-            break;
-        }
-        PurgeMorphFrames(*ActiveModel(app), mdl::MorphPanel::eyebrow);
-        FramePurgeTail(app);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 233 (0x004873DB): accessory-bone display toggle.  app+0x9E428 byte
-    // + menu checkmark on 0xE9; enabling is gated on app+0x9E42C != 0.
-    // ------------------------------------------------------------------
-    // ------------------------------------------------------------------
-    // 247 (0x00489E10): undo on/off toggle.  app+0x9ED98 byte + 0xF7 menu
-    // checkmark + the 0x217 checkbox (BM_SETCHECK); on enable the camera
-    // floats app+0x308/0x30C are cleared and the reload chain runs
-    // (ReloadModels, RefreshLightPanel, RefreshSelfShadowPanel, ApplyGravityTrack, per-accessory
-    // ApplyAccessoryTrack, SyncAccessoryEditPanel, then PostModelReload when app+0x2F8 is clear;
-    // the off path additionally gates on app+0xA0430 == slot index),
-    // finishing with PostViewRefresh + InvalidateSelectionReadouts.
-    // ------------------------------------------------------------------
-    case MDS_CMD_TOGGLE_CAMERA_TRACKING: {
-        app->LetterKeyState(LetterKey::C) = 1;
-        if (app->state.followCameraEnabled == 0) {
-            // ---- enable undo ----
-            app->state.followCameraEnabled = 1;
-            app->ViewOffsetX() = 0.0f;
-            app->ViewOffsetY() = 0.0f;
-            CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_CAMERA_TRACKING, MF_CHECKED);
-            SendMessageA(GetDlgItem(MainHwnd(app), panel::kFollowCameraCheckbox), BM_SETCHECK, 1,
-                         0);
-            RefreshGlobalTracks(app);
-            if (app->CameraMode() == 0) { // 0x2F8
-                app->CameraAttachmentTransformSuppressed() = 0;
-                PostModelReload(app); // 0x41A650
-            }
-            // 0x489F4F/0x489F56: the shared tail runs for BOTH branches.
-            PostViewRefresh(app);             // 0x40D130
-            InvalidateSelectionReadouts(app); // 0x40D070
-        } else {
-            // ---- disable undo ----
-            app->state.followCameraEnabled = 0;
-            CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_CAMERA_TRACKING, MF_UNCHECKED);
-            SendMessageA(GetDlgItem(MainHwnd(app), panel::kFollowCameraCheckbox), BM_SETCHECK, 0,
-                         0);
-            if (app->CameraMode() != 0) {         // 0x2F8
-                PostViewRefresh(app);             // 0x40D130
-                InvalidateSelectionReadouts(app); // 0x40D070
-                break;
-            }
-            const std::int32_t cam = app->CameraParentModel();
-            if (cam != app->SelectedModelSlot() || cam < 0) {
-                PostViewRefresh(app);
-                InvalidateSelectionReadouts(app);
-                break;
-            }
-            app->CameraAttachmentTransformSuppressed() = 0;
-            PostModelReload(app);             // 0x41A650
-            PostViewRefresh(app);             // 0x40D130
-            InvalidateSelectionReadouts(app); // 0x40D070
+        if (auto* model = app->SelectedModel()) {
+            ShiftMouthFrames(*model, app->MorphFrameShift());
+            RefreshMorphFrames(*app, *model);
         }
         break;
     }
-
-    case MDS_CMD_LOAD_BACKGROUND_IMAGE:
-        app->state.enterKeyState = 1;
-        files::Open(*app, files::Type::Picture);
+    case MDS_CMD_DELETE_MOUTH_FRAMES:
+        DeleteMorphFrames(
+            *app, mdl::MorphPanel::mouth,
+            "Trying to delete all lip frame.\nYou cannot undo this oparation.\n\nAre you OK?",
+            kMsgDelLipJp);
         break;
-
-    case MDS_CMD_TOGGLE_BACKGROUND_IMAGE: {
-        app->LetterKeyState(LetterKey::P) = 1;
-        if (app->state.pictureBackgroundEnabled != 0) {
-            app->state.pictureBackgroundEnabled = 0;
-            CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_BACKGROUND_IMAGE, MF_UNCHECKED);
-            break;
-        }
-        if (app->PictureBackgroundTexture() == 0) {
-            break;
-        }
-        app->state.pictureBackgroundEnabled = 1;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_TOGGLE_BACKGROUND_IMAGE, MF_CHECKED);
+    case MDS_CMD_DELETE_EYE_FRAMES:
+        DeleteMorphFrames(
+            *app, mdl::MorphPanel::eye,
+            "Trying to delete all eyes frame.\nYou cannot undo this oparation.\n\nAre you OK?",
+            kMsgDelEyesJp);
         break;
-    }
-
-    // ------------------------------------------------------------------
-    // 234 / 235 / 236 (0x0048801B / 0x00488071 / 0x004880C7): FPS-cap
-    // radios.  Store the cap float into app+0xA08E0 (kFloatFpslimit) and
-    // flip the 0xEA / 0xEB / 0xEC menu checks (unchecked 0, checked 8).
-    // ------------------------------------------------------------------
-    case MDS_CMD_FPS_UNLIMITED: // 0xEA: no cap (1000.0 = flt_52FCE8)
-        app->state.fpsLimit = 1000.0f;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_30, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_60, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_UNLIMITED, MF_CHECKED);
+    case MDS_CMD_DELETE_EYEBROW_FRAMES:
+        DeleteMorphFrames(
+            *app, mdl::MorphPanel::eyebrow,
+            "Trying to delete all eyebrow frame.\nYou cannot undo this oparation.\n\nAre you OK?",
+            kMsgDelEyebrowJp);
         break;
-
-    case MDS_CMD_FPS_30: // 0xEB: 30 fps (flt_52997C)
-        app->state.fpsLimit = 30.0f;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_UNLIMITED, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_60, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_30, MF_CHECKED);
+    case MDS_CMD_REGISTER_BLINKING:
+        RegisterBlinking(*app);
         break;
-
-    case MDS_CMD_FPS_60: // 0xEC: 60 fps (flt_52A1E0)
-        app->state.fpsLimit = 60.0f;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_30, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_UNLIMITED, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_FPS_60, MF_CHECKED);
+    case MDS_CMD_REGISTER_ALL_MORPH_FRAMES:
+        RegisterAllMorphFrames(*app);
         break;
-
-    // ------------------------------------------------------------------
-    // 242 (0x0048811D): camera-frame multiply dialog.  NOTE the gate is
-    // inverted: it only opens when app+0x2F8 (kByteOptflag0) is NON-zero.
-    // DialogBoxParamA with proc sub_44D2D0, template 0x291 (EN) / 0x26F
-    // (JP); the result is discarded.
-    // ------------------------------------------------------------------
+    case MDS_CMD_RESET_MORPHS:
+        ResetMorphWeights(*app);
+        break;
+    case MDS_CMD_PASTE_AT_DIFFERENT_FRAME:
+        PasteToDifferentTarget(*app);
+        break;
     case MDS_CMD_MULTIPLY_CAMERA_FRAMES: {
         app->LetterKeyState(LetterKey::G) = 1;
-        if (app->CameraMode() == 0) { // 0x2F8
+        if (app->CameraMode() == 0) {
             break;
         }
         app->state.enterKeyState = 1;
-        DialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
-                        MAKEINTRESOURCEA(app->EnglishUI() != 0 ? MDS_DLG_CAMERA_FRAME_MULTIPLY_EN
-                                                               : MDS_DLG_CAMERA_FRAME_MULTIPLY_JP),
-                        MainHwnd(app), CameraFrameMultiplyDlgProc, 0);
+        DialogBoxParamA(instance,
+                        MAKEINTRESOURCEA(english ? MDS_DLG_CAMERA_FRAME_MULTIPLY_EN
+                                                 : MDS_DLG_CAMERA_FRAME_MULTIPLY_JP),
+                        hwnd, CameraFrameMultiplyDlgProc, 0);
         break;
     }
-
-    // ------------------------------------------------------------------
-    // 237 / 238 / 239 / 240 / 241 (0x00483339 / 0x0048338D / 0x004833DA /
-    // 0x00483427 / 0x00483474): select all frames of one family.  Each
-    // family table is walked with its stride and used-flag offset; a frame
-    // is selected when its record is used (frame number dword != 0) or it
-    // is the very first record of the walk (esi counter == 0 - the "frame
-    // 0 always selected" quirk).  Table pointers: app+0x374 (bone, 0x54
-    // stride, flag +0x48), app+0x378 (morph, 0x28, +0x24), app+0x37C
-    // (camera/light, 0x18, +0x14), app+0x380 (accessory, 0x24, +0x21) and
-    // the 255 tables at app+0x384 (0x3C, +0x18).
-    // ------------------------------------------------------------------
-    case MDS_CMD_SELECT_ALL_CAMERA_FRAMES: { // 0xED: bone frames
-        app->LetterKeyState(LetterKey::C) = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->CameraKeys();
-        for (std::size_t key = 0; key < mdl::kTimelineKeyCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
-        }
-        PanelPaint(app);      // 0x414610
-        SelectionReeval(app); // 0x430510
-        break;
-    }
-
-    case MDS_CMD_SELECT_ALL_LIGHT_FRAMES: { // 0xEE: morph frames
-        app->LetterKeyState(LetterKey::L) = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->LightKeys();
-        for (std::size_t key = 0; key < mdl::kTimelineKeyCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
-        }
-        PanelPaint(app);
-        break;
-    }
-
-    case MDS_CMD_SELECT_ALL_SELF_SHADOW_FRAMES: { // 0xEF: camera/light frames
-        app->LetterKeyState(LetterKey::S) = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->ShadowKeys();
-        for (std::size_t key = 0; key < mdl::kTimelineKeyCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
-        }
-        PanelPaint(app);
-        break;
-    }
-
-    case MDS_CMD_SELECT_ALL_GRAVITY_FRAMES: { // 0xF0: accessory frames
-        app->LetterKeyState(LetterKey::V) = 1;
-        std::int32_t esi = 0;
-        auto* frames = app->GravityKeys();
-        for (std::size_t key = 0; key < mdl::kTimelineKeyCapacity; ++key) {
-            frames[key].selected = 0;
-            const bool used = frames[key].frame != 0;
-            if (used || esi == 0) {
-                frames[key].selected = 1;
-            }
-            ++esi;
-        }
-        PanelPaint(app);
-        break;
-    }
-
-    case MDS_CMD_SELECT_ALL_ACCESSORY_FRAMES: { // 0xF1: all 255 accessory frame tables
-        app->LetterKeyState(LetterKey::A) = 1;
-        for (int tbl = 0; tbl < mdl::kAccessorySlotCount; ++tbl) {
-            mdl::AccessoryKey* frames = app->AccessoryKeys(tbl);
-            std::int32_t esi = 0; // iVar18 resets PER TABLE (0x4834E4)
-            for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-                frames[i].selected = 0;
-                const bool used = frames[i].frame != 0;
-                if (used || esi == 0) {
-                    frames[i].selected = 1;
-                }
-                ++esi;
-            }
-        }
-        PanelPaint(app);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 243 / 244 / 245 / 246 (0x00489760 / 0x004897CE / 0x00489835 /
-    // 0x0048989C): panel-mode radios.  app+0x9EB84 stores the mode
-    // (0..3), the corresponding 0xF3..0xF6 menu item gets the checkmark
-    // (8), the other three are cleared (0).
-    // ------------------------------------------------------------------
-    case MDS_CMD_SCREEN_CAPTURE_OFF: { // 0xF3
-        app->LetterKeyState(LetterKey::V) = 1;
-        app->CaptureMode() = ScreenCaptureMode::Disabled;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_OFF, MF_CHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_1, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_2, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_3, MF_UNCHECKED);
-        break;
-    }
-
-    case MDS_CMD_SCREEN_CAPTURE_MODE_1: { // 0xF4
-        app->CaptureMode() = ScreenCaptureMode::FullFrame;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_OFF, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_1, MF_CHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_2, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_3, MF_UNCHECKED);
-        break;
-    }
-
-    case MDS_CMD_SCREEN_CAPTURE_MODE_2: { // 0xF5
-        app->CaptureMode() = ScreenCaptureMode::CropFourByThree;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_OFF, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_1, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_2, MF_CHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_3, MF_UNCHECKED);
-        break;
-    }
-
-    case MDS_CMD_SCREEN_CAPTURE_MODE_3: { // 0xF6
-        app->LetterKeyState(LetterKey::B) = 1;
-        app->CaptureMode() = ScreenCaptureMode::BackgroundRefresh;
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_OFF, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_1, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_2, MF_UNCHECKED);
-        CheckMenuItem(GetMenu(MainHwnd(app)), MDS_CMD_SCREEN_CAPTURE_MODE_3, MF_CHECKED);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 248 (0x00489F5B): open the modeless dialog (proc sub_42DFF0,
-    // template 0x292 EN / 0x270 JP), stored into app+0xA0B14, shown with
-    // SW_SHOW and updated.  When it is already open the case falls into
-    // the (no-op) default handler.
-    // ------------------------------------------------------------------
     case MDS_CMD_GROUND_SHADOW_COLOR: {
         app->LetterKeyState(LetterKey::X) = 1;
         if (app->GroundShadowColorDialog() != 0) {
-            break; // def_47E903 (no-op for this id)
+            break;
         }
-        HWND dlg = CreateDialogParamA(static_cast<HINSTANCE>(app->HInstance()),
-                                      MAKEINTRESOURCEA(app->EnglishUI() != 0
-                                                           ? MDS_DLG_GROUND_SHADOW_COLOR_EN
-                                                           : MDS_DLG_GROUND_SHADOW_COLOR_JP),
-                                      MainHwnd(app), GroundShadowColorDlgProc, 0);
+        HWND dlg = CreateDialogParamA(instance,
+                                      MAKEINTRESOURCEA(english ? MDS_DLG_GROUND_SHADOW_COLOR_EN
+                                                               : MDS_DLG_GROUND_SHADOW_COLOR_JP),
+                                      hwnd, GroundShadowColorDlgProc, 0);
         app->GroundShadowColorDialog() = dlg;
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 249 (0x0048A03B): modal dialog (proc sub_44CA40, template 0x293 EN /
-    // 0x273 JP); a cancel result falls through to the no-op default.
-    // ------------------------------------------------------------------
     case MDS_CMD_ACCESSORY_SETTINGS: {
         app->LetterKeyState(LetterKey::S) = 1;
         app->state.enterKeyState = 1;
-        const std::intptr_t r =
-            DialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
-                            MAKEINTRESOURCEA(app->EnglishUI() != 0 ? MDS_DLG_ACCESSORY_ORDER_EN
-                                                                   : MDS_DLG_ACCESSORY_ORDER_JP),
-                            MainHwnd(app), AccessorySettingsDlgProc, 0);
-        if (r == IDCANCEL) { // IDCANCEL
-            break;
-        }
-        break; // def_47E903 (no-op for this id)
+        DialogBoxParamA(
+            instance,
+            MAKEINTRESOURCEA(english ? MDS_DLG_ACCESSORY_ORDER_EN : MDS_DLG_ACCESSORY_ORDER_JP),
+            hwnd, AccessorySettingsDlgProc, 0);
+        break;
     }
 
     default:
-        break;
+        return false;
     }
+    return true;
 }
 
 } // namespace mikudancestudio

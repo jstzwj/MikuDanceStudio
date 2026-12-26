@@ -84,7 +84,38 @@ bool HandleMorphButton(MMDApp& app, HWND window, std::uint16_t id) {
     return false;
 }
 
+enum class TrackingSource { Menu, Checkbox };
+
+void SetCameraTracking(MMDApp& app, bool enabled, TrackingSource source) {
+    const HWND window = app.MainWindow();
+    app.state.followCameraEnabled = enabled;
+    if (enabled) {
+        app.ViewOffsetX() = 0.0f;
+        app.ViewOffsetY() = 0.0f;
+    }
+    CheckMenuItem(GetMenu(window), MDS_CMD_TOGGLE_CAMERA_TRACKING,
+                  enabled ? MF_CHECKED : MF_UNCHECKED);
+    if (source == TrackingSource::Menu)
+        CheckDlgButton(window, panel::kFollowCameraCheckbox, enabled ? BST_CHECKED : BST_UNCHECKED);
+
+    if (enabled)
+        RefreshGlobalTracks(&app);
+    const int parent = app.CameraParentModel();
+    if (!app.CameraMode() && (enabled || (parent >= 0 && parent == app.SelectedModelSlot()))) {
+        app.CameraAttachmentTransformSuppressed() = 0;
+        PostModelReload(&app);
+    }
+    if (source == TrackingSource::Menu)
+        PostViewRefresh(&app);
+    InvalidateSelectionReadouts(&app);
+}
+
 } // namespace
+
+void ToggleCameraTracking(MMDApp& app) {
+    app.LetterKeyState(LetterKey::C) = 1;
+    SetCameraTracking(app, !app.state.followCameraEnabled, TrackingSource::Menu);
+}
 
 bool HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     switch (id) {
@@ -141,34 +172,10 @@ bool HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         JumpPrevKeyframe(app);
         break;
 
-    case panel::kFollowCameraCheckbox: {
-        if (SendMessageA(GetDlgItem(hwnd, panel::kFollowCameraCheckbox), BM_GETCHECK, 0, 0) == 1) {
-
-            app->state.followCameraEnabled = 1;
-            app->ViewOffsetX() = 0.0f;
-            app->ViewOffsetY() = 0.0f;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_CAMERA_TRACKING, MF_CHECKED);
-            RefreshGlobalTracks(app);
-            if (app->CameraMode() == 0) {
-                app->CameraAttachmentTransformSuppressed() = 0;
-                PostModelReload(app);
-            }
-            InvalidateSelectionReadouts(app);
-        } else {
-
-            app->state.followCameraEnabled = 0;
-            CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_CAMERA_TRACKING, MF_UNCHECKED);
-            if (app->CameraMode() == 0) {
-                const std::int32_t sel = app->CameraParentModel();
-                if (sel == app->SelectedModelSlot() && sel >= 0) {
-                    app->CameraAttachmentTransformSuppressed() = 0;
-                    PostModelReload(app);
-                }
-            }
-            InvalidateSelectionReadouts(app);
-        }
+    case panel::kFollowCameraCheckbox:
+        SetCameraTracking(*app, IsDlgButtonChecked(hwnd, id) == BST_CHECKED,
+                          TrackingSource::Checkbox);
         break;
-    }
 
     case panel::kFirstFrameButton:
         JumpToFrame(*app, 0);

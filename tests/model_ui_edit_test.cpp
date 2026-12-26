@@ -332,13 +332,19 @@ void TestCurves() {
     mds::DragInterpolationControlPoint(f.app.get());
     for (int id : {mds::panel::kCurveCopyButton, mds::panel::kCurvePasteButton,
                    mds::panel::kCurveLinearButton}) {
-        Check(!IsWindowEnabled(GetDlgItem(f.window, id)), "no channel disables curve commands");
+        const bool enabled = id != mds::panel::kCurvePasteButton || clipboard.HasCurve();
+        Check((IsWindowEnabled(GetDlgItem(f.window, id)) != FALSE) == enabled,
+              "preview command availability without a channel");
         mds::CommandDispatch(nullptr, MAKEWPARAM(id, BN_CLICKED));
     }
     Check(!std::memcmp(&last, &unchanged, sizeof last) &&
               !std::memcmp(&clipboard, &f.app->state.curveClipboard, sizeof clipboard) &&
-              !f.app->SceneModified() && !f.app->state.curveHandlesVisible,
+              !f.app->SceneModified(),
           "a missing channel leaves the selected key and clipboard intact");
+    const auto& handles = f.app->state.curveHandles;
+    Check(f.app->state.curveHandlesVisible && handles[0].x == 0 && handles[0].y == 127 &&
+              handles[1].x == 0 && handles[1].y == 127,
+          "a missing channel preserves the last camera slot preview");
     f.app->CameraKeys() = nullptr;
 }
 

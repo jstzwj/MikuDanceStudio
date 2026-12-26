@@ -45,6 +45,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "interpolation_panel.hpp"
+#include "menu_state.hpp"
 #include "panel_input.hpp"
 #include "ui_controls.inc"
 
@@ -532,29 +533,11 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     // MF_GRAYED is passed by command ID in the original.  These commands
     // become available later when a model, accessory, motion or media file
     // establishes the corresponding editing context.
-    static constexpr UINT kInitiallyDisabled[] = {
-        MDS_CMD_EDGE_THICKNESS,
-        MDS_CMD_SELECT_ALL_BONE_FRAMES,
-        MDS_CMD_SELECT_ALL_MORPH_FRAMES,
-        MDS_CMD_SELECT_ALL_DISPLAY_FRAMES,
-        MDS_CMD_LOAD_POSE,
-        MDS_CMD_SAVE_POSE,
-        MDS_CMD_CENTER_POSITION_BIAS,
-        MDS_CMD_DELETE_UNUSED_FRAMES,
-        MDS_CMD_ACCESSORY_SETTINGS,
-        MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
-        MDS_CMD_MULTIPLY_BONE_FRAMES,
-        MDS_CMD_MULTIPLY_MORPH_FRAMES,
-        MDS_CMD_MODEL_DRAW_ORDER,
-        MDS_CMD_MODEL_CALCULATION_ORDER,
-        MDS_CMD_TOGGLE_MOTION_CAPTURE,
-    };
-    for (UINT id : kInitiallyDisabled)
-        EnableMenuItem(menu, id, MF_BYCOMMAND | MF_GRAYED);
-    for (UINT id = MDS_CMD_LOAD_LIP_SYNC; id <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++id)
-        EnableMenuItem(menu, id, MF_BYCOMMAND | MF_GRAYED);
-    for (UINT id = MDS_CMD_SELECT_PHYSICS_BONES; id <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++id)
-        EnableMenuItem(menu, id, MF_BYCOMMAND | MF_GRAYED);
+    menu::EnableModelEditing(menu, false);
+    for (UINT id : {MDS_CMD_ACCESSORY_SETTINGS, MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
+                    MDS_CMD_MODEL_DRAW_ORDER, MDS_CMD_MODEL_CALCULATION_ORDER,
+                    MDS_CMD_TOGGLE_MOTION_CAPTURE})
+        EnableMenuItem(menu, id, MF_GRAYED);
 
     if (w->multisampleAvailable == 0)
         EnableMenuItem(menu, MDS_CMD_TOGGLE_ANTIALIASING, MF_BYCOMMAND | MF_GRAYED);

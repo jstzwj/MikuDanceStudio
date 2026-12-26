@@ -259,6 +259,14 @@ void PasteGlobalFrames(MMDApp& app, bool selectedAccessory) {
 }
 } // namespace
 
+bool RefreshPasteButtons(MMDApp& app, HWND hwnd) {
+    const auto& counts = app.ClipboardCounts();
+    const bool any = app.CameraMode() ? HasGlobalFrames(counts) : HasModelFrames(counts);
+    EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), any);
+    EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), !app.CameraMode() && counts.bones);
+    return any;
+}
+
 void CopySelectedKeyframes(MMDApp* app, HWND hwnd) {
     try {
         if (app->CameraMode())
@@ -268,10 +276,7 @@ void CopySelectedKeyframes(MMDApp* app, HWND hwnd) {
     } catch (const std::bad_alloc&) {
         return;
     }
-    const auto& counts = app->ClipboardCounts();
-    const bool any = app->CameraMode() ? HasGlobalFrames(counts) : HasModelFrames(counts);
-    EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), any);
-    EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), !app->CameraMode() && counts.bones);
+    const bool any = RefreshPasteButtons(*app, hwnd);
     EnableMenuItem(GetMenu(hwnd), MDS_CMD_PASTE_AT_DIFFERENT_FRAME, any ? MF_ENABLED : MF_GRAYED);
 }
 

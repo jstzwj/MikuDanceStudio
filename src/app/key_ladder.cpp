@@ -10,17 +10,13 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "../window/edit_history.hpp"
+#include "../window/menu_state.hpp"
 #include "../window/window_commands.hpp"
 #include "pump_input.hpp"
 
 namespace mikudancestudio {
 
 namespace {
-
-void ToggleMenuFlag(HWND window, int command, std::uint8_t& flag) {
-    flag = !flag;
-    CheckMenuItem(GetMenu(window), command, flag ? MF_CHECKED : MF_UNCHECKED);
-}
 
 void ToggleBoneSelection(MMDApp& app) {
     const HWND window = app.MainWindow();
@@ -56,18 +52,14 @@ void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input) {
     const auto enabled = [&] { return input.AllowsShortcuts(*app); };
 
     if (pressed(LetterKey::B) && enabled())
-        ToggleMenuFlag(main, MDS_CMD_TOGGLE_BLACK_BACKGROUND, state.blackBackgroundEnabled);
+        menu::ToggleFlag(main, MDS_CMD_TOGGLE_BLACK_BACKGROUND, state.blackBackgroundEnabled);
     if (pressed(LetterKey::V) && enabled()) {
         if (app->CtrlModifierActive() && !app->PlaybackActive()) {
             command(panel::kPasteButton);
         } else if (app->ShiftModifierActive()) {
-            ToggleMenuFlag(main, MDS_CMD_TOGGLE_MODEL_NON_DISPLAY, state.modelNonDisplayMode);
+            menu::ToggleFlag(main, MDS_CMD_TOGGLE_MODEL_NON_DISPLAY, state.modelNonDisplayMode);
         } else {
-            ToggleMenuFlag(main, MDS_CMD_TOGGLE_MODEL_TRANSPARENCY, state.characterTransparentMode);
-            for (int slot = 0; slot < kModelSlotCount; ++slot) {
-                if (auto* model = app->ModelSlot(slot))
-                    model->displayState = state.characterTransparentMode;
-            }
+            ToggleModelTransparency(*app);
         }
     }
     if (pressed(LetterKey::C) && enabled() && !app->PlaybackActive()) {

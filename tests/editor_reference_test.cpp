@@ -737,6 +737,7 @@ void ExerciseCurves(Fixture& fixture, NativeEditor& editor) {
         for (auto pattern :
              {Pattern::Empty, Pattern::Uniform, Pattern::ByChannel, Pattern::ByKey}) {
             seed(pattern);
+            selectChannel(CB_ERR);
             for (int channel = 0; channel <= channels; ++channel)
                 selectChannel(channel);
         }
@@ -872,6 +873,22 @@ void ExerciseCurves(Fixture& fixture, NativeEditor& editor) {
             }
         }
     }
+    for (auto* side : {&app, &native}) {
+        side->CameraMode() = 1;
+        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
+            side->CameraKeys()[i].selected = 0;
+        auto& last = side->CameraKeys()[mdl::kTimelineKeyCapacity - 1];
+        last = {};
+        last.frame = 123;
+        last.selected = 1;
+        last.interpolation[2][2] = last.interpolation[3][2] = 127;
+        side->DraggedInterpolationPoint() = InterpolationControlPoint::Second;
+        side->state.curveClipboard = {};
+    }
+    selectChannel(CB_ERR);
+    Check(app.state.curveHandlesVisible && IsWindowEnabled(buttons[0]) &&
+              IsWindowEnabled(buttons[1]) && IsWindowEnabled(buttons[2]),
+          "last camera slot preview without a channel");
     std::printf("%d curve editor states match MMD\n", steps);
 }
 
@@ -1004,6 +1021,64 @@ void CompareWindowSettings(Fixture& fixture, NativeEditor& editor, WNDPROC origi
     const auto actual = save(*fixture.app, MainWndProc, "port");
     const auto expected = save(*editor.app, original, "original");
     Check(!actual.empty() && actual == expected, "saved window settings");
+}
+
+void CompareMenuCommands(MMDApp& app, MMDApp& native, HMENU menu, WNDPROC original) {
+    constexpr int commands[] = {
+        MDS_CMD_FPS_30,
+        MDS_CMD_FPS_60,
+        MDS_CMD_FPS_UNLIMITED,
+        MDS_CMD_SCREEN_CAPTURE_MODE_1,
+        MDS_CMD_SCREEN_CAPTURE_MODE_2,
+        MDS_CMD_SCREEN_CAPTURE_MODE_3,
+        MDS_CMD_SCREEN_CAPTURE_OFF,
+        MDS_CMD_PHYSICS_ALWAYS,
+        MDS_CMD_PHYSICS_ON_OFF,
+        MDS_CMD_PHYSICS_TRACE,
+        MDS_CMD_PHYSICS_DISABLED,
+        MDS_CMD_TOGGLE_SELF_SHADOW,
+        MDS_CMD_TOGGLE_MODEL_TRANSPARENCY,
+        MDS_CMD_TOGGLE_COORDINATE_AXIS,
+        MDS_CMD_TOGGLE_BACKGROUND_VIDEO,
+        MDS_CMD_TOGGLE_PLAYBACK_PHYSICS_ON_OFF,
+        MDS_CMD_TOGGLE_CAMERA_TRACKING,
+    };
+    for (const int command : commands)
+        Check(AppendMenuA(menu, MF_STRING, command, "Command"), "add view command");
+
+    const auto checked = [&] {
+        std::array<UINT, std::size(commands)> checks{};
+        for (std::size_t i = 0; i < checks.size(); ++i)
+            checks[i] = GetMenuState(menu, commands[i], MF_BYCOMMAND) & MF_CHECKED;
+        return checks;
+    };
+    const auto state = [](MMDApp& side) {
+        return std::make_tuple(side.state.fpsLimit, side.CaptureMode(), side.PlaybackPhysicsMode(),
+                               side.PhysicsResetPending(), side.state.selfShadowEnabled,
+                               side.SelectedModel()->displayState,
+                               side.state.playbackAlwaysOnOffMode, side.state.followCameraEnabled,
+                               side.ViewOffsetX(), side.ViewOffsetY(), side.SceneModified());
+    };
+    const HWND window = app.MainWindow();
+    app.CameraMode() = native.CameraMode() = 1;
+    app.ViewOffsetX() = native.ViewOffsetX() = 4.0f;
+    for (int command : commands) {
+        app.PhysicsResetPending() = native.PhysicsResetPending() = 0;
+        for (auto* side : {&app, &native})
+            std::memset(side->state.letterKeyState, 0, sizeof side->state.letterKeyState);
+        const auto before = checked();
+        MainWndProc(window, WM_COMMAND, command, 0);
+        const auto after = checked();
+        for (std::size_t i = 0; i < before.size(); ++i)
+            CheckMenuItem(menu, commands[i], before[i]);
+        original(window, WM_COMMAND, command, 0);
+        if (after != checked() || state(app) != state(native) ||
+            std::memcmp(app.state.letterKeyState, native.state.letterKeyState,
+                        sizeof app.state.letterKeyState)) {
+            std::fprintf(stderr, "view command %d\n", command);
+            Check(false, "menu check marks and scene state");
+        }
+    }
 }
 
 void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
@@ -1228,6 +1303,7 @@ void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
         }
     }
     CompareControlDrawing(fixture, editor, original);
+    CompareMenuCommands(app, native, panelState.menu, original);
     CompareWindowSettings(fixture, editor, original);
 }
 
@@ -1243,7 +1319,26 @@ void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,
     const auto menu = panelState.menu;
     const auto originalWindow =
         editor.binary.Function<WNDPROC>(sizeof(void*) == 8 ? 0xDBBF0 : 0xC3A10);
-    constexpr int paste = MDS_CMD_PASTE_AT_DIFFERENT_FRAME;
+    constexpr int commands[] = {
+        MDS_CMD_PASTE_AT_DIFFERENT_FRAME,
+        MDS_CMD_SELECT_ALL_BONE_FRAMES,
+        MDS_CMD_LOAD_POSE,
+        MDS_CMD_MULTIPLY_BONE_FRAMES,
+        MDS_CMD_DELETE_EYE_FRAMES,
+        MDS_CMD_SELECT_PHYSICS_BONES,
+        MDS_CMD_SELECT_ALL_CAMERA_FRAMES,
+        MDS_CMD_MULTIPLY_CAMERA_FRAMES,
+    };
+    for (int id : commands) {
+        if (id != MDS_CMD_PASTE_AT_DIFFERENT_FRAME)
+            Check(AppendMenuA(menu, MF_STRING, id, "Command"), "add edit command");
+    }
+    const auto menuState = [&] {
+        std::array<UINT, std::size(commands)> state{};
+        for (std::size_t i = 0; i < state.size(); ++i)
+            state[i] = GetMenuState(menu, commands[i], MF_BYCOMMAND);
+        return state;
+    };
     fixture.LoadModelFile(path, 1, 1);
     OriginalModelScene second(editor.binary, fixture, path, 1, true);
     native.ModelSlot(1) = second.model.get();
@@ -1280,15 +1375,16 @@ void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,
     const auto command = [&](int id, HWND ctrl = nullptr) {
         ++steps;
         const auto before = controls();
-        const auto menuBefore = GetMenuState(menu, paste, MF_BYCOMMAND);
+        const auto menuBefore = menuState();
         const auto message = MAKEWPARAM(id, ctrl ? CBN_SELCHANGE : BN_CLICKED);
         MainWndProc(window, WM_COMMAND, message, reinterpret_cast<LPARAM>(ctrl));
         const auto actual = controls();
-        const auto pasteState = GetMenuState(menu, paste, MF_BYCOMMAND);
+        const auto afterMenu = menuState();
         for (int i = 0; i < 300; ++i)
             if (actual[i] != before[i])
                 EnableWindow(GetDlgItem(window, 400 + i), before[i]);
-        EnableMenuItem(menu, paste, menuBefore);
+        for (std::size_t i = 0; i < menuBefore.size(); ++i)
+            EnableMenuItem(menu, commands[i], menuBefore[i]);
         originalWindow(window, WM_COMMAND, message, reinterpret_cast<LPARAM>(ctrl));
         const auto expected = controls();
         for (int i = 0; i < 300; ++i) {
@@ -1297,7 +1393,7 @@ void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,
                 Check(false, "editor control availability");
             }
         }
-        Check(pasteState == GetMenuState(menu, paste, MF_BYCOMMAND), "paste-at-frame menu");
+        Check(afterMenu == menuState(), "edit menu availability");
         Check(!std::memcmp(app.state.playbackEnabledSnapshot, native.state.playbackEnabledSnapshot,
                            sizeof app.state.playbackEnabledSnapshot),
               "playback controls snapshot");
@@ -1456,6 +1552,99 @@ void ExerciseViewportHistory(MMDApp& app, NativeEditor& editor) {
                   "native viewport undo and redo");
         }
     }
+}
+
+void ExerciseFrameMenu(Fixture& fixture, NativeEditor& editor) {
+    auto& app = *fixture.app;
+    auto& native = *editor.app;
+    for (const char* name : {"X", "Y", "Z", "Rotation", "Distance", "View angle", "All"})
+        fixture.Add(panel::kInterpCurveCombo, name);
+    constexpr int last = mdl::kTimelineKeyCapacity - 1;
+    const auto seed = [](auto* keys) {
+        keys[0].selected = 0;
+        keys[0].next = last;
+        keys[1] = {};
+        keys[1].selected = 1;
+        keys[last] = keys[0];
+        keys[last].frame = 9;
+        keys[last].next = 0;
+        keys[last].previous = 0;
+    };
+    for (auto* side : {&app, &native}) {
+        side->SceneModified() = 0;
+        side->CurrentFrame() = 0;
+        seed(side->CameraKeys());
+        seed(side->LightKeys());
+        seed(side->ShadowKeys());
+        seed(side->GravityKeys());
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
+            seed(side->AccessoryKeys(slot));
+    }
+    const auto compareTrack = [](const auto* a, const auto* b) {
+        for (int index : {0, 1, last}) {
+            Check(a[index].frame == b[index].frame && a[index].selected == b[index].selected &&
+                      a[index].previous == b[index].previous && a[index].next == b[index].next,
+                  "global track selection and links");
+        }
+    };
+    const auto command = [&](int id) {
+        app.state.curveHandlesVisible = native.state.curveHandlesVisible = 0x7f;
+        CommandDispatch(nullptr, id);
+        editor.Dispatch(id);
+        Compare(app, native);
+        if (app.state.curveHandlesVisible != native.state.curveHandlesVisible)
+            std::fprintf(stderr, "command %d interpolation handles %d vs %d\n", id,
+                         app.state.curveHandlesVisible, native.state.curveHandlesVisible);
+        Check(app.state.curveHandlesVisible == native.state.curveHandlesVisible,
+              "interpolation panel refresh");
+        compareTrack(app.CameraKeys(), native.CameraKeys());
+        compareTrack(app.LightKeys(), native.LightKeys());
+        compareTrack(app.ShadowKeys(), native.ShadowKeys());
+        compareTrack(app.GravityKeys(), native.GravityKeys());
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
+            compareTrack(app.AccessoryKeys(slot), native.AccessoryKeys(slot));
+    };
+
+    fixture.Pick(panel::kInterpCurveCombo, CB_ERR);
+    command(MDS_CMD_SELECT_ALL_CAMERA_FRAMES);
+    fixture.Pick(panel::kInterpCurveCombo, 3);
+    for (int id : {MDS_CMD_SELECT_ALL_CAMERA_FRAMES, MDS_CMD_SELECT_ALL_LIGHT_FRAMES,
+                   MDS_CMD_SELECT_ALL_SELF_SHADOW_FRAMES, MDS_CMD_SELECT_ALL_GRAVITY_FRAMES,
+                   MDS_CMD_SELECT_ALL_ACCESSORY_FRAMES}) {
+        for (auto* side : {&app, &native})
+            std::memset(side->state.letterKeyState, 0, sizeof side->state.letterKeyState);
+        command(id);
+        Check(!std::memcmp(app.state.letterKeyState, native.state.letterKeyState,
+                           sizeof app.state.letterKeyState),
+              "select-all shortcut state");
+    }
+    Check(app.AccessoryKeys(254)[0].selected && !app.AccessoryKeys(254)[1].selected &&
+              app.AccessoryKeys(254)[last].selected && !app.SceneModified(),
+          "select all includes unused accessory tables and skips holes");
+
+    constexpr int combo = panel::kRegisterScopeCombo;
+    SendDlgItemMessageA(fixture.window, combo, CB_RESETCONTENT, 0, 0);
+    for (const char* name : {"Camera", "Light", "Shadow", "Gravity", "First", "Second"})
+        fixture.Add(combo, name);
+    SetDlgItemTextA(fixture.window, panel::kRangeStartEdit, "9");
+    SetDlgItemTextA(fixture.window, panel::kRangeStopEdit, "9");
+    for (int scope = 0; scope < 4; ++scope) {
+        fixture.Pick(combo, scope);
+        command(panel::kSelectRangeButton);
+    }
+    app.AccessorySlot(17) = new mdl::AccessoryRecord{};
+    native.AccessorySlot(17) = app.AccessorySlot(17);
+    app.AccessorySlot(17)->order = 1;
+    fixture.Pick(combo, 5);
+    command(panel::kSelectRangeButton);
+    delete app.AccessorySlot(17);
+    app.AccessorySlot(17) = native.AccessorySlot(17) = nullptr;
+    Check(!app.AccessoryKeys(17)[0].selected && app.AccessoryKeys(17)[last].selected &&
+              app.AccessoryKeys(1)[0].selected,
+          "accessory range uses display order");
+    command(panel::kDeleteFramesButton);
+    Check(app.SceneModified() && !app.AccessoryKeys(17)[last].frame && !app.CameraKeys()[0].next,
+          "delete marked frames");
 }
 
 void Exercise(Fixture& fixture, NativeEditor& editor) {
@@ -1620,6 +1809,7 @@ void Exercise(Fixture& fixture, NativeEditor& editor) {
     command(panel::kDeleteFramesButton);
     command(panel::kCopyFramesButton);
     command(panel::kPasteButton);
+    ExerciseFrameMenu(fixture, editor);
     app.ReleaseClipboardBuffers();
 }
 } // namespace

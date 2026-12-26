@@ -32,34 +32,30 @@ namespace mikudancestudio {
 // Editor dependencies not declared by the shared interface.
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode); // VA 0x0041ACD0
 
-// ---------------------------------------------------------------------------
-// Helpers shared by the family.
-// ---------------------------------------------------------------------------
-
-// Active model = slot array at this+0x780 indexed by byte this+0x910
-// (sub_47E8A0 pattern; the original re-derives it on every use).
-static mdl::ModelRecord* ActiveModel(MMDApp* app) {
-    return app->SelectedModel();
+void RefreshFrameSelection(MMDApp& app) {
+    PanelPaint(&app);
+    SelectionReeval(&app);
 }
 
-template <typename Key, typename Reset>
-static void DeleteSelectedKeys(Key* keys, Reset reset) {
+template <typename Key, typename Reset> static void DeleteSelectedKeys(Key* keys, Reset reset) {
     if (!keys)
         return;
 
-    // Reset the permanent head in place. Unlink the remaining keys in slot order.
-    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-        Key& key = keys[i];
+    // Each track has its own defaults and link rules for the permanent head.
+    if (keys[0].selected) {
+        keys[0].selected = 0;
+        reset(keys[0], true);
+    }
+    for (std::size_t i = 1; i < mdl::kTimelineKeyCapacity; ++i) {
+        auto& key = keys[i];
         if (!key.selected)
             continue;
-        if (i != 0) {
-            key.frame = 0;
-            mdl::UnlinkKey(keys, key);
-            key.previous = 0;
-            key.next = 0;
-        }
+        key.frame = 0;
+        mdl::UnlinkKey(keys, key);
         key.selected = 0;
-        reset(key, i == 0);
+        reset(key, false);
+        key.next = 0;
+        key.previous = 0;
     }
 }
 
@@ -80,7 +76,7 @@ static void ResetLightRecord(mdl::LightKey& key, bool head) {
         key.direction[0] = -0.5f;
         key.direction[1] = -1.0f;
         key.direction[2] = 0.5f;
-        key.color[0] = 0.602f; // bit-exact: 0x3F1A1CAC, see case 467
+        key.color[0] = 0.602f;
         key.color[1] = 0.602f;
         key.color[2] = 0.602f;
     } else {
@@ -89,14 +85,9 @@ static void ResetLightRecord(mdl::LightKey& key, bool head) {
     }
 }
 
-static void ResetShadowRecord(MMDApp* app, mdl::SelfShadowKey& key) {
-    key.next = 0;
-    key.mode = app->Renderer()->standardEffectAvailable != 0 ? 1 : 0;
-    key.distance = 0.01125f;
-}
-
-static void ResetGravityRecord(mdl::GravityKey& key, bool) {
-    key.next = 0;
+static void ResetGravityRecord(mdl::GravityKey& key, bool head) {
+    if (head)
+        key.next = 0;
     key.noiseEnabled = 0;
     key.noise = 10;
     key.acceleration = 9.8f;
@@ -116,35 +107,33 @@ static void ResetAccessoryRecord(mdl::AccessoryKey& key, bool) {
     key.scale = 1.0f;
 }
 
-void DeleteMarkedKeyframes(MMDApp* app) {
-    if (app == nullptr) {
-        return;
-    }
-    if (app->CameraMode() != 0) {
-        DeleteSelectedKeys(app->CameraKeys(), ResetCameraRecord);
-        DeleteSelectedKeys(app->LightKeys(), ResetLightRecord);
-        DeleteSelectedKeys(app->ShadowKeys(), [app](mdl::SelfShadowKey& key, bool) {
-            ResetShadowRecord(app, key);
-        });
-        DeleteSelectedKeys(app->GravityKeys(), ResetGravityRecord);
-        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
-            DeleteSelectedKeys(app->AccessoryKeys(slot), ResetAccessoryRecord);
-    } else {
-        mdl::ModelRecord* model = ActiveModel(app);
-        if (model != nullptr)
-            DeleteMarkedModelKeys(model, app->state.currentFrame);
-    }
+static void DeleteGlobalKeyframes(MMDApp& app) {
+    DeleteSelectedKeys(app.CameraKeys(), ResetCameraRecord);
+    DeleteSelectedKeys(app.LightKeys(), ResetLightRecord);
+    DeleteSelectedKeys(app.ShadowKeys(), [&app](mdl::SelfShadowKey& key, bool head) {
+        key.mode = app.Renderer()->standardEffectAvailable != 0;
+        key.distance = 0.01125f;
+        if (head)
+            key.next = 0;
+    });
+    DeleteSelectedKeys(app.GravityKeys(), ResetGravityRecord);
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
+        DeleteSelectedKeys(app.AccessoryKeys(slot), ResetAccessoryRecord);
+}
 
-    PanelPaint(app);
-    SelectionReeval(app);
-    if (app->CameraMode() != 0) {
+void DeleteMarkedKeyframes(MMDApp* app) {
+    if (!app)
+        return;
+    if (app->CameraMode())
+        DeleteGlobalKeyframes(*app);
+    else if (auto* model = app->SelectedModel())
+        DeleteMarkedModelKeys(model, app->CurrentFrame());
+
+    RefreshFrameSelection(*app);
+    if (app->CameraMode())
         RefreshGlobalTracks(app);
-    } else {
-        mdl::ModelRecord* model = ActiveModel(app);
-        if (model != nullptr) {
-            SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
-        }
-    }
+    else if (auto* model = app->SelectedModel())
+        SeekModelFrame(*model, app->CurrentFrame(), app->PlaybackPhysicsMode());
 }
 
 static void ApplyViewPreset(MMDApp* app, std::uint16_t button) {
@@ -200,16 +189,106 @@ static void ApplyViewPreset(MMDApp* app, std::uint16_t button) {
     app->CameraDistance() = -45.0f;
 }
 
+namespace {
 
-template <typename Key>
-void SelectGlobalFrameRange(Key* keys, std::uint32_t from, std::uint32_t to) {
-    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-        Key& key = keys[i];
-        key.selected = 0;
-        if (from <= key.frame && key.frame <= to && (i == 0 || key.frame != 0)) {
-            key.selected = 1;
-        }
+struct FrameRange {
+    std::uint32_t first = 0;
+    std::uint32_t last = UINT32_MAX;
+
+    bool Includes(std::uint32_t frame, bool head) const {
+        return (head || frame != 0) && first <= frame && frame <= last;
     }
+};
+
+template <class Key> void SelectGlobalFrameRange(Key* keys, FrameRange range = {}) {
+    if (!keys)
+        return;
+    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i)
+        keys[i].selected = range.Includes(keys[i].frame, i == 0);
+}
+
+template <class Key>
+void SelectModelFrameRange(Key* keys, std::size_t capacity, std::uint32_t roots,
+                           FrameRange range = {}) {
+    for (std::size_t i = 0; i < capacity; ++i)
+        keys[i].allocated = range.Includes(keys[i].frame, i < roots);
+}
+
+} // namespace
+
+void SelectFrameGroup(MMDApp* app, FrameGroup group) {
+    auto* model = app->SelectedModel();
+    if (!model)
+        return;
+    switch (group) {
+    case FrameGroup::Bone:
+        SelectModelFrameRange(model->boneKeys, mdl::kBoneKeyCapacity, model->boneCount);
+        break;
+    case FrameGroup::Display:
+        SelectModelFrameRange(model->displayKeys, mdl::kDisplayKeyCapacity, 1);
+        break;
+    case FrameGroup::Morph:
+        SelectModelFrameRange(model->morphKeys, mdl::kMorphKeyCapacity, model->morphCount);
+        break;
+    }
+    RefreshFrameSelection(*app);
+}
+
+bool HandleFrameMenu(MMDApp& app, std::uint16_t id) {
+    const auto editLine = [&app](LetterKey key, void (*edit)(MMDApp*)) {
+        app.LetterKeyState(key) = 1;
+        edit(&app);
+        app.SceneModified() = 1;
+    };
+    switch (id) {
+    case MDS_CMD_INSERT_BONE_CAMERA_FRAME_LINE:
+        editLine(LetterKey::I, InsertBoneCameraFrameLine);
+        return true;
+    case MDS_CMD_DELETE_BONE_CAMERA_FRAME_LINE:
+        editLine(LetterKey::K, DeleteBoneCameraFrameLine);
+        return true;
+    case MDS_CMD_INSERT_MORPH_LIGHT_FRAME_LINE:
+        editLine(LetterKey::U, InsertFacialLightFrameLine);
+        return true;
+    case MDS_CMD_DELETE_MORPH_LIGHT_FRAME_LINE:
+        editLine(LetterKey::J, DeleteFacialLightFrameLine);
+        return true;
+    case MDS_CMD_SELECT_ALL_BONE_FRAMES:
+        SelectFrameGroup(&app, FrameGroup::Bone);
+        return true;
+    case MDS_CMD_SELECT_ALL_DISPLAY_FRAMES:
+        SelectFrameGroup(&app, FrameGroup::Display);
+        return true;
+    case MDS_CMD_SELECT_ALL_MORPH_FRAMES:
+        SelectFrameGroup(&app, FrameGroup::Morph);
+        return true;
+    case MDS_CMD_SELECT_ALL_CAMERA_FRAMES:
+        app.LetterKeyState(LetterKey::C) = 1;
+        SelectGlobalFrameRange(app.CameraKeys());
+        RefreshFrameSelection(app);
+        return true;
+    case MDS_CMD_SELECT_ALL_LIGHT_FRAMES:
+        app.LetterKeyState(LetterKey::L) = 1;
+        SelectGlobalFrameRange(app.LightKeys());
+        break;
+    case MDS_CMD_SELECT_ALL_SELF_SHADOW_FRAMES:
+        app.LetterKeyState(LetterKey::S) = 1;
+        SelectGlobalFrameRange(app.ShadowKeys());
+        break;
+    case MDS_CMD_SELECT_ALL_GRAVITY_FRAMES:
+        app.LetterKeyState(LetterKey::V) = 1;
+        SelectGlobalFrameRange(app.GravityKeys());
+        break;
+    case MDS_CMD_SELECT_ALL_ACCESSORY_FRAMES:
+        app.LetterKeyState(LetterKey::A) = 1;
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
+            SelectGlobalFrameRange(app.AccessoryKeys(slot));
+        break;
+    default:
+        return false;
+    }
+    PanelPaint(&app);
+    return true;
 }
 
 // The range selector accepts both localized labels and track names.
@@ -233,20 +312,6 @@ static void MarkModelFrame(Key* keys, std::uint32_t head, std::uint32_t frame) {
         key.allocated = 1;
 }
 
-template <typename Key>
-static void SelectModelFrameRange(Key* keys, std::size_t capacity, std::uint32_t activeHeadCount,
-                                  std::uint32_t from, std::uint32_t to) {
-    for (std::size_t i = 0; i < capacity; ++i) {
-        Key& key = keys[i];
-        key.allocated = 0;
-        if (from <= key.frame && key.frame <= to && (i < activeHeadCount || key.frame != 0)) {
-            key.allocated = 1;
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Case-437 strings (Shift-JIS byte-exact).
 // 0x530C10: "Delete model: %s.\nAll of the model's frame data will also be deleted.\n
 //            All items attached to this model, including accessories, will also be changed.\n
 //            (This operation cannot be undone.)\n\nAre you sure you want to delete it?"
@@ -308,8 +373,7 @@ void editor::ApplyHistory(MMDApp& app, HWND window, int command, HistorySource s
     }
     EnableWindow(GetDlgItem(window, redo ? panel::kUndoButton : panel::kRedoButton), TRUE);
     opposite = 1;
-    PanelPaint(&app);
-    SelectionReeval(&app);
+    RefreshFrameSelection(app);
     if (redo && operation != mdl::UndoOperation::BonePose)
         SeekModelFrame(*model, app.CurrentFrame(), app.PlaybackPhysicsMode());
     if (source == HistorySource::Button) {
@@ -318,9 +382,7 @@ void editor::ApplyHistory(MMDApp& app, HWND window, int command, HistorySource s
     }
 }
 
-
-static void SelectModelRange(mdl::ModelRecord& model, const char* scope, std::uint32_t from,
-                             std::uint32_t to) {
+static void SelectModelRange(mdl::ModelRecord& model, const char* scope, FrameRange range) {
     const auto matches = [scope](const char* jp, const char* en) {
         return std::strcmp(scope, jp) == 0 || std::strcmp(scope, en) == 0;
     };
@@ -329,47 +391,46 @@ static void SelectModelRange(mdl::ModelRecord& model, const char* scope, std::ui
     const bool morphs = all || matches(kJpAllFacial, "All facial");
     if (bones || morphs) {
         if (bones)
-            SelectModelFrameRange(model.boneKeys, mdl::kBoneKeyCapacity, model.boneCount, from, to);
+            SelectModelFrameRange(model.boneKeys, mdl::kBoneKeyCapacity, model.boneCount, range);
         if (morphs && model.morphCount)
-            SelectModelFrameRange(model.morphKeys, mdl::kMorphKeyCapacity, model.morphCount, from,
-                                  to);
+            SelectModelFrameRange(model.morphKeys, mdl::kMorphKeyCapacity, model.morphCount, range);
         if (all)
-            SelectModelFrameRange(model.displayKeys, mdl::kDisplayKeyCapacity, 1, from, to);
+            SelectModelFrameRange(model.displayKeys, mdl::kDisplayKeyCapacity, 1, range);
     } else if (matches(kJpSelBone, "Sel Bone")) {
         for (std::uint32_t i = 0; i < model.boneCount; ++i) {
             if (model.boneSelection[i])
-                MarkKeyTrackRangeByName(&model, from, to, model.boneTable[i].name);
+                MarkKeyTrackRangeByName(&model, range.first, range.last, model.boneTable[i].name);
         }
     } else if (matches(kJpSelFacial, "Sel facial")) {
         for (std::uint32_t i = 0; i < model.facialFrameCount; ++i) {
             const auto& group = model.displayFrames[i];
             if (group.selected)
-                MarkKeyTrackRangeByName(&model, from, to, group.name);
+                MarkKeyTrackRangeByName(&model, range.first, range.last, group.name);
         }
     } else {
-        MarkKeyTrackRangeByName(&model, from, to, scope);
+        MarkKeyTrackRangeByName(&model, range.first, range.last, scope);
     }
 }
 
-static void SelectGlobalRange(MMDApp& app, int scope, std::uint32_t from, std::uint32_t to) {
+static void SelectGlobalRange(MMDApp& app, int scope, FrameRange range) {
     switch (scope) {
     case 0:
-        SelectGlobalFrameRange(app.CameraKeys(), from, to);
+        SelectGlobalFrameRange(app.CameraKeys(), range);
         break;
     case 1:
-        SelectGlobalFrameRange(app.LightKeys(), from, to);
+        SelectGlobalFrameRange(app.LightKeys(), range);
         break;
     case 2:
-        SelectGlobalFrameRange(app.ShadowKeys(), from, to);
+        SelectGlobalFrameRange(app.ShadowKeys(), range);
         break;
     case 3:
-        SelectGlobalFrameRange(app.GravityKeys(), from, to);
+        SelectGlobalFrameRange(app.GravityKeys(), range);
         break;
     default:
         for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
             const auto* accessory = app.AccessorySlot(slot);
             if (accessory && accessory->order == scope - 4) {
-                SelectGlobalFrameRange(app.AccessoryKeys(slot), from, to);
+                SelectGlobalFrameRange(app.AccessoryKeys(slot), range);
                 break;
             }
         }
@@ -386,12 +447,11 @@ static void SelectKeyframesInRange(MMDApp* app, HWND hwnd) {
     if (app->CameraMode()) {
         const auto scope =
             SendDlgItemMessageA(hwnd, panel::kRegisterScopeCombo, CB_GETCURSEL, 0, 0);
-        SelectGlobalRange(*app, static_cast<int>(scope), from, to);
+        SelectGlobalRange(*app, static_cast<int>(scope), {from, to});
     } else if (auto* model = app->SelectedModel()) {
-        SelectModelRange(*model, text, from, to);
+        SelectModelRange(*model, text, {from, to});
     }
-    PanelPaint(app);
-    SelectionReeval(app);
+    RefreshFrameSelection(*app);
     SetFocus(hwnd);
 }
 
@@ -415,13 +475,7 @@ static void SyncModelSelection(mdl::ModelRecord& model) {
 }
 
 static void SyncGlobalSelection(MMDApp& app) {
-    enum class Track {
-        Camera,
-        Light,
-        Shadow,
-        Gravity,
-        Accessory
-    };
+    using Track = TimelineSelectionBand;
     const auto extend = [&app](const auto& key, Track source, int sourceSlot = -1) {
         if (!key.selected)
             return;
@@ -429,7 +483,7 @@ static void SyncGlobalSelection(MMDApp& app) {
             MarkFrameSelected(app.CameraKeys(), key.frame);
         if (source != Track::Light)
             MarkFrameSelected(app.LightKeys(), key.frame);
-        if (source != Track::Shadow)
+        if (source != Track::SelfShadow)
             MarkFrameSelected(app.ShadowKeys(), key.frame);
         if (source != Track::Gravity)
             MarkFrameSelected(app.GravityKeys(), key.frame);
@@ -441,7 +495,7 @@ static void SyncGlobalSelection(MMDApp& app) {
     for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
         extend(app.CameraKeys()[i], Track::Camera);
         extend(app.LightKeys()[i], Track::Light);
-        extend(app.ShadowKeys()[i], Track::Shadow);
+        extend(app.ShadowKeys()[i], Track::SelfShadow);
         extend(app.GravityKeys()[i], Track::Gravity);
     }
     for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
@@ -458,8 +512,7 @@ static void SyncKeyframeSelection(MMDApp* app) {
         SyncGlobalSelection(*app);
     else if (auto* model = app->SelectedModel())
         SyncModelSelection(*model);
-    PanelPaint(app);
-    SelectionReeval(app);
+    RefreshFrameSelection(*app);
 }
 // ------------------------------------------------------------------
 // 437 (0x0047FCF5): delete model selected in combo 0x1B4.  Gate
@@ -669,7 +722,7 @@ static void EditAccessoryAttachments(MMDApp* app, HWND hwnd) {
     if (app->AccessoryApplyGate() == 0) {
         return; // was: break (switch exit)
     }
-    mdl::ModelRecord* model = ActiveModel(app);
+    mdl::ModelRecord* model = app->SelectedModel();
     // original: sub_4B4260(ecx = model, frame = app+0x980,
     // app+0xA0CC4)
     SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
@@ -803,7 +856,7 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
 
     case panel::kRegisterModelDisplayButton: {
         app->SceneModified() = 1;
-        mdl::ModelRecord* model = ActiveModel(app);
+        mdl::ModelRecord* model = app->SelectedModel();
         mdl::ClearModelKeySelection(*model);
         RegisterDisplayKeyCurrent(model, app->state.currentFrame);
         if (app->LastRegisteredFrame() < model->maxFrame)
@@ -816,7 +869,7 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     // 439 (0x0047F3AF): checkbox 0x1B7 -> model byte 0x2D8D (1/0).
     // ------------------------------------------------------------------
     case panel::kModelVisibleCheckbox: {
-        ActiveModel(app)->loadComplete =
+        app->SelectedModel()->loadComplete =
             IsDlgButtonChecked(hwnd, panel::kModelVisibleCheckbox) == 1 ? 1 : 0;
         break;
     }
@@ -827,7 +880,7 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     // def_47E903, a no-op for these ids.
     // ------------------------------------------------------------------
     case panel::kShadowCheckbox: {
-        mdl::ModelRecord* model = ActiveModel(app);
+        mdl::ModelRecord* model = app->SelectedModel();
         if (model != nullptr) {
             mdl::ModelRecord& record = *model;
             record.shadowEnabled = record.shadowEnabled == 0 ? 1 : 0;
@@ -835,7 +888,7 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
     case panel::kAddBlendCheckbox: {
-        mdl::ModelRecord* model = ActiveModel(app);
+        mdl::ModelRecord* model = app->SelectedModel();
         if (model != nullptr) {
             mdl::ModelRecord& record = *model;
             record.additiveBlend = record.additiveBlend == 0 ? 1 : 0;
@@ -850,7 +903,7 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     case panel::kIkOnRadio: {
         const LRESULT sel =
             SendMessageA(GetDlgItem(hwnd, panel::kIkChainCombo), CB_GETCURSEL, 0, 0);
-        mdl::ModelRecord* model = ActiveModel(app);
+        mdl::ModelRecord* model = app->SelectedModel();
         mdl::IkChain* chains = model->ikChains;
         if (chains != nullptr) {
             chains[sel].enabled = 1;
@@ -860,7 +913,7 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     case panel::kIkOffRadio: {
         const LRESULT sel =
             SendMessageA(GetDlgItem(hwnd, panel::kIkChainCombo), CB_GETCURSEL, 0, 0);
-        mdl::ModelRecord* model = ActiveModel(app);
+        mdl::ModelRecord* model = app->SelectedModel();
         mdl::IkChain* chains = model->ikChains;
         if (chains != nullptr) {
             chains[sel].enabled = 0;

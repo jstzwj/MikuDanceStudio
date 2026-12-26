@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "window_commands.hpp"
+#include "menu_state.hpp"
 #include "../render/shadow_resources.hpp"
 
 #include <cstdlib>
@@ -109,6 +110,15 @@ void ToggleInformation(MMDApp& app) {
     }
     CheckMenuItem(GetMenu(app.MainWindow()), MDS_CMD_TOGGLE_INFORMATION,
                   app.FpsOverlayEnabled() ? MF_CHECKED : MF_UNCHECKED);
+}
+
+void ToggleModelTransparency(MMDApp& app) {
+    auto& transparent = app.state.characterTransparentMode;
+    menu::ToggleFlag(app.MainWindow(), MDS_CMD_TOGGLE_MODEL_TRANSPARENCY, transparent);
+    for (int slot = 0; slot < kModelSlotCount; ++slot) {
+        if (auto* model = app.ModelSlot(slot))
+            model->displayState = transparent;
+    }
 }
 
 void ToggleCoordinateAxis(MMDApp& app) {
