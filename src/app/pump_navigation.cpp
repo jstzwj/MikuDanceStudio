@@ -144,6 +144,10 @@ bool ViewportInputEnabled(const MMDApp& app) {
     return (app.state.viewportInputActive & 1) != 0;
 }
 
+bool KeyboardInputContext::AllowsMainWindowCommands(const MMDApp& app) const {
+    return focus == app.state.hwnd && focusNotInPanelEdit;
+}
+
 bool KeyboardInputContext::HasFocus(const MMDApp& app) const {
     return focus == app.state.hwnd || ViewportInputEnabled(app);
 }

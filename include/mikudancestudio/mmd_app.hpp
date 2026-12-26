@@ -267,15 +267,15 @@ public:
     std::uint8_t& ViewportInputActive() { return state.viewportInputActive; }
     std::int32_t& ShiftModifierState() { return state.shiftModifierState; }
     std::int32_t& CtrlModifierState() { return state.ctrlModifierState; }
-    bool ShiftModifierActive() const { return state.shiftModifierState == 3; }
-    bool CtrlModifierActive() const { return state.ctrlModifierState == 3; }
+    bool ShiftModifierActive() const { return state.shiftModifierState == key::Held; }
+    bool CtrlModifierActive() const { return state.ctrlModifierState == key::Held; }
     std::uint8_t& SidebarResizeDragging() { return state.sidebarResizeDragging; }
     std::int32_t& LeftMouseButtonState() { return state.leftMouseButtonState; }
     std::int32_t& RightMouseButtonState() { return state.rightMouseButtonState; }
     std::int32_t& MiddleMouseButtonState() { return state.middleMouseButtonState; }
-    bool LeftMouseButtonHeld() const { return state.leftMouseButtonState == 3; }
-    bool RightMouseButtonHeld() const { return state.rightMouseButtonState == 3; }
-    bool MiddleMouseButtonHeld() const { return state.middleMouseButtonState == 3; }
+    bool LeftMouseButtonHeld() const { return state.leftMouseButtonState == key::Held; }
+    bool RightMouseButtonHeld() const { return state.rightMouseButtonState == key::Held; }
+    bool MiddleMouseButtonHeld() const { return state.middleMouseButtonState == key::Held; }
     std::int32_t& SelectionBoxAnchorX() { return m_runtime.selection.boxAnchorX; }
     std::int32_t& SelectionBoxAnchorY() { return m_runtime.selection.boxAnchorY; }
     std::int32_t& TimelineRangeFirstColumn() { return m_runtime.selection.rangeFirstColumn; }
@@ -383,6 +383,7 @@ public:
     void*& AviStream() { return state.aviStream; }
     void*& AviFrameReader() { return state.aviFrameReader; }
     HWND& FloatingWindow() { return state.floatingWindow; }
+    HWND ViewportWindow() const { return state.floatingWindow ? state.floatingWindow : state.hwnd; }
     HWND& RecordingWindow() { return state.recordingWindow; }
     IDirect3DTexture9*& ToonTexture(int index) {
         return state.toonTextures[index];

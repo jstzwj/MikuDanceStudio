@@ -66,8 +66,8 @@ struct MMDAppState {
     std::int32_t escKeyState;
     // Modal dialogs pause key polling and reuse the letter counters as re-entry guards.
     std::int32_t letterKeyState[18];
-    std::int32_t keyState221; // (GetKeyState(221))
-    std::int32_t keyState226; // (GetKeyState(226))
+    std::int32_t autoInterpolationKeyState;
+    std::int32_t modelCycleKeyState;
     std::int32_t tabKeyState;
     std::int32_t leftMouseButtonState;
     std::int32_t rightMouseButtonState;

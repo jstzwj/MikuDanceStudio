@@ -51,7 +51,7 @@ HRESULT PresentFrame(MMDApp& app, IDirect3DDevice9* device) {
         return mme::Present(&app, device, nullptr, nullptr, nullptr, nullptr);
 
     RECT area = app.ViewportRect();
-    HWND window = app.FloatingWindow() ? app.FloatingWindow() : app.MainWindow();
+    HWND window = app.ViewportWindow();
     if (app.RecordingWindow()) {
         area = {0, 0, app.RenderWidth(), app.RenderHeight()};
         window = app.RecordingWindow();

@@ -28,9 +28,14 @@ void ToggleBoneSelection(MMDApp& app) {
     CheckDlgButton(window, panel::kBoneSelectRadio, select ? BST_CHECKED : BST_UNCHECKED);
 }
 
-void SetBoneTool(MMDApp& app, ViewportEditMode mode) {
+void HandleBoneToolKey(MMDApp& app, ViewportEditMode mode) {
     const HWND window = app.MainWindow();
     const bool rotate = mode == ViewportEditMode::Rotate;
+    if (app.CtrlModifierActive()) {
+        const int button = rotate ? panel::kRedoButton : panel::kUndoButton;
+        editor::ApplyHistory(app, window, button, editor::HistorySource::Shortcut);
+        return;
+    }
     CheckDlgButton(window, panel::kBoneSelectRadio, BST_UNCHECKED);
     CheckDlgButton(window, panel::kBoxSelectRadio, BST_UNCHECKED);
     CheckDlgButton(window, rotate ? panel::kBoneMoveRadio : panel::kBoneRotateRadio, BST_UNCHECKED);
@@ -71,7 +76,7 @@ void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input) {
     PumpInterpolationToggle(app, input);
     PumpDeleteRebuild(app, input);
 
-    if (input.focus == main && input.focusNotInPanelEdit) {
+    if (input.AllowsMainWindowCommands(*app)) {
         if (pressed(LetterKey::H) && !app->CameraMode() && !app->PlaybackActive())
             command(MDS_CMD_REGISTER_ALL_MORPH_FRAMES);
         if (pressed(LetterKey::I) && !app->PlaybackActive())
@@ -92,7 +97,7 @@ void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input) {
         else if (app->CtrlModifierActive())
             FineShadowModeNotice(app);
         else
-            GoToEnteredFrame(*app, app->FloatingWindow() ? app->FloatingWindow() : main);
+            GoToEnteredFrame(*app, app->ViewportWindow());
     }
     if (pressed(LetterKey::L) && enabled())
         app->CycleViewportCoordinates();
@@ -114,20 +119,10 @@ void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input) {
 
     PumpGlobalEnterRegister(app, input);
     if (enabled() && !app->CameraMode() && !app->PlaybackActive()) {
-        if (pressed(LetterKey::X)) {
-            if (app->CtrlModifierActive())
-                editor::ApplyHistory(*app, main, panel::kRedoButton,
-                                     editor::HistorySource::Shortcut);
-            else
-                SetBoneTool(*app, ViewportEditMode::Rotate);
-        }
-        if (pressed(LetterKey::Z)) {
-            if (app->CtrlModifierActive())
-                editor::ApplyHistory(*app, main, panel::kUndoButton,
-                                     editor::HistorySource::Shortcut);
-            else
-                SetBoneTool(*app, ViewportEditMode::Move);
-        }
+        if (pressed(LetterKey::X))
+            HandleBoneToolKey(*app, ViewportEditMode::Rotate);
+        if (pressed(LetterKey::Z))
+            HandleBoneToolKey(*app, ViewportEditMode::Move);
         if (state.enterKeyState == key::Pressed && state.menuKeyState != key::Held)
             command(panel::kRegisterFrameButton);
         if (pressed(LetterKey::A))
@@ -144,10 +139,8 @@ void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input) {
 }
 
 void ConsumeKeyboardInput(MMDApp* app) {
-    KeyboardInputContext input{};
-    input.focus = GetFocus();
-    input.focusNotInPanelEdit = !PumpPanelFocusChain(app, input.focus);
-    ConsumeKeyboardInput(app, input);
+    const HWND focus = GetFocus();
+    ConsumeKeyboardInput(app, {focus, !PumpPanelFocusChain(app, focus)});
 }
 
 } // namespace mikudancestudio

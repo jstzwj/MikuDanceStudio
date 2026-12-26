@@ -251,6 +251,9 @@ void CompareKeyboardPolling(const OriginalPhysicsModule& image) {
         Check(SetKeyboardState(down), "set thread keyboard state");
         app->MessageSeen() = native->messageSeen = 0;
         poll(native.get());
+        // Each implementation starts from the same thread keyboard state, including
+        // when another window gains focus during a parallel test run.
+        Check(SetKeyboardState(down), "restore input sample for port");
         PollFrameInput(app.get());
         ++frames;
         if (std::memcmp(&app->state.upKeyState, &native->upKeyState, end - start) ||

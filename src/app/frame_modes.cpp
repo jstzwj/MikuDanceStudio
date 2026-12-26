@@ -114,13 +114,6 @@ ViewportToolAction ViewportToolAtPoint(MMDApp* app, int clientWidth) {
     return operation;
 }
 
-HWND ViewportWindow(MMDApp* app) {
-    HWND window = app->FloatingWindow();
-    if (window == nullptr)
-        window = app->state.hwnd;
-    return window;
-}
-
 float ViewportScale(MMDApp* app) {
     D3DRenderer* r = app->Renderer();
     const float scale = r != nullptr ? r->viewScale : 1.0f; // +120048
@@ -128,7 +121,7 @@ float ViewportScale(MMDApp* app) {
 }
 
 void WarpCursor(MMDApp* app, POINT point) {
-    HWND window = ViewportWindow(app);
+    HWND window = app->ViewportWindow();
     if (window == nullptr)
         return;
     SetClientCursorPosition(window, point);
@@ -194,7 +187,7 @@ void RecenterViewportDragCursor(MMDApp* app, ViewportToolAction tool) {
     const bool pan = tool == ViewportToolAction::CameraPan;
     const int top = pan ? view.top : 0;
     const auto syncCursor = [&] {
-        SetClientCursorPosition(ViewportWindow(app), {app->MouseX(), app->MouseY()});
+        SetClientCursorPosition(app->ViewportWindow(), {app->MouseX(), app->MouseY()});
         app->PreviousMouseX() = app->MouseX();
         app->PreviousMouseY() = app->MouseY();
     };
@@ -403,6 +396,7 @@ void PollFrameInput(MMDApp* app) {
         {'P', LetterKey::P}, {'U', LetterKey::U}, {'J', LetterKey::J}, {'F', LetterKey::F},
         {'R', LetterKey::R}, {'L', LetterKey::L},
     };
+    // Both virtual-key codes update the same slot, in this order, on every poll.
     for (const auto& letter : letters) {
         // The lowercase codes overlap numpad and function keys. MMD feeds
         // both samples to the same state, in this order.
@@ -418,20 +412,20 @@ void PollFrameInput(MMDApp* app) {
     PollKey(*app, VK_MENU, state.menuKeyState);
     for (int i = 0; i < 10; ++i)
         PollKey(*app, VK_NUMPAD0 + i, state.numpadKeyState[i]);
-    PollKey(*app, VK_OEM_6, state.keyState221);
-    PollKey(*app, VK_OEM_102, state.keyState226);
-    app->ViewportInputActive() = GetForegroundWindow() == ViewportWindow(app);
+    PollKey(*app, VK_OEM_6, state.autoInterpolationKeyState);
+    PollKey(*app, VK_OEM_102, state.modelCycleKeyState);
+    app->ViewportInputActive() = GetForegroundWindow() == app->ViewportWindow();
 }
 
 void ConsumeFrameInput(MMDApp* app) {
     RECT client{};
-    GetClientRect(ViewportWindow(app), &client);
+    GetClientRect(app->ViewportWindow(), &client);
     const ViewportToolAction operation = ViewportToolAtPoint(app, client.right);
     ConsumeRightButtonDrag(app);
     ConsumeMiddleButtonPan(app);
     ConsumeKeyboardInput(app);
 
-    if (app->LeftMouseButtonState() == 1 && ViewportInputEnabled(*app))
+    if (app->LeftMouseButtonState() == key::Pressed && ViewportInputEnabled(*app))
         BeginViewportToolDrag(app, operation);
 
     if (app->state.cameraFollowWheelRefreshPending) {
@@ -440,7 +434,7 @@ void ConsumeFrameInput(MMDApp* app) {
         app->state.cameraFollowWheelRefreshPending = 0;
     }
 
-    if (app->LeftMouseButtonState() == 2 && ViewportInputEnabled(*app))
+    if (app->LeftMouseButtonState() == key::Released && ViewportInputEnabled(*app))
         EndViewportToolDrag(app, client.right);
 
     const auto tool = app->ViewToolDragOperation();
@@ -479,7 +473,7 @@ void UpdateViewportDrag(MMDApp* app) {
     if (axis && !app->state.mouseJumped && (app->MouseY() < 0 || app->MouseY() > view.bottom)) {
         app->PreviousMouseX() = app->MouseX() = (view.left + view.right) / 2;
         app->PreviousMouseY() = app->MouseY() = (view.top + view.bottom) / 2;
-        if (HWND window = ViewportWindow(app))
+        if (HWND window = app->ViewportWindow())
             SetClientCursorPosition(window, {app->MouseX(), app->MouseY()});
         app->state.ignoreMouseMovesBelowViewport = 1;
     }

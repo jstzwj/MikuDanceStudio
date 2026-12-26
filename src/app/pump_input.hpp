@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <cstdint>
+#include "mikudancestudio/keyboard_state.hpp"
 
 namespace mikudancestudio {
 class MMDApp;
@@ -14,19 +15,11 @@ using ViewportDragScalar = double; // x87 retains intermediate precision until t
 
 // Focus is sampled before the panel traversal. SetFocus and synchronous
 // commands may change live focus; later keys still consume this snapshot.
-namespace key {
-enum State : std::int32_t {
-    Up,
-    Pressed,
-    Released,
-    Held
-};
-}
-
 struct KeyboardInputContext {
     HWND focus{};
     bool focusNotInPanelEdit{};
 
+    bool AllowsMainWindowCommands(const MMDApp& app) const;
     bool HasFocus(const MMDApp& app) const;
     bool AllowsShortcuts(const MMDApp& app) const;
 };

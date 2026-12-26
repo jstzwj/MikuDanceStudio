@@ -150,13 +150,13 @@ int main() {
                      commands[1].id == panel::kRegisterFrameButton,
                  "P failed to stop playback before the following Enter");
 
-    // Every control omitted by the old 12-item focus approximation suppresses
-    // F and model Enter, even with a stale viewport-active byte.
-    for (int id : {panel::kPlayStartFrameEdit, panel::kPlayStopFrameEdit, panel::kCurrentFrameEdit,
-                   panel::kExpandShrinkButton, panel::kRangeStartEdit, panel::kRangeStopEdit,
-                   panel::kLightColorEditR, panel::kLightDirEditZ, panel::kAccPosXEdit,
-                   panel::kAccOpacityEdit, panel::kMorphEdit0, panel::kMorphEdit1,
-                   panel::kMorphEdit2, panel::kMorphEdit3, panel::kSelfShadowRangeEdit}) {
+    // Panel edits consume shortcuts even with a stale viewport-active flag.
+    for (int id :
+         {panel::kPlayStartFrameEdit, panel::kPlayStopFrameEdit, panel::kCurrentFrameEdit,
+          panel::kExpandShrinkButton, panel::kRangeStartEdit, panel::kRangeStopEdit,
+          panel::kLightColorEditR, panel::kLightDirEditZ, panel::kAccPosXEdit,
+          panel::kAccOpacityEdit, panel::kMorphEdit0, panel::kMorphEdit1, panel::kMorphEdit2,
+          panel::kMorphEdit3, panel::kSelfShadowRangeEdit, panel::kFovEdit}) {
         HWND control = GetDlgItem(window, id);
         if (!control)
             control = child(id, L"EDIT", 0);
@@ -224,6 +224,18 @@ int main() {
     ConsumeKeyboardInput(app.get(), {edit, false});
     ok &= expect(commands.size() == 1 && commands.front().id == MDS_CMD_SAVE_PROJECT,
                  "panel edit focus allows Ctrl+S while blocking Ctrl+V");
+
+    reset();
+    HWND floating = child(900, L"STATIC", 0);
+    app->FloatingWindow() = floating;
+    const HWND dockedEdit = child(panel::kReadoutPosXEdit, L"EDIT", 0);
+    const HWND floatingEdit =
+        CreateWindowW(L"EDIT", L"", WS_CHILD, 0, 0, 1, 1, floating,
+                      reinterpret_cast<HMENU>(static_cast<INT_PTR>(panel::kReadoutPosXEdit)),
+                      cls.hInstance, nullptr);
+    ok &= expect(dockedEdit && floatingEdit && !PumpPanelFocusChain(app.get(), dockedEdit) &&
+                     PumpPanelFocusChain(app.get(), floatingEdit),
+                 "only the active viewport owns the position edit");
 
     editor = nullptr;
     DestroyWindow(window);

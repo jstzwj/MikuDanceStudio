@@ -1,9 +1,19 @@
 #pragma once
 
+#include <cstdint>
+
 namespace mikudancestudio {
 
-// Original shared slots for letter-key edges and menu re-entry latches.
-// Keep their numeric mapping: both keyboard poll tables address this array.
+namespace key {
+enum State : std::int32_t {
+    Up,
+    Pressed,
+    Released,
+    Held
+};
+}
+
+// Modal dialogs reuse these slots as re-entry guards. Their order differs from polling order.
 enum class LetterKey : int {
     X = 0,
     Z = 1,

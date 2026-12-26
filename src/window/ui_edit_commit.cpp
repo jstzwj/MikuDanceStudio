@@ -141,7 +141,7 @@ void CommitSliderEdit(MMDApp& app, const panel::SliderBinding& binding, const ch
 } // namespace
 
 void CommitEditControlTail(MMDApp* app, HWND edit) {
-    const HWND owner = app->FloatingWindow() ? app->FloatingWindow() : app->MainWindow();
+    const HWND owner = app->ViewportWindow();
     const int field = GetDlgCtrlID(edit);
     if (field >= panel::kReadoutPosXEdit && field <= panel::kReadoutDistEdit &&
         edit == GetDlgItem(owner, field)) {
