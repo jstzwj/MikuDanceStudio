@@ -288,9 +288,11 @@ void TestIncompleteMotionFiles() {
     for (const char* text : {"Vocaloid Pose Data file\n\nfixture.osm;\n-1;\n\n",
                              "Vocaloid Pose Data file\n\nfixture.osm;\n2;\n\n"
                              "Bone0{target\n  1,2,3;\n  0,0,0,1;\n}\n\n"
-                             "Bone1{base\n  4,5,6;\n  0,0,"}) {
+                             "Bone1{base\n  4,5,6;\n  0,0,",
+                             "Vocaloid Pose Data file\n\nfixture.osm;\n1;\n\n"
+                             "Bone0{target\n  1,2,3;\n  0,0,0,1;\n\n"}) {
         file.Write(text);
-        LoadVpdFile(file.path);
+        Check(!LoadVpdFile(file.path), "reject incomplete pose");
         Check(model.record->UndoCursor() == 3 && !model.selected[1] &&
                   model.boneTable[1].trans[0] == 5,
               "incomplete VPD never applies a partial pose");
@@ -632,7 +634,7 @@ void TestVpd() {
     TempFile file;
     for (unsigned flag : {0u, 1u, 2u, 3u}) {
         model.boneTable[1].hasRigidBody = static_cast<unsigned char>(flag);
-        SaveVpdFile(file.path);
+        Check(SaveVpdFile(file.path), "write selected pose");
         const auto bytes = file.Read();
         const std::string text(bytes.begin(), bytes.end());
         Check(
@@ -655,7 +657,7 @@ void TestVpd() {
     file.Write("Vocaloid Pose Data file\n\nfixture.osm;\n2;\n\n"
                "Bone0{target\n  1,2,3;\n  0.36,-0.48,0,0.8;\n}\n\n"
                "Bone1{missing\n  4,5,6;\n  0,0,0,1;\n}\n\n");
-    LoadVpdFile(file.path);
+    Check(LoadVpdFile(file.path), "read complete pose");
     for (int i : {1, 2}) {
         const auto& bone = model.boneTable[i];
         Check(

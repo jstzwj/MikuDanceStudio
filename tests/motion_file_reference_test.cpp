@@ -244,7 +244,6 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
     auto& ref = *native.SelectedModel();
     const auto portFile = fixture.directory / L"port.vpd";
     const auto nativeFile = fixture.directory / L"native.vpd";
-    app.PlaybackPhysicsMode() = native.PlaybackPhysicsMode() = 2;
     for (auto* m : {&model, &ref}) {
         std::memset(m->boneSelection, 0, m->boneCount);
         m->boneSelection[0] = m->boneSelection[5] = 1;
@@ -263,9 +262,22 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         axis.rotQuat[2] = 0;
         axis.rotQuat[3] = .8f;
     }
-    SaveVpdFile(portFile.c_str());
-    mmd.Function<Pose>(x64 ? 0x6B720 : 0x18750)(&native.state, nativeFile.c_str());
-    Check(BytesOf(portFile) == BytesOf(nativeFile), "VPD text and six-decimal rounding");
+    const auto save = mmd.Function<Pose>(x64 ? 0x6B720 : 0x18750);
+    const auto load = mmd.Function<Pose>(x64 ? 0x6BA00 : 0x18A10);
+    for (int mode : {1, 3, 2}) {
+        app.PlaybackPhysicsMode() = native.PlaybackPhysicsMode() = mode;
+        for (int flags : {2, 3, 1}) {
+            for (auto* m : {&model, &ref}) {
+                m->boneTable[0].hasRigidBody = static_cast<unsigned char>(flags);
+                m->boneTable[0].physicsDisabled = mode == 3;
+            }
+            Check(SaveVpdFile(portFile.c_str()), "save pose");
+            save(&native.state, nativeFile.c_str());
+            Check(BytesOf(portFile) == BytesOf(nativeFile),
+                  "VPD physics source and six-decimal rounding");
+        }
+    }
+
     for (auto* m : {&model, &ref}) {
         for (int i : {0, 5}) {
             m->boneSelection[i] = 0;
@@ -274,8 +286,8 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
             m->boneTable[i].rotQuat[1] = 0;
         }
     }
-    LoadVpdFile(nativeFile.c_str());
-    mmd.Function<Pose>(x64 ? 0x6BA00 : 0x18A10)(&native.state, portFile.c_str());
+    Check(LoadVpdFile(nativeFile.c_str()), "load original pose");
+    load(&native.state, portFile.c_str());
     for (int i : {0, 5}) {
         Check(model.boneSelection[i] == 1 && ref.boneSelection[i] == 1 &&
                   model.bonePhysicsState[i] == 1 && ref.bonePhysicsState[i] == 1,
@@ -292,6 +304,34 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
               expected.bonePose[1].position[0] == 9 &&
               undo.bonePose[1].poseEdited == expected.bonePose[1].poseEdited,
           "VPD undo");
+
+    // Replace the root with a second axis match, leaving the first file record unmatched.
+    for (auto* m : {&model, &ref}) {
+        auto& first = m->boneTable[0];
+        strcpy_s(first.name, m->boneTable[5].name);
+        first.type = mdl::BoneType::FixedAxis;
+        first.flags |= mdl::kBoneFlagFixedAxis;
+        first.axis[0] = 1;
+        first.axis[1] = first.axis[2] = 0;
+        first.trans[0] = 12;
+        m->boneTable[5].trans[0] = 15;
+        m->boneSelection[0] = m->boneSelection[5] = 0;
+    }
+    Check(LoadVpdFile(nativeFile.c_str()), "load duplicate bone pose");
+    load(&native.state, portFile.c_str());
+    for (int i : {0, 5}) {
+        Check(model.boneSelection[i] && ref.boneSelection[i] &&
+                  model.boneTable[i].trans[0] == .125f && ref.boneTable[i].trans[0] == .125f,
+              "VPD duplicate name matches");
+        for (int j = 0; j < 4; ++j)
+            Near(model.boneTable[i].rotQuat[j], ref.boneTable[i].rotQuat[j], "VPD axis order");
+    }
+    for (auto* m : {&model, &ref}) {
+        const auto& record = m->undoRings[0].slots[m->UndoCursor()];
+        Check(record.recordCount == 2 && record.bonePose[1].boneIndex == 5 &&
+                  record.bonePose[1].position[0] == 15,
+              "VPD last match owns the undo slot");
+    }
 }
 
 void TestLegacyModel(OriginalPhysicsModule& mmd, Fixture& fixture) {

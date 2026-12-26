@@ -297,8 +297,8 @@ bool InitializeStereoDriver();
 void PostViewRefresh(MMDApp*);                                       // VA 0x0040D130
 
 // ---- file loaders reached from the command dialogs ------------------------
-void LoadVpdFile(const wchar_t* path); // VA 0x00418A10 (src/io/vpd_file.cpp)
-void SaveVpdFile(const wchar_t* path); // VA 0x00418750 (src/io/vpd_file.cpp)
+bool LoadVpdFile(const wchar_t* path);
+bool SaveVpdFile(const wchar_t* path);
 void ResetAppState(MMDApp*);           // VA 0x0044E540
 // Real bodies (src/media/): __thiscall(app) like the original - the path is
 // read from app storage (+0xD0 WAV, +0x9E1EC AVI, +0x9E448 picture).
