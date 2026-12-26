@@ -1,6 +1,7 @@
 #include "original_model.hpp"
 #include "../src/app/pump_input.hpp"
 #include "../src/window/panel_layout.hpp"
+#include "../src/window/outside_parent.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/screen_vertex.hpp"
 
@@ -1816,6 +1817,92 @@ void ExerciseFrameMenu(Fixture& fixture, NativeEditor& editor) {
           "delete marked frames");
 }
 
+void ExerciseOutsideParent(Fixture& fixture, NativeEditor& editor) {
+    auto& app = *fixture.app;
+    auto& native = *editor.app;
+    const auto dialog = CreateWindowA("STATIC", "", WS_CHILD, 0, 0, 1, 1, fixture.window,
+                                      nullptr, nullptr, nullptr);
+    Check(dialog != nullptr, "outside parent window");
+    const auto child = [&](int id, const char* type, DWORD style = 0) {
+        Check(CreateWindowA(type, "", WS_CHILD | style, 0, 0, 1, 1, dialog,
+                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), nullptr, nullptr) !=
+                  nullptr,
+              "outside parent control");
+    };
+    for (int id : {panel::kBoneNameCombo, panel::kMorphNameCombo, panel::kGroupNameCombo})
+        child(id, "COMBOBOX", CBS_DROPDOWNLIST);
+    for (int id = 688; id <= 693; ++id)
+        child(id, "STATIC");
+    child(630, "BUTTON");
+    auto& model = *app.ModelSlot(0);
+    auto& reference = *native.ModelSlot(0);
+    Check(model.boneOrderCount > 1, "outside parent source bone");
+    const int index = model.boneOrderTable[1].boneIndex;
+    for (auto* side : {&app, &native}) {
+        side->CameraMode() = 0;
+        side->SetSelectedModelSlot(0);
+        side->CurrentFrame() = 37;
+        auto& source = *side->SelectedModel();
+        source.selectedBone = index;
+        auto& bone = source.boneTable[index];
+        auto& target = source.boneTable[1];
+        D3DXMATRIX transform;
+        D3DXMatrixRotationZ(&transform, .34f);
+        transform._41 = 1.75f;
+        d3dx::StoreMatrix(bone.matInit, transform);
+        D3DXMatrixRotationX(&transform, -.72f);
+        transform._42 = 2.125f;
+        d3dx::StoreMatrix(target.matInit, transform);
+        D3DXMatrixRotationY(&transform, .41f);
+        transform._43 = -3.5f;
+        d3dx::StoreMatrix(target.matExtra, transform);
+    }
+    auto bindings = mdl::CopyBoneBindings(reference.boneOrderTable, reference.boneOrderCount);
+    native.state.reservedSelectNavRecords = bindings.data();
+    OutsideParentDialog port(app);
+    port.Initialize(dialog);
+    const auto readouts = [dialog]() {
+        std::array<std::string, 6> result;
+        for (unsigned i = 0; i < result.size(); ++i) {
+            char text[64]{};
+            GetDlgItemTextA(dialog, 688 + i, text, sizeof text);
+            result[i] = text;
+        }
+        return result;
+    };
+    for (int row : {0, 1, 2}) {
+        SendDlgItemMessageA(dialog, panel::kMorphNameCombo, CB_SETCURSEL, row, 0);
+        port.Command(panel::kMorphNameCombo, CBN_SELCHANGE);
+        if (row == 2) {
+            SendDlgItemMessageA(dialog, panel::kGroupNameCombo, CB_SETCURSEL, 1, 0);
+            port.Command(panel::kGroupNameCombo, CBN_SELCHANGE);
+        }
+        Check(port.CurrentBinding() && port.CurrentBinding()->boneIndex == index,
+              "outside parent source selection");
+        bindings[1] = *port.CurrentBinding();
+        const auto preview = readouts();
+        for (int i = 0; i < 6; ++i)
+            SetDlgItemTextA(dialog, 688 + i, "");
+        using Preview = void(__thiscall*)(MMDAppState*, HWND);
+        editor.binary.Function<Preview>(sizeof(void*) == 8 ? 0x9B3E0 : 0x250C0)(&native.state,
+                                                                                dialog);
+        Check(preview == readouts(), "outside parent preview differs from MMD");
+    }
+    port.Command(630, BN_CLICKED);
+#if defined(_M_X64)
+    editor.binary.Function<void (*)(HWND)>(0x9BD90)(dialog);
+#else
+    editor.binary.Function<void(__thiscall*)(MMDAppState*, HWND)>(0x3D610)(&native.state, dialog);
+#endif
+    const auto& a = model.boneTable[index];
+    const auto& b = reference.boneTable[index];
+    Check(!std::memcmp(a.trans, b.trans, sizeof a.trans) &&
+              !std::memcmp(a.rotQuat, b.rotQuat, sizeof a.rotQuat),
+          "outside parent translation and quaternion differ from MMD");
+    native.state.reservedSelectNavRecords = nullptr;
+    DestroyWindow(dialog);
+}
+
 void Exercise(Fixture& fixture, NativeEditor& editor) {
     auto& app = *fixture.app;
     auto& native = *editor.app;
@@ -1979,6 +2066,7 @@ void Exercise(Fixture& fixture, NativeEditor& editor) {
     command(panel::kCopyFramesButton);
     command(panel::kPasteButton);
     ExerciseFrameMenu(fixture, editor);
+    ExerciseOutsideParent(fixture, editor);
     app.ReleaseClipboardBuffers();
 }
 } // namespace

@@ -15,6 +15,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/model.hpp"
 #include "bone_rotation.hpp"
+#include "external_parent.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -267,15 +268,7 @@ void ResolveParent(mdl::BoneRecord& bone, const mdl::ModelRecord& model,
     }
 
     const auto& source = slots[binding->linkedModel]->boneTable[binding->linkedBone];
-    auto parent = LoadMatrix(source.matExtra);
-    D3DXMATRIX translation;
-    D3DXMatrixTranslation(&translation, source.position[0], source.position[1], source.position[2]);
-    D3DXMatrixMultiply(&parent, &translation, &parent);
-    if (perBone) {
-        D3DXMatrixTranslation(&translation, -bone.position[0], -bone.position[1],
-                              -bone.position[2]);
-        D3DXMatrixMultiply(&parent, &translation, &parent);
-    }
+    const auto parent = ExternalParentMatrix(source, source.matExtra, perBone ? &bone : nullptr);
     ApplyParent(bone, parent);
 }
 

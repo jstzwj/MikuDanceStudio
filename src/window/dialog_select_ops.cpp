@@ -5,7 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstring>
+#include "../model/bone_rotation.hpp"
+#include "../model/external_parent.hpp"
 
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/model.hpp"
@@ -23,7 +24,6 @@ constexpr int kRegisterPose = 630;
 constexpr int kRegisterBindings = 632;
 constexpr int kFirstReadout = 688;
 constexpr int kNone = 0;
-constexpr int kGround = 1;
 constexpr int kFirstModel = 2;
 
 const char kJpRoot[] = "\x83\x8b\x81\x5b\x83\x67";
@@ -48,6 +48,48 @@ void SelectChoice(HWND combo, int index) {
             return;
         }
     }
+}
+
+enum class PoseUse {
+    Preview,
+    Register
+};
+
+struct RelativePose {
+    D3DXMATRIX matrix;
+    D3DXVECTOR3 translation;
+};
+
+bool ComputeRelativePose(const MMDApp& app, const mdl::BoneOrderEntry& binding, PoseUse use,
+                         RelativePose& pose) {
+    const auto& model = *app.SelectedModel();
+    if (binding.boneIndex < 0 || static_cast<unsigned>(binding.boneIndex) >= model.boneCount)
+        return false;
+    const auto& bone = model.boneTable[binding.boneIndex];
+    pose.matrix = d3dx::LoadMatrix(bone.matInit);
+    D3DXMATRIX inverse{};
+    if (binding.linkedModel >= 0) {
+        if (binding.linkedModel >= kModelSlotCount)
+            return false;
+        const auto* target = app.ModelSlot(binding.linkedModel);
+        if (!target || static_cast<unsigned>(binding.linkedBone) >= target->boneCount)
+            return false;
+        const auto& parent = target->boneTable[binding.linkedBone];
+        const auto* transform = use == PoseUse::Preview ? parent.matInit : parent.matExtra;
+        inverse = ExternalParentMatrix(parent, transform, &bone);
+        D3DXMatrixInverse(&inverse, nullptr, &inverse);
+        D3DXMatrixMultiply(&pose.matrix, &pose.matrix, &inverse);
+    } else if (binding.linkedModel == -1 && bone.parent >= 0) {
+        const auto parent = d3dx::LoadMatrix(model.boneTable[bone.parent].matInit);
+        D3DXMatrixInverse(&inverse, nullptr, &parent);
+        D3DXMatrixMultiply(&pose.matrix, &pose.matrix, &inverse);
+    }
+
+    const D3DXVECTOR3 pivot{bone.position[0], bone.position[1], bone.position[2]};
+    D3DXVECTOR4 position;
+    D3DXVec3Transform(&position, &pivot, &pose.matrix);
+    pose.translation = {position.x - pivot.x, position.y - pivot.y, position.z - pivot.z};
+    return true;
 }
 
 } // namespace
@@ -216,54 +258,19 @@ void OutsideParentDialog::RegisterBindings() {
 
 void OutsideParentDialog::RegisterPose() {
     const auto* rec = CurrentBinding();
-    const int attach = Selection(dialog_, kParentModel);
-    if (!rec || rec->boneIndex < 0 || attach < 0)
+    RelativePose pose;
+    if (!rec || !ComputeRelativePose(app_, *rec, PoseUse::Register, pose))
         return;
+
     auto* model = app_.SelectedModel();
-    auto* bones = model->boneTable;
-    auto& bone = bones[rec->boneIndex];
-    {
-        d3dx::D3DXMATRIXF X = {};
-        d3dx::D3DXMATRIXF T = {};
-        if (attach == 0) {
-            const int parent = bone.parent;
-            if (parent < 0) {
-                X = *reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit);
-            } else {
-                d3dx::Api::inverse(&T, nullptr,
-                                   reinterpret_cast<d3dx::D3DXMATRIXF*>(bones[parent].matInit));
-                d3dx::Api::multiply(&X, reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit), &T);
-            }
-        } else if (attach == 1) {
-            X = *reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit);
-        } else {
-            mdl::ModelRecord* const tmodel = app_.ModelSlot(rec->linkedModel);
-            mdl::BoneRecord& target = tmodel->boneTable[rec->linkedBone];
-            const float* const tpos = target.position;
-            X = *reinterpret_cast<d3dx::D3DXMATRIXF*>(target.matExtra);
-            d3dx::Api::translation(&T, tpos[0], tpos[1], tpos[2]);
-            d3dx::Api::multiply(&X, &T, &X);
-            const float* const cpos = bone.position;
-            d3dx::Api::translation(&T, -cpos[0], -cpos[1], -cpos[2]);
-            d3dx::Api::multiply(&X, &T, &X);
-            d3dx::Api::inverse(&X, nullptr, &X);
-            T = *reinterpret_cast<d3dx::D3DXMATRIXF*>(bone.matInit);
-            d3dx::Api::multiply(&X, &T, &X);
-        }
-
-        const float* const cpos2 = bone.position;
-        float vin[3] = {cpos2[0], cpos2[1], cpos2[2]};
-        float vout[4];
-        d3dx::Api::vec3Transform(vout, vin, &X);
-        bone.trans[0] = vout[0] - vin[0];
-        bone.trans[1] = vout[1] - vin[1];
-        bone.trans[2] = vout[2] - vin[2];
-
-        X.m[3][0] = 0.0f;
-        X.m[3][1] = 0.0f;
-        X.m[3][2] = 0.0f;
-        d3dx::Api::quatFromMatrix(bone.rotQuat, &X);
-    }
+    auto& bone = model->boneTable[rec->boneIndex];
+    bone.trans[0] = pose.translation.x;
+    bone.trans[1] = pose.translation.y;
+    bone.trans[2] = pose.translation.z;
+    pose.matrix._41 = pose.matrix._42 = pose.matrix._43 = 0.0f;
+    D3DXQUATERNION rotation;
+    D3DXQuaternionRotationMatrix(&rotation, &pose.matrix);
+    bone_rotation::StoreRotation(bone.rotQuat, rotation);
 
     app_.SceneModified() = 1;
     std::fill_n(model->boneSelection, model->boneCount, 0);
@@ -274,54 +281,15 @@ void OutsideParentDialog::RegisterPose() {
 
 void OutsideParentDialog::Preview() {
     const auto* rec = CurrentBinding();
-    const int kind = Selection(dialog_, kParentModel);
-    if (!rec || rec->boneIndex < 0 || kind < 0) {
+    RelativePose pose;
+    if (!rec || !ComputeRelativePose(app_, *rec, PoseUse::Preview, pose)) {
         for (int i = 0; i < 6; ++i)
-            SetWindowTextA(GetDlgItem(dialog_, kFirstReadout + i), "------");
+            SetDlgItemTextA(dialog_, kFirstReadout + i, "------");
         EnableWindow(GetDlgItem(dialog_, kRegisterPose), FALSE);
         return;
     }
-
-    mdl::ModelRecord* model = app_.SelectedModel();
-    mikudancestudio::mdl::BoneRecord* bones = model->boneTable;
-    mikudancestudio::mdl::BoneRecord* bone = &bones[rec->boneIndex];
-
-    d3dx::D3DXMATRIXF m{}, t{}, t2{};
-    if (kind == kGround) {
-        std::memcpy(&m, bone->matInit, sizeof m);
-    } else if (kind >= kFirstModel) {
-        mdl::ModelRecord* srcModel = app_.ModelSlot(rec->linkedModel);
-        mikudancestudio::mdl::BoneRecord* srcBones = srcModel->boneTable;
-        mikudancestudio::mdl::BoneRecord& src = srcBones[rec->linkedBone];
-        std::memcpy(&m, &src.matInit[0], sizeof m);
-        const float* const p = src.position;
-        d3dx::Api::translation(&t, p[0], p[1], p[2]);
-        d3dx::Api::multiply(&m, &t, &m);
-        d3dx::Api::translation(&t, -bone->position[0], -bone->position[1], -bone->position[2]);
-        d3dx::Api::multiply(&m, &t, &m);
-        d3dx::Api::inverse(&m, nullptr, &m);
-        std::memcpy(&t2, bone->matInit, sizeof t2);
-        d3dx::Api::multiply(&m, &t2, &m);
-    } else {
-        const std::int32_t parent = bone->parent;
-        if (parent < 0) {
-            std::memcpy(&m, bone->matInit, sizeof m);
-        } else {
-            d3dx::Api::inverse(&t, nullptr,
-                               reinterpret_cast<d3dx::D3DXMATRIXF*>(&bones[parent].matInit[0]));
-            d3dx::Api::multiply(&m, reinterpret_cast<d3dx::D3DXMATRIXF*>(bone->matInit), &t);
-        }
-    }
-
-    const float* const pos = bone->position;
-    float out[4]{};
-    float world[3] = {pos[0], pos[1], pos[2]};
-    d3dx::Api::vec3Transform(out, world, &m);
-    float values[6];
-    values[0] = out[0] - pos[0];
-    values[1] = out[1] - pos[1];
-    values[2] = out[2] - pos[2];
-
+    const auto& m = pose.matrix;
+    float values[6] = {pose.translation.x, pose.translation.y, pose.translation.z};
     float& pitch = values[3];
     float& roll = values[4];
     float& yaw = values[5];
@@ -343,12 +311,9 @@ void OutsideParentDialog::Preview() {
         yaw += m.m[0][1] <= 0.0f ? -3.141592f : 3.141592f;
         roll += m.m[2][0] <= 0.0f ? -3.141592f : 3.141592f;
     }
-    if (std::fabs(static_cast<double>(pitch)) < kEulerEpsilon)
-        pitch = 0.0f;
-    if (std::fabs(static_cast<double>(roll)) < kEulerEpsilon)
-        roll = 0.0f;
-    if (std::fabs(static_cast<double>(yaw)) < kEulerEpsilon)
-        yaw = 0.0f;
+    for (auto* angle : {&pitch, &roll, &yaw})
+        if (std::fabs(*angle) < kEulerEpsilon)
+            *angle = 0.0f;
     constexpr float kPiDeg = 3.141592025756836f;
 #if defined(_M_X64)
     pitch = static_cast<float>(pitch / kPiDeg) * 180.0f;
@@ -359,13 +324,9 @@ void OutsideParentDialog::Preview() {
     roll = static_cast<float>(-static_cast<double>(roll) / kPiDeg * 180.0);
     yaw = static_cast<float>(180.0 * (-static_cast<double>(yaw) / kPiDeg));
 #endif
-    const double eps = 0.0000001000000011686097;
-    if (fabs(static_cast<double>(pitch)) < eps)
-        pitch = 0.0f;
-    if (fabs(static_cast<double>(roll)) < eps)
-        roll = 0.0f;
-    if (fabs(static_cast<double>(yaw)) < eps)
-        yaw = 0.0f;
+    for (auto* angle : {&pitch, &roll, &yaw})
+        if (std::fabs(*angle) < 1e-7f)
+            *angle = 0.0f;
 
     for (int i = 0; i < 6; ++i) {
         char text[0x100];
