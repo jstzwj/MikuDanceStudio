@@ -136,7 +136,11 @@ void AdvanceModelKeyframes(mdl::ModelRecord* model, float cursor, int physicsMod
         if (!model->boneTrackActive[i])
             continue;
         auto& index = model->boneKeyCursors[i];
-        model->boneTrackActive[i] = timeline::AdvanceTrack(model->boneKeys, index, frame);
+        const bool hasKey = timeline::AdvanceTrack(model->boneKeys, index, frame);
+        const int slot = model->boneTable[i].slotIndex;
+        // A later outside-parent switch keeps the final segment active.
+        model->boneTrackActive[i] =
+            hasKey || (slot >= 0 && model->boneOrderTable[slot].windowEnd != 0);
         timeline::EvaluateBone(*model, i, index, frame, physicsMode,
                                timeline::Evaluation::Playback);
     }

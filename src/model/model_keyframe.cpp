@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <Windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -21,6 +22,42 @@ bool SupportsTranslation(const mdl::BoneRecord& bone) {
            bone.type == mdl::BoneType::FixedAxis;
 }
 
+namespace {
+
+// Visibility and IK keys do not end an unchanged parent binding.
+void ApplyParentInterval(mdl::BoneOrderEntry& binding, const mdl::DisplayKey* keys,
+                         std::uint32_t index, std::uint32_t slot) {
+    const auto& parent = mdl::SelectorStates(keys[index])[slot];
+    const auto sameParent = [&](std::uint32_t other) {
+        const auto& ref = mdl::SelectorStates(keys[other])[slot];
+        return ref.modelIndex == parent.modelIndex && ref.boneIndex == parent.boneIndex;
+    };
+    auto first = index;
+    while (keys[first].frame && sameParent(keys[first].previous))
+        first = keys[first].previous;
+    auto next = keys[index].next;
+    while (next && sameParent(next))
+        next = keys[next].next;
+
+    binding.linkedModel = parent.modelIndex;
+    binding.linkedBone = parent.boneIndex;
+    binding.windowStart = keys[first].frame;
+    binding.windowEnd = next ? keys[next].frame : 0;
+}
+
+std::uint32_t ParentChangeFrame(const mdl::BoneOrderEntry* binding, std::uint32_t from,
+                                std::uint32_t to) {
+    if (!binding)
+        return 0;
+    if (from < binding->windowStart && binding->windowStart < to)
+        return binding->windowStart;
+    if (from < binding->windowEnd && binding->windowEnd <= to)
+        return binding->windowEnd;
+    return 0;
+}
+
+} // namespace
+
 void ApplyDisplayKey(mdl::ModelRecord& model, std::uint32_t index) {
     const auto* keys = model.displayKeys;
     const auto& key = keys[index];
@@ -29,24 +66,8 @@ void ApplyDisplayKey(mdl::ModelRecord& model, std::uint32_t index) {
     for (std::uint32_t i = 0; i < model.ikChainCount; ++i)
         model.ikChains[i].enabled = enabled[i];
 
-    for (std::uint32_t i = 0; i < model.boneOrderCount; ++i) {
-        auto& selector = model.boneOrderTable[i];
-        const auto& binding = mdl::SelectorStates(key)[i];
-        selector.linkedModel = binding.modelIndex;
-        selector.linkedBone = binding.boneIndex;
-        const auto sameBinding = [&](std::uint32_t other) {
-            const auto& ref = mdl::SelectorStates(keys[other])[i];
-            return ref.modelIndex == binding.modelIndex && ref.boneIndex == binding.boneIndex;
-        };
-        auto first = index;
-        while (keys[first].frame && sameBinding(keys[first].previous))
-            first = keys[first].previous;
-        auto next = key.next;
-        while (next && sameBinding(next))
-            next = keys[next].next;
-        selector.windowStart = keys[first].frame;
-        selector.windowEnd = next ? keys[next].frame : 0;
-    }
+    for (std::uint32_t i = 0; i < model.boneOrderCount; ++i)
+        ApplyParentInterval(model.boneOrderTable[i], keys, index, i);
 }
 
 void CopyBoneKey(mdl::BoneRecord& bone, const mdl::BoneKey& key) {
@@ -121,10 +142,12 @@ void EvaluateBone(mdl::ModelRecord& model, int boneIndex, std::uint32_t keyIndex
         changePhysics(key.physicsDisabled);
         if (binding && key.frame < binding->windowStart && time(binding->windowStart) <= frame) {
             std::memset(bone.trans, 0, sizeof(bone.trans));
-            std::memset(bone.rotQuat, 0, sizeof(bone.rotQuat));
-            bone.rotQuat[3] = 1;
+            std::fill_n(bone.rotQuat, 3, 0.0f);
+            if (!playback)
+                bone.rotQuat[3] = 1;
         }
-        return;
+        if (!playback || !binding || !binding->windowEnd)
+            return;
     }
 
     if (frame == time(key.frame)) {
@@ -159,19 +182,14 @@ void EvaluateBone(mdl::ModelRecord& model, int boneIndex, std::uint32_t keyIndex
     }
 
     // Parent changes split an interval into two held poses.
-    if (binding) {
-        const auto boundary = start < binding->windowStart && binding->windowStart < key.frame
-                                  ? binding->windowStart
-                                  : binding->windowEnd;
-        if (start < boundary && boundary <= key.frame) {
-            if (frame >= time(boundary)) {
-                CopyBoneKey(bone, key);
-            } else {
-                std::memcpy(bone.trans, position, sizeof(bone.trans));
-                std::memcpy(bone.rotQuat, rotation, sizeof(bone.rotQuat));
-            }
-            return;
+    if (const auto boundary = ParentChangeFrame(binding, start, key.frame)) {
+        if (frame >= time(boundary)) {
+            CopyBoneKey(bone, key);
+        } else {
+            std::memcpy(bone.trans, position, sizeof(bone.trans));
+            std::memcpy(bone.rotQuat, rotation, sizeof(bone.rotQuat));
         }
+        return;
     }
 
     const float t = playback ? Fraction(static_cast<FrameTime>(frame), start, key.frame)

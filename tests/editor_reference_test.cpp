@@ -1,4 +1,5 @@
 #include "original_model.hpp"
+#include "../src/model/global_key_track.hpp"
 #include "../src/app/pump_input.hpp"
 #include "../src/window/panel_layout.hpp"
 #include "../src/window/outside_parent.hpp"
@@ -1899,6 +1900,21 @@ void ExerciseOutsideParent(Fixture& fixture, NativeEditor& editor) {
     Check(!std::memcmp(a.trans, b.trans, sizeof a.trans) &&
               !std::memcmp(a.rotQuat, b.rotQuat, sizeof a.rotQuat),
           "outside parent translation and quaternion differ from MMD");
+    port.Command(632, BN_CLICKED);
+#if defined(_M_X64)
+    editor.binary.Function<void (*)()>(0x9BA80)();
+#else
+    editor.binary.Function<void(__thiscall*)(MMDAppState*)>(0x256C0)(&native.state);
+#endif
+    const auto& actual = model.displayKeys[mdl::FindKeyAtOrAfter(model.displayKeys, 37, 0)];
+    const auto& expected =
+        reference.displayKeys[mdl::FindKeyAtOrAfter(reference.displayKeys, 37, 0)];
+    Check(actual.frame == 37 && expected.frame == actual.frame &&
+              actual.visible == expected.visible &&
+              !std::memcmp(mdl::SelectorStates(actual), mdl::SelectorStates(expected),
+                           model.boneOrderCount * sizeof(mdl::BoneReference)) &&
+              !std::memcmp(mdl::IkStates(actual), mdl::IkStates(expected), model.ikChainCount),
+          "outside parent registration differs from MMD");
     native.state.reservedSelectNavRecords = nullptr;
     DestroyWindow(dialog);
 }

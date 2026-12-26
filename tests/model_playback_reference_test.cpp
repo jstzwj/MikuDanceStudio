@@ -268,15 +268,31 @@ void Compare(const Animation& a, const Animation& b, float frame, int mode, cons
     }
 }
 
-void Run(const OriginalPhysicsModule& binary, int mode, bool attached) {
+enum class ParentTrack { None, Animated, LateChange, StaticBone };
+
+void Run(const OriginalPhysicsModule& binary, int mode, ParentTrack track) {
     using Play = void(__thiscall*)(mdl::ModelRecord*, float, int);
     using Seek = void(__thiscall*)(mdl::ModelRecord*, int, int);
     constexpr bool x64 = sizeof(void*) == 8;
     const auto init = binary.Function<Play>(x64 ? 0xD0320 : 0xA2CD0);
     const auto advance = binary.Function<Play>(x64 ? 0xD08C0 : 0xA31D0);
     const auto seek = binary.Function<Seek>(x64 ? 0xCBD90 : 0xB4260);
+    const bool attached = track != ParentTrack::None;
     Animation port(attached), original(attached);
-    for (int frame : {0, 1, 6, 7, 10, 12, 17, 18, 19, 9, 3, 0}) {
+    if (track == ParentTrack::LateChange || track == ParentTrack::StaticBone) {
+        for (auto* scene : {&port, &original}) {
+            if (track == ParentTrack::StaticBone)
+                scene->keys[0].next = 0;
+            scene->display[1].frame = 6;
+            scene->display[2].frame = 9;
+            scene->display[3].frame = 19;
+            scene->parents[0] = {-1, 0};
+            scene->parents[1] = {-2, 0};
+            scene->parents[2] = {-2, 0};
+            scene->parents[3] = {7, 1};
+        }
+    }
+    for (int frame : {0, 1, 5, 6, 7, 8, 9, 10, 12, 17, 18, 19, 20, 9, 3, 0}) {
         SeekModelFrame(*port.model, frame, mode);
         seek(original.model.get(), frame, mode);
         Compare(port, original, static_cast<float>(frame), mode, "seek");
@@ -432,8 +448,9 @@ int main(int argc, char** argv) {
         _controlfp_s(&control, _PC_24, _MCW_PC);
 #endif
         for (int mode = 0; mode <= 3; ++mode) {
-            Run(binary, mode, false);
-            Run(binary, mode, true);
+            for (auto track : {ParentTrack::None, ParentTrack::Animated, ParentTrack::LateChange,
+                               ParentTrack::StaticBone})
+                Run(binary, mode, track);
         }
         CheckGroupWeights(binary);
         CheckBoneMorphPose(binary);

@@ -155,5 +155,17 @@ int main() {
     Check(RegisterDisplayKeyFromRecord(model.get(), 6, 1, 2, ikEntries.data(), 0, nullptr, 2) &&
               flags[1][0] == 1,
           "a 20-byte IK name ends before its enabled byte");
+    relationships[0] = {-1, 0, 0, 3, 4};
+    relationships[1] = {1, 0, 0, -2, 0};
+    RegisterDisplayKeyCurrent(model.get(), 8);
+    Check(pairs[1][0].modelIndex == 3 && pairs[1][0].boneIndex == 4 &&
+              pairs[1][1].modelIndex == -2,
+          "direct registration includes root and ground");
+    strcpy_s(selectorEntries[1].boneName, "\x83\x8B\x81\x5B\x83\x67");
+    Check(RegisterDisplayKeyFromRecord(model.get(), 8, 1, 0, nullptr, 2,
+                                       selectorEntries.data(), 0) &&
+              pairs[1][0].modelIndex == 3 && pairs[1][0].boneIndex == 4 &&
+              pairs[1][1].modelIndex == 7 && pairs[1][1].boneIndex == 11,
+          "name matching skips the root without dropping named bone edits");
     return failures ? 1 : 0;
 }

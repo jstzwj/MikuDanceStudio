@@ -229,12 +229,13 @@ bool RegisterDisplayKeyFromRecord(mdl::ModelRecord* model, int frame, unsigned c
     }
     if (selectorCount > 0) {
         for (std::uint32_t i = 0; i < model->boneOrderCount; ++i) {
-            const auto& bone = model->boneTable[model->boneOrderTable[i].boneIndex];
-            if (const auto* entry = FindDisplayEntry(selectors, selectorCount, bone.name)) {
-                auto& target = mdl::SelectorStates(*key)[i];
-                target.modelIndex = entry->modelIndex;
-                target.boneIndex = entry->boneIndex;
-            }
+            // The model-wide root has no bone name to match on paste.
+            const int index = model->boneOrderTable[i].boneIndex;
+            if (index < 0 || static_cast<std::uint32_t>(index) >= model->boneCount)
+                continue;
+            const auto& bone = model->boneTable[index];
+            if (const auto* entry = FindDisplayEntry(selectors, selectorCount, bone.name))
+                mdl::SelectorStates(*key)[i] = {entry->modelIndex, entry->boneIndex};
         }
     }
     return true;
@@ -250,9 +251,8 @@ void RegisterDisplayKeyCurrent(mdl::ModelRecord* model, int frame) {
     for (std::uint32_t i = 0; i < model->ikChainCount; ++i)
         mdl::IkStates(*key)[i] = model->ikChains[i].enabled;
     for (std::uint32_t i = 0; i < model->boneOrderCount; ++i) {
-        auto& target = mdl::SelectorStates(*key)[i];
-        target.modelIndex = model->boneOrderTable[i].linkedModel;
-        target.boneIndex = model->boneOrderTable[i].linkedBone;
+        const auto& binding = model->boneOrderTable[i];
+        mdl::SelectorStates(*key)[i] = {binding.linkedModel, binding.linkedBone};
     }
 }
 
