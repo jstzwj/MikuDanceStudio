@@ -555,6 +555,29 @@ void TestPhysicsCommit(Editors& editors) {
     invalid.Close(IDCANCEL);
 }
 
+void CompareSkeleton(const mdl::ModelRecord& model, const mdl::ModelRecord& native) {
+    Check(model.boneCount == native.boneCount && model.maxBoneLayer == native.maxBoneLayer &&
+              model.boneOrderCount == native.boneOrderCount &&
+              model.ikChainCount == native.ikChainCount,
+          "skeleton counts and layers");
+    for (unsigned i = 0; i < model.boneCount; ++i) {
+        const auto& a = model.boneTable[i];
+        const auto& b = native.boneTable[i];
+        Check(a.parent == b.parent && a.type == b.type && a.layer == b.layer &&
+                  a.slotIndex == b.slotIndex && a.recomputeAfterIk == b.recomputeAfterIk &&
+                  a.physicsPoseFrame == b.physicsPoseFrame,
+              "bone binding and IK evaluation order");
+    }
+    for (unsigned i = 0; i < model.ikChainCount; ++i) {
+        const auto& a = model.ikChains[i];
+        const auto& b = native.ikChains[i];
+        Check(a.boneIndex == b.boneIndex && a.targetBone == b.targetBone &&
+                  a.linkCount == b.linkCount && a.iterations == b.iterations &&
+                  a.maxAngle == b.maxAngle && std::equal(a.links, a.links + a.linkCount, b.links),
+              "IK chain links, angle and iteration budget");
+    }
+}
+
 void TestPmxOwnership(Editors& editors) {
     auto& fixture = editors.fixture;
     auto& app = editors.App(false);
@@ -564,6 +587,11 @@ void TestPmxOwnership(Editors& editors) {
     const auto file = fixture.directory / L"physics.pmx";
     WriteComplexModel(file, true);
     auto& model = fixture.LoadModelFile(file, 2, 3);
+    {
+        OriginalModelScene native(editors.binary, fixture, file, 1, true);
+        CompareSkeleton(model, *native.model);
+        editors.ReleaseTextures(*native.renderer);
+    }
     app.SetSelectedModelSlot(2);
     Check(model.rigidCount == 4 && model.jointCount == 2, "load PMX physics for editing");
     const auto* bodyName = model.rigidTable[2].jpText;
@@ -689,6 +717,7 @@ int wmain(int argc, wchar_t** argv) {
             std::filesystem::create_directories(directory);
             WriteBitmap(directory / L"custom.bmp", 0xff112233);
         }
+        CompareSkeleton(*editors.App(false).SelectedModel(), *editors.App(true).SelectedModel());
         TestNames(editors);
         TestToon(editors);
         TestBodies(editors);

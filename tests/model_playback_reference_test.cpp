@@ -36,7 +36,7 @@ struct Animation {
         model->boneOrderCount = 1;
         bone.hasRigidBody = 1;
         bone.slotIndex = attached ? 0 : -1;
-        bone.rigidIdx = -1;
+        bone.physicsPoseFrame = -1;
         bone.ikBackup[0] = 0.75f;
         bone.ikBackup[6] = 1;
         for (int i = 0; i < 4; ++i) {
@@ -92,7 +92,7 @@ void Compare(const Animation& a, const Animation& b, float frame, int mode, cons
     equal("bone cursor", a.boneCursor, b.boneCursor);
     equal("bone active", a.boneActive, b.boneActive);
     equal("physics", a.bone.physicsDisabled, b.bone.physicsDisabled);
-    equal("transition", a.bone.rigidIdx, b.bone.rigidIdx);
+    equal("transition", a.bone.physicsPoseFrame, b.bone.physicsPoseFrame);
     for (int i = 0; i < 3; ++i) {
         equal("position", a.bone.trans[i], b.bone.trans[i], 2e-6);
         equal("saved position", a.bone.ikWorkingPos[i], b.bone.ikWorkingPos[i]);

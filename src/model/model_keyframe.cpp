@@ -91,7 +91,7 @@ void InterpolateRotation(float* result, const float* from, const float* to, floa
 }
 
 void CapturePhysicsPose(mdl::BoneRecord& bone, std::uint32_t frame) {
-    bone.rigidIdx = static_cast<std::int32_t>(frame);
+    bone.physicsPoseFrame = static_cast<std::int32_t>(frame);
     std::memcpy(bone.ikWorkingPos, bone.ikBackup, sizeof(bone.ikWorkingPos));
     std::memcpy(bone.ikWorkingQuat, bone.ikBackup + 3, sizeof(bone.ikWorkingQuat));
 }
@@ -148,10 +148,10 @@ void EvaluateBone(mdl::ModelRecord& model, int boneIndex, std::uint32_t keyIndex
     if (bone.hasRigidBody && blendPhysics && key.physicsDisabled == 1 &&
         !previous.physicsDisabled) {
         changePhysics(1);
-        const auto captured = static_cast<std::uint32_t>(bone.rigidIdx);
+        const auto captured = static_cast<std::uint32_t>(bone.physicsPoseFrame);
         if (captured < start || captured >= key.frame)
             CapturePhysicsPose(bone, start);
-        start = static_cast<std::uint32_t>(bone.rigidIdx);
+        start = static_cast<std::uint32_t>(bone.physicsPoseFrame);
         position = bone.ikWorkingPos;
         rotation = bone.ikWorkingQuat;
     } else if (useKeyPhysics) {

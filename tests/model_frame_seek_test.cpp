@@ -131,7 +131,7 @@ int main() {
                     bones[b].slotIndex = variant & 4 ? -1 : b % 2;
                     bones[b].hasRigidBody = variant & 8 ? 0 : 1;
                     bones[b].physicsDisabled = variant % 2;
-                    bones[b].rigidIdx = variant % 3 == 0 ? 40 : 3;
+                    bones[b].physicsPoseFrame = variant % 3 == 0 ? 40 : 3;
                     for (int c = 0; c < 7; ++c)
                         bones[b].ikBackup[c] = (c + 1) * 0.125f;
                     for (int k = 0; k < 3; ++k) {

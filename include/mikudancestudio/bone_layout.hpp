@@ -118,7 +118,7 @@ struct BoneRecord {
     float physicsQuat[4];       // 376  physics-swept rotation quaternion (was
                                 // f376); CoRotate rescales it about the tail axis
     float ikBackup[7];          // 392  (keyframe backup block 392..419 (kfa mirrors; [3..6]=quat))
-    std::int32_t rigidIdx;      // 420  (-296 sentinel = unlinked (x64 anchor 428))
+    std::int32_t physicsPoseFrame;
     float ikWorkingPos[3];      // 424  (kfa working-copy position 424..435)
     float ikWorkingQuat[4];     // 436  (kfa working-copy quaternion 436..447)
     std::int32_t screenX;       // projected client X (picking, box selection and marker drawing)
@@ -182,7 +182,7 @@ static_assert(offsetof(BoneRecord, rotQuat2) == 348, "rotQuat2 x86");
 static_assert(offsetof(BoneRecord, physicsOffset) == 364, "physicsOffset x86");
 static_assert(offsetof(BoneRecord, physicsQuat) == 376, "physicsQuat x86");
 static_assert(offsetof(BoneRecord, ikBackup) == 392, "ikBackup x86");
-static_assert(offsetof(BoneRecord, rigidIdx) == 420, "rigidIdx x86");
+static_assert(offsetof(BoneRecord, physicsPoseFrame) == 420, "physicsPoseFrame x86");
 static_assert(offsetof(BoneRecord, ikWorkingPos) == 424, "ikWorkingPos x86");
 static_assert(offsetof(BoneRecord, ikWorkingQuat) == 436, "ikWorkingQuat x86");
 static_assert(offsetof(BoneRecord, screenX) == 452, "screenX x86");
@@ -220,7 +220,7 @@ static_assert(offsetof(BoneRecord, matWorld) == 188, "matWorld x64");
 static_assert(offsetof(BoneRecord, position) == 316, "position x64");
 static_assert(offsetof(BoneRecord, trans) == 328, "trans x64");
 static_assert(offsetof(BoneRecord, rotQuat) == 340, "rotQuat x64");
-static_assert(offsetof(BoneRecord, rigidIdx) == 428, "rigidIdx x64");
+static_assert(offsetof(BoneRecord, physicsPoseFrame) == 428, "physicsPoseFrame x64");
 static_assert(offsetof(BoneRecord, type) == 492, "type x64");
 static_assert(offsetof(BoneRecord, flags) == 508, "flags x64");
 static_assert(offsetof(BoneRecord, ikLinks) == 576, "ikLinks x64");

@@ -22,6 +22,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "model_geometry.hpp"
+#include "model_skeleton.hpp"
 #include "model_load_storage.hpp"
 #include "model_physics.hpp"
 #include "material_texture.hpp"
@@ -145,6 +146,129 @@ void TracePmxOffset(const ModelFile& file, const char* phase, int index, int val
 inline void TracePmxOffset(const ModelFile&, const char*, int, int) {
 }
 #endif
+int ReadBoneReference(ModelFile& file, const mdl::ModelRecord& model) {
+    const int bone = file.ReadIndex(model.pmxBoneIndexSize);
+    if (static_cast<unsigned>(bone) >= model.boneCount)
+        throw model_load::InvalidModel{};
+    return bone;
+}
+
+void ReadIkLinks(ModelFile& file, const mdl::ModelRecord& model, mdl::BoneRecord& bone) {
+    bone.ikTarget = ReadBoneReference(file, model);
+    file.Read(bone.ikLoop);
+    file.Read(bone.ikAngle);
+    file.Read(bone.ikLinkCount);
+    file.Require(bone.ikLinkCount, model.pmxBoneIndexSize + 1);
+    if (!bone.ikLinkCount)
+        return;
+    bone.ikLinks = AllocateArray<mdl::PmxIkLinkRecord>(bone.ikLinkCount);
+    for (int i = 0; i < bone.ikLinkCount; ++i) {
+        auto& link = bone.ikLinks[i];
+        link.boneIndex = ReadBoneReference(file, model);
+        file.ReadBytes(&link.hasLimits, 1);
+        if (link.hasLimits == 1) {
+            file.Read(link.minimum);
+            file.Read(link.maximum);
+        }
+    }
+}
+
+void BuildPmxChains(mdl::ModelRecord& model) {
+    if (!model.ikChainCount)
+        return;
+    model.ikChains = AllocateArray<mdl::IkChain>(model.ikChainCount);
+    auto* bones = model.boneTable;
+    unsigned next = 0;
+    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+        auto& bone = bones[i];
+        if (!(bone.flags & mdl::kBoneFlagIk))
+            continue;
+        bone.type = mdl::BoneType::Ik;
+        bones[bone.ikTarget].type = mdl::BoneType::Effector;
+        auto& chain = model.ikChains[next++];
+        chain.boneIndex = i;
+        chain.targetBone = bone.ikTarget;
+        chain.linkCount = static_cast<std::uint8_t>(bone.ikLinkCount);
+        chain.iterations = static_cast<std::uint16_t>(bone.ikLoop);
+        chain.maxAngle = bone.ikAngle * 0.25f;
+        if (chain.maxAngle > 0.0f) {
+            const float minimum = (std::min)(3.141592f / chain.maxAngle, 360.0f);
+            if (chain.iterations < static_cast<int>(minimum))
+                chain.iterations = static_cast<std::uint16_t>(minimum);
+        }
+        chain.enabled = 1;
+        if (!chain.linkCount)
+            continue;
+        chain.links = AllocateUninitialized<std::uint16_t>(chain.linkCount);
+        for (unsigned l = 0; l < chain.linkCount; ++l) {
+            const auto& link = bone.ikLinks[l];
+            auto& member = bones[link.boneIndex];
+            member.type = mdl::BoneType::UnderIk;
+            chain.links[l] = static_cast<std::uint16_t>(link.boneIndex);
+            if (link.hasLimits == 1) {
+                member.ikLimitsEnabled = 1;
+                std::copy_n(link.minimum, 3, member.ikLimitMin);
+                std::copy_n(link.maximum, 3, member.ikLimitMax);
+            }
+        }
+    }
+}
+
+void ReadPmxSkeleton(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* renderer,
+                     int& nullIdx) {
+    file.Read(model.boneCount);
+    if (!model.boneCount || model.boneCount > mdl::kBoneKeyCapacity)
+        throw model_load::InvalidModel{};
+    const auto width = model.pmxBoneIndexSize;
+    file.Require(model.boneCount, 26 + 2 * width);
+    TracePmxOffset(file, "bones-begin", model.boneCount, 0);
+    model_load::AllocateBones(model);
+    model.ikChainCount = 0;
+    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+        auto& bone = model.boneTable[i];
+        bone.jpText = ReadText(file, nullIdx).release();
+        WideToSjis(renderer, bone.name, bone.jpText, sizeof bone.name);
+        bone.enText = ReadText(file, nullIdx).release();
+        WideToSjis(renderer, bone.nameEn, bone.enText, sizeof bone.nameEn);
+        file.Read(bone.position);
+        bone.parent = file.ReadIndex(width);
+        file.Read(bone.layer);
+        model.maxBoneLayer = (std::max)(model.maxBoneLayer, bone.layer);
+        file.Read(bone.flags);
+        if (bone.flags & mdl::kBoneFlagTailIsBone)
+            bone.tailBone = file.ReadIndex(width);
+        else {
+            file.Read(bone.tailOffset);
+            for (int axis = 0; axis < 3; ++axis)
+                bone.tailOffset[axis] += bone.position[axis];
+        }
+        if (bone.flags & mdl::kBoneFlagMovable)
+            bone.type = mdl::BoneType::Move;
+        if (bone.flags & mdl::kBoneFlagInheritMask) {
+            bone.tailIdx = ReadBoneReference(file, model);
+            file.Read(bone.inheritRatio);
+        }
+        if (bone.flags & mdl::kBoneFlagFixedAxis) {
+            bone.type = mdl::BoneType::FixedAxis;
+            file.Read(bone.axis);
+            d3dx::Api::vec3Normalize(bone.axis, bone.axis);
+        }
+        if (bone.flags & mdl::kBoneFlagLocalAxes)
+            file.Read(bone.localAxes);
+        if (bone.flags & mdl::kBoneFlagExternalParent)
+            file.Read(bone.extParent);
+        if (bone.flags & mdl::kBoneFlagIk) {
+            ++model.ikChainCount;
+            ReadIkLinks(file, model, bone);
+        }
+        if (!(bone.flags & mdl::kBoneFlagVisible))
+            bone.type = mdl::BoneType::InertTip;
+        TracePmxOffset(file, "bone-end", i, bone.flags);
+    }
+    BuildPmxChains(model);
+    model_load::FinishSkeleton(model);
+}
+
 bool ReadPmxGeometry(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* renderer) {
     file.Read(model.vertexCount);
     const std::int32_t vertCount = static_cast<std::int32_t>(model.vertexCount);
@@ -375,173 +499,8 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     const auto vertCount = static_cast<std::int32_t>(model.vertexCount);
     const auto matCount = static_cast<std::int32_t>(model.materialCount);
     auto* materials = model.materials;
-    file.Read(model.boneCount);
-    const std::int32_t boneCount = static_cast<std::int32_t>(model.boneCount);
-    TracePmxOffset(file, "bones-begin", boneCount, 0);
-    const std::uint8_t boneIdxSize = model.pmxBoneIndexSize;
-    std::int32_t ikBoneCount = 0;
-    std::int32_t centerBone = -1;
-    bool centerFound = false;
-    if (boneCount > 0) {
-        model_load::AllocateBones(model);
-
-        mikudancestudio::mdl::BoneRecord* bones = model.boneTable;
-        for (std::int32_t i = 0; i < boneCount; ++i) {
-            mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-            bone->jpText = ReadText(file, nullIdx).release();
-            WideToSjis(renderer, bone->name, reinterpret_cast<const wchar_t*>(bone->jpText), 0x14);
-            if (!std::memcmp(bone->name, kNameCenter2Jp, 9)) {
-                model.centerBone = i;
-                centerFound = true;
-            } else if (!centerFound && !std::memcmp(bone->name, kNameCenterJp, 9)) {
-                model.centerBone = i;
-            }
-            bone->enText = ReadText(file, nullIdx).release();
-            WideToSjis(renderer, bone->nameEn, reinterpret_cast<const wchar_t*>(bone->enText),
-                       0x14);
-            file.ReadBytes(bone->position, 4);
-            file.ReadBytes(&bone->position[1], 4);
-            file.ReadBytes(&bone->position[2], 4);
-            bone->parent = file.ReadIndex(boneIdxSize);
-            file.ReadBytes(&bone->layer, 4);
-            if (model.maxBoneLayer < bone->layer)
-                model.maxBoneLayer = bone->layer;
-            file.ReadBytes(&bone->flags, 2);
-            if (bone->flags & mdl::kBoneFlagTailIsBone) {
-                bone->tailBone = file.ReadIndex(boneIdxSize);
-            } else {
-                file.ReadBytes(bone->tailOffset, 4);
-                file.ReadBytes(&bone->tailOffset[1], 4);
-                file.ReadBytes(&bone->tailOffset[2], 4);
-                bone->tailOffset[0] += bone->position[0];
-                bone->tailOffset[1] += bone->position[1];
-                bone->tailOffset[2] += bone->position[2];
-            }
-            if (bone->flags & mdl::kBoneFlagMovable)
-                bone->type = mdl::BoneType::Move;
-            if (bone->flags & mdl::kBoneFlagInheritMask) {
-                bone->tailIdx = file.ReadIndex(boneIdxSize);
-                file.ReadBytes(&bone->inheritRatio, 4);
-            }
-            if (bone->flags & mdl::kBoneFlagFixedAxis) {
-                bone->type = mdl::BoneType::FixedAxis;
-                file.ReadBytes(bone->axis, 4);
-                file.ReadBytes(&bone->axis[1], 4);
-                file.ReadBytes(&bone->axis[2], 4);
-                float axis[3] = {bone->axis[0], bone->axis[1], bone->axis[2]};
-                d3dx::Api::vec3Normalize(axis, axis);
-                bone->axis[0] = axis[0];
-                bone->axis[1] = axis[1];
-                bone->axis[2] = axis[2];
-            }
-            if (bone->flags & mdl::kBoneFlagLocalAxes) {
-                for (int f = 0; f < 6; ++f)
-                    file.ReadBytes(bone->localAxes + f, 4);
-            }
-            if (bone->flags & mdl::kBoneFlagExternalParent)
-                file.ReadBytes(&bone->extParent, 4);
-            if (bone->flags & mdl::kBoneFlagIk) {
-                ++ikBoneCount;
-                bone->ikTarget = file.ReadIndex(boneIdxSize);
-                file.ReadBytes(&bone->ikLoop, 4);
-                file.ReadBytes(&bone->ikAngle, 4);
-                file.ReadBytes(&bone->ikLinkCount, 4);
-                if (bone->ikLinkCount > 0) {
-                    bone->ikLinks = AllocateArray<mdl::PmxIkLinkRecord>(bone->ikLinkCount);
-                    for (int l = 0; l < bone->ikLinkCount; ++l) {
-                        mdl::PmxIkLinkRecord& link = bone->ikLinks[l];
-                        link.boneIndex = file.ReadIndex(boneIdxSize);
-                        file.ReadBytes(&link.hasLimits, 1);
-                        if (link.hasLimits == 1) {
-                            file.Read(link.minimum);
-                            file.Read(link.maximum);
-                        }
-                    }
-                }
-            }
-            if (!(bone->flags & mdl::kBoneFlagVisible))
-                bone->type = mdl::BoneType::InertTip;
-            bone->rotQuat[3] = 1.0f;
-            bone->rotQuat2[3] = 1.0f;
-            bone->matWorld[14] = 0.0f;
-            for (int f = 0; f < 16; ++f)
-                bone->matWorld[f] = (f % 5 == 0) ? 1.0f : 0.0f;
-            bone->slotIndex = -1;
-            bone->rigidIdx = -296;
-            TracePmxOffset(file, "bone-end", i, bone->flags);
-        }
-
-        model.ikChainCount = ikBoneCount;
-        if (ikBoneCount > 0) {
-            model.ikChains = AllocateArray<mdl::IkChain>(ikBoneCount);
-            int chain = 0;
-            for (std::int32_t i = 0; i < boneCount; ++i) {
-                mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-                if (!(bone->flags & mdl::kBoneFlagIk))
-                    continue;
-                bone->type = mdl::BoneType::Ik;
-                bones[bone->ikTarget].type = mdl::BoneType::Effector;
-                mdl::IkChain& ch = model.ikChains[chain];
-                ch.boneIndex = i;
-                ch.targetBone = bone->ikTarget;
-                ch.linkCount = static_cast<std::uint8_t>(bone->ikLinkCount);
-                ch.iterations = static_cast<std::uint16_t>(bone->ikLoop);
-                ch.maxAngle = bone->ikAngle * 0.25f;
-                if (ch.maxAngle != 0.0f) {
-                    float lim = 3.141592025756836f / ch.maxAngle;
-                    if (lim > 360.0f)
-                        lim = 360.0f;
-                    if (ch.iterations < static_cast<int>(lim))
-                        ch.iterations = static_cast<std::uint16_t>(static_cast<int>(lim));
-                }
-                ch.enabled = 1;
-                const int linkCount = ch.linkCount;
-                if (linkCount != 0) {
-                    ch.links = AllocateUninitialized<std::uint16_t>(linkCount);
-                    for (int l = 0; l < linkCount; ++l) {
-                        const mdl::PmxIkLinkRecord& link = bone->ikLinks[l];
-                        bones[link.boneIndex].type = mdl::BoneType::UnderIk;
-                        ch.links[l] = static_cast<std::uint16_t>(link.boneIndex);
-                        if (link.hasLimits == 1) {
-                            mikudancestudio::mdl::BoneRecord* lb = &bones[link.boneIndex];
-                            lb->ikLimitsEnabled = 1;
-                            std::memcpy(lb->ikLimitMin, link.minimum, sizeof(lb->ikLimitMin));
-                            std::memcpy(lb->ikLimitMax, link.maximum, sizeof(lb->ikLimitMax));
-                        }
-                    }
-                }
-                ++chain;
-            }
-        }
-
-        for (std::int32_t i = 0; i < boneCount; ++i) {
-            auto* bone = &bones[i];
-            const int parent = bone->parent;
-            const bool inherits =
-                bone->type == mdl::BoneType::RotateGrant ||
-                (model.physicsMode == 2 && (bone->flags & mdl::kBoneFlagInheritMask));
-            bone->recomputeAfterIk =
-                (parent >= 0 && bones[parent].recomputeAfterIk) ||
-                (inherits && bones[bone->tailIdx].type == mdl::BoneType::UnderIk);
-            if (bone->recomputeAfterIk)
-                continue;
-            if (parent >= 0) {
-                const std::int32_t pl = bones[parent].layer;
-                if (bone->layer < pl)
-                    bone->layer = pl;
-                const mdl::BoneType pt = bones[parent].type;
-                const bool parentIk =
-                    (pt == mdl::BoneType::UnderIk || pt == mdl::BoneType::Effector);
-                if (bone->type != mdl::BoneType::UnderIk && bone->type != mdl::BoneType::Effector &&
-                    model.physicsMode == 2 && parentIk) {
-                    ++bone->layer;
-                    if (model.maxBoneLayer < bone->layer)
-                        model.maxBoneLayer = bone->layer;
-                }
-            }
-        }
-    }
-    InitBoneSortOrder(modelRecord);
+    ReadPmxSkeleton(file, model, renderer, nullIdx);
+    const auto boneIdxSize = model.pmxBoneIndexSize;
 
     auto vmap = std::make_unique<std::uint8_t[]>(vertCount);
     file.Read(model.morphCount);
