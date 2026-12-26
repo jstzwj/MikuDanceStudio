@@ -116,6 +116,103 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
     }
 }
 
+void WriteVsq(const Path& file, bool single, int tick, bool tempoChange = false) {
+    Bytes track;
+    track.data = {0, 0xff, 0x51, 3, 7, 0xa1, 0x20};
+    if (tempoChange)
+        track.data.insert(track.data.end(), {0x83, 0x60, 0xff, 0x51, 3, 6, 0x1a, 0x80});
+    std::string text = "[EventList]\n0=ID#0000\n";
+    if (!single)
+        text += "96=ID#0001\n";
+    text += std::to_string(tick) + (single ? "=ID#0001\n" : "=ID#0002\n");
+    if (!single)
+        text += "[ID#0001]\nLength=192\nLyricHandle=h#0000\n[ID#0002]\n";
+    else
+        text += "[ID#0001]\n";
+    text += "Length=" + std::to_string(tick) + "\nLyricHandle=h#0001\n";
+    if (!single)
+        text += "[h#0000]\nL0=\"i\",\"k' i\"\n";
+    text += "[h#0001]\nL0=\"a\",\"a\"\n";
+    for (size_t i = 0; i < text.size(); i += 80) {
+        const auto chunk = text.substr(i, 80);
+        track.data.insert(track.data.end(), {0, 0xff, 1});
+        track.U(static_cast<unsigned>(chunk.size() + 8), 1);
+        track.Text("DM:0000:", 8);
+        track.Text(chunk.c_str(), chunk.size());
+    }
+    track.data.insert(track.data.end(), {0, 0xff, 0x2f, 0});
+    Bytes midi;
+    midi.Text("MThd", 4);
+    midi.data.insert(midi.data.end(), {0, 0, 0, 6, 0, 0, 0, 1, 1, 0xe0});
+    midi.Text("MTrk", 4);
+    for (int shift : {24, 16, 8, 0})
+        midi.U(static_cast<unsigned>(track.data.size()) >> shift, 1);
+    midi.data.insert(midi.data.end(), track.data.begin(), track.data.end());
+    midi.Save(file);
+}
+
+void TestLipSync(OriginalPhysicsModule& binary, Fixture& fixture, MMDApp& native) {
+    using Load = void(__thiscall*)(MMDAppState*, wchar_t*);
+    const auto load = binary.Function<Load>(x64 ? 0x6E880 : 0x35FE0);
+    auto& app = *fixture.app;
+    for (auto* side : {&app, &native}) {
+        auto& model = *side->SelectedModel();
+        Check(model.morphCount >= 4, "four mouth morphs");
+        const char* names[] = {"\x82\xa0", "\x82\xa2", "\x82\xa4", "\x82\xa8"};
+        for (int i = 0; i < 4; ++i)
+            strcpy_s(model.morphs[i].name, names[i]);
+    }
+    const auto portFile = fixture.directory / L"port.vsq";
+    const auto nativeFile = fixture.directory / L"native.vsq";
+    for (int tick : {480, 544, 672, 960, 1024}) {
+        WriteVsq(portFile, false, tick, tick == 1024);
+        std::filesystem::copy_file(portFile, nativeFile,
+                                   std::filesystem::copy_options::overwrite_existing);
+        std::wstring originalPath = nativeFile.wstring();
+        LoadVsqFile(&app, portFile.c_str());
+        load(&native.state, originalPath.data());
+        const auto actual = BytesOf(fixture.directory / L"port.txt");
+        const auto expectedText = BytesOf(fixture.directory / L"native.txt");
+        if (actual != expectedText)
+            std::fprintf(stderr, "tick %d, port [%s] vs MMD [%s]\n", tick, actual.c_str(),
+                         expectedText.c_str());
+        Check(actual == expectedText, "VSQ timing report and consonant conversion");
+        Check(app.CurrentFrame() == native.CurrentFrame() &&
+                  app.state.timelineStartFrame == native.state.timelineStartFrame &&
+                  app.LastRegisteredFrame() == native.LastRegisteredFrame(),
+              "VSQ frame and timeline");
+        const auto& model = *app.SelectedModel();
+        const auto& expected = *native.SelectedModel();
+        for (int i : {0, 1}) {
+            unsigned index = i;
+            do {
+                const auto& key = model.morphKeys[index];
+                const auto& ref = expected.morphKeys[index];
+                Check(key.frame == ref.frame && key.value == ref.value &&
+                          key.allocated == ref.allocated && key.previous == ref.previous &&
+                          key.next == ref.next,
+                      "VSQ key and links");
+                index = key.next;
+            } while (index);
+        }
+    }
+    const auto single = fixture.directory / L"single.VSQ";
+    WriteVsq(single, true, 544);
+    LoadVsqFile(&app, single.c_str());
+    Check(app.CurrentFrame() == 34 && app.state.timelineStartFrame == 28 &&
+              std::filesystem::exists(fixture.directory / L"single.txt"),
+          "single VSQ lyric and uppercase extension");
+
+    const auto report = BytesOf(fixture.directory / L"single.txt");
+    const auto before = dialogs;
+    std::filesystem::resize_file(single, 22);
+    LoadVsqFile(&app, single.c_str());
+    Check(dialogs == before + 1 && app.CurrentFrame() == 34 &&
+              BytesOf(fixture.directory / L"single.txt") == report,
+          "truncated VSQ reports failure before changing the timeline or timing file");
+    dialogs = before;
+}
+
 void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
     using Pose = int(__thiscall*)(MMDAppState*, const wchar_t*);
     auto& app = *fixture.app;
@@ -347,7 +444,7 @@ int main(int argc, char** argv) {
         Fixture fixture(true);
         Check(fixture.ready, "scene fixture");
         auto path = fixture.directory / L"motion.pmx";
-        WriteComplexModel(path);
+        WriteComplexModel(path, false, true);
         fixture.LoadModelFile(path, 0, 0);
         OriginalModelScene original(binary, fixture, path, 1, true);
         auto& app = *fixture.app;
@@ -363,6 +460,7 @@ int main(int argc, char** argv) {
         RebuildTimelineTrackPanel(native.get());
         TestModel(binary, fixture, *native);
         TestPose(binary, fixture, *native);
+        TestLipSync(binary, fixture, *native);
         TestLegacyModel(binary, fixture);
         TestCamera(binary, fixture, *native);
         Check(dialogs == 0, "unexpected dialogs");

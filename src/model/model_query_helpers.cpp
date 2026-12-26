@@ -5,11 +5,8 @@
 #define NOMINMAX
 #include <Windows.h>
 
-#include <io.h>
-
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
@@ -17,52 +14,6 @@
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
-// ===========================================================================
-// VA 0x0041A1A0 - ReadBeWord  (__stdcall, no `this`)
-// ===========================================================================
-// Reads `nbytes` single bytes from `fh` and accumulates them big-endian
-// (v = byte + (v << 8), 0x41A1C9) into *outVal; nbytes <= 0 just stores 0.
-// Returns the last _read() result (or the outVal pointer in the empty case,
-// mirroring the original - no caller uses the value).
-// =========================================================================//
-int ReadBeWord(int fh, int* outVal, int nbytes) {
-    std::int32_t acc = 0;
-    int result;
-    if (nbytes <= 0) {                                                       // 0x41A1AA
-        result = static_cast<int>(reinterpret_cast<std::uintptr_t>(outVal)); // original returns a2
-        *outVal = 0;                                                         // 0x41A1E1
-    } else {
-        int byteBuf = 0;
-        result = 0;
-        do {
-            result = _read(fh, &byteBuf, 1);                       // 0x41A1B9
-            acc = static_cast<std::uint8_t>(byteBuf) + (acc << 8); // 0x41A1C9
-            --nbytes;
-        } while (nbytes != 0);
-        *outVal = acc; // 0x41A1D6
-    }
-    return result;
-}
-
-// ===========================================================================
-// VA 0x0041A1F0 - ReadFixedString  (__stdcall, no `this`)
-// ===========================================================================
-// Reads `len` bytes one at a time into a 1000-byte scratch buffer,
-// NUL-terminates and sprintf_s("%s")-copies into `out` (capacity 0x3E8).
-// (The original has no bounds check between len and the 1000-byte scratch;
-// ported 1:1.)  Returns the sprintf_s result.
-// =========================================================================//
-int ReadFixedString(int fh, char* out, int len) {
-    char byteBuf = 0;
-    char scratch[1000]; // v6 @0x41A1F0
-    int i = 0;
-    for (; i < len; ++i) {
-        _read(fh, &byteBuf, 1); // 0x41A22B
-        scratch[i] = byteBuf;   // 0x41A234
-    }
-    scratch[i] = 0;                               // 0x41A253
-    return sprintf_s(out, 0x3E8u, "%s", scratch); // 0x41A267
-}
 
 void RefillBoneRegisterCombo(MMDApp* app, int slot) {
     const HWND window = app->MainWindow();

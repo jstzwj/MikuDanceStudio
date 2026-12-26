@@ -581,10 +581,12 @@ void TestVsq(bool pmx) {
     midi.data.insert(midi.data.end(), track.data.begin(), track.data.end());
     TempFile file(L".vsq");
     file.Write(midi.data);
-    const std::wstring originalPath = file.path;
+    const std::wstring originalPath(file.path);
     expectVmdRefresh = false;
     LoadVsqFile(f.app.get(), file.path);
-    DeleteFileW(originalPath.c_str());
+    Check(file.path == originalPath, "VSQ leaves the input path intact");
+    const auto timing = originalPath.substr(0, originalPath.size() - 4) + L".txt";
+    Check(DeleteFileW(timing.c_str()), "VSQ leaves a closed timing file");
     Check(paints == 1 && seeks == 1 && selections == 0 && soughtModel == model.record.get() &&
               soughtFrame == 150 && f.app->state.currentFrame == 150 &&
               f.app->state.timelineStartFrame == 144 && f.app->LastRegisteredFrame() == 150,

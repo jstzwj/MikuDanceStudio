@@ -440,12 +440,8 @@ bool RegisterKinectPoseCapture(mdl::ModelRecord* model, unsigned frame); // x64 
 void ModelVertexHistoryPush(mdl::ModelRecord* model, int samples);
 char ModelStandardPoseSetup(mdl::ModelRecord* model, bool recordEnable,
                             unsigned char mirrorLeftRight, unsigned char skeletonFlag);
-// ---- VSQ loader / auto lipsync (src/io/vsq_load.cpp) --------------------
-void LoadVsqFile(MMDApp* app, const wchar_t* path); // VA 0x00435FE0
-// big-endian readers used by the SMF walkers (src/model/model_query_helpers.cpp)
-int ReadBeWord(int fh, int* outVal, int nbytes); // VA 0x0041A1A0
-int ReadFixedString(int fh, char* out, int len); // VA 0x0041A1F0
-// (supersedes the LoadOniPlugin stand-in name used by earlier call sites)
+void LoadVsqFile(MMDApp* app, const wchar_t* path);
+
 void ShowWin32ErrorMessage(MMDApp* app, const char* context,
                            DWORD messageId); // VA 0x0040E440
 
