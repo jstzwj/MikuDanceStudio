@@ -47,6 +47,71 @@ void CheckGroupWeights(const OriginalPhysicsModule& binary) {
     }
 }
 
+void CheckBoneMorphPose(const OriginalPhysicsModule& binary) {
+    using Pose = void(__thiscall*)(mdl::ModelRecord*, int, mdl::ModelRecord**, int);
+    constexpr bool x64 = sizeof(void*) == 8;
+    const auto apply = binary.Function<ApplyMorphs>(x64 ? 0xBD780 : 0x970B0);
+    const auto pose = binary.Function<Pose>(x64 ? 0xB9F70 : 0xA9220);
+    auto model = std::make_unique<mdl::ModelRecord>();
+    model->maxBoneLayer = -1; // Inspect the pose immediately before the layer pass.
+    model->physicsMode = 2;
+    mdl::MorphRecord morphs[2]{};
+    mdl::PmxBoneMorphEntry entries[2] = {
+        {0, {1.73f, -1.29f, 2}, {.6f, 0, 0, -.8f}},
+        {0, {-.37f, 3.25f, -1}, {0, .8f, 0, .6f}},
+    };
+    morphs[0].type = mdl::PmxMorphType::bone;
+    morphs[0].boneEntries = entries;
+    morphs[0].boneCount = 2;
+    morphs[0].value = -.35f;
+    mdl::PmxGroupMorphEntry link{0, .763f};
+    morphs[1].groupEntries = &link;
+    morphs[1].groupCount = 1;
+    morphs[1].value = .875f;
+    model->morphs = morphs;
+    model->morphCount = 2;
+    model->boneCount = model->boneMorphCount = 1;
+    mdl::MaterialMorphPool empty{};
+    model->materialMorphPools.additive = &empty;
+    mdl::BoneRecord source{};
+    source.trans[0] = 1;
+    source.rotQuat[2] = .6f;
+    source.rotQuat[3] = .8f;
+    source.ikBackup[1] = 12;
+    source.ikBackup[6] = 1;
+    const auto compare = [](const float* actual, const float* expected, int count) {
+        for (int i = 0; i < count; ++i) {
+            if (!(std::abs(actual[i] - expected[i]) <= 1e-6f)) {
+                std::fprintf(stderr,"bone morph channel %d port=%g MMD=%g\n",i,actual[i],expected[i]);
+                throw std::runtime_error("bone morph pose mismatch");
+            }
+        }
+    };
+    for (float axis : {.8f, 0.f, 1e-8f, 1.1920929e-7f}) {
+        entries[1].rotation[1] = axis;
+        for (int mode : {0, 1, 2, 3}) {
+            source.hasRigidBody = mode == 3 ? 2 : 1;
+            source.physicsDisabled = mode == 2;
+            mdl::BoneRecord actual = source, expected = source;
+            mdl::BoneMorphOffsetRecord offset{}, reference{};
+            for (int pass : {0, 1}) {
+                model->boneTable = &expected;
+                model->boneMorphTable = &reference;
+                apply(model.get());
+                pose(model.get(), pass, nullptr, mode);
+                model->boneTable = &actual;
+                model->boneMorphTable = &offset;
+                ModelApplyMorphs(model.get());
+                SetPhysicsMode(model.get(), pass, nullptr, mode);
+                compare(offset.translation, reference.translation, 3);
+                compare(offset.rotation, reference.rotation, 4);
+                compare(actual.physicsOffset, expected.physicsOffset, 3);
+                compare(actual.physicsQuat, expected.physicsQuat, 4);
+            }
+        }
+    }
+}
+
 struct Animation {
     std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bone{};
@@ -312,6 +377,7 @@ int main(int argc, char** argv) {
             Run(binary, mode, true);
         }
         CheckGroupWeights(binary);
+        CheckBoneMorphPose(binary);
         CheckBoneCurves(binary);
         CheckScenePlayback(binary);
         std::puts("Original model and scene playback matched");

@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <Windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -139,9 +140,8 @@ void ReadLocalPose(mdl::BoneRecord& bone, const mdl::ModelRecord& model, bool ro
     D3DXMatrixMultiply(&pose, &work, &fromPivot);
     std::memcpy(bone.ikBackup, pose.m[3], sizeof(bone.trans));
 
-    const auto& source = static_cast<std::uint32_t>(bone.tailIdx) < model.boneCount
-                             ? bones[bone.tailIdx]
-                             : bone;
+    const auto& source =
+        static_cast<std::uint32_t>(bone.tailIdx) < model.boneCount ? bones[bone.tailIdx] : bone;
     StoreRotation(bone.ikBackup + 3, RemoveRotationGrants(bone, source, local));
     if (bone.flags & mdl::kBoneFlagTransInherit) {
         for (int axis = 0; axis < 3; ++axis)
@@ -162,6 +162,26 @@ void ReadLocalPose(mdl::BoneRecord& bone, const mdl::ModelRecord& model, bool ro
         D3DXMATRIX corrected;
         D3DXMatrixMultiply(&corrected, &local, &parentWorld);
         StoreMatrix(bone.matInit, corrected);
+    }
+}
+
+void PrepareBonePose(mdl::ModelRecord& model, int physicsMode) {
+    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+        auto& bone = model.boneTable[i];
+        const bool simulated = (bone.hasRigidBody & 1) &&
+                               (physicsMode == 1 || (physicsMode >= 2 && !bone.physicsDisabled));
+        std::copy_n(simulated ? bone.ikBackup : bone.trans, 3, bone.physicsOffset);
+        std::copy_n(simulated ? bone.ikBackup + 3 : bone.rotQuat, 4, bone.physicsQuat);
+    }
+    if (model.physicsMode != 2)
+        return;
+    for (int i = 0; i < model.boneMorphCount; ++i) {
+        const auto& offset = model.boneMorphTable[i];
+        auto& bone = model.boneTable[offset.boneIndex];
+        for (int axis = 0; axis < 3; ++axis)
+            bone.physicsOffset[axis] += offset.translation[axis];
+        StoreRotation(bone.physicsQuat, RotationProduct(LoadRotation(bone.physicsQuat),
+                                                        LoadRotation(offset.rotation)));
     }
 }
 
@@ -250,28 +270,7 @@ void ModelPhysicsReadback(mdl::ModelRecord* model) {
 
 void SetPhysicsMode(mdl::ModelRecord* model, int afterPhysics, mdl::ModelRecord* const* modelSlots,
                     int physicsMode) {
-    for (std::uint32_t i = 0; i < model->boneCount; ++i) {
-        auto& bone = model->boneTable[i];
-        const bool simulated =
-            bone.hasRigidBody && (physicsMode == 1 || (physicsMode >= 2 && !bone.physicsDisabled));
-        std::memcpy(bone.physicsOffset, simulated ? bone.ikBackup : bone.trans,
-                    sizeof(bone.physicsOffset));
-        std::memcpy(bone.physicsQuat, simulated ? bone.ikBackup + 3 : bone.rotQuat,
-                    sizeof(bone.physicsQuat));
-    }
-
-    if (model->physicsMode == 2) {
-        for (int i = 0; i < model->boneMorphCount; ++i) {
-            const auto& morph = model->boneMorphTable[i];
-            auto& bone = model->boneTable[morph.boneIndex];
-            for (int axis = 0; axis < 3; ++axis)
-                bone.physicsOffset[axis] += morph.translation[axis];
-            const auto rotation =
-                RotationProduct(LoadRotation(bone.physicsQuat), LoadRotation(morph.rotation));
-            StoreRotation(bone.physicsQuat, rotation);
-        }
-    }
-
+    PrepareBonePose(*model, physicsMode);
     for (int layer = 0; layer <= model->maxBoneLayer; ++layer)
         BoneFrameTransform(model, afterPhysics, layer, modelSlots, physicsMode);
 }

@@ -5,7 +5,7 @@
 #include <cstring>
 #include <limits>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "bone_rotation.hpp"
 #include "mikudancestudio/model.hpp"
 
 namespace mikudancestudio {
@@ -19,36 +19,45 @@ using MorphScalar = double;
 using MorphScalar = float;
 #endif
 
-void AccumBoneEntry(mdl::BoneMorphOffsetRecord* offsets, const mdl::PmxBoneMorphEntry& entry,
-                    float weight, float referenceWeight) {
-    auto& offset = offsets[entry.boneIndex];
-    const float w = std::clamp(entry.rotation[3], -1.0f, 1.0f);
+D3DXQUATERNION WeightedBoneRotation(const float rotation[4], MorphWeights weights) {
+    const float w = std::clamp(rotation[3], -1.0f, 1.0f);
     float angle = static_cast<float>(std::acos(MorphScalar(w)));
     if (w < 0.0f)
-        angle -= 3.14f; // MMD uses this approximation for the negative-W branch.
+        angle -= 3.14f; // Both MMD builds use this rounded half-turn.
 
-    const MorphScalar x = entry.rotation[0], y = entry.rotation[1], z = entry.rotation[2];
+    const MorphScalar x = rotation[0], y = rotation[1], z = rotation[2];
     const float squaredLength = static_cast<float>((y * y + x * x) + z * z);
     const float length = static_cast<float>(std::sqrt(MorphScalar(squaredLength)));
-    float rotation[4];
-    if (angle == 0.0f || length < std::numeric_limits<float>::epsilon()) {
-        rotation[0] = rotation[1] = rotation[2] = 0.0f;
-        rotation[3] = 1.0f;
-    } else {
-        angle = static_cast<float>((MorphScalar(angle) * weight) * referenceWeight);
-        const float sine = static_cast<float>(std::sin(MorphScalar(angle)));
-        const float scale = sine / length;
-        rotation[0] = static_cast<float>(x * scale);
-        rotation[1] = static_cast<float>(y * scale);
-        rotation[2] = static_cast<float>(z * scale);
-        rotation[3] = static_cast<float>(std::cos(MorphScalar(angle)));
-    }
+    if (angle == 0.0f || length < std::numeric_limits<float>::epsilon())
+        return {0, 0, 0, 1};
+    angle = (angle * weights.value) * weights.reference;
+    const float sine = static_cast<float>(std::sin(MorphScalar(angle)));
+    const float scale = sine / length;
+    return {rotation[0] * scale, rotation[1] * scale, rotation[2] * scale,
+            static_cast<float>(std::cos(MorphScalar(angle)))};
+}
 
-    d3dx::Api::quatMultiply(offset.rotation, offset.rotation, rotation);
-    for (int axis = 0; axis < 3; ++axis) {
-        const MorphScalar delta = (MorphScalar(entry.translation[axis]) * weight) * referenceWeight;
-        offset.translation[axis] = static_cast<float>(offset.translation[axis] + delta);
+void AccumulateBoneMorphs(mdl::ModelRecord& model) {
+    for (int i = 0; i < model.boneMorphCount; ++i) {
+        auto& offset = model.boneMorphTable[i];
+        std::fill_n(offset.translation, 3, 0.0f);
+        bone_rotation::StoreRotation(offset.rotation, {0, 0, 0, 1});
     }
+    ForEachActiveMorph(model, [&](const mdl::MorphRecord& morph, MorphWeights weights) {
+        if (morph.type != mdl::PmxMorphType::bone)
+            return;
+        for (int i = 0; i < morph.boneCount; ++i) {
+            const auto& entry = morph.boneEntries[i];
+            auto& offset = model.boneMorphTable[entry.boneIndex];
+            const auto current = bone_rotation::LoadRotation(offset.rotation);
+            const auto delta = WeightedBoneRotation(entry.rotation, weights);
+            bone_rotation::StoreRotation(offset.rotation,
+                                         bone_rotation::RotationProduct(current, delta));
+            for (int axis = 0; axis < 3; ++axis)
+                offset.translation[axis] +=
+                    (entry.translation[axis] * weights.value) * weights.reference;
+        }
+    });
 }
 
 template <std::size_t Count>
@@ -119,22 +128,7 @@ void ModelApplyMorphs(mdl::ModelRecord* m) {
     if (model.physicsMode != 2)
         return;
 
-    mdl::BoneMorphOffsetRecord* work = m->boneMorphTable;
-    const int workCount = m->boneMorphCount;
-
-    for (int i = 0; i < workCount; ++i) {
-        mdl::BoneMorphOffsetRecord& record = work[i];
-        record.translation[0] = record.translation[1] = record.translation[2] = 0.0f;
-        record.rotation[0] = record.rotation[1] = record.rotation[2] = 0.0f;
-        record.rotation[3] = 1.0f;
-    }
-    ForEachActiveMorph(model, [&](const mdl::MorphRecord& morph, MorphWeights weights) {
-        if (morph.type == mdl::PmxMorphType::bone) {
-            for (int k = 0; k < morph.boneCount; ++k)
-                AccumBoneEntry(work, morph.boneEntries[k], weights.value, weights.reference);
-        }
-    });
-
+    AccumulateBoneMorphs(model);
     const int matCount = static_cast<int>(model.materialCount);
     auto* addP = m->materialMorphPools.additive;
     auto* mulP = m->materialMorphPools.multiplicative;
