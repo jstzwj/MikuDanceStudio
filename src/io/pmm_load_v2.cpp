@@ -23,6 +23,7 @@
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../model/model_slot.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -578,14 +579,12 @@ ModelAction AskModelAction(const PmmV2LoadContext& ctx, ModelProblem problem) {
     return ModelAction::Continue;
 }
 
-bool LocateAndLoadModel(PmmV2LoadContext& ctx, mdl::ModelRecord* model) {
+bool LocateAndLoadModel(PmmV2LoadContext& ctx, PendingModel& pending) {
     auto& app = *ctx.s;
     files::Path path;
     if (!files::LocateModel(app, path))
         return false;
-    if (ModelLoadPMD(model, ctx.main, path, ctx.wrap,
-                     static_cast<int>(reinterpret_cast<std::uintptr_t>(app.state.exeDir)),
-                     0, app.EnglishUI(), app.Physics(), *ctx.paths))
+    if (pending.Load(app, path))
         return true;
 
     if (app.EnglishUI())
@@ -663,18 +662,6 @@ ModelAction CheckModelStructure(PmmV2LoadContext& ctx, const PmmModelLoadWorkspa
     return AskModelAction(ctx, ModelProblem::StructureMismatch);
 }
 
-void ClearModelSlot(mdl::ModelRecord*& slot) {
-    if (slot) {
-        DeleteModel(slot, 1);
-        slot = nullptr;
-    }
-}
-
-void CreateModelInSlot(mdl::ModelRecord*& slot) {
-    slot = new mdl::ModelRecord{};
-    ModelInitDefaults(slot);
-}
-
 bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved) {
     auto& app = *ctx.s;
     unsigned char slot = 0;
@@ -683,17 +670,14 @@ bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved)
 
     saved.modelSlot = slot;
     auto& model = ctx.slots[slot];
-    CreateModelInSlot(model);
-    if (!ReadModelName(fd, saved.modelName) || !ReadModelName(fd, saved.sourceName) ||
+    PendingModel pending(model);
+    if (!model || !ReadModelName(fd, saved.modelName) || !ReadModelName(fd, saved.sourceName) ||
         Rd(fd, ctx.text, sizeof ctx.text) != sizeof ctx.text)
         return false;
 
     ResolveAnsiUserFile(ctx.wrap, ctx.text, ctx.widePath, _countof(ctx.widePath), *ctx.paths);
     LogPmmModelAttempt(ctx.text, ctx.widePath, ctx.wrap, app.Physics(), false);
-    const bool loaded = ModelLoadPMD(
-        model, ctx.main, ctx.widePath, ctx.wrap,
-        static_cast<int>(reinterpret_cast<std::uintptr_t>(app.state.exeDir)), 0, app.EnglishUI(),
-        app.Physics(), *ctx.paths);
+    const bool loaded = pending.Load(app, ctx.widePath);
     LogPmmModelAttempt(ctx.text, ctx.widePath, ctx.wrap, app.Physics(), loaded);
     LogPmmModelStage(fd, "model-loaded", 0, 0, model);
     LogPmmHeapState(fd, "after-model-load");
@@ -705,7 +689,7 @@ bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved)
             sprintf_s(app.state.statusText, 256, kJpQuoted, saved.modelName);
         const auto action = AskModelAction(ctx, ModelProblem::MissingFile);
         if (action == ModelAction::Abort ||
-            (action == ModelAction::Locate && !LocateAndLoadModel(ctx, model)))
+            (action == ModelAction::Locate && !LocateAndLoadModel(ctx, pending)))
             return false;
         if (action == ModelAction::Skip) {
             ClearModelSlot(model);
@@ -722,11 +706,13 @@ bool ReadSceneModel(PmmV2LoadContext& ctx, int fd, PmmModelLoadWorkspace& saved)
         LogPmmModelStage(fd, "mapping-complete", saved.boneCount, model->boneCount, model);
         switch (CheckModelStructure(ctx, saved, replacement)) {
         case ModelAction::Continue:
-            return ReadModelState(ctx, fd, model, saved);
+            if (!ReadModelState(ctx, fd, model, saved))
+                return false;
+            pending.Commit();
+            return true;
         case ModelAction::Locate:
-            ClearModelSlot(model);
-            CreateModelInSlot(model);
-            if (!LocateAndLoadModel(ctx, model))
+            pending.Replace();
+            if (!LocateAndLoadModel(ctx, pending))
                 return false;
             replacement = true;
             break;

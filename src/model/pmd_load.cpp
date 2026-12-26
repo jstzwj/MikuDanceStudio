@@ -278,9 +278,8 @@ void ReadPmdPhysics(ModelFile& file, mdl::ModelRecord& model, const wchar_t* pat
 } // namespace
 
 bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
-                  D3DRenderer* renderer, int legacyOption, std::uint8_t showLoadMessages,
-                  std::uint8_t englishUI, PhysicsScene* physicsScene,
-                  PathResolutionWorkspace& paths) try {
+                  D3DRenderer* renderer, std::uint8_t showLoadMessages, std::uint8_t englishUI,
+                  PhysicsScene* physicsScene, PathResolutionWorkspace& paths) try {
     const bool enData = englishUI != 0;
     mdl::ModelRecord& model = *modelRecord;
     char text[256];
@@ -327,8 +326,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     file.ReadBytes(text, 3);
     if (text[0] != 'P' || text[1] != 'm' || text[2] != 'd') {
         if (text[0] == 'P' && text[1] == 'M' && text[2] == 'X')
-            return LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths,
-                           file.Release());
+            return LoadPMX(modelRecord, renderer, showLoadMessages, file.Release());
         file.Close();
         if (enData) {
             sprintf_s(text, 0x100, "This file is not for Ploygon Movie Maker !!");

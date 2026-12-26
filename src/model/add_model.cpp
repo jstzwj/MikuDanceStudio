@@ -1,156 +1,118 @@
-// ===========================================================================
-// VA 0x00460430 - LoadModelFile / AddModel  (original: sub_460430)
-// ===========================================================================
-// Model-slot orchestrator: finds a free slot among the kModelSlotCount at
-// this+1920,
-// allocates the 0x4CCF4 block (operator new + memset + default init
-// 0x4A8DC0), runs the loader 0x4BF3E0, and on success registers the model
-// name in the three comboboxes (436/474/449 via CB_ADDSTRING), selects it
-// (CB_SETCURSEL), refreshes the bone/morph selectors (0x42F1E0 chain),
-// resets the manipulation radios (BM_SETCHECK), enables the model-dependent
-// menu items, and toggles the physics menu-item state (SetMenuItemInfoA).
-// On failure the model is disposed (0x48F830) and the slot cleared.
-// When all kModelSlotCount slots are taken the original shows
-// "you cannot add models over %d!" (JP: 0x52E198/0x52E18C).
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
 
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
+#include "mikudancestudio/menu_commands.h"
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "model_slot.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
 namespace {
 
-#include "model_labels.inc" // GENERATED (kMsgModelLimitJp / kTitleAddModelJp)
+#include "model_labels.inc"
 
-} // namespace
+}
 
-void LoadModelFile(MMDApp* app, const wchar_t* path) { // 0x460430
+void LoadModelFile(MMDApp* app, const wchar_t* path) {
     HWND hwnd = static_cast<HWND>(app->Hwnd());
     int slot = 0;
     while (app->ModelSlot(slot) != nullptr) {
         ++slot;
-        if (slot >= kModelSlotCount) { // x64 slot scan bound 255 at 0x7FF7CB4B6705
+        if (slot >= kModelSlotCount) {
             app->state.enterKeyState = 1;
             char text[256];
             if (app->EnglishUI() == 0) {
                 sprintf_s(text, 0x100, kMsgModelLimitJp, kModelSlotCount);
                 MessageBoxA(hwnd, text, kTitleAddModelJp, 0);
             } else {
-                sprintf_s(text, 0x100, "you cannot add models over %d!",
-                          kModelSlotCount); // 255 @0x7FF7CB4B6733
+                sprintf_s(text, 0x100, "you cannot add models over %d!", kModelSlotCount);
                 MessageBoxA(hwnd, text, "add model", 0);
             }
             return;
         }
     }
 
-    void* block = operator new(mdl::kSize); // architecture-correct model ABI
-    if (block == nullptr)                   //  thunk 0x4C46F0 in original)
+    auto& model = app->ModelSlot(slot);
+    PendingModel pending(model);
+    if (!pending.Load(*app, path, true))
         return;
-    mdl::ModelRecord* model = static_cast<mdl::ModelRecord*>(block);
-    app->ModelSlot(slot) = model;
-    std::memset(model, 0, mdl::kSize);
-    ModelInitDefaults(model); // 0x4A8DC0
+    pending.Commit();
+    app->SceneModified() = 1;
+    const char* name = app->EnglishUI() == 0 ? model->name : model->nameEn;
+    model->comboSelIndex = static_cast<std::uint8_t>(SendMessageA(
+        GetDlgItem(hwnd, panel::kMainComboModel), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name)));
+    SendMessageA(GetDlgItem(hwnd, panel::kMainComboGround), CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(name));
+    SendMessageA(GetDlgItem(hwnd, panel::kMainComboNormal), CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(name));
+    model->comboSelIndex2 = model->comboSelIndex;
+    SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_SETCURSEL, model->comboSelIndex, 0);
+    app->state.mainModelComboSelection = model->comboSelIndex;
+    app->SetSelectedModelSlot(static_cast<std::uint8_t>(slot));
+    model->displayState = app->state.characterTransparentMode;
 
-    if (ModelLoadPMD(model, hwnd, path, app->Renderer(), 1,
-                     1,                       // a6: box gate
-                     app->EnglishUI(),        // a7: -> m+12740
-                     app->Physics(),          // a8: -> m+60 scene
-                     app->PathWorkspace())) { // 0x4BF3E0
-        app->SceneModified() = 1;
-        const char* name = app->EnglishUI() == 0 ? model->name : model->nameEn;
-        model->comboSelIndex = static_cast<std::uint8_t>(
-            SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_ADDSTRING, 0,
-                         reinterpret_cast<LPARAM>(name)));
-        SendMessageA(GetDlgItem(hwnd, panel::kMainComboGround), CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(name));
-        SendMessageA(GetDlgItem(hwnd, panel::kMainComboNormal), CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(name));
-        model->comboSelIndex2 = model->comboSelIndex;
-        SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_SETCURSEL, model->comboSelIndex,
-                     0);
-        app->state.mainModelComboSelection = model->comboSelIndex;
-        app->SetSelectedModelSlot(static_cast<std::uint8_t>(slot));
-        model->displayState = app->state.characterTransparentMode;
-
-        if (app->CameraMode() != 0) {
-            RebuildModelModePanel(app); // 0x44D610
-            app->CameraMode() = 0;
-            RebuildTimelineTrackPanel(app); // 0x42F1E0
-            PostModelReload2(app);          // 0x40D940
-            HandleWindowSize(app);          // 0x443300
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else {
-            RebuildTimelineTrackPanel(app); // 0x42F1E0
-        }
-
-        SendMessageA(GetDlgItem(hwnd, panel::kBoxSelectRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneMoveRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneRotateRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, 1, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kShadowCheckbox), BM_SETCHECK, 1, 0);
-        app->EditMode() = ViewportEditMode::Bone;
-
-        HMENU menu = GetMenu(hwnd);
-        static const UINT kEnable[] = {0xFD, 0xD9, 0xDC, 0xDA, 0xCA,  0xCB,
-                                       0xDB, 0xDE, 0xFB, 0xFC, 0x120, 0x121};
-        for (UINT item : kEnable)
-            EnableMenuItem(menu, item, 0);
-        for (UINT j = 224; j <= 231; ++j)
-            EnableMenuItem(GetMenu(hwnd), j, 0);
-        for (UINT k = 273; k <= 275; ++k)
-            EnableMenuItem(GetMenu(hwnd), k, 0);
-        // After enabling 273..275, x64 disables 237..242 in order starting at 0xED
-        // (0x7FF7CB4B6CBC..0x4B6D75), with no EnableMenuItem(menu, 1, 0) call.
-        static const UINT kDisable[] = {0xED, 0xEE, 0xEF, 0xF0, 0xF1, 0xF2};
-        for (UINT item : kDisable)
-            EnableMenuItem(GetMenu(hwnd), item, 1);
-        EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), 1);
-
-        // x64 @0x7FF7CB4B6DBD..0x4B6DFC：cbSize=80(=sizeof on x64)、fMask=MIIM_STATE，
-        // Set fState to MFS_GRAYED|MFS_DISABLED when physicsMode==2; address by position 2.
-        MENUITEMINFOA mii{};
-        mii.cbSize = sizeof(mii);
-        mii.fMask = MIIM_STATE;
-        mdl::ModelRecord* curModel = app->SelectedModel();
-        mii.fState = curModel->physicsMode == 2 ? (MFS_GRAYED | MFS_DISABLED) : 0;
-        SetMenuItemInfoA(GetSubMenu(GetMenu(hwnd), 7), 2, TRUE, &mii);
-        DrawMenuBar(hwnd);
-
-        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), 0);
-        if (app->ClipboardCounts().morphs != 0 || app->ClipboardCounts().displays != 0) {
-            EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), 1);
-            if (app->ClipboardCounts().bones != 0) {
-                EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), 1);
-                InvalidateSelectionReadouts(app); // 0x40D070
-                return;
-            }
-        } else if (app->ClipboardCounts().bones != 0) {
-            EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), 1);
-            EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), 1);
-            InvalidateSelectionReadouts(app); // 0x40D070
-            return;
-        }
-        EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), 0);
-        InvalidateSelectionReadouts(app); // 0x40D070
+    if (app->CameraMode() != 0) {
+        RebuildModelModePanel(app);
+        app->CameraMode() = 0;
+        RebuildTimelineTrackPanel(app);
+        PostModelReload2(app);
+        HandleWindowSize(app);
+        InvalidateRect(hwnd, nullptr, FALSE);
     } else {
-        mdl::ModelRecord* oldModel = app->ModelSlot(slot);
-        if (oldModel != nullptr) {
-            ModelDispose(oldModel); // 0x48F830
-            ::operator delete(oldModel);
-            app->ModelSlot(slot) = nullptr;
-        }
+        RebuildTimelineTrackPanel(app);
     }
+
+    SendMessageA(GetDlgItem(hwnd, panel::kBoxSelectRadio), BM_SETCHECK, 0, 0);
+    SendMessageA(GetDlgItem(hwnd, panel::kBoneMoveRadio), BM_SETCHECK, 0, 0);
+    SendMessageA(GetDlgItem(hwnd, panel::kBoneRotateRadio), BM_SETCHECK, 0, 0);
+    SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, 1, 0);
+    SendMessageA(GetDlgItem(hwnd, panel::kShadowCheckbox), BM_SETCHECK, 1, 0);
+    app->EditMode() = ViewportEditMode::Bone;
+
+    HMENU menu = GetMenu(hwnd);
+    constexpr UINT modelCommands[] = {MDS_CMD_EDGE_THICKNESS,
+                                      MDS_CMD_SELECT_ALL_BONE_FRAMES,
+                                      MDS_CMD_SELECT_ALL_MORPH_FRAMES,
+                                      MDS_CMD_SELECT_ALL_DISPLAY_FRAMES,
+                                      MDS_CMD_LOAD_POSE,
+                                      MDS_CMD_SAVE_POSE,
+                                      MDS_CMD_CENTER_POSITION_BIAS,
+                                      MDS_CMD_DELETE_UNUSED_FRAMES,
+                                      MDS_CMD_MULTIPLY_BONE_FRAMES,
+                                      MDS_CMD_MULTIPLY_MORPH_FRAMES,
+                                      MDS_CMD_MODEL_DRAW_ORDER,
+                                      MDS_CMD_MODEL_CALCULATION_ORDER};
+    for (UINT item : modelCommands)
+        EnableMenuItem(menu, item, MF_ENABLED);
+    for (UINT item = MDS_CMD_LOAD_LIP_SYNC; item <= MDS_CMD_DELETE_EYEBROW_FRAMES; ++item)
+        EnableMenuItem(menu, item, MF_ENABLED);
+    for (UINT item = MDS_CMD_SELECT_PHYSICS_BONES; item <= MDS_CMD_TOGGLE_FRAME_PHYSICS; ++item)
+        EnableMenuItem(menu, item, MF_ENABLED);
+    for (UINT item = MDS_CMD_SELECT_ALL_CAMERA_FRAMES; item <= MDS_CMD_MULTIPLY_CAMERA_FRAMES;
+         ++item)
+        EnableMenuItem(menu, item, MF_GRAYED);
+    EnableWindow(GetDlgItem(hwnd, panel::kExpandShrinkButton), 1);
+
+    MENUITEMINFOA mii{};
+    mii.cbSize = sizeof(mii);
+    mii.fMask = MIIM_STATE;
+    mdl::ModelRecord* curModel = app->SelectedModel();
+    mii.fState = curModel->physicsMode == 2 ? (MFS_GRAYED | MFS_DISABLED) : 0;
+    SetMenuItemInfoA(GetSubMenu(GetMenu(hwnd), 7), 2, TRUE, &mii);
+    DrawMenuBar(hwnd);
+
+    EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), 0);
+    const auto& clipboard = app->ClipboardCounts();
+    if (clipboard.morphs || clipboard.displays || clipboard.bones)
+        EnableWindow(GetDlgItem(hwnd, panel::kPasteButton), TRUE);
+    EnableWindow(GetDlgItem(hwnd, panel::kReversePasteButton), clipboard.bones != 0);
+    InvalidateSelectionReadouts(app);
 }
 
 } // namespace mikudancestudio

@@ -1,27 +1,3 @@
-// ===========================================================================
-// ModelDispose: x86 VA 0x0048F830 / x64 RVA 0xA8D50 (v9.32)
-// ===========================================================================
-// Releases model-owned resources; the caller still owns the ModelRecord.
-// DeleteModel is the dispose-and-optionally-free wrapper.
-// Like the reference, it leaves pose-trace storage and its scalar state intact.
-//
-// Original teardown order:
-//   joints and their constraints; rigid bodies; paired undo/redo slots;
-//   key-index tables; all display-key IK flags, then all selector states;
-//   display/morph/bone key pools; selection and display-group tables;
-//   morph records and shared morph tables; IK chains; animation cursors;
-//   bone records; material/index/vertex tables; bone binding order;
-//   edge/vertex/index COM buffers; the four PMX text buffers.
-//
-// In this port, model-owned tables use scalar ::operator new/delete.
-// The bone binding table uses new[]/delete[]; D3D resources use Release().
-// Keep each allocation paired with its matching release during migration.
-//
-// Physics objects are removed through Bullet's public API before their
-// model records are freed. The former x86 private-field/vtable walks do
-// not survive the x64 ABI. Existing null guards support empty and partially
-// loaded models; this function does not reset scalar counts or defaults.
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -39,7 +15,6 @@
 namespace mikudancestudio {
 namespace {
 
-// Model-owned tables are raw storage from scalar ::operator new.
 template <typename T> inline void DeleteOwnedStorage(T*& pointer) {
     ::operator delete(pointer);
     pointer = nullptr;
@@ -52,9 +27,6 @@ template <typename T> inline void ReleaseCom(T*& object) {
     }
 }
 
-// Remove scene objects through Bullet's public API.  The former x86 port
-// walked Bullet's private vectors and virtual-table slots; those layouts do
-// not survive the x64 ABI and left freed bodies in the world.
 void ReleasePhysConstraint(PhysicsScene* physics, int constraintId) {
     if (constraintId < 0 || physics == nullptr || physics->world == nullptr)
         return;
@@ -78,7 +50,7 @@ void ReleasePhysRigid(PhysicsScene* physics, btRigidBody* body) {
     delete body;
 }
 
-} // namespace
+}
 
 void ReleaseModelPhysics(mdl::ModelRecord& model) {
     PhysicsScene* scene = model.scenePtr;
@@ -111,8 +83,6 @@ void ModelDispose(mdl::ModelRecord* m) {
     auto& model = *m;
     ReleaseModelPhysics(model);
 
-    // Visit the same slot in undo and redo before advancing (x64 RVA 0xA8EA0,
-    // x86 0x48F96B): key snapshots precede the pose in each record.
     for (int slot = 0; slot < mdl::kUndoHistoryDepth; ++slot) {
         for (auto& ring : model.undoRings) {
             auto& undo = ring.slots[slot];
@@ -124,13 +94,10 @@ void ModelDispose(mdl::ModelRecord* m) {
     DeleteOwnedStorage(model.morphTimelineRows);
     DeleteOwnedStorage(model.boneTimelineRows);
 
-    // ---- animation pools --------------------------------------------------
     if (model.displayKeys != nullptr) {
         for (int i = 0; i < static_cast<int>(mdl::kDisplayKeyCapacity); ++i) {
             DeleteOwnedStorage(mdl::IkStates(model.displayKeys[i]));
         }
-        // The original finishes the IK sweep before freeing any selectors
-        // (x64 RVA 0xA8F70, x86 0x48FA3C).
         for (int i = 0; i < static_cast<int>(mdl::kDisplayKeyCapacity); ++i) {
             DeleteOwnedStorage(mdl::SelectorStates(model.displayKeys[i]));
         }
@@ -145,7 +112,6 @@ void ModelDispose(mdl::ModelRecord* m) {
     DeleteOwnedStorage(model.displayGroups);
     DeleteOwnedStorage(model.displayFrames);
 
-    // ---- IK records --------------------------------------------------------
     if (model.morphs != nullptr && model.morphCount > 0) {
         const std::uint32_t n = model.morphCount;
         for (std::uint32_t i = 0; i < n; ++i) {
@@ -172,7 +138,6 @@ void ModelDispose(mdl::ModelRecord* m) {
 
     DeleteOwnedStorage(model.morphs);
 
-    // ---- IK chains ---------------------------------------------------------
     if (model.ikChains != nullptr && model.ikChainCount > 0) {
         const int n = model.ikChainCount;
         for (int i = 0; i < n; ++i)
@@ -185,14 +150,12 @@ void ModelDispose(mdl::ModelRecord* m) {
     DeleteOwnedStorage(model.boneKeyCursors);
     DeleteOwnedStorage(model.boneTrackActive);
 
-    // ---- bones -------------------------------------------------------------
     if (model.boneTable) {
-        mikudancestudio::mdl::BoneRecord* bones = model.boneTable;
         for (std::uint32_t i = 0; i < model.boneCount; ++i) {
-            mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-            DeleteOwnedStorage(bone->jpText);
-            DeleteOwnedStorage(bone->enText);
-            DeleteOwnedStorage(bone->ikLinks);
+            auto& bone = model.boneTable[i];
+            DeleteOwnedStorage(bone.jpText);
+            DeleteOwnedStorage(bone.enText);
+            DeleteOwnedStorage(bone.ikLinks);
         }
     }
     DeleteOwnedStorage(model.boneTable);
@@ -204,31 +167,20 @@ void ModelDispose(mdl::ModelRecord* m) {
     delete[] model.boneOrderTable;
     model.boneOrderTable = nullptr;
 
-    // ---- D3D pool objects (vertex/index buffers) ---------------------------
     ReleaseCom(model.vertexBuffer2);
     ReleaseCom(model.vertexBuffer);
     ReleaseCom(model.indexBuffer);
 
-    DeleteOwnedStorage(
-        model.pmxTextBuffers[static_cast<std::size_t>(mdl::PmxTextBufferSlot::japaneseName)]);
-    DeleteOwnedStorage(
-        model.pmxTextBuffers[static_cast<std::size_t>(mdl::PmxTextBufferSlot::englishName)]);
-    DeleteOwnedStorage(
-        model.pmxTextBuffers[static_cast<std::size_t>(mdl::PmxTextBufferSlot::japaneseComment)]);
-    DeleteOwnedStorage(
-        model.pmxTextBuffers[static_cast<std::size_t>(mdl::PmxTextBufferSlot::englishComment)]);
+    for (auto& text : model.pmxTextBuffers)
+        DeleteOwnedStorage(text);
 }
 
-// ---------------------------------------------------------------------------
-// VA 0x0040A710 - DeleteModel(model, freeFlag): the
-// dispose-and-maybe-free wrapper used by the model-delete command
-// (0x47FEF1).  Returns the model pointer in the original; no caller reads
-// it, kept void.
-// ---------------------------------------------------------------------------
-void DeleteModel(mdl::ModelRecord* model, int freeFlag) {
-    ModelDispose(model); // 0x40A713
-    if ((freeFlag & 1) != 0)
-        ::operator delete(model); // 0x40A720
+void ClearModelSlot(mdl::ModelRecord*& slot) {
+    if (!slot)
+        return;
+    ModelDispose(slot);
+    delete slot;
+    slot = nullptr;
 }
 
-} // namespace mikudancestudio
+}

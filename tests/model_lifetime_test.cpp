@@ -37,15 +37,16 @@ private:
 
 int main() {
     using namespace mikudancestudio;
-    auto* storage = static_cast<mdl::ModelRecord*>(::operator new(mdl::kSize));
-    std::memset(storage, 0, mdl::kSize);
+    auto* storage = new mdl::ModelRecord{};
     ModelInitDefaults(storage);
     // This is the same lifetime as a cancelled or failed model load.
     // No rendering device or physics scene is required for an empty model.
-    DeleteModel(storage, 1);
+    ClearModelSlot(storage);
+    ClearModelSlot(storage);
+    if (storage)
+        return 1;
 
-    storage = static_cast<mdl::ModelRecord*>(::operator new(mdl::kSize));
-    std::memset(storage, 0, mdl::kSize);
+    storage = new mdl::ModelRecord{};
     ModelInitDefaults(storage);
     auto& model = *storage;
     // The native destructor leaves pose-trace storage and scalar state intact.
@@ -79,8 +80,8 @@ int main() {
     model.vertexBuffer2 = reinterpret_cast<IDirect3DVertexBuffer9*>(&edge);
     model.vertexBuffer = reinterpret_cast<IDirect3DVertexBuffer9*>(&vertices);
     model.indexBuffer = reinterpret_cast<IDirect3DIndexBuffer9*>(&indices);
-    // Flag zero retains the model object for the caller after disposing its resources.
-    DeleteModel(storage, 0);
+    ModelDispose(storage);
+    ModelDispose(storage);
     bool released = model.materials == nullptr && model.boneKeyCursors == nullptr &&
                     model.morphKeyCursors == nullptr && model.reservedMorphTable == nullptr &&
                     model.pmxTextBuffers[0] == nullptr && model.boneOrderTable == nullptr &&
@@ -92,6 +93,6 @@ int main() {
         for (const auto& undo : ring.slots)
             released &= undo.bonePose == nullptr && undo.keySnapshots == nullptr;
     delete[] trace;
-    ::operator delete(storage);
+    delete storage;
     return released ? 0 : 1;
 }

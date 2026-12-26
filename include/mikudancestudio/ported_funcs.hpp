@@ -85,19 +85,15 @@ void CloseSeparateWindow(MMDApp* app);
 void LoadModelFile(MMDApp* app, const wchar_t* path); // VA 0x00460430 (.pmd/.pmx)
 void LoadAccessoryFile(const wchar_t* path);          // VA 0x00460B30 (.x)
 
-// ---- model object chain (0x460430 -> 0x4A8DC0 -> 0x4BF3E0) ---------------
-void ModelInitDefaults(mdl::ModelRecord* model);   // VA 0x004A8DC0
-void ModelInitMorphSlots(mdl::ModelRecord* model); // VA 0x004A89B0
+void ModelInitDefaults(mdl::ModelRecord* model);
+void ModelInitMorphSlots(mdl::ModelRecord* model);
 bool ModelLoadPMD(mdl::ModelRecord* model, HWND hwnd, const wchar_t* path, D3DRenderer* renderer,
-                  int legacyOption, std::uint8_t showLoadMessages, std::uint8_t englishUI,
-                  PhysicsScene* physicsScene,
-                  PathResolutionWorkspace& paths); // VA 0x004BF3E0
-// legacyOption is retained for the original call shape and is unused.
+                  std::uint8_t showLoadMessages, std::uint8_t englishUI, PhysicsScene* physicsScene,
+                  PathResolutionWorkspace& paths);
 bool LoadPMX(mdl::ModelRecord* model, D3DRenderer* renderer, std::uint8_t showLoadMessages,
-             std::uint8_t englishUI, PathResolutionWorkspace& paths,
-             int fileHandle);                                                 // VA 0x004B77E0
-void ModelDispose(mdl::ModelRecord* model);                                   // VA 0x0048F830
-void DeleteModel(mdl::ModelRecord* model, int freeFlag);                      // VA 0x0040A710
+             int fileHandle);
+void ModelDispose(mdl::ModelRecord* model);
+void ClearModelSlot(mdl::ModelRecord*& slot);
 void DisposeAccessory(mdl::AccessoryRecord* accessory);                       // VA 0x004C4700
 void InitBoneSortOrder(mdl::ModelRecord* model);                              // VA 0x00490070
 void PostLoadInit(mdl::ModelRecord* model);                                   // VA 0x0049C850

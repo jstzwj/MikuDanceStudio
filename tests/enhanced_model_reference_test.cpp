@@ -623,6 +623,46 @@ void CompareSkeleton(const mdl::ModelRecord& model, const mdl::ModelRecord& nati
     }
 }
 
+void TestPartialLoad(Editors& editors) {
+    auto& app = editors.App(false);
+    auto* world = app.Physics()->world;
+    const int bodies = world->getNumCollisionObjects();
+    const int constraints = world->getNumConstraints();
+    const auto* first = constraints ? world->getConstraint(0) : nullptr;
+    auto* selected = app.SelectedModel();
+    const auto path = editors.fixture.directory / L"truncated.pmx";
+    const auto replacement = editors.fixture.directory / L"replacement.pmd";
+    WriteComplexModel(path, true);
+    std::filesystem::resize_file(path, std::filesystem::file_size(path) - 5);
+    WriteModel(replacement);
+    auto& slot = app.ModelSlot(4);
+    const auto intact = [&]() {
+        return world->getNumCollisionObjects() == bodies &&
+               world->getNumConstraints() == constraints &&
+               (!first || world->getConstraint(0) == first) && app.SelectedModel() == selected;
+    };
+    {
+        PendingModel pending(slot);
+        Check(!pending.Load(app, path.c_str()) && world->getNumCollisionObjects() == bodies + 4 &&
+                  world->getNumConstraints() == constraints + 1,
+              "fail halfway through the PMX joint table");
+    }
+    Check(!slot && intact(), "roll back only the incomplete PMX");
+    {
+        PendingModel pending(slot);
+        auto* original = slot;
+        Check(!pending.Load(app, path.c_str()), "reopen incomplete PMX");
+        Check(std::filesystem::remove(path), "failure closes the model file");
+        Check(pending.Load(app, replacement.c_str()) && slot == original && slot->rawVertices &&
+                  !slot->pmxVertices && !slot->pmxTextBuffers[0] && !slot->rigidCount && intact(),
+              "PMM retry loads a PMD in the same slot without stale PMX resources");
+        pending.Commit();
+    }
+    Check(slot && slot->loadComplete, "publish replacement model");
+    ClearModelSlot(slot);
+    Check(!slot && intact(), "delete the replacement without changing the active model");
+}
+
 void TestPmxOwnership(Editors& editors) {
     auto& fixture = editors.fixture;
     auto& app = editors.App(false);
@@ -772,6 +812,7 @@ int wmain(int argc, wchar_t** argv) {
         TestBodies(editors);
         TestJoints(editors);
         TestPhysicsCommit(editors);
+        TestPartialLoad(editors);
         TestPmxOwnership(editors);
         TestSaveReload(editors, directory);
         return 0;

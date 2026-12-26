@@ -18,6 +18,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../model/model_slot.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -135,8 +136,7 @@ static bool ReadLegacyModel(PmmV1LoadContext& ctx, int fd) {
     unsigned char slotByte = 0;
     if (Rd(fd, &slotByte, 1) != 1 || slotByte >= kModelSlotCount || slots[slotByte])
         return false;
-    slots[slotByte] = new mdl::ModelRecord{};
-    ModelInitDefaults(slots[slotByte]);          // 0x4598D0
+    PendingModel pending(slots[slotByte]);
 
     char name20[21]{};
     Rd(fd, name20, 0x14);  // 0x4598E4
@@ -146,11 +146,8 @@ static bool ReadLegacyModel(PmmV1LoadContext& ctx, int fd) {
 
     LogV1Stage("model-resolved", _tell(fd), slotByte);
     mdl::ModelRecord* model = slots[slotByte];
-    bool loaded = ModelLoadPMD( // 0x459965
-        model, main, widePath, wrap,
-        static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)), 0, s->EnglishUI(),
-        s->Physics(), paths);
-    if (!loaded) { // 0x45998B
+    bool loaded = pending.Load(*s, widePath);
+    if (!loaded) {
         sprintf_s(box, 0x3E8,
                   s->EnglishUI() != 0 ? "Cannot open the model file:%s"
                                         "\n\nPlease select the same model"
@@ -161,11 +158,8 @@ static bool ReadLegacyModel(PmmV1LoadContext& ctx, int fd) {
         files::Path path;
         if (!files::LocateModel(*s, path))
             return false;
-        if (!ModelLoadPMD( // 0x459B94
-                model, main, path, wrap,
-                static_cast<int>(reinterpret_cast<std::uintptr_t>(s->state.exeDir)), 0,
-                s->EnglishUI(), s->Physics(), paths)) {
-            // retry failed: box + CONTINUE (no abort)   // 0x459BCC
+        loaded = pending.Load(*s, path);
+        if (!loaded) {
             MessageBoxA(main,
                         s->EnglishUI() != 0 ? "Cannot open the model file" : kJpCannotOpenModel,
                         s->EnglishUI() != 0 ? "open file" : kJpOpenCaption, 0);
@@ -173,6 +167,8 @@ static bool ReadLegacyModel(PmmV1LoadContext& ctx, int fd) {
     }
 
     LogV1Stage("model-loaded", _tell(fd), loaded ? 1 : 0);
+    if (!model)
+        return false;
     // ---- state load (direct indices, no remap records) ----------
     mdl::ModelRecord* const record = model;
     // The two PMM display-order bytes are adjacent in the original
@@ -267,6 +263,7 @@ static bool ReadLegacyModel(PmmV1LoadContext& ctx, int fd) {
         Rd(fd, &b, 1);
         ikChains[i].enabled = (b == 1) ? 1 : 0;
     }
+    pending.Commit();
     LogV1Stage("state-done", _tell(fd));
     EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, 0);        // 0x45A682
     EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, 0); // 0x45A6A2

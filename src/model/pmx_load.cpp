@@ -836,9 +836,7 @@ void ReadPmxPhysics(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* rende
 } // namespace
 
 bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t showLoadMessages,
-             std::uint8_t englishUI, PathResolutionWorkspace& paths, int fileHandle) try {
-    (void)englishUI;
-    (void)paths;
+             int fileHandle) try {
     model_load::ModelFile file(fileHandle);
     mdl::ModelRecord& model = *modelRecord;
     const bool enData = model.englishUI != 0;

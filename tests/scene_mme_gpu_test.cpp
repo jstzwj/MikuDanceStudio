@@ -431,7 +431,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     ModelDispose(&model);
     std::memset(&model, 0, sizeof(model));
     ModelInitDefaults(&model);
-    Check(ModelLoadPMD(&model, f.window, path.c_str(), f.renderer.get(), 1, 0, 1,
+    Check(ModelLoadPMD(&model, f.window, path.c_str(), f.renderer.get(), 0, 1,
                        f.physics.get(), app.PathWorkspace()), "reload model at the same address");
     model.comboSelIndex = model.comboSelIndex2 = 1;
     SeekModelFrame(model, 0, 0);

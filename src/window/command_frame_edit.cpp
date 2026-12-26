@@ -576,10 +576,7 @@ static void DeleteSelectedModel(MMDApp* app, HWND hwnd) {
     }
     const std::int32_t oldSel = record.comboSelIndex;
     const std::int32_t oldIdx = record.comboSelIndex2;
-    if (model != nullptr) {
-        DeleteModel(model, 1); // model dispose (thiscall)
-    }
-    app->ModelSlot(found) = nullptr;
+    ClearModelSlot(app->ModelSlot(found));
     app->SceneModified() = 1;
     app->state.mainModelComboSelection = 0;
     // Any-model scan loop: x64 0x7FF7CB460C2C mov rcx,r13 (=0xFF, same bound)

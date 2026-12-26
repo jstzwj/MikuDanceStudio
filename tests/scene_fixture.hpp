@@ -8,6 +8,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/model/model_slot.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 
 #include <commctrl.h>
@@ -779,13 +780,10 @@ struct Fixture {
         return LoadModelFile(path, slot, order);
     }
     mdl::ModelRecord& LoadModelFile(const std::filesystem::path& path, int slot, int order) {
-        auto* model = static_cast<mdl::ModelRecord*>(::operator new(sizeof(mdl::ModelRecord)));
-        std::memset(model, 0, sizeof(*model));
-        ModelInitDefaults(model);
-        app->ModelSlot(slot) = model;
-        Check(ModelLoadPMD(model, window, path.c_str(), renderer.get(), 1, 0, 1, physics.get(),
-                           app->PathWorkspace()),
-              "load fixture PMD");
+        auto& model = app->ModelSlot(slot);
+        PendingModel pending(model);
+        Check(pending.Load(*app, path.c_str()), "load fixture model");
+        pending.Commit();
         model->comboSelIndex = model->comboSelIndex2 = static_cast<unsigned char>(order);
         for (int id : {panel::kMainComboModel, panel::kMainComboGround, panel::kMainComboNormal})
             Add(id, model->name);

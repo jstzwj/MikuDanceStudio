@@ -187,7 +187,6 @@ void CheckTruncatedPrefix() {
     using namespace mikudancestudio;
     const auto bytes = PmxPrefix(2);
     auto renderer = std::make_unique<D3DRenderer>();
-    PathResolutionWorkspace paths{};
     for (unsigned size : {0u, 4u, 12u, 17u, 28u, 31u}) {
         wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{};
         Check(GetTempPathW(MAX_PATH, directory) && GetTempFileNameW(directory, L"pmx", 0, path),
@@ -201,7 +200,7 @@ void CheckTruncatedPrefix() {
         auto model = std::make_unique<mdl::ModelRecord>();
         ModelInitDefaults(model.get());
         model->loadComplete = 0;
-        Check(!LoadPMX(model.get(), renderer.get(), 0, 1, paths, handle) && !model->loadComplete,
+        Check(!LoadPMX(model.get(), renderer.get(), 0, handle) && !model->loadComplete,
               "truncated PMX header");
         Check(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES, "truncated PMX handle released");
         ModelDispose(model.get());
@@ -232,14 +231,12 @@ void RunFailure(PmxDeviceFixture& device, const char* expectedCaption,
     auto& model = *storage;
     model.englishUI = 1;
     model.hwnd = owner;
-    mikudancestudio::PathResolutionWorkspace paths{};
     caption.clear();
     message.clear();
     messageCount = 0;
     HHOOK hook = SetWindowsHookExA(WH_CBT, CloseErrorBox, nullptr, GetCurrentThreadId());
     Check(hook != nullptr, "install dialog hook");
-    const bool loaded =
-        mikudancestudio::LoadPMX(storage.get(), renderer.get(), 0, 1, paths, handle);
+    const bool loaded = mikudancestudio::LoadPMX(storage.get(), renderer.get(), 0, handle);
     UnhookWindowsHookEx(hook);
     Check(DeleteFileW(path) != FALSE, "failed PMX load closes its input file");
     Check(!loaded, "failure injection must reject PMX");

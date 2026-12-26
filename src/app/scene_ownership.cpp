@@ -161,14 +161,8 @@ void InitializeDefaultTracks(MMDApp& app) {
 }
 
 void ReleaseSceneModels(MMDApp& app) {
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        mdl::ModelRecord*& model = app.ModelSlot(slot);
-        if (model == nullptr)
-            continue;
-        ModelDispose(model);
-        ::operator delete(model);
-        model = nullptr;
-    }
+    for (int slot = 0; slot < kModelSlotCount; ++slot)
+        ClearModelSlot(app.ModelSlot(slot));
 }
 
 void ReleaseGlobalTimelineTracks(MMDApp& app) {
