@@ -32,7 +32,7 @@
 
 #include "btBulletDynamicsCommon.h"
 
-#include "mikudancestudio/model.hpp"
+#include "model_physics.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -80,12 +80,9 @@ void ReleasePhysRigid(PhysicsScene* physics, btRigidBody* body) {
 
 } // namespace
 
-// VA 0x0048F830
-void ModelDispose(mdl::ModelRecord* m) {
-    mdl::ModelRecord& model = *m;
+void ReleaseModelPhysics(mdl::ModelRecord& model) {
     PhysicsScene* scene = model.scenePtr;
 
-    // ---- joints -----------------------------------------------------------
     if (model.jointTable) {
         for (std::uint32_t i = 0; i < model.jointCount; ++i) {
             mdl::JointRecord* jt = &model.jointTable[i];
@@ -96,7 +93,6 @@ void ModelDispose(mdl::ModelRecord* m) {
     }
     DeleteOwnedStorage(model.jointTable);
 
-    // ---- rigid bodies -----------------------------------------------------
     if (model.rigidTable) {
         for (std::uint32_t i = 0; i < model.rigidCount; ++i) {
             mdl::RigidRecord* rb = &model.rigidTable[i];
@@ -107,6 +103,13 @@ void ModelDispose(mdl::ModelRecord* m) {
         }
     }
     DeleteOwnedStorage(model.rigidTable);
+    model.jointCount = 0;
+    model.rigidCount = 0;
+}
+
+void ModelDispose(mdl::ModelRecord* m) {
+    auto& model = *m;
+    ReleaseModelPhysics(model);
 
     // Visit the same slot in undo and redo before advancing (x64 RVA 0xA8EA0,
     // x86 0x48F96B): key snapshots precede the pose in each record.

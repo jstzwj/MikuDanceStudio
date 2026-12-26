@@ -68,6 +68,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "model_load_storage.hpp"
+#include "model_physics.hpp"
 #include "material_texture.hpp"
 
 namespace mikudancestudio {
@@ -78,8 +79,6 @@ using model_load::AllocateUninitialized;
 // Shared Shift-JIS byte literals, maintained in model_labels.inc.
 // Preserve the original encoded bytes when editing; no generator is shipped.
 #include "model_labels.inc"
-
-using d3dx::D3DXMATRIXF;
 
 // ---- JP header-error texts (byte-exact Shift-JIS as in the x64 .rdata) ----
 // x64 0x7FF7CB551D38 / x86 0x53140C: JP "Only PMX version 2.0 can be
@@ -1343,44 +1342,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             rb.position[0] -= bp[0];
             rb.position[1] -= bp[1];
             rb.position[2] -= bp[2];
-            {
-                D3DXMATRIXF mat, tmp;
-                d3dx::Api::rotZ(&mat, rb.rotation[2]);
-                d3dx::Api::rotX(&tmp, rb.rotation[0]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                d3dx::Api::rotY(&tmp, rb.rotation[1]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                d3dx::Api::translation(&tmp, rb.position[0], rb.position[1], rb.position[2]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                d3dx::Api::translation(&tmp, bp[0], bp[1], bp[2]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                RigidBodyCreationResult bodyOut{};
-                CreateRigidBody(physScene, bodyOut, rb.shape, rb.size[0], rb.size[1], rb.size[2],
-                                reinterpret_cast<const float*>(&mat), rb.mode, rb.mass,
-                                rb.linearDamping, rb.angularDamping, rb.restitution, rb.friction,
-                                static_cast<char>(rb.group), rb.noCollapse);
-                rb.bodyId = bodyOut.id;
-                rb.body = bodyOut.body;
-                if (rb.mode > 0 && bi >= 0)
-                    bones[bi].hasRigidBody = 1;
-                // inverse transform into rb+108
-                // `float[77..79]` is the x86 spelling of BoneRecord::position.
-                // It is not valid after the x64 text-pointer expansion and
-                // corrupts the rigid inverse/constraint coordinate system.
-                const mdl::BoneRecord& linkedBone = bones[bi < 0 ? 0 : bi];
-                const float* bonePosition = linkedBone.position;
-                D3DXMATRIXF inv, t2;
-                d3dx::Api::translation(&inv, -bonePosition[0], -bonePosition[1], -bonePosition[2]);
-                d3dx::Api::translation(&t2, -rb.position[0], -rb.position[1], -rb.position[2]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                d3dx::Api::rotY(&t2, -rb.rotation[1]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                d3dx::Api::rotX(&t2, -rb.rotation[0]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                d3dx::Api::rotZ(&t2, -rb.rotation[2]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                std::memcpy(rb.invTransform, &inv, sizeof(rb.invTransform));
-            }
+            CreateModelRigidBody(physScene, rb, bones[bi < 0 ? 0 : bi]);
             TracePmxOffset(fileHandle, "rigid-record-end", i, rcount);
         }
 

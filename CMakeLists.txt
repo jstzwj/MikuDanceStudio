@@ -127,6 +127,7 @@ add_library(mikudancestudio_core STATIC
     src/model/add_model.cpp
     src/model/model_query_helpers.cpp
     src/model/model_dispose.cpp
+    src/model/model_physics.cpp
     src/model/bone_sort.cpp
     src/model/post_load_init.cpp
     src/render/fill_panel.cpp

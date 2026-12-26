@@ -1,4 +1,5 @@
 #include "original_model.hpp"
+#include "btBulletDynamicsCommon.h"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 
@@ -429,6 +430,159 @@ void TestJoints(Editors& editors) {
         Check(!d.app.SelectedModel()->jointCount && messages.empty(), "discard joint edits");
     }
 }
+
+void ComparePhysics(const mdl::ModelRecord& actual, const mdl::ModelRecord& expected) {
+    Check(actual.rigidCount == expected.rigidCount && actual.jointCount == expected.jointCount,
+          "physics record counts");
+    for (std::uint32_t i = 0; i < actual.rigidCount; ++i) {
+        const auto& a = actual.rigidTable[i];
+        const auto& b = expected.rigidTable[i];
+        Check(a.body && b.body && !std::strcmp(a.name, b.name) && a.boneIndex == b.boneIndex &&
+                  a.shape == b.shape && a.group == b.group && a.noCollapse == b.noCollapse &&
+                  a.mass == b.mass && a.mode == b.mode && a.kinematicFlag == b.kinematicFlag &&
+                  a.staticFlag == b.staticFlag,
+              "body binding and collision mask");
+        Check(a.linearDamping == b.linearDamping && a.angularDamping == b.angularDamping &&
+                  a.restitution == b.restitution && a.friction == b.friction,
+              "body physical properties");
+        Check(!std::memcmp(a.size, b.size, sizeof a.size) &&
+                  !std::memcmp(a.position, b.position, sizeof a.position) &&
+                  !std::memcmp(a.rotation, b.rotation, sizeof a.rotation) &&
+                  !std::memcmp(a.invTransform, b.invTransform, sizeof a.invTransform),
+              "body geometry and inverse transform");
+    }
+    for (std::uint32_t i = 0; i < actual.jointCount; ++i) {
+        const auto& a = actual.jointTable[i];
+        const auto& b = expected.jointTable[i];
+        Check(!std::strcmp(a.name, b.name) && a.rigidA == b.rigidA && a.rigidB == b.rigidB &&
+                  a.constraint >= 0 && b.constraint >= 0,
+              "joint binding and constraint");
+        Check(!std::memcmp(a.position, b.position, sizeof a.position) &&
+                  !std::memcmp(a.rotation, b.rotation, sizeof a.rotation) &&
+                  !std::memcmp(a.limits, b.limits, sizeof a.limits) &&
+                  !std::memcmp(a.springs, b.springs, sizeof a.springs) &&
+                  std::abs(a.radiusBound - b.radiusBound) < 1e-5f,
+              "joint frames, limits and springs");
+    }
+    Check(actual.boneCount == expected.boneCount, "physics bone count");
+    for (std::uint32_t i = 0; i < actual.boneCount; ++i)
+        Check(actual.boneTable[i].hasRigidBody == expected.boneTable[i].hasRigidBody,
+              "linked bone flags");
+}
+
+void TestPhysicsCommit(Editors& editors) {
+    auto& port = *editors.App(false).SelectedModel();
+    auto& original = *editors.App(true).SelectedModel();
+    auto* world = port.scenePtr->world;
+    const int bodies = world->getNumCollisionObjects();
+    const int constraints = world->getNumConstraints();
+    for (int pass = 0; pass < 2; ++pass) {
+        for (bool native : {true, false}) {
+            PhysicsDialog d(editors, native);
+            if (!pass) {
+                for (int i = 0; i < 3; ++i)
+                    d.Click(685);
+                d.Select(704, 1);
+                d.Click(706);
+                d.Click(685);
+                d.Edit(705, "link", true);
+                d.Select(707, 2);
+                d.Select(708, 3);
+                d.Click(727);
+                d.Click(729);
+                d.Click(731);
+                d.Edit(710, "1.25");
+                d.Edit(712, "2.5");
+                d.Edit(714, "-0.75");
+                d.Edit(715, "20");
+                d.Edit(716, "-30");
+                d.Edit(717, "45");
+                d.Edit(718, "2.125");
+                d.Edit(719, "2 8 16");
+                d.Edit(720, "0.25");
+                d.Edit(721, "0.375");
+                d.Edit(722, "0.125");
+                d.Edit(723, "0.625");
+                d.Click(801);
+                d.Click(735);
+                d.Select(741, 2);
+                d.Select(742, 1);
+                d.Select(743, 1);
+                d.Edit(744, "1.25");
+                d.Edit(754, "35");
+                d.Edit(747, "-1.5");
+                d.Edit(757, "2.5");
+                d.Edit(753, "0.375");
+            } else {
+                d.Select(704, 1);
+                Check(Text(d.dialog, 705) == "link" && d.bodies[1].noCollapse == 0x8082 &&
+                          d.bodies[1].mode == 2,
+                      "reopen committed rigid body");
+                d.Edit(718, "3.5");
+                d.Click(801);
+                Check(d.Row(741) == 1 && d.Row(742) == 2, "reopen compacted endpoints");
+                d.Edit(746, "-1");
+            }
+            d.Close(IDOK);
+            Check(messages.size() == 1, "physics edit save reminder");
+        }
+        ComparePhysics(port, original);
+        Check(port.rigidCount == 3 && port.rigidTable[1].noCollapse == 0x7f7d &&
+                  port.jointCount == 1 && port.jointTable[0].rigidA == 1 &&
+                  port.jointTable[0].rigidB == 2,
+              "commit in slot order, independent of combo row order");
+        Check(world->getNumCollisionObjects() == bodies + 3 &&
+                  world->getNumConstraints() == constraints + 1,
+              "Bullet rebuild replaces existing bodies and constraints");
+    }
+    auto* previous = port.rigidTable;
+    auto* links = port.jointTable;
+    PhysicsDialog invalid(editors, false);
+    invalid.joints[0].rigidB = -1;
+    invalid.Click(IDOK);
+    Check(IsWindow(invalid.dialog) && previous == port.rigidTable && links == port.jointTable &&
+              world->getNumCollisionObjects() == bodies + 3 &&
+              world->getNumConstraints() == constraints + 1,
+          "invalid endpoint leaves model and world intact");
+    invalid.Close(IDCANCEL);
+}
+
+void TestPmxOwnership(Editors& editors) {
+    auto& fixture = editors.fixture;
+    auto& app = editors.App(false);
+    auto* world = app.Physics()->world;
+    const int objects = world->getNumCollisionObjects();
+    const int constraints = world->getNumConstraints();
+    const auto file = fixture.directory / L"physics.pmx";
+    WriteComplexModel(file, true);
+    auto& model = fixture.LoadModelFile(file, 2, 3);
+    app.SetSelectedModelSlot(2);
+    Check(model.rigidCount == 4 && model.jointCount == 2, "load PMX physics for editing");
+    const auto* bodyName = model.rigidTable[2].jpText;
+    const auto* jointName = model.jointTable[1].jpText;
+    PhysicsDialog d(editors, false);
+    d.Select(704, 1);
+    d.Click(706);
+    d.Close(IDOK);
+    Check(model.rigidCount == 3 && model.jointCount == 1 && model.jointTable[0].rigidB == 1 &&
+              bodyName && model.rigidTable[1].jpText == bodyName && jointName &&
+              model.jointTable[0].jpText == jointName && std::wstring(bodyName) == L"body" &&
+              std::wstring(jointName) == L"spring",
+          "transfer surviving PMX names when compacting body and constraint records");
+    Check(world->getNumCollisionObjects() == objects + 3 &&
+              world->getNumConstraints() == constraints + 1,
+          "remove deleted PMX objects without disturbing the other model");
+    PhysicsDialog clear(editors, false);
+    for (int row = 2; row >= 0; --row) {
+        clear.Select(704, row);
+        clear.Click(706);
+    }
+    clear.Close(IDOK);
+    Check(!model.rigidCount && !model.jointCount && world->getNumCollisionObjects() == objects &&
+              world->getNumConstraints() == constraints,
+          "clear PMX physics and retain other model");
+    app.SetSelectedModelSlot(0);
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -450,6 +604,8 @@ int wmain(int argc, wchar_t** argv) {
         TestToon(editors);
         TestBodies(editors);
         TestJoints(editors);
+        TestPhysicsCommit(editors);
+        TestPmxOwnership(editors);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

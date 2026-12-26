@@ -50,6 +50,7 @@
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "model_load_storage.hpp"
+#include "model_physics.hpp"
 #include "material_texture.hpp"
 
 namespace mikudancestudio {
@@ -558,57 +559,9 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             rigid.kinematicFlag = rigid.mode == 2 ? 1 : 0;
             rigid.staticFlag = rigid.mode == 0 ? 1 : 0;
 
-            {
-                using d3dx::D3DXMATRIXF;
-                D3DXMATRIXF mat, tmp;
-                d3dx::Api::rotZ(&mat, rigid.rotation[2]);
-                d3dx::Api::rotX(&tmp, rigid.rotation[0]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                d3dx::Api::rotY(&tmp, rigid.rotation[1]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                d3dx::Api::translation(&tmp, rigid.position[0], rigid.position[1], rigid.position[2]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                const std::int32_t boneIdx = rigid.boneIndex;
-                LogPmdRigid(path, i, boneIdx, boneCount, bones);
-                const float* bp;
-                if (boneIdx < 0)
-                    bp = reinterpret_cast<const float*>(bones->position);
-                else
-                    bp = reinterpret_cast<const float*>(&bones[boneIdx].position[0]);
-                d3dx::Api::translation(&tmp, bp[0], bp[1], bp[2]);
-                d3dx::Api::multiply(&mat, &mat, &tmp);
-                // create the Bullet body (shape + limits + world add)
-                RigidBodyCreationResult bodyOut{};
-                CreateRigidBody(physScene, bodyOut, rigid.shape, rigid.size[0], rigid.size[1],
-                                rigid.size[2], reinterpret_cast<const float*>(&mat), rigid.mode,
-                                rigid.mass, rigid.linearDamping, rigid.angularDamping,
-                                rigid.restitution, rigid.friction, static_cast<char>(rigid.group),
-                                rigid.noCollapse); // 0x4064F0
-                rigid.bodyId = bodyOut.id;
-                rigid.body = bodyOut.body;
-                const std::int32_t bi = rigid.boneIndex;
-                if (rigid.mode > 0 && bi >= 0)
-                    bones[bi].hasRigidBody = 1;
-                D3DXMATRIXF inv, t2;
-                // The original indexes the x86 bone record as float[77..79]
-                // (its `position` member).  That indexing crosses the two
-                // widened text pointers on x64, so it reads the tail of
-                // matExtra instead of the rest position.  The inverse rigid
-                // transform is also the basis for every joint anchor and for
-                // physics readback; use the ABI-independent member here.
-                const mdl::BoneRecord& linkedBone = bones[boneIdx < 0 ? 0 : boneIdx];
-                const float* bonePosition = linkedBone.position;
-                d3dx::Api::translation(&inv, -bonePosition[0], -bonePosition[1], -bonePosition[2]);
-                d3dx::Api::translation(&t2, -rigid.position[0], -rigid.position[1], -rigid.position[2]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                d3dx::Api::rotY(&t2, -rigid.rotation[1]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                d3dx::Api::rotX(&t2, -rigid.rotation[0]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                d3dx::Api::rotZ(&t2, -rigid.rotation[2]);
-                d3dx::Api::multiply(&inv, &inv, &t2);
-                std::memcpy(rigid.invTransform, &inv, sizeof(inv));
-            }
+            LogPmdRigid(path, i, rigid.boneIndex, boneCount, bones);
+            CreateModelRigidBody(physScene, rigid,
+                                 bones[rigid.boneIndex < 0 ? 0 : rigid.boneIndex]);
         }
         _read(fh, &model.jointCount, sizeof(model.jointCount));
         const std::uint32_t jointCount = model.jointCount;

@@ -12,14 +12,12 @@
 #include <cstring>
 #include <cwchar>
 
-#include "btBulletDynamicsCommon.h"
+#include "../model/model_physics.hpp"
 #include "../app/pump_input.hpp"
 
-#include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -112,36 +110,6 @@ static const char kLabelDepthJp[] = "\x89\x9c\x8d\x73";
 
 using Rigid = mdl::RigidRecord;
 using Joint = mdl::JointRecord;
-
-int BodyComboIndex(const Rigid& rb) {
-    return rb.bodyId;
-}
-void SetBodyComboIndex(Rigid& rb, int index) {
-    rb.bodyId = index;
-}
-
-void RemovePhysJointByUid(PhysicsScene* scene, int uid) {
-    if (scene == nullptr || scene->world == nullptr)
-        return;
-    btDiscreteDynamicsWorld* const world = scene->world;
-    for (int i = world->getNumConstraints() - 1; i >= 0; --i) {
-        btTypedConstraint* const item = world->getConstraint(i);
-        if (item != nullptr && item->getUid() == uid) {
-            world->removeConstraint(item);
-            delete item;
-            return;
-        }
-    }
-}
-
-void RemovePhysRigidBody(PhysicsScene* scene, btRigidBody* body) {
-    if (scene == nullptr || scene->world == nullptr || body == nullptr)
-        return;
-    scene->world->removeRigidBody(body);
-    delete body->getMotionState();
-    delete body->getCollisionShape();
-    delete body;
-}
 
 void ReadEditFloat(HWND hWnd, float& field, bool enter) {
     char text[256];
@@ -375,7 +343,7 @@ bool InitPhysicsModelDialog(HWND hDlg) {
         return false;
     }
     for (auto& body : bodies)
-        SetBodyComboIndex(body, -1);
+        body.bodyId = -1;
     for (auto& joint : joints)
         joint.constraint = -1;
     EnableWindow(GetDlgItem(app->state.hwnd, panel::kPlayButton), FALSE);
@@ -399,7 +367,7 @@ bool InitPhysicsModelDialog(HWND hDlg) {
         SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_ADDSTRING, 0, name);
         SendMessageA(GetDlgItem(hDlg, kBodyACombo), CB_ADDSTRING, 0, name);
         SendMessageA(GetDlgItem(hDlg, kBodyBCombo), CB_ADDSTRING, 0, name);
-        SetBodyComboIndex(dst, static_cast<int>(i));
+        dst.bodyId = static_cast<int>(i);
     }
     for (std::uint32_t i = 0; i < model->jointCount; ++i) {
         Joint& dst = joints[i];
@@ -470,18 +438,20 @@ void AddRigidBody(HWND hDlg) {
     auto& bodies = app->PhysicsEditor().bodies;
 
     int slot = 0;
-    while (slot < kMaxEditRecords && BodyComboIndex(bodies[slot]) >= 0)
+    while (slot < kMaxEditRecords && bodies[slot].bodyId >= 0)
         ++slot;
 
     if (slot == kMaxEditRecords)
         return;
     Rigid& rb = bodies[slot];
+    rb.jpText = rb.enText = nullptr;
+    rb.body = nullptr;
     sprintf_s(rb.name, sizeof rb.name, "BODY_%d", slot);
     const LRESULT comboIndex = SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_ADDSTRING, 0,
                                             reinterpret_cast<LPARAM>(rb.name));
     SendMessageA(GetDlgItem(hDlg, kBodyACombo), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(rb.name));
     SendMessageA(GetDlgItem(hDlg, kBodyBCombo), CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(rb.name));
-    SetBodyComboIndex(rb, static_cast<int>(comboIndex));
+    rb.bodyId = static_cast<int>(comboIndex);
     SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_SETCURSEL, comboIndex, 0);
 
     rb.boneIndex = 0;
@@ -533,6 +503,7 @@ void AddJoint(HWND hDlg) {
     if (slot == kMaxEditRecords)
         return;
     Joint& jt = joints[slot];
+    jt.jpText = jt.enText = nullptr;
     sprintf_s(jt.name, sizeof jt.name, "JOINT_%d", slot);
     const LRESULT comboIndex = SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_ADDSTRING, 0,
                                             reinterpret_cast<LPARAM>(jt.name));
@@ -813,112 +784,6 @@ void RemovePhysicsSelection(HWND dialog, bool removeBody) {
     ApplyJointRecordToEdits(dialog, jointIndex);
 }
 
-void CommitPhysicsEdits(HWND hDlg) {
-    (void)hDlg;
-    MMDApp* app = g_Block;
-    mdl::ModelRecord* model = app->SelectedModel();
-    PhysicsScene* scene = app->Physics();
-    auto& bodies = app->PhysicsEditor().bodies;
-    auto& joints = app->PhysicsEditor().joints;
-    using d3dx::D3DXMATRIXF;
-
-    for (std::uint32_t i = 0; i < model->jointCount; ++i)
-        RemovePhysJointByUid(scene, model->jointTable[i].constraint);
-    ::operator delete(model->jointTable);
-    model->jointTable = nullptr;
-    for (std::uint32_t i = 0; i < model->rigidCount; ++i)
-        RemovePhysRigidBody(scene, model->rigidTable[i].body);
-    ::operator delete(model->rigidTable);
-    model->rigidTable = nullptr;
-
-    int liveBodies = 0;
-    for (int i = 0; i < kMaxEditRecords; ++i)
-        if (BodyComboIndex(bodies[i]) >= 0)
-            ++liveBodies;
-    model->rigidCount = static_cast<std::uint32_t>(liveBodies);
-    model->rigidTable =
-        static_cast<Rigid*>(::operator new(sizeof(Rigid) * (liveBodies > 0 ? liveBodies : 1)));
-    std::memset(model->rigidTable, 0, sizeof(Rigid) * static_cast<std::size_t>(liveBodies));
-
-    mdl::BoneRecord* bones = model->boneTable;
-    for (std::uint32_t b = 0; b < model->boneCount; ++b)
-        bones[b].hasRigidBody = 0;
-
-    int bodyIndex = 0;
-    for (int i = 0; i < kMaxEditRecords; ++i) {
-        if (BodyComboIndex(bodies[i]) < 0)
-            continue;
-        Rigid& ed = bodies[i];
-        ed.noCollapse = static_cast<std::uint16_t>(~ed.noCollapse);
-        Rigid& dst = model->rigidTable[bodyIndex];
-        std::memcpy(&dst, &ed, sizeof(Rigid));
-
-        D3DXMATRIXF mat, tmp;
-        d3dx::Api::rotZ(&mat, ed.rotation[2]);
-        d3dx::Api::rotX(&tmp, ed.rotation[0]);
-        d3dx::Api::multiply(&mat, &mat, &tmp);
-        d3dx::Api::rotY(&tmp, ed.rotation[1]);
-        d3dx::Api::multiply(&mat, &mat, &tmp);
-        d3dx::Api::translation(&tmp, ed.position[0], ed.position[1], ed.position[2]);
-        d3dx::Api::multiply(&mat, &mat, &tmp);
-        const mdl::BoneRecord& linkedBone = bones[ed.boneIndex < 0 ? 0 : ed.boneIndex];
-        d3dx::Api::translation(&tmp, linkedBone.position[0], linkedBone.position[1],
-                               linkedBone.position[2]);
-        d3dx::Api::multiply(&mat, &mat, &tmp);
-        D3DXMATRIXF boneInit;
-        std::memcpy(&boneInit, linkedBone.matInit, sizeof(boneInit));
-        d3dx::Api::multiply(&mat, &mat, &boneInit);
-
-        RigidBodyCreationResult bodyOut{};
-        CreateRigidBody(scene, bodyOut, ed.shape, ed.size[0], ed.size[1], ed.size[2], &mat.m[0][0],
-                        ed.mode, ed.mass, ed.linearDamping, ed.angularDamping, ed.restitution,
-                        ed.friction, static_cast<char>(ed.group), ed.noCollapse);
-        dst.bodyId = bodyOut.id;
-        dst.body = bodyOut.body;
-        SetBodyComboIndex(ed, bodyIndex);
-        if (ed.mode > 0 && ed.boneIndex >= 0)
-            bones[ed.boneIndex].hasRigidBody = 1;
-
-        D3DXMATRIXF inv, t2;
-        d3dx::Api::translation(&inv, -linkedBone.position[0], -linkedBone.position[1],
-                               -linkedBone.position[2]);
-        d3dx::Api::translation(&t2, -ed.position[0], -ed.position[1], -ed.position[2]);
-        d3dx::Api::multiply(&inv, &inv, &t2);
-        d3dx::Api::rotY(&t2, -ed.rotation[1]);
-        d3dx::Api::multiply(&inv, &inv, &t2);
-        d3dx::Api::rotX(&t2, -ed.rotation[0]);
-        d3dx::Api::multiply(&inv, &inv, &t2);
-        d3dx::Api::rotZ(&t2, -ed.rotation[2]);
-        d3dx::Api::multiply(&inv, &inv, &t2);
-        std::memcpy(dst.invTransform, &inv, sizeof(inv));
-
-        ++bodyIndex;
-    }
-
-    int liveJoints = 0;
-    for (int i = 0; i < kMaxEditRecords; ++i)
-        if (joints[i].constraint >= 0)
-            ++liveJoints;
-    model->jointCount = static_cast<std::uint32_t>(liveJoints);
-    model->jointTable =
-        static_cast<Joint*>(::operator new(sizeof(Joint) * (liveJoints > 0 ? liveJoints : 1)));
-    std::memset(model->jointTable, 0, sizeof(Joint) * static_cast<std::size_t>(liveJoints));
-
-    int jointIndex = 0;
-    for (int i = 0; i < kMaxEditRecords; ++i) {
-        if (joints[i].constraint < 0)
-            continue;
-        Joint& ed = joints[i];
-        ed.rigidA = BodyComboIndex(bodies[ed.rigidA]);
-        ed.rigidB = BodyComboIndex(bodies[ed.rigidB]);
-        Joint& dst = model->jointTable[jointIndex];
-        std::memcpy(&dst, &ed, sizeof(Joint));
-
-        CreatePhysJoint(scene, *model, dst);
-        ++jointIndex;
-    }
-}
-
 } // namespace
 
 INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1056,7 +921,11 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
         if (control == IDOK) {
             CollectBodyEdits(app);
             CollectJointEdits(app);
-            CommitPhysicsEdits(hDlg);
+            auto* model = app->SelectedModel();
+            if (!model || !ApplyModelPhysics(*model, app->PhysicsEditor())) {
+                MessageBeep(MB_ICONWARNING);
+                return TRUE;
+            }
         }
         DestroyWindow(hDlg);
         if (control == IDOK)
