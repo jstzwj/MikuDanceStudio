@@ -675,28 +675,16 @@ struct MMDAppState {
 #else
     RawPad<3> pad353;
 #endif
-#if defined(_M_X64)
-    // blob slots: English-name dialog HWND (0xA1BA0), English-name edit
-    // proc (0xA1BA8) and the three combo cursors (0xA1BB0..0xA1BBB);
-    // the port works on AppRuntimeState on both builds
-    RawPad<8> pad356;
-    RawPad<20> pad358;
-#else
     HWND reservedEnglishNameDialog;
-    WNDPROC reservedEnglishNameEditProc;            // saved wndproc of edit 667
-    std::int32_t reservedEnglishNameComboCursor[3]; // combos 669/673/677 edit pos
-#endif
+    WNDPROC reservedEnglishNameEditProc;
+    std::int32_t reservedEnglishNameComboCursor[3];
     unsigned char enhancedModelDirty; // x64 pin 662452 (0xA1BB4)
     RawPad<3> pad355;
     std::uint32_t timeNowLow;
     std::uint32_t timeNowHigh;
     float milliToSec;
     HWND reservedFrameCopyDialog; // menu 262, modal - x64 pin 662472 (0xA1BC8)
-#if defined(_M_X64)
-    RawPad<8> pad361; // saved edit wndproc lives in DialogRuntimeState (0xA1BD0)
-#else
-    WNDPROC reservedFrameCopyEditProc; // saved wndproc of edit 705
-#endif
+    WNDPROC reservedFrameCopyEditProc;
     // physics editor (dialog 684) rigid-body scratch, RigidRecord x
     // 100000 (was cameraRecordArray); index selectedRigidIndex (was selAcc)
     void* reservedRigidScratchArray;

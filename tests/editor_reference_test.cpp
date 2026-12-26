@@ -102,12 +102,7 @@ struct NativeEditor {
 #endif
     }
     void SetEnglishNameDialog(HWND window) {
-#if defined(_M_X64)
-        static_assert(offsetof(MMDAppState, pad356) == 0xA1B98);
-        std::memcpy(&app->state.pad356, &window, sizeof window);
-#else
         app->state.reservedEnglishNameDialog = window;
-#endif
     }
     void SetPhysicsDisabled(bool disabled) {
 #if defined(_M_X64)
