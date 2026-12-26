@@ -1,49 +1,3 @@
-// ===========================================================================
-// VA 0x004B77E0 - LoadPMX  (original: sub_4B77E0, 32KB)
-// ===========================================================================
-// The PMX 2.0 binary parser, __thiscall on the 0x4CCF4 model block;
-// reached from ModelLoadPMD when the magic is "PMX".  Signature:
-//
-//   LoadPMX(model, renderer, showLoadMessages, englishUI, paths, fileHandle)
-//
-// Structure (annotated with the model offsets the original stores):
-//   header   version==2.0, 8 index-size bytes -> m+8624..8631 in the
-//            original's shuffled store order (enc, addlUV, vert, tex,
-//            MATERIAL@8630, bone@8628, morph@8629, rigid@8631); UTF16
-//            only (UTF8 is rejected); physicsMode is initialised to 2.
-//   names    4 size-prefixed UTF16 buffers -> m+9388/9392/9396/9400 with
-//            Shift-JIS mirrors at m+8776/8826/8876/9132 (0x407910).
-//   vertices m+4 count; vertex buffer stride/FVF ladder by additional-UV
-//            count (32/48/64/80/96 bytes, FVF 274/524818/2622226/
-//            11011090/44565778); 188-byte records at m+9932 with SOA
-//            additional UVs and BDEF1/2/4 + SDEF weights (SDEF rebases
-//            R1/C around the weighted midpoint); shadow VB (FVF 66).
-//   faces    m+20 count; index buffer 32/16-bit by m+8626; array m+24.
-//   textures local path table, freed after materials are composed.
-//   materials m+28 count, 2292-byte records at m+9924... (m+32), then a
-//            per-vertex material assignment pass by smallest edge size.
-//   bones    m+11652 count, 604-byte records at m+9916 (+ side arrays
-//            m+36/m+40/m+11668/m+11672), flags word +500 gates
-//            tail/inherit/axis/local/external/IK fields; IK converted to
-//            the 24-byte chain records at m+9920 (count m+11656);
-//            InitBoneSortOrder (0x490070) runs next.
-//   morphs   m+11648 count, 136-byte records at m+9924, types 0..8
-//            (group/vertex/bone/UV+4 extra/material); post-parse
-//            bookkeeping arrays and counts m+8684..8704 / m+8724..8752.
-//   mat pools three 128-byte-per-material pools m+8756/8760/8764.
-//   frames   display frames -> facial group records m+9948 (m+11692
-//            count), group table m+9936 (m+9940 count), center bone
-//            m+14592, frame records m+9944 (m+11696 count).
-//   physics  rigid bodies m+12752 -> 172-byte records m+12744 +
-//            CreateRigidBody (0x4064F0) with scene *(m+60); joints
-//            m+12756 -> 140-byte records m+12748 + CreatePhysJoint
-//            (0x406010).  The original reads the joint limit floats in
-//            the shuffled order +60/+64/+68, +96/+100/+104, +84/+88/+92,
-//            +108..128 (m+72..80 stays zero) - ported verbatim.
-//   tail     animation pools m+9952/9956/9960, 1000-frame registry
-//            (28 bytes), interpolation defaults, m+11661 = 1,
-//            PostLoadInit (0x49C850).
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -67,6 +21,7 @@
 #include "vertex_layout.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "model_file.hpp"
 #include "model_load_storage.hpp"
 #include "model_physics.hpp"
 #include "material_texture.hpp"
@@ -76,61 +31,46 @@ namespace {
 using model_load::AllocateArray;
 using model_load::AllocateUninitialized;
 
-// Shared Shift-JIS byte literals, maintained in model_labels.inc.
-// Preserve the original encoded bytes when editing; no generator is shipped.
 #include "model_labels.inc"
 
-// ---- JP header-error texts (byte-exact Shift-JIS as in the x64 .rdata) ----
-// x64 0x7FF7CB551D38 / x86 0x53140C: JP "Only PMX version 2.0 can be
-// loaded" - the version-gate message (JP branch of "PMX files version is
-// different from 2.0.").  The x64 lists the blob as "PMX"; the SJIS tail
-// follows inline.
 static const char kMsgPmxVersionJp[] = "PMX"
-                                       "\x83\x74\x83\x40\x83\x43\x83\x8B"         // ファイル
-                                       "\x82\xCC"                                 // の
-                                       "\x83\x6F\x81\x5B\x83\x57\x83\x87\x83\x93" // バージョン
-                                       "\x82\xCD"                                 // は
+                                       "\x83\x74\x83\x40\x83\x43\x83\x8B"
+                                       "\x82\xCC"
+                                       "\x83\x6F\x81\x5B\x83\x57\x83\x87\x83\x93"
+                                       "\x82\xCD"
                                        "2.0"
-                                       "\x82\xB5\x82\xA9"                 // しか
-                                       "\x93\xC7\x82\xDD\x8D\x9E\x82\xDF" // can load
-                                       "\x82\xDC\x82\xB9\x82\xF1";        // ません
-// x64 0x7FF7CB551DA8 / x86 0x531390: JP "MMD can only load PMX files
-// encoded in UTF16" - the encoding-gate message (JP branch of
-// "MMD can't read UTF8 encorded PMX.\nPlease exchange it to UTF16.").
+                                       "\x82\xB5\x82\xA9"
+                                       "\x93\xC7\x82\xDD\x8D\x9E\x82\xDF"
+                                       "\x82\xDC\x82\xB9\x82\xF1";
 static const char kMsgPmxUtf8Jp[] = "MMD"
-                                    "\x82\xC5\x82\xCD"                         // では
-                                    "\x83\x47\x83\x93\x83\x52\x81\x5B\x83\x68" // エンコード
-                                    "\x95\xFB\x8E\xAE"                         // method
-                                    "\x82\xAA"                                 // が
+                                    "\x82\xC5\x82\xCD"
+                                    "\x83\x47\x83\x93\x83\x52\x81\x5B\x83\x68"
+                                    "\x95\xFB\x8E\xAE"
+                                    "\x82\xAA"
                                     "UTF16"
-                                    "\x82\xCC" // の
+                                    "\x82\xCC"
                                     "PMX"
-                                    "\x83\x74\x83\x40\x83\x43\x83\x8B" // ファイル
-                                    "\x82\xB5\x82\xA9"                 // しか
-                                    "\x93\xC7\x82\xDD\x8D\x9E\x82\xDF" // can load
-                                    "\x82\xDC\x82\xB9\x82\xF1";        // ません
-// JP caption of both header errors: "Load file" - same blob the PMD open
-// path uses (x64 0x7FF7CB550880, x86 0x52DB80; = kTitleOpenFailJp).
-// x64 0x7FF7CB551FF0: Morph "%s" in model "%s" contains invalid data
-// \nForcibly converting - the wrong-morph-data message (JP branch of
-// "%s include wrong data in morph %s"; the Japanese expression means a morph in MMD).
-static const wchar_t kFmtPmxWrongMorphDataJp[] = L"\x30E2\x30C7\x30EB" // モデル
+                                    "\x83\x74\x83\x40\x83\x43\x83\x8B"
+                                    "\x82\xB5\x82\xA9"
+                                    "\x93\xC7\x82\xDD\x8D\x9E\x82\xDF"
+                                    "\x82\xDC\x82\xB9\x82\xF1";
+static const wchar_t kFmtPmxWrongMorphDataJp[] = L"\x30E2\x30C7\x30EB"
                                                  L"\"%s\""
-                                                 L"\x306E"       // の
-                                                 L"\x8868\x60C5" // morph
+                                                 L"\x306E"
+                                                 L"\x8868\x60C5"
                                                  L"\"%s\""
-                                                 L"\x306B"                   // に
-                                                 L"\x4E0D\x6B63\x306A"       // invalid
-                                                 L"\x30C7\x30FC\x30BF"       // データ
-                                                 L"\x304C"                   // が
-                                                 L"\x542B\x307E\x308C\x3066" // contained
-                                                 L"\x304A\x308A\x307E\x3059" // おります
+                                                 L"\x306B"
+                                                 L"\x4E0D\x6B63\x306A"
+                                                 L"\x30C7\x30FC\x30BF"
+                                                 L"\x304C"
+                                                 L"\x542B\x307E\x308C\x3066"
+                                                 L"\x304A\x308A\x307E\x3059"
                                                  L"\n"
-                                                 L"\x5F37\x5236\x7684\x306B"        // forcibly
-                                                 L"\x5909\x63DB\x3057\x307E\x3059"; // convert
+                                                 L"\x5F37\x5236\x7684\x306B"
+                                                 L"\x5909\x63DB\x3057\x307E\x3059";
 
 IDirect3DDevice9* DevOf(D3DRenderer* renderer) {
-    return renderer->device; // wrapper + 120032
+    return renderer->device;
 }
 
 template <std::size_t AdditionalUvCount>
@@ -160,20 +100,27 @@ struct FreeText {
 };
 using PmxText = std::unique_ptr<wchar_t[], FreeText>;
 
-PmxText ReadTextPayload(int fileHandle, std::uint32_t bytes) {
-    if (!bytes)
-        return {};
-    PmxText text(AllocateArray<wchar_t>(bytes));
-    _read(fileHandle, text.get(), bytes);
-    return text;
+using model_load::ModelFile;
+
+std::uint32_t TextLength(ModelFile& file) {
+    const auto bytes = file.Read<std::uint32_t>();
+    if (bytes % sizeof(wchar_t))
+        throw model_load::InvalidModel{};
+    file.Require(bytes);
+    return bytes;
 }
 
-PmxText ReadTextBuf(int fileHandle, int& nullIdx, const wchar_t* fallback = nullptr) {
-    std::uint32_t bytes = 0;
-    _read(fileHandle, &bytes, sizeof bytes);
+PmxText ReadTextPayload(ModelFile& file, std::uint32_t bytes) {
+    if (!bytes)
+        return {};
+    PmxText text(AllocateArray<wchar_t>(bytes / sizeof(wchar_t) + 1));
+    file.ReadBytes(text.get(), bytes);
+    return text;
+}
+PmxText ReadText(ModelFile& file, int& nullIdx, const wchar_t* fallback = nullptr) {
+    const auto bytes = TextLength(file);
     if (bytes)
-        return ReadTextPayload(fileHandle, bytes);
-
+        return ReadTextPayload(file, bytes);
     constexpr std::size_t capacity = 20;
     PmxText text(AllocateUninitialized<wchar_t>(capacity));
     if (fallback)
@@ -183,17 +130,8 @@ PmxText ReadTextBuf(int fileHandle, int& nullIdx, const wchar_t* fallback = null
     return text;
 }
 
-void SkipTextBuf(int fileHandle) {
-    std::uint32_t bytes = 0;
-    _read(fileHandle, &bytes, sizeof bytes);
-    ReadTextPayload(fileHandle, bytes);
-}
-
-// Porting-era trace under MIKUDANCESTUDIO_PMX_TRACE_DIR (CMake option
-// MIKUDANCESTUDIO_DIAG, default OFF); the OFF stub keeps the call sites
-// valid and inlines away to nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
-void TracePmxOffset(int fileHandle, const char* phase, int index, int value) {
+void TracePmxOffset(const ModelFile& file, const char* phase, int index, int value) {
     char directory[MAX_PATH];
     const DWORD length =
         GetEnvironmentVariableA("MIKUDANCESTUDIO_PMX_TRACE_DIR", directory, MAX_PATH);
@@ -204,19 +142,19 @@ void TracePmxOffset(int fileHandle, const char* phase, int index, int value) {
     FILE* stream = nullptr;
     if (fopen_s(&stream, path, "a") != 0 || stream == nullptr)
         return;
-    fprintf(stream, "%s index=%d value=%d offset=%ld\n", phase, index, value, _tell(fileHandle));
+    fprintf(stream, "%s index=%d value=%d offset=%lld\n", phase, index, value, file.Position());
     fclose(stream);
 }
 #else
-inline void TracePmxOffset(int, const char*, int, int) {
+inline void TracePmxOffset(const ModelFile&, const char*, int, int) {
 }
 #endif
 
-} // namespace
+}
 
 bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t showLoadMessages,
-             std::uint8_t englishUI, PathResolutionWorkspace& paths, int fileHandle) {
-    (void)englishUI; // dispatch argument mirrors model.englishUI
+             std::uint8_t englishUI, PathResolutionWorkspace& paths, int fileHandle) try {
+    (void)englishUI;
     (void)paths;
     model_load::ModelFile file(fileHandle);
     mdl::ModelRecord& model = *modelRecord;
@@ -225,11 +163,9 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     char text[256];
     int nullIdx = 0;
 
-
-    // ---- header -----------------------------------------------------------
-    _read(fileHandle, text, 1); // 0x4B7806
+    file.ReadBytes(text, 1);
     float version = 0.0f;
-    _read(fileHandle, &version, 4);
+    file.ReadBytes(&version, 4);
     if (version != 2.0f) {
         if (enData)
             sprintf_s(text, 0x100, "PMX files version is different from 2.0.");
@@ -239,15 +175,15 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         return false;
     }
     model.physicsMode = 2;
-    _read(fileHandle, text, 1);
-    _read(fileHandle, &model.pmxTextEncoding, 1);
-    _read(fileHandle, &model.pmxAdditionalUvCount, 1);
-    _read(fileHandle, &model.pmxVertexIndexSize, 1);
-    _read(fileHandle, &model.pmxTextureIndexSize, 1);
-    _read(fileHandle, &model.pmxMaterialIndexSize, 1);
-    _read(fileHandle, &model.pmxBoneIndexSize, 1);
-    _read(fileHandle, &model.pmxMorphIndexSize, 1);
-    _read(fileHandle, &model.pmxRigidIndexSize, 1);
+    file.ReadBytes(text, 1);
+    file.ReadBytes(&model.pmxTextEncoding, 1);
+    file.ReadBytes(&model.pmxAdditionalUvCount, 1);
+    file.ReadBytes(&model.pmxVertexIndexSize, 1);
+    file.ReadBytes(&model.pmxTextureIndexSize, 1);
+    file.ReadBytes(&model.pmxMaterialIndexSize, 1);
+    file.ReadBytes(&model.pmxBoneIndexSize, 1);
+    file.ReadBytes(&model.pmxMorphIndexSize, 1);
+    file.ReadBytes(&model.pmxRigidIndexSize, 1);
     if (model.pmxTextEncoding != 0) {
         sprintf_s(text, 0x100,
                   enData ? "MMD can't read UTF8 encorded PMX.\nPlease exchange it to "
@@ -257,18 +193,24 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         return false;
     }
 
-    // ---- model / comment text buffers --------------------------------------
+    if (model.pmxAdditionalUvCount > 4)
+        throw model_load::InvalidModel{};
+    for (auto width :
+         {model.pmxVertexIndexSize, model.pmxTextureIndexSize, model.pmxMaterialIndexSize,
+          model.pmxBoneIndexSize, model.pmxMorphIndexSize, model.pmxRigidIndexSize})
+        if (width != 1 && width != 2 && width != 4)
+            throw model_load::InvalidModel{};
     using TextSlot = mdl::PmxTextBufferSlot;
     const auto readModelText = [&](TextSlot slot, auto& mirror, const wchar_t* fallback = nullptr) {
         auto& textBuffer = model.pmxTextBuffers[static_cast<std::size_t>(slot)];
-        textBuffer = ReadTextBuf(fileHandle, nullIdx, fallback).release();
+        textBuffer = ReadText(file, nullIdx, fallback).release();
         WideToSjis(renderer, mirror, textBuffer, sizeof mirror);
     };
     readModelText(TextSlot::japaneseName, model.name);
     readModelText(TextSlot::englishName, model.nameEn);
     readModelText(TextSlot::japaneseComment, model.comment, L"\x60C5\x5831\x306A\x3057");
     readModelText(TextSlot::englishComment, model.commentEn, L"NoInfo");
-    if (showLoadMessages) { // 0x4B7A56
+    if (showLoadMessages) {
         const int r =
             MessageBoxW(hwnd,
                         model.pmxTextBuffers[static_cast<std::size_t>(
@@ -280,8 +222,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    // ---- vertices -----------------------------------------------------------
-    _read(fileHandle, &model.vertexCount, sizeof(model.vertexCount));
+    file.Read(model.vertexCount);
     const std::int32_t vertCount = static_cast<std::int32_t>(model.vertexCount);
     if (vertCount != 0) {
         IDirect3DDevice9* dev = DevOf(renderer);
@@ -299,7 +240,8 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
         auto*& vb2 = model.vertexBuffer2;
         if (dev->CreateVertexBuffer(mdl::kEdgeFormat.stride * vertCount, D3DUSAGE_WRITEONLY,
-                                    mdl::kEdgeFormat.fvf, D3DPOOL_MANAGED, &vb2, nullptr) != D3D_OK) {
+                                    mdl::kEdgeFormat.fvf, D3DPOOL_MANAGED, &vb2,
+                                    nullptr) != D3D_OK) {
             sprintf_s(text, 0x100,
                       enData ? "The performance of the graphics card doesn't suffice."
                              : kMsgNoPerfJp);
@@ -309,57 +251,36 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
 
         model.pmxVertices = AllocateUninitialized<mdl::PmxVertex>(vertCount);
         auto* verts = model.pmxVertices;
-        // The reference clears only the leading position/normal/UV block;
-        // later fields are initialized by their respective PMX readers.
         std::memset(verts, 0, 40 * vertCount);
 
         const std::uint8_t boneIdxSize = model.pmxBoneIndexSize;
-        auto readIdx = [fileHandle](int size) -> std::int32_t {
-            switch (size) {
-            case 1: {
-                std::int8_t v = 0;
-                _read(fileHandle, &v, 1);
-                return v;
-            }
-            case 2: {
-                std::uint16_t v = 0;
-                _read(fileHandle, &v, 2);
-                return static_cast<std::int16_t>(v);
-            }
-            default: {
-                std::int32_t v = 0;
-                _read(fileHandle, &v, 4);
-                return v;
-            }
-            }
-        };
 
         for (std::int32_t i = 0; i < vertCount; ++i) {
             mdl::PmxVertex& rec = verts[i];
-            _read(fileHandle, &rec, 0x20); // pos+normal+uv
+            file.ReadBytes(&rec, 0x20);
             const int addl = model.pmxAdditionalUvCount;
-            for (int j = 0; j < addl; ++j) // SOA addl UVs
+            for (int j = 0; j < addl; ++j)
                 for (int c = 0; c < 4; ++c)
-                    _read(fileHandle, &rec.additionalUvByComponent[c][j], 4);
-            _read(fileHandle, &rec.weightType, 1);
+                    file.ReadBytes(&rec.additionalUvByComponent[c][j], 4);
+            file.ReadBytes(&rec.weightType, 1);
             switch (rec.weightType) {
             case mdl::PmxWeightType::bdef2:
-                rec.bone[0] = readIdx(boneIdxSize);
-                rec.bone[1] = readIdx(boneIdxSize);
-                _read(fileHandle, rec.weight, 4);
+                rec.bone[0] = file.ReadIndex(boneIdxSize);
+                rec.bone[1] = file.ReadIndex(boneIdxSize);
+                file.ReadBytes(rec.weight, 4);
                 break;
             case mdl::PmxWeightType::bdef4:
                 for (int b = 0; b < 4; ++b)
-                    rec.bone[b] = readIdx(boneIdxSize);
-                _read(fileHandle, rec.weight, 0x10);
+                    rec.bone[b] = file.ReadIndex(boneIdxSize);
+                file.ReadBytes(rec.weight, 0x10);
                 break;
             case mdl::PmxWeightType::sdef: {
-                rec.bone[0] = readIdx(boneIdxSize);
-                rec.bone[1] = readIdx(boneIdxSize);
-                _read(fileHandle, rec.weight, 4);          // weight
-                _read(fileHandle, rec.sdef.center, 0xC);   // PMX C
-                _read(fileHandle, rec.sdef.r0Offset, 0xC); // PMX R0
-                _read(fileHandle, rec.sdef.r1Offset, 0xC); // PMX R1
+                rec.bone[0] = file.ReadIndex(boneIdxSize);
+                rec.bone[1] = file.ReadIndex(boneIdxSize);
+                file.ReadBytes(rec.weight, 4);
+                file.ReadBytes(rec.sdef.center, 0xC);
+                file.ReadBytes(rec.sdef.r0Offset, 0xC);
+                file.ReadBytes(rec.sdef.r1Offset, 0xC);
                 const float w = rec.weight[0];
                 float mid[3];
                 for (int c = 0; c < 3; ++c)
@@ -371,17 +292,12 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 break;
             }
             case mdl::PmxWeightType::bdef1:
-                rec.bone[0] = readIdx(boneIdxSize);
+                rec.bone[0] = file.ReadIndex(boneIdxSize);
                 break;
             default:
-                // Illegal weight type: the reference has no reader here.
-                // x86 0x4B80A3/0x4B813E/0x4B833B all jump straight to the
-                // 0x4B85AB edge-scale read, consuming no bytes (x64 mirrors:
-                // 0x7FF7CB4CA536/CA5D5/CA7D4 -> 0x7FF7CB4CAA2B); the weight
-                // fields keep their zeroed state.
                 break;
             }
-            _read(fileHandle, &rec.edgeScale, 4);
+            file.ReadBytes(&rec.edgeScale, 4);
             rec.hasPmxEdgeData = 1;
         }
 
@@ -394,7 +310,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             vb->Unlock();
         }
 
-        // Edge VB fill (position + opaque black diffuse).
         mdl::EdgeVertex* edgeVertices = nullptr;
         if (SUCCEEDED(vb2->Lock(0, 0, reinterpret_cast<void**>(&edgeVertices), 0))) {
             InitializePmxEdgeVertices(verts, vertCount, edgeVertices);
@@ -402,18 +317,16 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    // ---- faces ---------------------------------------------------------------
-    _read(fileHandle, &model.indexCount, sizeof(model.indexCount));
+    file.Read(model.indexCount);
     const std::int32_t faceCount = static_cast<std::int32_t>(model.indexCount);
     if (faceCount != 0) {
         IDirect3DDevice9* dev = DevOf(renderer);
+        file.Require(faceCount, model.pmxVertexIndexSize);
         const bool wideIdx = model.pmxVertexIndexSize >= 4;
         IDirect3DIndexBuffer9*& ib = model.indexBuffer;
         if (dev->CreateIndexBuffer((wideIdx ? 4 : 2) * faceCount, 0,
-                                   wideIdx ? D3DFMT_INDEX32 : D3DFMT_INDEX16,
-                                   // x64 LoadPMX 0x7FF7CB4CB3D6: Pool immediate is 1
-                                   // (D3DPOOL_MANAGED), not SYSTEMMEM.
-                                   D3DPOOL_MANAGED, &ib, nullptr) != D3D_OK) {
+                                   wideIdx ? D3DFMT_INDEX32 : D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib,
+                                   nullptr) != D3D_OK) {
             sprintf_s(text, 0x100,
                       enData ? "The performance of the graphics card doesn't suffice."
                              : kMsgNoPerfJp);
@@ -422,25 +335,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
         model.indices = AllocateArray<std::int32_t>(faceCount);
         auto* indices = model.indices;
-        const auto readVertexIndex = [&]() -> std::int32_t {
-            const int idxSize = model.pmxVertexIndexSize;
-            std::int32_t value = 0;
-            switch (idxSize) {
-            case 1: {
-                std::uint8_t input;
-                _read(fileHandle, &input, 1);
-                return input;
-            }
-            case 2: {
-                std::uint16_t input;
-                _read(fileHandle, &input, 2);
-                return input;
-            }
-            default:
-                _read(fileHandle, &value, 4);
-                return value;
-            }
-        };
         const auto showIndexLockFailure = [&]() {
             sprintf_s(text, 0x100,
                       enData ? "The performance of the graphics card doesn't suffice."
@@ -451,7 +345,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             std::uint32_t* gpuIndices = nullptr;
             if (ib->Lock(0, 0, reinterpret_cast<void**>(&gpuIndices), 0) == D3D_OK) {
                 for (std::int32_t i = 0; i < faceCount; ++i) {
-                    const std::int32_t value = readVertexIndex();
+                    const std::int32_t value = file.ReadVertexIndex(model.pmxVertexIndexSize);
                     indices[i] = value;
                     gpuIndices[i] = static_cast<std::uint32_t>(value);
                 }
@@ -464,7 +358,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             std::uint16_t* gpuIndices = nullptr;
             if (ib->Lock(0, 0, reinterpret_cast<void**>(&gpuIndices), 0) == D3D_OK) {
                 for (std::int32_t i = 0; i < faceCount; ++i) {
-                    const std::int32_t value = readVertexIndex();
+                    const std::int32_t value = file.ReadVertexIndex(model.pmxVertexIndexSize);
                     indices[i] = value;
                     gpuIndices[i] = static_cast<std::uint16_t>(value);
                 }
@@ -476,47 +370,23 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    // ---- textures (local path table) ----------------------------------------
     std::uint32_t texCount = 0;
-    _read(fileHandle, &texCount, 4);
+    file.ReadBytes(&texCount, 4);
+    file.Require(texCount, 4);
     auto texPaths = std::make_unique<PmxText[]>(texCount);
-    for (std::uint32_t t = 0; t < texCount; ++t) {
-        std::int32_t bytes = 0;
-        _read(fileHandle, &bytes, sizeof bytes);
-        if (bytes > 0)
-            texPaths[t] = ReadTextPayload(fileHandle, bytes);
-    }
+    for (std::uint32_t i = 0; i < texCount; ++i)
+        texPaths[i] = ReadTextPayload(file, TextLength(file));
     for (int i = 0; i < 10; ++i)
         strcpy_s(model.pmdToonFileNames[i], sizeof(model.pmdToonFileNames[i]), kSharedToonNames[i]);
 
-    // ---- materials -------------------------------------------------------------
-    _read(fileHandle, &model.materialCount, sizeof(model.materialCount));
+    file.Read(model.materialCount);
     const std::int32_t matCount = static_cast<std::int32_t>(model.materialCount);
     mdl::ModelMaterialRecord*& materials = model.materials;
     if (matCount != 0) {
         materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
         const int texIdxSize = model.pmxTextureIndexSize;
-        auto readTexIdx = [fileHandle, texIdxSize]() -> std::int32_t {
-            switch (texIdxSize) {
-            case 1: {
-                std::int8_t v;
-                _read(fileHandle, &v, 1);
-                return v;
-            }
-            case 2: {
-                std::uint16_t v;
-                _read(fileHandle, &v, 2);
-                return static_cast<std::int16_t>(v);
-            }
-            default: {
-                std::int32_t v;
-                _read(fileHandle, &v, 4);
-                return v;
-            }
-            }
-        };
         const auto readTexture = [&](auto& path) {
-            const auto index = readTexIdx();
+            const auto index = file.ReadIndex(texIdxSize);
             if (index >= 0 && static_cast<std::uint32_t>(index) < texCount &&
                 LoadMaterialTexture(renderer, model.modelDirectory, texPaths[index].get(), path))
                 return true;
@@ -525,35 +395,30 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         };
         for (std::int32_t i = 0; i < matCount; ++i) {
             mdl::ModelMaterialRecord& mat = materials[i];
-            SkipTextBuf(fileHandle); // JP name
-            SkipTextBuf(fileHandle); // EN name
-            _read(fileHandle, mat.diffuse, sizeof(mat.diffuse));
+            file.Skip(TextLength(file));
+            file.Skip(TextLength(file));
+            file.Read(mat.diffuse);
             std::memcpy(mat.diffuseMirror, mat.diffuse, sizeof(mat.diffuseMirror));
-            _read(fileHandle, mat.specular, sizeof(mat.specular));
-            _read(fileHandle, &mat.specularPower, sizeof(mat.specularPower));
-            _read(fileHandle, mat.ambient, sizeof(mat.ambient));
-            _read(fileHandle, &mat.flags, 1);
-            _read(fileHandle, mat.edgeColor, sizeof(mat.edgeColor));
-            _read(fileHandle, &mat.edgeSize, sizeof(mat.edgeSize));
+            file.Read(mat.specular);
+            file.Read(mat.specularPower);
+            file.Read(mat.ambient);
+            file.ReadBytes(&mat.flags, 1);
+            file.Read(mat.edgeColor);
+            file.Read(mat.edgeSize);
             mat.doubleSided = (mat.flags & 0x10) != 0;
-            // texture path
             readTexture(mat.texturePath);
             readTexture(mat.spherePath);
-            _read(fileHandle, &mat.sphereMode, 1);
+            file.ReadBytes(&mat.sphereMode, 1);
             std::uint8_t sharedToon = 0;
-            _read(fileHandle, &sharedToon, 1);
+            file.ReadBytes(&sharedToon, 1);
             if (sharedToon)
-                _read(fileHandle, &mat.toonReference, 1);
+                file.ReadBytes(&mat.toonReference, 1);
             else
                 mat.toonReference = readTexture(mat.toonPath) ? 0xFE : 0xFF;
-            SkipTextBuf(fileHandle); // memo
-            _read(fileHandle, &mat.faceVertexCount, sizeof(mat.faceVertexCount));
+            file.Skip(TextLength(file));
+            file.Read(mat.faceVertexCount);
         }
     }
-    // per-vertex material assignment by smallest edge size.  Runs whenever
-    // the model has vertices, even with matCount == 0: vertMat stays zeroed
-    // and every vertex gets materialIndex 0 (x64 0x7FF7CB4CBFCC gates this
-    // whole block only on vertexCount; matCount gates the loop below).
     if (vertCount > 0) {
         std::vector<float> edgeKey(vertCount, 999.79999f);
         std::vector<std::int32_t> vertMat(vertCount);
@@ -574,32 +439,12 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     }
     texPaths.reset();
 
-    TracePmxOffset(fileHandle, "materials-end", matCount, static_cast<int>(texCount));
+    TracePmxOffset(file, "materials-end", matCount, static_cast<int>(texCount));
 
-    // ---- bones ---------------------------------------------------------------
-    _read(fileHandle, &model.boneCount, sizeof(model.boneCount));
+    file.Read(model.boneCount);
     const std::int32_t boneCount = static_cast<std::int32_t>(model.boneCount);
-    TracePmxOffset(fileHandle, "bones-begin", boneCount, 0);
+    TracePmxOffset(file, "bones-begin", boneCount, 0);
     const std::uint8_t boneIdxSize = model.pmxBoneIndexSize;
-    auto readBoneIdx = [fileHandle, boneIdxSize]() -> std::int32_t {
-        switch (boneIdxSize) {
-        case 1: {
-            std::int8_t v;
-            _read(fileHandle, &v, 1);
-            return v;
-        }
-        case 2: {
-            std::uint16_t v;
-            _read(fileHandle, &v, 2);
-            return static_cast<std::int16_t>(v);
-        }
-        default: {
-            std::int32_t v;
-            _read(fileHandle, &v, 4);
-            return v;
-        }
-        }
-    };
     std::int32_t ikBoneCount = 0;
     std::int32_t centerBone = -1;
     bool centerFound = false;
@@ -609,49 +454,46 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         mikudancestudio::mdl::BoneRecord* bones = model.boneTable;
         for (std::int32_t i = 0; i < boneCount; ++i) {
             mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-            bone->jpText = ReadTextBuf(fileHandle, nullIdx).release(); // JP name
+            bone->jpText = ReadText(file, nullIdx).release();
             WideToSjis(renderer, bone->name, reinterpret_cast<const wchar_t*>(bone->jpText), 0x14);
-            // center bone detection (SJIS memcmp, 9 bytes with NUL; x64
-            // 0x7FF7CB4CC36D: operation center first, center as pre-flag
-            // fallback - same pair/order as the PMD path)
             if (!std::memcmp(bone->name, kNameCenter2Jp, 9)) {
                 model.centerBone = i;
                 centerFound = true;
             } else if (!centerFound && !std::memcmp(bone->name, kNameCenterJp, 9)) {
                 model.centerBone = i;
             }
-            bone->enText = ReadTextBuf(fileHandle, nullIdx).release(); // EN name
+            bone->enText = ReadText(file, nullIdx).release();
             WideToSjis(renderer, bone->nameEn, reinterpret_cast<const wchar_t*>(bone->enText),
                        0x14);
-            _read(fileHandle, bone->position, 4); // position
-            _read(fileHandle, &bone->position[1], 4);
-            _read(fileHandle, &bone->position[2], 4);
-            bone->parent = readBoneIdx();       // parent
-            _read(fileHandle, &bone->layer, 4); // layer
+            file.ReadBytes(bone->position, 4);
+            file.ReadBytes(&bone->position[1], 4);
+            file.ReadBytes(&bone->position[2], 4);
+            bone->parent = file.ReadIndex(boneIdxSize);
+            file.ReadBytes(&bone->layer, 4);
             if (model.maxBoneLayer < bone->layer)
                 model.maxBoneLayer = bone->layer;
-            _read(fileHandle, &bone->flags, 2); // flags
+            file.ReadBytes(&bone->flags, 2);
             if (bone->flags & mdl::kBoneFlagTailIsBone) {
-                bone->tailBone = readBoneIdx();
-            } else { // tail offset
-                _read(fileHandle, bone->tailOffset, 4);
-                _read(fileHandle, &bone->tailOffset[1], 4);
-                _read(fileHandle, &bone->tailOffset[2], 4);
+                bone->tailBone = file.ReadIndex(boneIdxSize);
+            } else {
+                file.ReadBytes(bone->tailOffset, 4);
+                file.ReadBytes(&bone->tailOffset[1], 4);
+                file.ReadBytes(&bone->tailOffset[2], 4);
                 bone->tailOffset[0] += bone->position[0];
                 bone->tailOffset[1] += bone->position[1];
                 bone->tailOffset[2] += bone->position[2];
             }
             if (bone->flags & mdl::kBoneFlagMovable)
-                bone->type = mdl::BoneType::Move;          // 0x4BA033
-            if (bone->flags & mdl::kBoneFlagInheritMask) { // inheritance
-                bone->tailIdx = readBoneIdx();
-                _read(fileHandle, &bone->inheritRatio, 4);
+                bone->type = mdl::BoneType::Move;
+            if (bone->flags & mdl::kBoneFlagInheritMask) {
+                bone->tailIdx = file.ReadIndex(boneIdxSize);
+                file.ReadBytes(&bone->inheritRatio, 4);
             }
             if (bone->flags & mdl::kBoneFlagFixedAxis) {
-                bone->type = mdl::BoneType::FixedAxis; // 0x4BA127
-                _read(fileHandle, bone->axis, 4);
-                _read(fileHandle, &bone->axis[1], 4);
-                _read(fileHandle, &bone->axis[2], 4);
+                bone->type = mdl::BoneType::FixedAxis;
+                file.ReadBytes(bone->axis, 4);
+                file.ReadBytes(&bone->axis[1], 4);
+                file.ReadBytes(&bone->axis[2], 4);
                 float axis[3] = {bone->axis[0], bone->axis[1], bone->axis[2]};
                 d3dx::Api::vec3Normalize(axis, axis);
                 bone->axis[0] = axis[0];
@@ -660,42 +502,41 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             }
             if (bone->flags & mdl::kBoneFlagLocalAxes) {
                 for (int f = 0; f < 6; ++f)
-                    _read(fileHandle, bone->localAxes + f, 4);
+                    file.ReadBytes(bone->localAxes + f, 4);
             }
             if (bone->flags & mdl::kBoneFlagExternalParent)
-                _read(fileHandle, &bone->extParent, 4);
-            if (bone->flags & mdl::kBoneFlagIk) { // IK
+                file.ReadBytes(&bone->extParent, 4);
+            if (bone->flags & mdl::kBoneFlagIk) {
                 ++ikBoneCount;
-                bone->ikTarget = readBoneIdx();           // target
-                _read(fileHandle, &bone->ikLoop, 4);      // loop count
-                _read(fileHandle, &bone->ikAngle, 4);     // angle
-                _read(fileHandle, &bone->ikLinkCount, 4); // link count
+                bone->ikTarget = file.ReadIndex(boneIdxSize);
+                file.ReadBytes(&bone->ikLoop, 4);
+                file.ReadBytes(&bone->ikAngle, 4);
+                file.ReadBytes(&bone->ikLinkCount, 4);
                 if (bone->ikLinkCount > 0) {
                     bone->ikLinks = AllocateArray<mdl::PmxIkLinkRecord>(bone->ikLinkCount);
                     for (int l = 0; l < bone->ikLinkCount; ++l) {
                         mdl::PmxIkLinkRecord& link = bone->ikLinks[l];
-                        link.boneIndex = readBoneIdx();
-                        _read(fileHandle, &link.hasLimits, 1);
+                        link.boneIndex = file.ReadIndex(boneIdxSize);
+                        file.ReadBytes(&link.hasLimits, 1);
                         if (link.hasLimits == 1) {
-                            _read(fileHandle, link.minimum, sizeof(link.minimum));
-                            _read(fileHandle, link.maximum, sizeof(link.maximum));
+                            file.Read(link.minimum);
+                            file.Read(link.maximum);
                         }
                     }
                 }
             }
             if (!(bone->flags & mdl::kBoneFlagVisible))
-                bone->type = mdl::BoneType::InertTip; // 0x4BA5DF
+                bone->type = mdl::BoneType::InertTip;
             bone->rotQuat[3] = 1.0f;
             bone->rotQuat2[3] = 1.0f;
             bone->matWorld[14] = 0.0f;
-            for (int f = 0; f < 16; ++f) // +180 identity
+            for (int f = 0; f < 16; ++f)
                 bone->matWorld[f] = (f % 5 == 0) ? 1.0f : 0.0f;
             bone->slotIndex = -1;
             bone->rigidIdx = -296;
-            TracePmxOffset(fileHandle, "bone-end", i, bone->flags);
+            TracePmxOffset(file, "bone-end", i, bone->flags);
         }
 
-        // IK -> 24-byte chain records (modelRecord+9920, count modelRecord+11656) ---------------
         model.ikChainCount = ikBoneCount;
         if (ikBoneCount > 0) {
             model.ikChains = AllocateArray<mdl::IkChain>(ikBoneCount);
@@ -704,7 +545,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 mikudancestudio::mdl::BoneRecord* bone = &bones[i];
                 if (!(bone->flags & mdl::kBoneFlagIk))
                     continue;
-                bone->type = mdl::BoneType::Ik; // 0x4BA740
+                bone->type = mdl::BoneType::Ik;
                 bones[bone->ikTarget].type = mdl::BoneType::Effector;
                 mdl::IkChain& ch = model.ikChains[chain];
                 ch.boneIndex = i;
@@ -725,7 +566,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                     ch.links = AllocateUninitialized<std::uint16_t>(linkCount);
                     for (int l = 0; l < linkCount; ++l) {
                         const mdl::PmxIkLinkRecord& link = bone->ikLinks[l];
-                        bones[link.boneIndex].type = mdl::BoneType::UnderIk; // IK link
+                        bones[link.boneIndex].type = mdl::BoneType::UnderIk;
                         ch.links[l] = static_cast<std::uint16_t>(link.boneIndex);
                         if (link.hasLimits == 1) {
                             mikudancestudio::mdl::BoneRecord* lb = &bones[link.boneIndex];
@@ -742,8 +583,9 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         for (std::int32_t i = 0; i < boneCount; ++i) {
             auto* bone = &bones[i];
             const int parent = bone->parent;
-            const bool inherits = bone->type == mdl::BoneType::RotateGrant ||
-                                  (model.physicsMode == 2 && (bone->flags & mdl::kBoneFlagInheritMask));
+            const bool inherits =
+                bone->type == mdl::BoneType::RotateGrant ||
+                (model.physicsMode == 2 && (bone->flags & mdl::kBoneFlagInheritMask));
             bone->recomputeAfterIk =
                 (parent >= 0 && bones[parent].recomputeAfterIk) ||
                 (inherits && bones[bone->tailIdx].type == mdl::BoneType::UnderIk);
@@ -765,83 +607,44 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             }
         }
     }
-    InitBoneSortOrder(modelRecord); // 0x490070
+    InitBoneSortOrder(modelRecord);
 
-    // ---- morphs -----------------------------------------------------------
     auto vmap = std::make_unique<std::uint8_t[]>(vertCount);
-    _read(fileHandle, &model.morphCount, sizeof(model.morphCount));
+    file.Read(model.morphCount);
     const std::int32_t morphCount = static_cast<std::int32_t>(model.morphCount);
-    TracePmxOffset(fileHandle, "morphs-begin", morphCount, 0);
+    TracePmxOffset(file, "morphs-begin", morphCount, 0);
     std::int32_t boneMorphTotal = 0, uvMorphTotal = 0, uv2Total = 0, uv3Total = 0, uv4Total = 0,
                  uv5Total = 0;
     const std::uint8_t vertIdxSize = model.pmxVertexIndexSize;
     const std::uint8_t morphIdxSize = model.pmxMorphIndexSize;
     const std::uint8_t matIdxSize = model.pmxMaterialIndexSize;
-    auto readIdxS = [fileHandle](int size) -> std::int32_t {
-        switch (size) {
-        case 1: {
-            std::int8_t v;
-            _read(fileHandle, &v, 1);
-            return v;
-        }
-        case 2: {
-            std::uint16_t v;
-            _read(fileHandle, &v, 2);
-            return static_cast<std::int16_t>(v);
-        }
-        default: {
-            std::int32_t v;
-            _read(fileHandle, &v, 4);
-            return v;
-        }
-        }
-    };
-    auto readVertexIdx = [fileHandle](int size) -> std::int32_t {
-        switch (size) {
-        case 1: {
-            std::uint8_t value;
-            _read(fileHandle, &value, 1);
-            return value;
-        }
-        case 2: {
-            std::uint16_t value;
-            _read(fileHandle, &value, 2);
-            return value;
-        }
-        default: {
-            std::int32_t value;
-            _read(fileHandle, &value, 4);
-            return value;
-        }
-        }
-    };
     if (morphCount > 0) {
         model_load::AllocateMorphs(model);
         for (std::int32_t i = 0; i < morphCount; ++i) {
-            TracePmxOffset(fileHandle, "morph-record-begin", i, 0);
+            TracePmxOffset(file, "morph-record-begin", i, 0);
             mdl::MorphRecord& morph = model.morphs[i];
-            morph.jpText = ReadTextBuf(fileHandle, nullIdx).release();
+            morph.jpText = ReadText(file, nullIdx).release();
             WideToSjis(renderer, morph.name, morph.jpText, 0x14);
-            morph.enText = ReadTextBuf(fileHandle, nullIdx).release();
+            morph.enText = ReadText(file, nullIdx).release();
             WideToSjis(renderer, morph.nameEn, morph.enText, 0x14);
-            _read(fileHandle, &morph.panel, 1);
-            _read(fileHandle, &morph.type, 1);
-            _read(fileHandle, &morph.offsetCount, 4);
+            file.ReadBytes(&morph.panel, 1);
+            file.ReadBytes(&morph.type, 1);
+            file.ReadBytes(&morph.offsetCount, 4);
             const std::int32_t cnt = morph.offsetCount;
             const std::uint8_t type = morph.type;
-            TracePmxOffset(fileHandle, "morph-header", i,
+            TracePmxOffset(file, "morph-header", i,
                            (static_cast<int>(type) << 24) | (cnt & 0x00FFFFFF));
             if (cnt == 0) {
-                TracePmxOffset(fileHandle, "morph-record-end", i, 0);
+                TracePmxOffset(file, "morph-record-end", i, 0);
                 continue;
             }
             switch (type) {
-            case 0: { // group
+            case 0: {
                 morph.groupCount = cnt;
                 morph.groupEntries = AllocateArray<mdl::PmxGroupMorphEntry>(cnt);
                 for (int o = 0; o < cnt; ++o) {
                     mdl::PmxGroupMorphEntry& entry = morph.groupEntries[o];
-                    entry.morphIndex = readIdxS(morphIdxSize);
+                    entry.morphIndex = file.ReadIndex(morphIdxSize);
                     if (entry.morphIndex < 0) {
                         wchar_t wbuf[256];
                         if (enData)
@@ -857,27 +660,27 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                         MessageBoxW(hwnd, wbuf, L"load pmx model", 0);
                         entry.morphIndex = 0;
                     }
-                    _read(fileHandle, &entry.weight, 4);
+                    file.ReadBytes(&entry.weight, 4);
                 }
                 morph.offsetCount = 0;
                 break;
             }
-            case 1: { // vertex
+            case 1: {
                 morph.vertexEntries = AllocateArray<mdl::PmdVertexMorphEntry>(cnt);
                 for (int o = 0; o < cnt; ++o) {
                     mdl::PmdVertexMorphEntry& entry = morph.vertexEntries[o];
-                    entry.vertexIndex = readVertexIdx(vertIdxSize);
-                    _read(fileHandle, entry.offset, sizeof(entry.offset));
+                    entry.vertexIndex = file.ReadVertexIndex(vertIdxSize);
+                    file.Read(entry.offset);
                     vmap[entry.vertexIndex] = 1;
                 }
                 break;
             }
-            case 2: { // bone
+            case 2: {
                 morph.boneCount = cnt;
                 morph.boneEntries = AllocateArray<mdl::PmxBoneMorphEntry>(cnt);
                 for (int o = 0; o < cnt; ++o) {
                     mdl::PmxBoneMorphEntry& entry = morph.boneEntries[o];
-                    entry.boneIndex = readIdxS(boneIdxSize);
+                    entry.boneIndex = file.ReadIndex(boneIdxSize);
                     if (entry.boneIndex < 0) {
                         wchar_t wbuf[256];
                         if (enData)
@@ -893,13 +696,8 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                         MessageBoxW(hwnd, wbuf, L"load pmx model", 0);
                         entry.boneIndex = 0;
                     }
-                    _read(fileHandle, entry.translation, sizeof(entry.translation));
-                    _read(fileHandle, entry.rotation, sizeof(entry.rotation));
-                    // load-time dedup: a bone already offered by an
-                    // EARLIER bone morph is not counted, so the baseline
-                    // count equals the fill and leaves no zeroed tail
-                    // records (x64 0x7FF7CB4CDD2E..CDD7E scans morphs
-                    // j < i before the counter increment)
+                    file.Read(entry.translation);
+                    file.Read(entry.rotation);
                     bool seen = false;
                     for (std::int32_t j = 0; j < i && !seen; ++j) {
                         const mdl::MorphRecord& prev = model.morphs[j];
@@ -918,23 +716,18 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 morph.offsetCount = 0;
                 break;
             }
-            case 3:   // UV
-            case 4:   // addl UV1
-            case 5:   // addl UV2
-            case 6:   // addl UV3
-            case 7: { // addl UV4
+            case 3:
+            case 4:
+            case 5:
+            case 6:
+            case 7: {
                 const int family = type - 3;
                 morph.uvCounts[family] = cnt;
                 morph.uvEntries[family] = AllocateArray<mdl::PmxUvMorphEntry>(cnt);
                 for (int o = 0; o < cnt; ++o) {
                     mdl::PmxUvMorphEntry& entry = morph.uvEntries[family][o];
-                    entry.vertexIndex = readVertexIdx(vertIdxSize);
-                    _read(fileHandle, entry.offset, sizeof(entry.offset));
-                    // load-time dedup within the family: a vertex
-                    // already offered by an earlier same-family morph
-                    // is not counted (x64 0x7FF7CB4CDF5F..CDFAF scans
-                    // morphs j < i of the same type before the family
-                    // counter increment)
+                    entry.vertexIndex = file.ReadVertexIndex(vertIdxSize);
+                    file.Read(entry.offset);
                     bool seen = false;
                     for (std::int32_t j = 0; j < i && !seen; ++j) {
                         const mdl::MorphRecord& prev = model.morphs[j];
@@ -970,37 +763,34 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 morph.offsetCount = 0;
                 break;
             }
-            case 8: { // material
+            case 8: {
                 morph.materialCount = cnt;
                 morph.materialEntries = AllocateArray<mdl::PmxMaterialMorphEntry>(cnt);
                 for (int o = 0; o < cnt; ++o) {
                     mdl::PmxMaterialMorphEntry& entry = morph.materialEntries[o];
-                    entry.materialIndex = readIdxS(matIdxSize);
-                    _read(fileHandle, &entry.operation, 1);
-                    _read(fileHandle, entry.channels.diffuse, sizeof(entry.channels.diffuse));
-                    _read(fileHandle, entry.channels.specular, sizeof(entry.channels.specular));
-                    _read(fileHandle, &entry.channels.specularPower,
-                          sizeof(entry.channels.specularPower));
-                    _read(fileHandle, entry.channels.ambient, sizeof(entry.channels.ambient));
-                    _read(fileHandle, entry.channels.edgeColor, sizeof(entry.channels.edgeColor));
-                    _read(fileHandle, &entry.channels.edgeSize, sizeof(entry.channels.edgeSize));
-                    _read(fileHandle, entry.channels.textureTint,
-                          sizeof(entry.channels.textureTint));
-                    _read(fileHandle, entry.channels.sphereTint, sizeof(entry.channels.sphereTint));
-                    _read(fileHandle, entry.channels.toonTint, sizeof(entry.channels.toonTint));
+                    entry.materialIndex = file.ReadIndex(matIdxSize);
+                    file.ReadBytes(&entry.operation, 1);
+                    file.Read(entry.channels.diffuse);
+                    file.Read(entry.channels.specular);
+                    file.Read(entry.channels.specularPower);
+                    file.Read(entry.channels.ambient);
+                    file.Read(entry.channels.edgeColor);
+                    file.Read(entry.channels.edgeSize);
+                    file.Read(entry.channels.textureTint);
+                    file.Read(entry.channels.sphereTint);
+                    file.Read(entry.channels.toonTint);
                 }
                 morph.offsetCount = 0;
                 break;
             }
-            default: // 9/10 skipped
+            default:
                 break;
             }
-            TracePmxOffset(fileHandle, "morph-record-end", i,
+            TracePmxOffset(file, "morph-record-end", i,
                            (static_cast<int>(type) << 24) | (cnt & 0x00FFFFFF));
         }
     }
 
-    // ---- morph bookkeeping arrays --------------------------------------------
     std::int32_t vertMorphCount = 0;
     for (std::int32_t v = 0; v < vertCount; ++v)
         if (vmap[v])
@@ -1020,7 +810,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     }
     vmap.reset();
 
-    if (boneMorphTotal > 0) { // 32B records
+    if (boneMorphTotal > 0) {
         model.boneMorphCount = boneMorphTotal;
         model.boneMorphTable = AllocateArray<mdl::BoneMorphOffsetRecord>(boneMorphTotal);
         int w = 0;
@@ -1029,8 +819,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             if (morph.type != 2)
                 continue;
             for (int o = 0; o < morph.boneCount; ++o) {
-                // unique-bone table: skip a bone already offered by an
-                // EARLIER bone morph (x64 0x7FF7CB4CEFA0 scans j < i only)
                 bool seen = false;
                 for (std::int32_t j = 0; j < i && !seen; ++j) {
                     const mdl::MorphRecord& prev = model.morphs[j];
@@ -1050,8 +838,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 ++w;
             }
         }
-        // entries index the deduped table, not the bone list (x64
-        // 0x7FF7CB4CF090 rewrites to the first matching record)
         for (std::int32_t i = 0; i < morphCount; ++i) {
             mdl::MorphRecord& morph = model.morphs[i];
             if (morph.type != 2)
@@ -1066,7 +852,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 }
             }
         }
-        // record tails: pos zero, quat identity (+28 = 1)
         for (int r = 0; r < boneMorphTotal; ++r) {
             mdl::BoneMorphOffsetRecord& rec = model.boneMorphTable[r];
             rec.translation[0] = rec.translation[1] = rec.translation[2] = 0.0f;
@@ -1075,7 +860,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    // UV / additional-UV morph slot records (20B: {vertIdx, vert data})
     struct UvFamily {
         std::size_t type, morphFamily;
     };
@@ -1096,8 +880,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             for (int o = 0; o < cnt; ++o) {
                 const std::int32_t vi =
                     morph.uvEntries[kUvFamilies[fam].morphFamily][o].vertexIndex;
-                // skip a vertex an earlier same-family morph already
-                // offered (x64 0x7FF7CB4CF200 scans j < i only)
                 bool seen = false;
                 for (std::int32_t j = 0; j < i && !seen; ++j) {
                     const mdl::MorphRecord& prev = model.morphs[j];
@@ -1117,18 +899,11 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                 rec.vertexIndex = vi;
                 const mdl::PmxVertex& vertex = model.pmxVertices[vi];
                 if (fam == 0) {
-                    // base-UV family: uv.xy plus the ZW morph base (x64
-                    // 0x7FF7CB4CF242..CF2DF reads vertex +0x18/+0x1C/
-                    // +0xB0/+0xB4)
                     rec.offset[0] = vertex.uv[0];
                     rec.offset[1] = vertex.uv[1];
                     rec.offset[2] = vertex.uvMorphBaseZW[0];
                     rec.offset[3] = vertex.uvMorphBaseZW[1];
                 } else {
-                    // additional-UV families: the four components of UV
-                    // fam-1 out of the component-major block (x64
-                    // 0x7FF7CB4CF472..CF505 steps +0x20/+0x30/+0x40/
-                    // +0x50, +4 per family)
                     for (int c = 0; c < 4; ++c)
                         rec.offset[c] = vertex.additionalUvByComponent[c][fam - 1];
                 }
@@ -1137,7 +912,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    // ---- material pools ------------------------------------------------------
     if (matCount > 0) {
         model.materialMorphCount = model.materialCount;
         auto& pools = model.materialMorphPools;
@@ -1163,9 +937,8 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    // ---- display frames --------------------------------------------------------
     std::uint32_t frameCount = 0;
-    _read(fileHandle, &frameCount, 4);
+    file.ReadBytes(&frameCount, 4);
     struct DisplayFrame {
         std::uint8_t special;
         std::int32_t count;
@@ -1176,19 +949,19 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     auto frames = std::make_unique<DisplayFrame[]>(frameCount);
     std::int32_t boneEntryTotal = 0, morphEntryTotal = 0;
     for (std::uint32_t f = 0; f < frameCount; ++f) {
-        frames[f].name = ReadTextBuf(fileHandle, nullIdx);
-        frames[f].nameEn = ReadTextBuf(fileHandle, nullIdx);
-        _read(fileHandle, &frames[f].special, 1);
-        _read(fileHandle, &frames[f].count, 4);
+        frames[f].name = ReadText(file, nullIdx);
+        frames[f].nameEn = ReadText(file, nullIdx);
+        file.ReadBytes(&frames[f].special, 1);
+        file.ReadBytes(&frames[f].count, 4);
         if (frames[f].count > 0) {
             frames[f].entries = std::make_unique<mdl::PmxDisplayFrameEntry[]>(frames[f].count);
             for (int e = 0; e < frames[f].count; ++e) {
                 mdl::PmxDisplayFrameEntry& entry = frames[f].entries[e];
-                _read(fileHandle, &entry.type, 1);
+                file.ReadBytes(&entry.type, 1);
                 if (entry.type)
-                    entry.index = readIdxS(morphIdxSize);
+                    entry.index = file.ReadIndex(morphIdxSize);
                 else
-                    entry.index = readIdxS(boneIdxSize);
+                    entry.index = file.ReadIndex(boneIdxSize);
             }
             for (int e = 0; e < frames[f].count; ++e)
                 if (frames[f].entries[e].type)
@@ -1198,8 +971,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    // facial group records (modelRecord+9948): morph entries of ALL frames; the count
-    // is stored byte-truncated with no special gate (x64 0x7FF7CB4D0234)
     const int morphGroupCount = static_cast<unsigned char>(morphEntryTotal);
     model.facialFrameCount = static_cast<std::uint8_t>(morphGroupCount);
     if (morphGroupCount != 0) {
@@ -1208,12 +979,12 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         for (std::uint32_t f = 0; f < frameCount; ++f) {
             for (int e = 0; e < frames[f].count; ++e) {
                 if (w >= morphGroupCount)
-                    break; // >255 morph entries overflow in the reference
+                    break;
                 const mdl::PmxDisplayFrameEntry& entry = frames[f].entries[e];
                 if (entry.type != 1)
                     continue;
                 mdl::FrameGroup& rec = model.displayFrames[w];
-                rec.groupIndex = 1; // facial group
+                rec.groupIndex = 1;
                 rec.targetIndex = static_cast<std::uint16_t>(entry.index);
                 const mdl::MorphRecord& morph = model.morphs[entry.index];
                 strcpy_s(rec.name, 0x14, morph.name);
@@ -1222,13 +993,9 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
             }
         }
     }
-    // Root bone from the first PMX display frame's first entry, taken only
-    // when that entry is a bone entry (type==0); the special flag byte is
-    // never consulted (x64 0x7FF7CB4D03A7..0x4D03B9).
     if (frameCount > 0 && frames[0].count > 0 && frames[0].entries[0].type == 0) {
         model.displayRootBone = frames[0].entries[0].index;
     }
-    // group name table (modelRecord+9936)
     model.groupCount = static_cast<std::uint8_t>(frameCount);
     if (model.facialFrameCount)
         model.groupCount = static_cast<std::uint8_t>(frameCount + 1);
@@ -1255,7 +1022,6 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                        sizeof(displayGroups[g].nameEn));
         }
     }
-    // bone frame records (modelRecord+9944): bone entries from frame 2 on
     model.displayBoneCount = boneEntryTotal;
     if (boneEntryTotal > 0) {
         model.displayBones = AllocateArray<mdl::FrameGroup>(boneEntryTotal);
@@ -1281,105 +1047,83 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     }
     frames.reset();
 
-    // ---- rigid bodies -----------------------------------------------------------
-    _read(fileHandle, &model.rigidCount, sizeof(model.rigidCount));
+    file.Read(model.rigidCount);
     if (model.rigidCount > 0) {
         PhysicsScene* physScene = model.scenePtr;
-        SetPhysicsMode(modelRecord, 0, nullptr, 0); // 0x4A9220
+        SetPhysicsMode(modelRecord, 0, nullptr, 0);
         SetPhysicsMode(modelRecord, 1, nullptr, 0);
         const std::uint8_t rigidIdxSize = model.pmxRigidIndexSize;
-        auto readRigidIdx = [fileHandle, rigidIdxSize]() -> std::int32_t {
-            switch (rigidIdxSize) {
-            case 1: {
-                std::int8_t v;
-                _read(fileHandle, &v, 1);
-                return v;
-            }
-            case 2: {
-                std::uint16_t v;
-                _read(fileHandle, &v, 2);
-                return static_cast<std::int16_t>(v);
-            }
-            default: {
-                std::int32_t v;
-                _read(fileHandle, &v, 4);
-                return v;
-            }
-            }
-        };
         const std::int32_t rcount = static_cast<std::int32_t>(model.rigidCount);
         model.rigidTable = AllocateArray<mdl::RigidRecord>(rcount);
         mikudancestudio::mdl::BoneRecord* bones = model.boneTable;
         for (std::int32_t i = 0; i < rcount; ++i) {
-            TracePmxOffset(fileHandle, "rigid-record-begin", i, rcount);
+            TracePmxOffset(file, "rigid-record-begin", i, rcount);
             mdl::RigidRecord& rb = model.rigidTable[i];
-            rb.jpText = ReadTextBuf(fileHandle, nullIdx).release();
+            rb.jpText = ReadText(file, nullIdx).release();
             WideToSjis(renderer, rb.name, rb.jpText, 0x14);
-            rb.enText = ReadTextBuf(fileHandle, nullIdx).release();
-            rb.boneIndex = readBoneIdx();
-            _read(fileHandle, &rb.group, 1);
-            _read(fileHandle, &rb.noCollapse, 2);
-            _read(fileHandle, &rb.shape, 1);
-            _read(fileHandle, rb.size, sizeof(rb.size));
-            _read(fileHandle, rb.position, sizeof(rb.position));
-            _read(fileHandle, rb.rotation, sizeof(rb.rotation));
-            _read(fileHandle, &rb.mass, 4);
-            _read(fileHandle, &rb.linearDamping, 4);
-            _read(fileHandle, &rb.angularDamping, 4);
-            _read(fileHandle, &rb.restitution, 4);
-            _read(fileHandle, &rb.friction, 4);
-            _read(fileHandle, &rb.mode, 1);
+            rb.enText = ReadText(file, nullIdx).release();
+            rb.boneIndex = file.ReadIndex(boneIdxSize);
+            file.ReadBytes(&rb.group, 1);
+            file.ReadBytes(&rb.noCollapse, 2);
+            file.ReadBytes(&rb.shape, 1);
+            file.Read(rb.size);
+            file.Read(rb.position);
+            file.Read(rb.rotation);
+            file.ReadBytes(&rb.mass, 4);
+            file.ReadBytes(&rb.linearDamping, 4);
+            file.ReadBytes(&rb.angularDamping, 4);
+            file.ReadBytes(&rb.restitution, 4);
+            file.ReadBytes(&rb.friction, 4);
+            file.ReadBytes(&rb.mode, 1);
             if (rb.mode == 2)
                 rb.kinematicFlag = 1;
             if (rb.mode == 0)
                 rb.staticFlag = 1;
-            // PMX positions are bone-relative - subtract the bone pos.
-            // For negative boneIndex, the original also rebases using bones[0].position and adds it back in the forward
-            // translation: sub_7FF7CB4C9AC0 at 0x7FF7CB4D0DF4..0x7FF7CB4D0E9D
-            // (three rebase components +13Ch/+140h/+144h), at 0x7FF7CB4D0FEA (forward translation)
             const std::int32_t bi = rb.boneIndex;
             const float* bp = bones[bi >= 0 ? bi : 0].position;
             rb.position[0] -= bp[0];
             rb.position[1] -= bp[1];
             rb.position[2] -= bp[2];
             CreateModelRigidBody(physScene, rb, bones[bi < 0 ? 0 : bi]);
-            TracePmxOffset(fileHandle, "rigid-record-end", i, rcount);
+            TracePmxOffset(file, "rigid-record-end", i, rcount);
         }
 
-        // ---- joints ------------------------------------------------------------
-        _read(fileHandle, &model.jointCount, sizeof(model.jointCount));
-        TracePmxOffset(fileHandle, "joints-begin", model.jointCount, rcount);
+        file.Read(model.jointCount);
+        TracePmxOffset(file, "joints-begin", model.jointCount, rcount);
         if (model.jointCount > 0) {
             const std::int32_t jcount = static_cast<std::int32_t>(model.jointCount);
             model.jointTable = AllocateArray<mdl::JointRecord>(jcount);
             for (std::int32_t i = 0; i < jcount; ++i) {
-                TracePmxOffset(fileHandle, "joint-record-begin", i, jcount);
+                TracePmxOffset(file, "joint-record-begin", i, jcount);
                 mdl::JointRecord& jt = model.jointTable[i];
-                jt.jpText = ReadTextBuf(fileHandle, nullIdx).release();
+                jt.jpText = ReadText(file, nullIdx).release();
                 WideToSjis(renderer, jt.name, jt.jpText, 0x14);
-                jt.enText = ReadTextBuf(fileHandle, nullIdx).release();
+                jt.enText = ReadText(file, nullIdx).release();
                 std::uint8_t jointType = 0;
-                _read(fileHandle, &jointType, 1); // ignored by v9.32
-                jt.rigidA = readRigidIdx();
-                jt.rigidB = readRigidIdx();
-                _read(fileHandle, jt.position, sizeof(jt.position));
-                _read(fileHandle, jt.rotation, sizeof(jt.rotation));
-                // Original stores the four limit vectors in a shuffled order.
-                _read(fileHandle, &jt.limits[3], 3 * sizeof(float));
-                _read(fileHandle, &jt.limits[0], 3 * sizeof(float));
-                _read(fileHandle, &jt.limits[9], 3 * sizeof(float));
-                _read(fileHandle, &jt.limits[6], 3 * sizeof(float));
-                _read(fileHandle, jt.springs, sizeof(jt.springs));
+                file.ReadBytes(&jointType, 1);
+                jt.rigidA = file.ReadIndex(rigidIdxSize);
+                jt.rigidB = file.ReadIndex(rigidIdxSize);
+                file.Read(jt.position);
+                file.Read(jt.rotation);
+                file.ReadBytes(&jt.limits[3], 3 * sizeof(float));
+                file.ReadBytes(&jt.limits[0], 3 * sizeof(float));
+                file.ReadBytes(&jt.limits[9], 3 * sizeof(float));
+                file.ReadBytes(&jt.limits[6], 3 * sizeof(float));
+                file.Read(jt.springs);
                 CreatePhysJoint(physScene, model, jt);
-                TracePmxOffset(fileHandle, "joint-record-end", i, jcount);
+                TracePmxOffset(file, "joint-record-end", i, jcount);
             }
         }
     }
     file.Close();
     model_load::InitializeAnimation(model);
     model.loadComplete = 1;
-    PostLoadInit(modelRecord); // 0x49C850
+    PostLoadInit(modelRecord);
     return true;
+} catch (const model_load::InvalidModel&) {
+    return false;
+} catch (const std::bad_alloc&) {
+    return false;
 }
 
 } // namespace mikudancestudio

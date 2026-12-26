@@ -1,4 +1,5 @@
 #include "scene_memory_device.hpp"
+#include "../src/model/model_file.hpp"
 
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -150,6 +151,61 @@ std::vector<unsigned char> PmxPrefix(std::uint8_t indexWidth) {
     return bytes;
 }
 
+void CheckReader() {
+    using namespace mikudancestudio::model_load;
+    wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{};
+    Check(GetTempPathW(MAX_PATH, directory) && GetTempFileNameW(directory, L"mdl", 0, path),
+          "reader fixture");
+    int handle = -1;
+    Check(!_wsopen_s(&handle, path, _O_BINARY | _O_RDWR | _O_TEMPORARY, _SH_DENYNO, 0),
+          "open reader fixture");
+    const unsigned char bytes[] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 42};
+    Check(_write(handle, bytes, sizeof bytes) == sizeof bytes && _lseek(handle, 0, SEEK_SET) == 0,
+          "write index data");
+    {
+        ModelFile file(handle);
+        Check(file.ReadIndex(1) == -1 && file.ReadIndex(2) == -1 && file.ReadIndex(4) == -1,
+              "signed PMX indices");
+        Check(file.ReadVertexIndex(1) == 255 && file.ReadVertexIndex(2) == 65535,
+              "unsigned PMX vertex indices");
+        unsigned value = 0;
+        bool truncated = false;
+        try {
+            file.ReadOptional(value);
+        } catch (const InvalidModel&) {
+            truncated = true;
+        }
+        Check(truncated && file.Read<std::uint8_t>() == 42, "partial optional field is invalid");
+        Check(!file.ReadOptional(value) && file.AtEnd(), "optional section absent at EOF");
+    }
+    Check(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES, "reader closes its handle");
+}
+
+void CheckTruncatedPrefix() {
+    using namespace mikudancestudio;
+    const auto bytes = PmxPrefix(2);
+    auto renderer = std::make_unique<D3DRenderer>();
+    PathResolutionWorkspace paths{};
+    for (unsigned size : {0u, 4u, 12u, 17u, 28u, 31u}) {
+        wchar_t directory[MAX_PATH]{}, path[MAX_PATH]{};
+        Check(GetTempPathW(MAX_PATH, directory) && GetTempFileNameW(directory, L"pmx", 0, path),
+              "prefix fixture");
+        int handle = -1;
+        Check(!_wsopen_s(&handle, path, _O_BINARY | _O_RDWR | _O_TEMPORARY, _SH_DENYNO, 0),
+              "open truncated PMX");
+        Check(_write(handle, bytes.data(), size) == static_cast<int>(size) &&
+                  _lseek(handle, 0, SEEK_SET) == 0,
+              "write truncated PMX");
+        auto model = std::make_unique<mdl::ModelRecord>();
+        ModelInitDefaults(model.get());
+        model->loadComplete = 0;
+        Check(!LoadPMX(model.get(), renderer.get(), 0, 1, paths, handle) && !model->loadComplete,
+              "truncated PMX header");
+        Check(GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES, "truncated PMX handle released");
+        ModelDispose(model.get());
+    }
+}
+
 void RunFailure(PmxDeviceFixture& device, const char* expectedCaption,
                 unsigned expectedVertexCreates, unsigned expectedIndexCreates,
                 std::uint8_t indexWidth = 2, HWND owner = nullptr) {
@@ -263,6 +319,8 @@ void RunModelSlotFailure() {
 
 int main() {
     try {
+        CheckReader();
+        CheckTruncatedPrefix();
         PmxDeviceFixture vertexFailure(nullptr);
         vertexFailure.vertexResults.push_back(E_OUTOFMEMORY);
         RunFailure(vertexFailure, "open file", 1, 0);

@@ -1,30 +1,3 @@
-// ===========================================================================
-// VA 0x004BF3E0 - ModelLoadPMD  (original: sub_4BF3E0, 0x2C95 bytes)
-// ===========================================================================
-// The PMD binary parser, __thiscall on the freshly initialised 0x4CCF4
-// model block.  Signature (verified against the 0x46050F push sequence):
-//
-//   model->LoadPMD(a2 hwnd, a3 widePath, a4 sub1d574, a5 app+0xA06CE,
-//                  a6 = 1, a7 englishUI, a8 sub048ptr, a9 appPathBuf)
-//
-// a7 (EnglishUI, *(app+0xA0B4C)) is stored to m+12740 and gates all
-// English-vs-Japanese message paths; a8 (*(app+0x9EDB0), the 0x48-byte
-// subsystem object) is stored to m+60 and doubles as the physics scene
-// wrapper (gizmo buffers +4..44, constraint-id counter +56,
-// btDiscreteDynamicsWorld* +64).  The loader's physics section passes
-// m+60 to 0x4064F0/0x406010.
-//
-// The file is opened with the wide CRT entry (0x50747B - actually
-// _wsopen_s; the FLIRT name __sopen_s is a mislabel, see
-// docs/ARCHITECTURE.md).  Material/texture names are narrow Shift-JIS
-// and converted via 0x407DA0; file opens probe through 0x4089F0 and the
-// shared texture cache 0x407490.
-//
-// Physics (rigid bodies + joints) is parsed and its transform chains
-// computed with the same D3DX calls as the original; body/constraint
-// creation goes through the ported 0x4064F0/0x406010 and SceneConstruct.
-// Null-world guards also support partially initialized scenes.
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -49,6 +22,7 @@
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "model_file.hpp"
 #include "model_load_storage.hpp"
 #include "model_physics.hpp"
 #include "material_texture.hpp"
@@ -58,12 +32,10 @@ using model_load::AllocateArray;
 using model_load::AllocateUninitialized;
 namespace {
 
-// Shared Shift-JIS byte literals, maintained in model_labels.inc.
-// Preserve the original encoded bytes when editing; no generator is shipped.
 #include "model_labels.inc"
 
 IDirect3DDevice9* DevOf(D3DRenderer* renderer) {
-    return renderer->device; // wrapper + 120032
+    return renderer->device;
 }
 
 bool FailBox(HWND hwnd, bool en, bool enData, const char* enMsg, const char* jpMsg,
@@ -79,9 +51,6 @@ bool FailBox(HWND hwnd, bool en, bool enData, const char* enMsg, const char* jpM
     return false;
 }
 
-// Porting-era trace under MIKUDANCESTUDIO_PMM_TRACE_DIR (CMake option
-// MIKUDANCESTUDIO_DIAG, default OFF); the OFF stub keeps the call site
-// valid and inlines away to nothing.
 #ifdef MIKUDANCESTUDIO_DIAG
 void LogPmdRigid(const wchar_t* path, std::uint32_t rigidIndex, std::int32_t boneIndex,
                  std::uint32_t boneCount, const void* bones) {
@@ -105,23 +74,21 @@ inline void LogPmdRigid(const wchar_t*, std::uint32_t, std::int32_t, std::uint32
 }
 #endif
 
-} // namespace
+}
 
 bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                   D3DRenderer* renderer, int legacyOption, std::uint8_t showLoadMessages,
                   std::uint8_t englishUI, PhysicsScene* physicsScene,
-                  PathResolutionWorkspace& paths) { // 0x4BF3E0
-    // legacyOption corresponds to the unused app+0xA06CE argument of the original loader.
-    // The English UI flag and physics scene are retained by the model.
+                  PathResolutionWorkspace& paths) try {
     const bool enData = englishUI != 0;
     mdl::ModelRecord& model = *modelRecord;
     char text[256];
 
     model.hwnd = hwnd;
-    model.scenePtr = physicsScene; // 0x4BF42B
-    model.englishUI = englishUI;   // 0x4BF431: English-data byte
+    model.scenePtr = physicsScene;
+    model.englishUI = englishUI;
 
-    ResolveUserFilePath(paths, path); // 0x4089F0
+    ResolveUserFilePath(paths, path);
     wcscpy_s(model.path, 0x100, paths.resolvedPath);
 
     int fh = -1;
@@ -143,7 +110,6 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         return false;
     }
     model_load::ModelFile file(fh);
-    // directory of the model file -> current directory
     wcscpy_s(model.modelDirectory, 0x100, model.path);
     {
         wchar_t* p = model.modelDirectory;
@@ -157,11 +123,11 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         SetCurrentDirectoryW(model.modelDirectory);
     }
 
-    // ---- header -----------------------------------------------------------
-    _read(fh, text, 3);
+    file.ReadBytes(text, 3);
     if (text[0] != 'P' || text[1] != 'm' || text[2] != 'd') {
         if (text[0] == 'P' && text[1] == 'M' && text[2] == 'X')
-            return LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths, file.Release());
+            return LoadPMX(modelRecord, renderer, showLoadMessages, englishUI, paths,
+                           file.Release());
         file.Close();
         if (enData) {
             sprintf_s(text, 0x100, "This file is not for Ploygon Movie Maker !!");
@@ -172,9 +138,9 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
         return false;
     }
-    _read(fh, text, 4); // version
-    _read(fh, model.name, mdl::kPmdModelNameBytes);
-    _read(fh, model.comment, sizeof(model.comment));
+    file.ReadBytes(text, 4);
+    file.ReadBytes(model.name, mdl::kPmdModelNameBytes);
+    file.Read(model.comment);
     if (!enData && showLoadMessages &&
         MessageBoxA(hwnd, model.comment, kTitleModelInfoJp, 0x40001u) != IDOK) {
         return false;
@@ -182,8 +148,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
 
     IDirect3DDevice9* dev = DevOf(renderer);
 
-    // ---- vertices ---------------------------------------------------------
-    _read(fh, &model.vertexCount, sizeof(model.vertexCount));
+    file.Read(model.vertexCount);
     const std::uint32_t vertCount = model.vertexCount;
     if (vertCount != 0) {
         if (dev == nullptr) {
@@ -206,7 +171,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         model.rawVertices = AllocateArray<mdl::PmdVertex>(vertCount);
         auto* recs = model.rawVertices;
         for (std::uint32_t i = 0; i < vertCount; ++i)
-            _read(fh, &recs[i], 0x26);
+            file.ReadBytes(&recs[i], 0x26);
 
         mdl::SkinnedVertexBase* mainVertices = nullptr;
         if (SUCCEEDED(model.vertexBuffer->Lock(0, sizeof(*mainVertices) * vertCount,
@@ -227,9 +192,9 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
     }
 
-    // ---- indices ----------------------------------------------------------
-    _read(fh, &model.indexCount, sizeof(model.indexCount));
+    file.Read(model.indexCount);
     const std::uint32_t idxCount = model.indexCount;
+    file.Require(idxCount, 2);
     if (idxCount != 0) {
         if (dev == nullptr)
             return false;
@@ -249,33 +214,32 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
         for (std::uint32_t j = 0; j < idxCount; ++j) {
             std::uint16_t index = 0;
-            _read(fh, &index, 2);
+            file.ReadBytes(&index, 2);
             idx[j] = index;
             gpuIndices[j] = index;
         }
         model.indexBuffer->Unlock();
     }
 
-    // ---- materials --------------------------------------------------------
-    _read(fh, &model.materialCount, sizeof model.materialCount);
+    file.Read(model.materialCount);
     const std::uint32_t matCount = model.materialCount;
     if (matCount != 0) {
         mdl::ModelMaterialRecord*& materials = model.materials;
         materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
         for (std::uint32_t i = 0; i < matCount; ++i) {
             mdl::ModelMaterialRecord& mat = materials[i];
-            _read(fh, mat.diffuse, sizeof(mat.diffuse));
+            file.Read(mat.diffuse);
             std::memcpy(mat.diffuseMirror, mat.diffuse, sizeof(mat.diffuseMirror));
-            _read(fh, &mat.specularPower, sizeof(mat.specularPower));
-            _read(fh, mat.specular, sizeof(mat.specular));
-            _read(fh, mat.ambient, sizeof(mat.ambient));
-            _read(fh, &mat.toonReference, sizeof(mat.toonReference));
+            file.Read(mat.specularPower);
+            file.Read(mat.specular);
+            file.Read(mat.ambient);
+            file.Read(mat.toonReference);
             std::uint8_t sphereFlag = 0;
-            _read(fh, &sphereFlag, 1);
+            file.ReadBytes(&sphereFlag, 1);
             mat.doubleSided = sphereFlag ? 1 : 0;
-            _read(fh, &mat.faceVertexCount, sizeof(mat.faceVertexCount));
+            file.Read(mat.faceVertexCount);
             char texture[21]{};
-            _read(fh, texture, 20);
+            file.ReadBytes(texture, 20);
             if (!texture[0])
                 continue;
 
@@ -283,20 +247,20 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             if (sphere)
                 *sphere++ = '\0';
             LoadMaterialTexture(renderer, model.modelDirectory, texture, mat.texturePath);
-            if (sphere && !LoadMaterialTexture(renderer, model.modelDirectory, sphere, mat.spherePath))
+            if (sphere &&
+                !LoadMaterialTexture(renderer, model.modelDirectory, sphere, mat.spherePath))
                 mat.spherePath[0] = L'\0';
         }
     }
 
-    // ---- bones ------------------------------------------------------------
-    _read(fh, &model.boneCount, 2);
+    file.ReadBytes(&model.boneCount, 2);
     const std::uint32_t boneCount = model.boneCount;
     model_load::AllocateBones(model);
     auto* bones = model.boneTable;
     std::uint8_t centerSeen = 0;
     for (std::uint32_t i = 0; i < boneCount; ++i) {
         mikudancestudio::mdl::BoneRecord* bone = &bones[i];
-        _read(fh, bone->name, sizeof(bone->name));
+        file.Read(bone->name);
         if (!std::memcmp(bone->name, kNameCenter2Jp, 9)) {
             model.centerBone = static_cast<std::int32_t>(i);
             centerSeen = 1;
@@ -304,42 +268,41 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         if (!std::memcmp(bone->name, kNameCenterJp, 9) && !centerSeen)
             model.centerBone = static_cast<std::int32_t>(i);
         std::int16_t parent = 0;
-        _read(fh, &parent, 2);
+        file.ReadBytes(&parent, 2);
         bone->parent = parent;
         std::int16_t tail = 0;
-        _read(fh, &tail, 2);
+        file.ReadBytes(&tail, 2);
         bone->tailBone = tail;
-        _read(fh, &bone->type, 1); // type
+        file.ReadBytes(&bone->type, 1);
         std::int16_t tailIdx = 0;
-        _read(fh, &tailIdx, 2);
+        file.ReadBytes(&tailIdx, 2);
         bone->tailIdx = tailIdx;
-        _read(fh, bone->position, sizeof(bone->position));
-        bone->rotQuat[3] = 1.0f; // scale x/y
+        file.Read(bone->position);
+        bone->rotQuat[3] = 1.0f;
         bone->rotQuat2[3] = 1.0f;
-        for (int f = 0; f < 16; ++f) // +180 identity (x64 0x7FF7CB4D34B0)
+        for (int f = 0; f < 16; ++f)
             bone->matWorld[f] = (f % 5 == 0) ? 1.0f : 0.0f;
         bone->slotIndex = -1;
         bone->rigidIdx = -296;
         bone->flags |= mikudancestudio::mdl::kBoneFlagVisible;
     }
 
-    // ---- IK chains --------------------------------------------------------
-    _read(fh, &model.ikChainCount, 2);
+    file.ReadBytes(&model.ikChainCount, 2);
     const std::uint32_t ikCount = model.ikChainCount;
     if (ikCount > 0) {
         model.ikChains = AllocateArray<mdl::IkChain>(ikCount);
         for (std::uint32_t i = 0; i < ikCount; ++i) {
             mdl::IkChain& ik = model.ikChains[i];
-            _read(fh, &ik.boneIndex, 2);
-            _read(fh, &ik.targetBone, 2);
-            _read(fh, &ik.linkCount, 1);
-            _read(fh, &ik.iterations, 2);
-            _read(fh, &ik.maxAngle, 4);
+            file.ReadBytes(&ik.boneIndex, 2);
+            file.ReadBytes(&ik.targetBone, 2);
+            file.ReadBytes(&ik.linkCount, 1);
+            file.ReadBytes(&ik.iterations, 2);
+            file.ReadBytes(&ik.maxAngle, 4);
             ik.enabled = 1;
             const std::uint8_t len = ik.linkCount;
             ik.links = AllocateUninitialized<std::uint16_t>(len);
             for (std::uint8_t k = 0; k < len; ++k)
-                _read(fh, &ik.links[k], sizeof(ik.links[k]));
+                file.Read(ik.links[k]);
         }
     }
 
@@ -355,36 +318,26 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                 bone.recomputeAfterIk = 1;
         }
     }
-    InitBoneSortOrder(modelRecord); // x86 0x490070; bone_sort.cpp
+    InitBoneSortOrder(modelRecord);
 
-    // ---- morphs -----------------------------------------------------------
-    // (original 0x4C0330..0x4C0613: per-morph offset table of 16-byte
-    //  entries is allocated at +92 and read from the file - four separate
-    //  4-byte reads.  No group byte and no bone-style init; the earlier
-    //  port invented both, writing past the 136-byte records and
-    //  desynchronising the stream - heap corruption with real models,
-    //  docs/ARCHITECTURE.md §8.)
-    _read(fh, &model.morphCount, 2);
+    file.ReadBytes(&model.morphCount, 2);
     const std::uint32_t morphCount = model.morphCount;
     if (morphCount > 0) {
         model_load::AllocateMorphs(model);
         auto* morphs = model.morphs;
         for (std::uint32_t i = 0; i < morphCount; ++i) {
             mdl::MorphRecord& morph = morphs[i];
-            _read(fh, morph.name, sizeof(morph.name));
-            _read(fh, &morph.offsetCount, sizeof(morph.offsetCount));
-            _read(fh, &morph.panel, sizeof(morph.panel));
+            file.Read(morph.name);
+            file.Read(morph.offsetCount);
+            file.Read(morph.panel);
             const std::uint32_t n = morph.offsetCount;
             morph.vertexEntries = AllocateArray<mdl::PmdVertexMorphEntry>(n);
             for (std::uint32_t k = 0; k < n; ++k) {
-                _read(fh, &morph.vertexEntries[k].vertexIndex, 4);
-                _read(fh, morph.vertexEntries[k].offset, 12);
+                file.ReadBytes(&morph.vertexEntries[k].vertexIndex, 4);
+                file.ReadBytes(morph.vertexEntries[k].offset, 12);
             }
         }
     }
-    // first-morph table shared copy (this[2171] count / this[2181] table),
-    // then remap every later morph's entry index through morph 0's table
-    // (0x4C05EB: entry[0] = firstTable[16 * entry[0]]).
     {
         mdl::MorphRecord* morphs = model.morphs;
         if (morphs != nullptr) {
@@ -403,18 +356,17 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
     }
 
-    // ---- display frames / face groups -------------------------------------
-    _read(fh, &model.facialFrameCount, sizeof(model.facialFrameCount));
+    file.Read(model.facialFrameCount);
     if (model.facialFrameCount != 0) {
         model.displayFrames = AllocateArray<mdl::FrameGroup>(model.facialFrameCount);
         for (std::uint8_t i = 0; i < model.facialFrameCount; ++i) {
             mdl::FrameGroup& frame = model.displayFrames[i];
-            _read(fh, &frame.targetIndex, sizeof(frame.targetIndex));
+            file.Read(frame.targetIndex);
             frame.groupIndex = 1;
             strcpy_s(frame.name, sizeof(frame.name), model.morphs[frame.targetIndex].name);
         }
     }
-    _read(fh, &model.groupCount, sizeof(model.groupCount));
+    file.Read(model.groupCount);
     model.groupCount += 2;
     if (model.facialFrameCount != 0)
         ++model.groupCount;
@@ -429,31 +381,29 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         strcpy_s(groups[2].name, sizeof(groups[2].name), kLblFacialJp);
         strcpy_s(groups[2].nameEn, sizeof(groups[2].nameEn), "Facial");
         for (std::uint8_t i = 3; i < grpCount; ++i)
-            _read(fh, groups[i].name, sizeof(groups[i].name));
+            file.Read(groups[i].name);
     } else {
         for (std::uint8_t i = 2; i < grpCount; ++i)
-            _read(fh, groups[i].name, sizeof(groups[i].name));
+            file.Read(groups[i].name);
     }
 
-    // ---- rigid-body group list --------------------------------------------
-    _read(fh, &model.displayBoneCount, sizeof(model.displayBoneCount));
+    file.Read(model.displayBoneCount);
     const std::uint32_t rbGroupCount = model.displayBoneCount;
     mdl::FrameGroup*& displayBones = model.displayBones;
     displayBones = AllocateArray<mdl::FrameGroup>(rbGroupCount ? rbGroupCount : 1);
     for (std::uint32_t i = 0; i < rbGroupCount; ++i) {
         mdl::FrameGroup& rb = displayBones[i];
-        _read(fh, &rb.targetIndex, sizeof(rb.targetIndex));
-        _read(fh, &rb.groupIndex, 1);
+        file.Read(rb.targetIndex);
+        file.ReadBytes(&rb.groupIndex, 1);
         ++rb.groupIndex;
         if (model.facialFrameCount != 0)
             ++rb.groupIndex;
         strcpy_s(rb.name, sizeof(rb.name), bones[rb.targetIndex].name);
     }
 
-    // ---- English names section --------------------------------------------
     std::int8_t hasEn = 0;
-    const int enRead = _read(fh, &hasEn, 1);
-    if (hasEn == 0 || enRead == 0) {
+    const bool hasExtension = file.ReadOptional(hasEn);
+    if (hasEn == 0) {
         if ((showLoadMessages & model.englishUI) != 0)
             MessageBoxA(hwnd,
                         "For this model, there is no English data.\n"
@@ -476,31 +426,31 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             for (std::uint8_t i = 2; i < grpCount; ++i)
                 strcpy_s(groups[i].nameEn, sizeof(groups[i].nameEn), groups[i].name);
     } else {
-        _read(fh, model.nameEn, mdl::kPmdModelNameBytes);
+        file.ReadBytes(model.nameEn, mdl::kPmdModelNameBytes);
         model.nameEn[19] = 0;
-        _read(fh, model.commentEn, sizeof(model.commentEn));
+        file.Read(model.commentEn);
         model.commentEn[255] = 0;
         if (model.englishUI != 0 && showLoadMessages &&
             MessageBoxA(hwnd, model.commentEn, "model infomation", 0x40001u) != IDOK) {
             return false;
         }
         for (std::uint32_t i = 0; i < boneCount; ++i) {
-            _read(fh, &bones[i].nameEn[0], 0x14);
+            file.ReadBytes(&bones[i].nameEn[0], 0x14);
             bones[i].nameEn[19] = 0;
         }
         mdl::MorphRecord* morphs = model.morphs;
         for (std::uint32_t i = 1; i < morphCount; ++i) {
-            _read(fh, morphs[i].nameEn, sizeof(morphs[i].nameEn));
+            file.Read(morphs[i].nameEn);
             morphs[i].nameEn[sizeof(morphs[i].nameEn) - 1] = 0;
         }
         if (model.facialFrameCount != 0)
             for (std::uint8_t i = 3; i < grpCount; ++i) {
-                _read(fh, groups[i].nameEn, sizeof(groups[i].nameEn));
+                file.Read(groups[i].nameEn);
                 groups[i].nameEn[sizeof(groups[i].nameEn) - 1] = 0;
             }
         else
             for (std::uint8_t i = 2; i < grpCount; ++i) {
-                _read(fh, groups[i].nameEn, sizeof(groups[i].nameEn));
+                file.Read(groups[i].nameEn);
                 groups[i].nameEn[sizeof(groups[i].nameEn) - 1] = 0;
             }
     }
@@ -512,14 +462,13 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         strcpy_s(displayBones[i].nameEn, sizeof(displayBones[i].nameEn),
                  bones[displayBones[i].targetIndex].nameEn);
 
-    // ---- toon references --------------------------------------------------
     for (int i = 0; i < 10; ++i) {
         auto& name = model.pmdToonFileNames[i];
-        if (!enRead) {
+        if (!hasExtension || file.AtEnd()) {
             strcpy_s(name, kSharedToonNames[i]);
             continue;
         }
-        _read(fh, name, sizeof(name));
+        file.Read(name);
         name[sizeof(name) - 1] = '\0';
         if (SharedToonSlot(name))
             continue;
@@ -530,32 +479,32 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             strcpy_s(name, "toon10.bmp");
     }
 
-    const int rbRead = _read(fh, &model.rigidCount, sizeof(model.rigidCount));
+    file.ReadOptional(model.rigidCount);
     const std::uint32_t rigidCount = model.rigidCount;
-    if (rbRead != -1) {
+    {
         PhysicsScene* physScene = model.scenePtr;
-        SetPhysicsMode(modelRecord, 0, nullptr, 0); // 0x4A9220
+        SetPhysicsMode(modelRecord, 0, nullptr, 0);
         SetPhysicsMode(modelRecord, 1, nullptr, 0);
         model.rigidTable = AllocateArray<mdl::RigidRecord>(rigidCount ? rigidCount : 1);
         auto* rigids = model.rigidTable;
         for (std::uint32_t i = 0; i < rigidCount; ++i) {
             mdl::RigidRecord& rigid = rigids[i];
-            _read(fh, rigid.name, sizeof(rigid.name));
+            file.Read(rigid.name);
             std::int16_t boneIndex = -1;
-            _read(fh, &boneIndex, sizeof(boneIndex));
+            file.Read(boneIndex);
             rigid.boneIndex = boneIndex;
-            _read(fh, &rigid.group, sizeof(rigid.group));
-            _read(fh, &rigid.noCollapse, sizeof(rigid.noCollapse));
-            _read(fh, &rigid.shape, sizeof(rigid.shape));
-            _read(fh, rigid.size, sizeof(rigid.size));
-            _read(fh, rigid.position, sizeof(rigid.position));
-            _read(fh, rigid.rotation, sizeof(rigid.rotation));
-            _read(fh, &rigid.mass, sizeof(rigid.mass));
-            _read(fh, &rigid.linearDamping, sizeof(rigid.linearDamping));
-            _read(fh, &rigid.angularDamping, sizeof(rigid.angularDamping));
-            _read(fh, &rigid.restitution, sizeof(rigid.restitution));
-            _read(fh, &rigid.friction, sizeof(rigid.friction));
-            _read(fh, &rigid.mode, sizeof(rigid.mode));
+            file.Read(rigid.group);
+            file.Read(rigid.noCollapse);
+            file.Read(rigid.shape);
+            file.Read(rigid.size);
+            file.Read(rigid.position);
+            file.Read(rigid.rotation);
+            file.Read(rigid.mass);
+            file.Read(rigid.linearDamping);
+            file.Read(rigid.angularDamping);
+            file.Read(rigid.restitution);
+            file.Read(rigid.friction);
+            file.Read(rigid.mode);
             rigid.kinematicFlag = rigid.mode == 2 ? 1 : 0;
             rigid.staticFlag = rigid.mode == 0 ? 1 : 0;
 
@@ -563,28 +512,25 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
             CreateModelRigidBody(physScene, rigid,
                                  bones[rigid.boneIndex < 0 ? 0 : rigid.boneIndex]);
         }
-        _read(fh, &model.jointCount, sizeof(model.jointCount));
+        if (rigidCount)
+            file.Read(model.jointCount);
+        else
+            file.ReadOptional(model.jointCount);
         const std::uint32_t jointCount = model.jointCount;
         model.jointTable = AllocateArray<mdl::JointRecord>(jointCount ? jointCount : 1);
         auto* joints = model.jointTable;
         for (std::uint32_t i = 0; i < jointCount; ++i) {
             mdl::JointRecord& joint = joints[i];
-            _read(fh, joint.name, sizeof(joint.name));
-            // 26 four-byte fields in the original's shuffled order
-            // (0x4C14FB..0x4C1749).  The leading 0 entry in an earlier
-            // port silently replaced this name read, shorting each record
-            // by 16 bytes and desynchronising the stream - wild rigid
-            // indices, AV in memcpy; found by desktop testing with
-            // Luka_Megurine.pmd, docs/ARCHITECTURE.md §8.
-            _read(fh, &joint.rigidA, sizeof(joint.rigidA));
-            _read(fh, &joint.rigidB, sizeof(joint.rigidB));
-            _read(fh, joint.position, sizeof(joint.position));
-            _read(fh, joint.rotation, sizeof(joint.rotation));
-            _read(fh, &joint.limits[3], 3 * sizeof(float));
-            _read(fh, &joint.limits[0], 3 * sizeof(float));
-            _read(fh, &joint.limits[9], 3 * sizeof(float));
-            _read(fh, &joint.limits[6], 3 * sizeof(float));
-            _read(fh, joint.springs, sizeof(joint.springs));
+            file.Read(joint.name);
+            file.Read(joint.rigidA);
+            file.Read(joint.rigidB);
+            file.Read(joint.position);
+            file.Read(joint.rotation);
+            file.ReadBytes(&joint.limits[3], 3 * sizeof(float));
+            file.ReadBytes(&joint.limits[0], 3 * sizeof(float));
+            file.ReadBytes(&joint.limits[9], 3 * sizeof(float));
+            file.ReadBytes(&joint.limits[6], 3 * sizeof(float));
+            file.Read(joint.springs);
             CreatePhysJoint(physScene, model, joint);
         }
     }
@@ -592,8 +538,12 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     file.Close();
     model_load::InitializeAnimation(model);
     model.loadComplete = 1;
-    PostLoadInit(modelRecord); // 0x49C850
+    PostLoadInit(modelRecord);
     return true;
+} catch (const model_load::InvalidModel&) {
+    return false;
+} catch (const std::bad_alloc&) {
+    return false;
 }
 
 } // namespace mikudancestudio

@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <io.h>
 #include <limits>
 #include <memory>
 #include <new>
@@ -14,25 +13,6 @@
 
 namespace mikudancestudio::model_load {
 
-class ModelFile {
-public:
-    explicit ModelFile(int handle) : handle_(handle) {}
-    ModelFile(const ModelFile&) = delete;
-    ModelFile& operator=(const ModelFile&) = delete;
-    ~ModelFile() { Close(); }
-
-    int Release() { return std::exchange(handle_, -1); }
-    void Close() {
-        if (handle_ >= 0)
-            _close(Release());
-    }
-
-private:
-    int handle_;
-};
-
-// ModelDispose also accepts arrays supplied by other model creation paths.
-// They share the scalar operator new/delete allocation contract.
 template <typename T> T* AllocateUninitialized(std::size_t count) {
     static_assert(std::is_trivially_default_constructible_v<T> &&
                   std::is_trivially_destructible_v<T>);
