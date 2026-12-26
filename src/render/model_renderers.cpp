@@ -474,14 +474,14 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice
 
     float toon[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     ToonTexture(app, renderer, model, record, toon);
-    if (model->physicsMode == 2) {
-        const mdl::MaterialMorphChannels& add =
-            model->materialMorphPools.additive[materialIndex].channels;
-        const mdl::MaterialMorphChannels& mul =
-            model->materialMorphPools.multiplicative[materialIndex].channels;
+    const bool pmx = model->physicsMode == 2;
+    const auto& pools = model->materialMorphPools;
+    const auto* add = pmx ? &pools.additive[materialIndex].channels : nullptr;
+    const auto* mul = pmx ? &pools.multiplicative[materialIndex].channels : nullptr;
+    if (pmx) {
         for (int i = 0; i < 3; ++i)
-            toon[i] = toon[i] * mul.toonTint[i] + add.toonTint[i];
-        toon[3] = add.toonTint[3] + mul.toonTint[3];
+            toon[i] = toon[i] * mul->toonTint[i] + add->toonTint[i];
+        toon[3] = add->toonTint[3] + mul->toonTint[3];
     }
     effect->SetFloatArray("ToonColor", toon, 4);
 
@@ -492,23 +492,15 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice
         litSpecular[3] = 0.1f;
     effect->SetFloatArray("SpcColor", litSpecular, 4);
 
-    const float one[4] = {1.0f, 1.0f, 1.0f, 1.0f};
-    const float zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    if (model->physicsMode == 2) {
-        const mdl::MaterialMorphChannels& add =
-            model->materialMorphPools.additive[materialIndex].channels;
-        const mdl::MaterialMorphChannels& mul =
-            model->materialMorphPools.multiplicative[materialIndex].channels;
-        effect->SetFloatArray("TexCAdd", add.textureTint, 4);
-        effect->SetFloatArray("TexCMul", mul.textureTint, 4);
-        effect->SetFloatArray("SphCAdd", add.sphereTint, 4);
-        effect->SetFloatArray("SphCMul", mul.sphereTint, 4);
+    constexpr float one[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    constexpr float zero[4] = {};
+    effect->SetFloatArray("TexCAdd", pmx ? add->textureTint : zero, 4);
+    effect->SetFloatArray("TexCMul", pmx ? mul->textureTint : one, 4);
+    effect->SetFloatArray("SphCAdd", pmx ? add->sphereTint : zero, 4);
+    effect->SetFloatArray("SphCMul", pmx ? mul->sphereTint : one, 4);
+    if (pmx) {
         SelectPmxTechnique(renderer, device, effect, record);
     } else {
-        effect->SetFloatArray("TexCAdd", zero, 4);
-        effect->SetFloatArray("TexCMul", one, 4);
-        effect->SetFloatArray("SphCAdd", zero, 4);
-        effect->SetFloatArray("SphCMul", one, 4);
         SelectPmdTechnique(renderer, device, effect, record);
     }
 }

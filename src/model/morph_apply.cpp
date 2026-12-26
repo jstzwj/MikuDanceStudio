@@ -2,7 +2,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <limits>
 
 #include "bone_rotation.hpp"
@@ -60,112 +59,76 @@ void AccumulateBoneMorphs(mdl::ModelRecord& model) {
     });
 }
 
-template <std::size_t Count>
-void ApplyMaterialMorphChannels(float (&add)[Count], float (&mul)[Count],
-                                const float (&delta)[Count], float weight, bool additive) {
-    for (std::size_t i = 0; i < Count; ++i) {
-        if (additive)
-            add[i] += delta[i] * weight;
-        else
-            mul[i] = (1.0f - (1.0f - delta[i]) * weight) * mul[i];
+void ResetMultipliers(mdl::MaterialMorphChannels& channels) {
+    std::fill_n(channels.diffuse, 4, 1.0f);
+    std::fill_n(channels.specular, 3, 1.0f);
+    channels.specularPower = 1.0f;
+    std::fill_n(channels.ambient, 3, 1.0f);
+    std::fill_n(channels.edgeColor, 4, 1.0f);
+    channels.edgeSize = 1.0f;
+    std::fill_n(channels.textureTint, 4, 1.0f);
+    std::fill_n(channels.sphereTint, 4, 1.0f);
+    std::fill_n(channels.toonTint, 4, 1.0f);
+}
+
+template <class Blend>
+void BlendMaterial(mdl::MaterialMorphChannels& result, const mdl::MaterialMorphChannels& value,
+                   Blend blend) {
+    for (int i = 0; i < 3; ++i) {
+        blend(result.ambient[i], value.ambient[i]);
+        blend(result.specular[i], value.specular[i]);
     }
+    for (int i = 0; i < 4; ++i) {
+        blend(result.diffuse[i], value.diffuse[i]);
+        blend(result.edgeColor[i], value.edgeColor[i]);
+        blend(result.sphereTint[i], value.sphereTint[i]);
+        blend(result.textureTint[i], value.textureTint[i]);
+        blend(result.toonTint[i], value.toonTint[i]);
+    }
+    blend(result.specularPower, value.specularPower);
+    blend(result.edgeSize, value.edgeSize);
 }
 
-void ApplyMaterialMorphChannels(float& add, float& mul, float delta, float weight, bool additive) {
-    if (additive)
-        add += delta * weight;
-    else
-        mul = (1.0f - (1.0f - delta) * weight) * mul;
-}
-
-// One material-morph entry applied to one named pool pair (add + multiply).
-void ApplyMatSlot(mdl::MaterialMorphPool& add, mdl::MaterialMorphPool& mul,
-                  const mdl::PmxMaterialMorphEntry& entry, float weight) {
-    const bool additive = entry.operation != 0;
-    const mdl::MaterialMorphChannels& delta = entry.channels;
-    mdl::MaterialMorphChannels& addChannels = add.channels;
-    mdl::MaterialMorphChannels& mulChannels = mul.channels;
-    ApplyMaterialMorphChannels(addChannels.diffuse, mulChannels.diffuse, delta.diffuse, weight,
-                               additive);
-    ApplyMaterialMorphChannels(addChannels.specular, mulChannels.specular, delta.specular, weight,
-                               additive);
-    ApplyMaterialMorphChannels(addChannels.specularPower, mulChannels.specularPower,
-                               delta.specularPower, weight, additive);
-    ApplyMaterialMorphChannels(addChannels.ambient, mulChannels.ambient, delta.ambient, weight,
-                               additive);
-    ApplyMaterialMorphChannels(addChannels.edgeColor, mulChannels.edgeColor, delta.edgeColor,
-                               weight, additive);
-    ApplyMaterialMorphChannels(addChannels.edgeSize, mulChannels.edgeSize, delta.edgeSize, weight,
-                               additive);
-    ApplyMaterialMorphChannels(addChannels.textureTint, mulChannels.textureTint, delta.textureTint,
-                               weight, additive);
-    ApplyMaterialMorphChannels(addChannels.sphereTint, mulChannels.sphereTint, delta.sphereTint,
-                               weight, additive);
-    ApplyMaterialMorphChannels(addChannels.toonTint, mulChannels.toonTint, delta.toonTint, weight,
-                               additive);
-}
-
-// All entries of one material morph (type 8 record), weight `w`.
-void AccumMatMorph(mdl::MaterialMorphPool* addP, mdl::MaterialMorphPool* mulP, int matCount,
-                   const mdl::MorphRecord& morph, float w) {
-    const int n = morph.materialCount;
-    for (int k = 0; k < n; ++k) {
-        const mdl::PmxMaterialMorphEntry& ent = morph.materialEntries[k];
-        const std::int32_t mi = ent.materialIndex;
-        if (mi == -1) {
-            for (int s = 0; s < matCount; ++s)
-                ApplyMatSlot(addP[s], mulP[s], ent, w);
+void ApplyMaterialEntry(mdl::ModelRecord& model, const mdl::PmxMaterialMorphEntry& entry,
+                        float weight) {
+    auto& pools = model.materialMorphPools;
+    const bool all = entry.materialIndex == -1;
+    const unsigned first = all ? 0 : entry.materialIndex;
+    const unsigned end = all ? model.materialCount : first + 1;
+    for (unsigned i = first; i < end; ++i) {
+        if (entry.operation == 0) {
+            BlendMaterial(pools.multiplicative[i].channels, entry.channels,
+                          [weight](float& result, float value) {
+                              result = (1.0f - (1.0f - value) * weight) * result;
+                          });
         } else {
-            ApplyMatSlot(addP[mi], mulP[mi], ent, w);
+            BlendMaterial(pools.additive[i].channels, entry.channels,
+                          [weight](float& result, float value) { result += value * weight; });
         }
     }
 }
 
-} // namespace
-
-void ModelApplyMorphs(mdl::ModelRecord* m) {
-    mdl::ModelRecord& model = *m;
-    if (model.physicsMode != 2)
+void ApplyMaterialMorphs(mdl::ModelRecord& model) {
+    if (!model.materialCount)
         return;
-
-    AccumulateBoneMorphs(model);
-    const int matCount = static_cast<int>(model.materialCount);
-    auto* addP = m->materialMorphPools.additive;
-    auto* mulP = m->materialMorphPools.multiplicative;
-    if (!matCount)
-        return;
-    std::memset(addP, 0, sizeof(*addP) * static_cast<std::size_t>(matCount));
-    for (int i = 0; i < matCount; ++i) {
-        mdl::MaterialMorphChannels& slot = mulP[i].channels;
-        for (float& value : slot.diffuse)
-            value = 1.0f;
-        for (float& value : slot.specular)
-            value = 1.0f;
-        slot.specularPower = 1.0f;
-        for (float& value : slot.ambient)
-            value = 1.0f;
-        for (float& value : slot.edgeColor)
-            value = 1.0f;
-        slot.edgeSize = 1.0f;
-        for (float& value : slot.textureTint)
-            value = 1.0f;
-        for (float& value : slot.sphereTint)
-            value = 1.0f;
-        for (float& value : slot.toonTint)
-            value = 1.0f;
-    }
+    auto& pools = model.materialMorphPools;
+    std::fill_n(pools.additive, model.materialCount, mdl::MaterialMorphPool{});
+    for (unsigned i = 0; i < model.materialCount; ++i)
+        ResetMultipliers(pools.multiplicative[i].channels);
     ForEachActiveMorph(model, [&](const mdl::MorphRecord& morph, MorphWeights weights) {
-        if (morph.type == mdl::PmxMorphType::material)
-            AccumMatMorph(addP, mulP, matCount, morph, weights.reference * weights.value);
+        if (morph.type != mdl::PmxMorphType::material)
+            return;
+        const float weight = weights.reference * weights.value;
+        for (int j = 0; j < morph.materialCount; ++j)
+            ApplyMaterialEntry(model, morph.materialEntries[j], weight);
     });
 
-    auto* mats = model.materials;
-    auto* baseP = m->materialMorphPools.base;
-    for (int i = 0; i < matCount; ++i) {
-        mdl::ModelMaterialRecord& mat = mats[i];
-        const mdl::MaterialMorphChannels& add = addP[i].channels;
-        const mdl::MaterialMorphChannels& mul = mulP[i].channels;
-        const mdl::MaterialMorphChannels& base = baseP[i].channels;
+    // Texture, sphere and toon tints are bound separately when drawing the material.
+    for (unsigned i = 0; i < model.materialCount; ++i) {
+        auto& mat = model.materials[i];
+        const auto& add = pools.additive[i].channels;
+        const auto& mul = pools.multiplicative[i].channels;
+        const auto& base = pools.base[i].channels;
         const auto compose = [](float multiplier, float original, float added) {
             return multiplier * original + added;
         };
@@ -180,6 +143,15 @@ void ModelApplyMorphs(mdl::ModelRecord* m) {
         mat.edgeColor[3] = compose(mul.edgeColor[3], base.edgeColor[3], add.edgeColor[3]);
         mat.edgeSize = compose(mul.edgeSize, base.edgeSize, add.edgeSize);
     }
+}
+
+} // namespace
+
+void ModelApplyMorphs(mdl::ModelRecord* model) {
+    if (model->physicsMode != 2)
+        return;
+    AccumulateBoneMorphs(*model);
+    ApplyMaterialMorphs(*model);
 }
 
 } // namespace mikudancestudio

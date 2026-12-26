@@ -112,6 +112,65 @@ void CheckBoneMorphPose(const OriginalPhysicsModule& binary) {
     }
 }
 
+void CheckMaterialMorphs(const OriginalPhysicsModule& binary) {
+    const auto apply = binary.Function<ApplyMorphs>(sizeof(void*) == 8 ? 0xBD780 : 0x970B0);
+    auto model = std::make_unique<mdl::ModelRecord>();
+    mdl::MorphRecord morphs[2]{};
+    mdl::PmxGroupMorphEntry link{0, -.375f};
+    mdl::PmxMaterialMorphEntry entries[4]{};
+    for (int i = 0; i < 4; ++i) {
+        auto& entry = entries[i];
+        entry.materialIndex = i < 2 ? -1 : 1;
+        entry.operation = i % 2;
+        auto& c = entry.channels;
+        for (int k = 0; k < 4; ++k) {
+            c.diffuse[k] = .127f * (k + i + 1);
+            c.edgeColor[k] = .425f - .23f * k;
+            c.textureTint[k] = .5f * k;
+            c.sphereTint[k] = 1.125f + k;
+            c.toonTint[k] = -.25f * k;
+        }
+        for (int k = 0; k < 3; ++k) {
+            c.specular[k] = 1.25f - k;
+            c.ambient[k] = .65f * k;
+        }
+        c.specularPower = 9.875f;
+        c.edgeSize = .213f;
+    }
+    morphs[0].type = mdl::PmxMorphType::material;
+    morphs[0].materialCount = 4;
+    morphs[0].materialEntries = entries;
+    morphs[1].groupCount = 1;
+    morphs[1].groupEntries = &link;
+    model->morphCount = 2;
+    model->morphs = morphs;
+    model->physicsMode = 2;
+    model->materialCount = 2;
+    mdl::MaterialMorphPool base[2]{};
+    base[0].channels = entries[0].channels;
+    base[1].channels = entries[1].channels;
+    struct Result {
+        mdl::ModelMaterialRecord materials[2]{};
+        mdl::MaterialMorphPool add[2]{}, mul[2]{};
+    } port, native;
+    const auto bind = [&](Result& result) {
+        model->materials = result.materials;
+        model->materialMorphPools = {base, result.add, result.mul};
+    };
+    for (float weight : {.387f, 1.2f, -.625f, 0.f}) {
+        morphs[0].value = weight;
+        morphs[1].value = weight * .7f;
+        bind(native);
+        apply(model.get());
+        bind(port);
+        ModelApplyMorphs(model.get());
+        Check(!std::memcmp(port.add, native.add, sizeof port.add), "additive material morph channels");
+        Check(!std::memcmp(port.mul, native.mul, sizeof port.mul), "multiplicative material morph channels");
+        Check(!std::memcmp(port.materials, native.materials, sizeof port.materials),
+              "composed material records match MMD");
+    }
+}
+
 struct Animation {
     std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bone{};
@@ -378,6 +437,7 @@ int main(int argc, char** argv) {
         }
         CheckGroupWeights(binary);
         CheckBoneMorphPose(binary);
+        CheckMaterialMorphs(binary);
         CheckBoneCurves(binary);
         CheckScenePlayback(binary);
         std::puts("Original model and scene playback matched");

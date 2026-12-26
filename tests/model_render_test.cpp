@@ -381,6 +381,21 @@ void TestCustomToon() {
     DrawModelEffectMaterials(f.app.get(), f.model.get());
     Check(f.effect.colors["ToonColor"] == std::array<float, 4>{1.f, 1.f, 1.f, 1.f},
           "an absent custom toon leaves the white default");
+    auto& add = f.add[0].channels;
+    auto& mul = f.mul[0].channels;
+    add.textureTint[2] = .25f;
+    mul.textureTint[3] = .75f;
+    add.sphereTint[3] = -.5f;
+    mul.sphereTint[0] = 2;
+    add.toonTint[0] = -.25f;
+    mul.toonTint[0] = .5f;
+    add.toonTint[3] = .375f;
+    mul.toonTint[3] = .25f;
+    DrawModelEffectMaterials(f.app.get(), f.model.get());
+    Check(f.effect.colors["ToonColor"] == std::array<float, 4>{.25f, 1, 1, .625f} &&
+              f.effect.colors["TexCAdd"][2] == .25f && f.effect.colors["TexCMul"][3] == .75f &&
+              f.effect.colors["SphCAdd"][3] == -.5f && f.effect.colors["SphCMul"][0] == 2,
+          "texture and sphere tints stay separate from the composed toon color");
 }
 void TestEffectAndShadows() {
     Fixture f;
