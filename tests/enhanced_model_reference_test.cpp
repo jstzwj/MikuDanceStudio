@@ -345,6 +345,90 @@ void TestBodies(Editors& editors) {
     }
 }
 
+void TestJoints(Editors& editors) {
+    for (bool reference : {true, false}) {
+        PhysicsDialog d(editors, reference);
+        auto& state = d.app.state;
+        d.Click(801);
+        d.Click(735);
+        Check(state.selectedJointIndex == -1 && messages.size() == 1, "joint requires a body");
+        messages.clear();
+        d.Click(800);
+        for (int i = 0; i < 3; ++i)
+            d.Click(685);
+        d.Click(801);
+        d.Click(735);
+        auto& joint = d.joints[0];
+        d.Edit(740, "anchor", true);
+        d.Select(741, 0);
+        d.Select(742, 2);
+        d.Select(743, 1);
+        const auto& bone = d.app.SelectedModel()->boneTable[1];
+        for (int i = 0; i < 3; ++i)
+            Check(joint.position[i] == bone.position[i], "joint pivot follows selected bone");
+        Check(joint.rigidA == 0 && joint.rigidB == 2 && !std::strcmp(joint.name, "anchor"),
+              "select joint endpoints");
+        const auto radians = [](double degrees) {
+            return static_cast<float>(degrees / 180.0 * 3.141592025756836);
+        };
+        for (int id = 744; id <= 767; ++id)
+            d.Edit(id, std::to_string(id - 743).c_str(), true);
+        const int limits[] = {14, 16, 18, 4, 15, 17, 20, 22, 24, 19, 21, 23};
+        for (int i = 0; i < 3; ++i) {
+            Check(joint.position[i] == i + 1 && joint.rotation[i] == radians(i + 11),
+                  "joint position and rotation");
+            Check(joint.springs[i] == i + 5 && joint.springs[i + 3] == i + 8,
+                  "linear and angular spring mapping");
+        }
+        for (int i = 0; i < 12; ++i)
+            Check(joint.limits[i] == (i < 6 ? float(limits[i]) : radians(limits[i])),
+                  "joint limit mapping on Enter");
+        d.Edit(765, "90", true);
+        d.Edit(764, "-91", true);
+        Check(messages.empty() && joint.limits[7] == radians(90) &&
+                  joint.limits[10] == radians(-91),
+              "defer Y limit validation");
+        d.Click(738);
+        Check(messages.size() == 2 && Text(d.dialog, 765) == "80.00" &&
+                  Text(d.dialog, 764) == "-80.00" &&
+                  std::abs(joint.limits[7] - radians(80)) < 1e-6f &&
+                  joint.limits[10] == -joint.limits[7],
+              "validate Y limits on copy");
+        messages.clear();
+        d.Click(735);
+        d.Click(739);
+        auto& other = d.joints[1];
+        Check(other.rigidB == 2 && d.Row(742) == 2 && !std::strcmp(other.name, "JOINT_1") &&
+                  !std::memcmp(other.limits, joint.limits, sizeof joint.limits) &&
+                  !std::memcmp(other.springs, joint.springs, sizeof joint.springs) &&
+                  Text(d.dialog, 744) == "1.0000",
+              "paste joint settings without identity");
+        d.Select(741, 1);
+        d.Click(735);
+        d.Select(742, 1);
+        d.Click(800);
+        d.Select(704, 1);
+        d.Click(706);
+        Check(d.bodies[1].bodyId == -1 && d.bodies[2].bodyId == 1 && joint.constraint == 0 &&
+                  other.constraint == -1 && d.joints[2].constraint == -1 && d.Row(742) == 1,
+              "remove only constraints linked to deleted body");
+        d.Click(685);
+        Check(state.selectedRigidIndex == 1 && d.bodies[1].bodyId == 2, "reuse vacant body slot");
+        d.Click(801);
+        d.Select(741, 2);
+        d.Select(742, 1);
+        Check(joint.rigidA == 1 && joint.rigidB == 2, "resolve combo rows to sparse slots");
+        d.Click(735);
+        d.Click(737);
+        Check(state.selectedJointIndex == 0 && other.constraint == -1 && d.Row(736) == 0,
+              "remove selected joint");
+        d.Click(737);
+        Check(state.selectedJointIndex == -1 && !IsWindowEnabled(GetDlgItem(d.dialog, 740)),
+              "remove last joint");
+        d.Close(IDCANCEL);
+        Check(!d.app.SelectedModel()->jointCount && messages.empty(), "discard joint edits");
+    }
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -365,6 +449,7 @@ int wmain(int argc, wchar_t** argv) {
         TestNames(editors);
         TestToon(editors);
         TestBodies(editors);
+        TestJoints(editors);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
+#include <algorithm>
 #include <new>
 #include "enhanced_model_messages.hpp"
 
@@ -27,7 +28,6 @@ namespace mikudancestudio {
 namespace {
 void ApplyBodyRecordToEdits(HWND hDlg, int idx);
 void ApplyJointRecordToEdits(HWND hDlg, int idx);
-void FlipPhysicsDialogPage(HWND hDlg, int flag);
 void UpdateShapeControls(HWND hDlg, int mode, int idx);
 constexpr int kAddBodyButton = 685;
 constexpr int kBodyPageFirst = 685;
@@ -44,7 +44,6 @@ constexpr int kPosXEdit = 712;
 constexpr int kPosYEdit = 713;
 constexpr int kPosZEdit = 714;
 constexpr int kRotXEdit = 715;
-constexpr int kRotYEdit = 716;
 constexpr int kRotZEdit = 717;
 constexpr int kMassEdit = 718;
 constexpr int kGroupTextEdit = 719;
@@ -75,18 +74,9 @@ constexpr int kPivotBoneCombo = 743;
 constexpr int kCopyJointButton = 738;
 constexpr int kPasteJointButton = 739;
 constexpr int kJointPosXEdit = 744;
-constexpr int kJointPosYEdit = 745;
-constexpr int kJointPosZEdit = 746;
 constexpr int kLinLowerXEdit = 747;
 constexpr int kSpringLinXEdit = 748;
-constexpr int kSpringLinYEdit = 749;
-constexpr int kSpringLinZEdit = 750;
-constexpr int kSpringAngXEdit = 751;
-constexpr int kSpringAngYEdit = 752;
-constexpr int kSpringAngZEdit = 753;
 constexpr int kJointRotXEdit = 754;
-constexpr int kJointRotYEdit = 755;
-constexpr int kJointRotZEdit = 756;
 constexpr int kLinUpperXEdit = 757;
 constexpr int kLinLowerYEdit = 758;
 constexpr int kLinUpperYEdit = 759;
@@ -153,12 +143,12 @@ void RemovePhysRigidBody(PhysicsScene* scene, btRigidBody* body) {
     delete body;
 }
 
-void ReadEditFloat(HWND hWnd, float& field, bool enter = true) {
+void ReadEditFloat(HWND hWnd, float& field, bool enter) {
     char text[256];
     GetWindowTextA(hWnd, text, enter ? 256 : 10);
     field = static_cast<float>(atof(text));
 }
-void ReadEditDegrees(HWND hWnd, float& field, bool enter = true) {
+void ReadEditDegrees(HWND hWnd, float& field, bool enter) {
     char text[256];
     GetWindowTextA(hWnd, text, enter ? 256 : 10);
     field = static_cast<float>(std::atof(text) / 180.0 * kPiShort);
@@ -237,25 +227,62 @@ std::uint16_t ReadExcludedGroups(HWND dialog) {
     return mask;
 }
 
-float CheckYAngleLimit(HWND hDlg, HWND hEdit, float value) {
-    MMDApp* app = g_Block;
-    char text[256];
-    if (value <= -90.0f || value >= 90.0f) {
-        if (app->state.englishUI != 0) {
-            MessageBoxA(hDlg, "y-axis limit must between -90 to 90", "angle limit", 0);
-        } else {
-            MessageBoxA(hDlg, kMsgAngleLimitJp, kCaptionAngleLimitJp, 0);
-        }
-        if (value > -90.0f) {
-            value = 80.0f;
-            strcpy_s(text, sizeof text, "80.00");
-        } else {
-            value = -80.0f;
-            strcpy_s(text, sizeof text, "-80.00");
-        }
-        SetWindowTextA(hEdit, text);
+enum class JointValue {
+    position,
+    angle,
+    distance,
+    spring
+};
+
+template <class Record, class Visit> void VisitJointFields(Record& joint, Visit visit) {
+    constexpr int limits[] = {kLinUpperXEdit, kLinUpperYEdit, kLinUpperZEdit, kLinLowerXEdit,
+                              kLinLowerYEdit, kLinLowerZEdit, kAngUpperXEdit, kAngUpperYEdit,
+                              kAngUpperZEdit, kAngLowerXEdit, kAngLowerYEdit, kAngLowerZEdit};
+    for (int i = 0; i < 3; ++i)
+        visit(kJointPosXEdit + i, joint.position[i], JointValue::position);
+    for (int i = 0; i < 3; ++i)
+        visit(kJointRotXEdit + i, joint.rotation[i], JointValue::angle);
+    for (int i = 0; i < 12; ++i)
+        visit(limits[i], joint.limits[i], i < 6 ? JointValue::distance : JointValue::angle);
+    for (int i = 0; i < 6; ++i)
+        visit(kSpringLinXEdit + i, joint.springs[i], JointValue::spring);
+}
+
+float ReadJointYLimit(HWND dialog, HWND edit) {
+    float degrees;
+    ReadEditFloat(edit, degrees, false);
+    if (degrees <= -90 || degrees >= 90) {
+        if (g_Block->EnglishUI())
+            MessageBoxA(dialog, "y-axis limit must between -90 to 90", "angle limit", MB_OK);
+        else
+            MessageBoxA(dialog, kMsgAngleLimitJp, kCaptionAngleLimitJp, MB_OK);
+        degrees = degrees > 0 ? 80.f : -80.f;
+        SetWindowTextA(edit, degrees > 0 ? "80.00" : "-80.00");
     }
-    return value;
+    return static_cast<float>(ViewportDragScalar(degrees) / 180 * kPiShort);
+}
+
+void ReadJointFields(HWND dialog, Joint& joint, int confirmedId = 0) {
+    const bool enter = confirmedId != 0;
+    VisitJointFields(joint, [&](int id, float& field, JointValue type) {
+        if (enter && id != confirmedId)
+            return;
+        HWND edit = GetDlgItem(dialog, id);
+        if (!enter && (id == kAngUpperYEdit || id == kAngLowerYEdit))
+            field = ReadJointYLimit(dialog, edit);
+        else if (type == JointValue::angle)
+            ReadEditDegrees(edit, field, enter);
+        else
+            ReadEditFloat(edit, field, enter);
+    });
+}
+
+void ShowJointField(HWND dialog, int id, float field, JointValue type) {
+    char text[64];
+    const auto value =
+        type == JointValue::angle ? ViewportDragScalar(field) / kPiShort * 180 : field;
+    sprintf_s(text, type == JointValue::position ? "%5.4f" : "%3.2f", value);
+    SetDlgItemTextA(dialog, id, text);
 }
 
 } // namespace
@@ -326,112 +353,8 @@ LRESULT CALLBACK PhysicsEditSubclassProc(HWND hWnd, UINT msg, WPARAM wParam, LPA
         RenameRecord(hDlg, hWnd, kJointListCombo, jt.name);
         return 0;
     }
-    if (hWnd == GetDlgItem(hDlg, kJointPosXEdit)) {
-        ReadEditFloat(hWnd, jt.position[0]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kJointPosYEdit)) {
-        ReadEditFloat(hWnd, jt.position[1]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kJointPosZEdit)) {
-        ReadEditFloat(hWnd, jt.position[2]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kJointRotXEdit)) {
-        ReadEditDegrees(hWnd, jt.rotation[0]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kJointRotYEdit)) {
-        ReadEditDegrees(hWnd, jt.rotation[1]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kJointRotZEdit)) {
-        ReadEditDegrees(hWnd, jt.rotation[2]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kLinUpperXEdit)) {
-        ReadEditFloat(hWnd, jt.limits[0]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kLinUpperYEdit)) {
-        ReadEditFloat(hWnd, jt.limits[1]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kLinUpperZEdit)) {
-        ReadEditFloat(hWnd, jt.limits[2]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kLinLowerXEdit)) {
-        ReadEditFloat(hWnd, jt.limits[3]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kLinLowerYEdit)) {
-        ReadEditFloat(hWnd, jt.limits[4]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kLinLowerZEdit)) {
-        ReadEditFloat(hWnd, jt.limits[5]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kAngUpperXEdit)) {
-        ReadEditDegrees(hWnd, jt.limits[6]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kAngUpperZEdit)) {
-        ReadEditDegrees(hWnd, jt.limits[8]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kAngLowerXEdit)) {
-        ReadEditDegrees(hWnd, jt.limits[9]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kAngLowerZEdit)) {
-        ReadEditDegrees(hWnd, jt.limits[11]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kSpringLinXEdit)) {
-        ReadEditFloat(hWnd, jt.springs[0]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kSpringLinYEdit)) {
-        ReadEditFloat(hWnd, jt.springs[1]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kSpringLinZEdit)) {
-        ReadEditFloat(hWnd, jt.springs[2]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kSpringAngXEdit)) {
-        ReadEditFloat(hWnd, jt.springs[3]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kSpringAngYEdit)) {
-        ReadEditFloat(hWnd, jt.springs[4]);
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kSpringAngZEdit)) {
-        ReadEditFloat(hWnd, jt.springs[5]);
-        return 0;
-    }
-
-    if (hWnd == GetDlgItem(hDlg, kAngUpperYEdit)) {
-        char text[256];
-        GetWindowTextA(hWnd, text, 256);
-        float value = static_cast<float>(atof(text));
-        value = CheckYAngleLimit(hDlg, hWnd, value);
-        jt.limits[7] = value / 180.0f * kPiShort;
-        return 0;
-    }
-    if (hWnd == GetDlgItem(hDlg, kAngLowerYEdit)) {
-        char text[256];
-        GetWindowTextA(hWnd, text, 256);
-        float value = static_cast<float>(atof(text));
-        value = CheckYAngleLimit(hDlg, hWnd, value);
-        jt.limits[10] = value / 180.0f * kPiShort;
-        return 0;
-    }
-    return CallWindowProcA(app->FrameCopyEditProc(), hWnd, msg, wParam, lParam);
+    ReadJointFields(hDlg, jt, id);
+    return 0;
 }
 
 namespace {
@@ -582,49 +505,10 @@ void AddRigidBody(HWND hDlg) {
 void CollectJointEdits(MMDApp* app) {
     if (app->state.selectedJointIndex == -1)
         return;
-    Joint& jt = app->PhysicsEditor().joints[app->state.selectedJointIndex];
-    HWND hDlg = app->FrameCopyOrPhysicsDialog();
-    char text[256];
-
-    GetWindowTextA(GetDlgItem(hDlg, kJointNameEdit), text, 100);
-    strcpy_s(jt.name, sizeof jt.name, text);
-
-    ReadEditFloat(GetDlgItem(hDlg, kJointPosXEdit), jt.position[0]);
-    ReadEditFloat(GetDlgItem(hDlg, kJointPosYEdit), jt.position[1]);
-    ReadEditFloat(GetDlgItem(hDlg, kJointPosZEdit), jt.position[2]);
-    ReadEditDegrees(GetDlgItem(hDlg, kJointRotXEdit), jt.rotation[0]);
-    ReadEditDegrees(GetDlgItem(hDlg, kJointRotYEdit), jt.rotation[1]);
-    ReadEditDegrees(GetDlgItem(hDlg, kJointRotZEdit), jt.rotation[2]);
-    ReadEditFloat(GetDlgItem(hDlg, kLinUpperXEdit), jt.limits[0]);
-    ReadEditFloat(GetDlgItem(hDlg, kLinUpperYEdit), jt.limits[1]);
-    ReadEditFloat(GetDlgItem(hDlg, kLinUpperZEdit), jt.limits[2]);
-    ReadEditFloat(GetDlgItem(hDlg, kLinLowerXEdit), jt.limits[3]);
-    ReadEditFloat(GetDlgItem(hDlg, kLinLowerYEdit), jt.limits[4]);
-    ReadEditFloat(GetDlgItem(hDlg, kLinLowerZEdit), jt.limits[5]);
-
-    ReadEditDegrees(GetDlgItem(hDlg, kAngUpperXEdit), jt.limits[6]);
-    {
-        GetWindowTextA(GetDlgItem(hDlg, kAngUpperYEdit), text, 10);
-        float value = static_cast<float>(atof(text));
-        value = CheckYAngleLimit(hDlg, GetDlgItem(hDlg, kAngUpperYEdit), value);
-        jt.limits[7] = value / 180.0f * kPiShort;
-    }
-    ReadEditDegrees(GetDlgItem(hDlg, kAngUpperZEdit), jt.limits[8]);
-    ReadEditDegrees(GetDlgItem(hDlg, kAngLowerXEdit), jt.limits[9]);
-    {
-        GetWindowTextA(GetDlgItem(hDlg, kAngLowerYEdit), text, 10);
-        float value = static_cast<float>(atof(text));
-        value = CheckYAngleLimit(hDlg, GetDlgItem(hDlg, kAngLowerYEdit), value);
-        jt.limits[10] = value / 180.0f * kPiShort;
-    }
-    ReadEditDegrees(GetDlgItem(hDlg, kAngLowerZEdit), jt.limits[11]);
-
-    ReadEditFloat(GetDlgItem(hDlg, kSpringLinXEdit), jt.springs[0]);
-    ReadEditFloat(GetDlgItem(hDlg, kSpringLinYEdit), jt.springs[1]);
-    ReadEditFloat(GetDlgItem(hDlg, kSpringLinZEdit), jt.springs[2]);
-    ReadEditFloat(GetDlgItem(hDlg, kSpringAngXEdit), jt.springs[3]);
-    ReadEditFloat(GetDlgItem(hDlg, kSpringAngYEdit), jt.springs[4]);
-    ReadEditFloat(GetDlgItem(hDlg, kSpringAngZEdit), jt.springs[5]);
+    auto& joint = app->PhysicsEditor().joints[app->state.selectedJointIndex];
+    HWND dialog = app->FrameCopyOrPhysicsDialog();
+    GetDlgItemTextA(dialog, kJointNameEdit, joint.name, sizeof joint.name);
+    ReadJointFields(dialog, joint);
 }
 
 void AddJoint(HWND hDlg) {
@@ -632,11 +516,8 @@ void AddJoint(HWND hDlg) {
     auto& bodies = app->PhysicsEditor().bodies;
     auto& joints = app->PhysicsEditor().joints;
 
-    int liveBodies = 0;
-    for (int i = 0; i < kMaxEditRecords; ++i)
-        if (BodyComboIndex(bodies[i]) >= 0)
-            ++liveBodies;
-    if (liveBodies == 0) {
+    if (std::none_of(bodies.begin(), bodies.end(),
+                     [](const Rigid& body) { return body.bodyId >= 0; })) {
         if (app->state.englishUI != 0) {
             MessageBoxA(hDlg, "There is no Body.\nPlease add body first.", "add joint", 0);
         } else {
@@ -658,15 +539,11 @@ void AddJoint(HWND hDlg) {
     jt.constraint = static_cast<int>(comboIndex);
     SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_SETCURSEL, comboIndex, 0);
 
-    jt.rigidA = 0;
-    jt.rigidB = 0;
-    jt.position[0] = jt.position[1] = jt.position[2] = 0.0f;
-    jt.rotation[0] = jt.rotation[1] = jt.rotation[2] = 0.0f;
-    for (float& limit : jt.limits)
-        limit = 0.0f;
-    for (float& spring : jt.springs)
-        spring = 0.0f;
-
+    jt.rigidA = jt.rigidB = 0;
+    std::fill_n(jt.position, 3, 0.f);
+    std::fill_n(jt.rotation, 3, 0.f);
+    std::fill_n(jt.limits, 12, 0.f);
+    std::fill_n(jt.springs, 6, 0.f);
     app->state.selectedJointIndex = slot;
     ApplyJointRecordToEdits(hDlg, slot);
 }
@@ -726,36 +603,27 @@ void UpdateShapeControls(HWND hDlg, int shape, int idx) {
     }
 }
 
-void FlipPhysicsDialogPage(HWND hDlg, int bodyPage) {
-    if (bodyPage != 0) {
-        for (int id = kJointPageFirst; id <= kJointPageLast; ++id)
-            ShowWindow(GetDlgItem(hDlg, id), SW_HIDE);
-        for (int id = kBodyPageFirst; id <= kBodyPageLast; ++id)
-            ShowWindow(GetDlgItem(hDlg, id), SW_SHOW);
-        g_Block->state.physicsEditorJointPage = 0;
-    } else {
-        for (int id = kBodyPageFirst; id <= kBodyPageLast; ++id)
-            ShowWindow(GetDlgItem(hDlg, id), SW_HIDE);
-        for (int id = kJointPageFirst; id <= kJointPageLast; ++id)
-            ShowWindow(GetDlgItem(hDlg, id), SW_SHOW);
-        g_Block->state.physicsEditorJointPage = 1;
-    }
+void SwitchPhysicsPage(HWND dialog, bool joints) {
+    auto& app = *g_Block;
+    if (joints)
+        CollectBodyEdits(&app);
+    else
+        CollectJointEdits(&app);
+    for (int id = kBodyPageFirst; id <= kJointPageLast; ++id)
+        ShowWindow(GetDlgItem(dialog, id), ((id >= kJointPageFirst) == joints) ? SW_SHOW : SW_HIDE);
+    app.state.physicsEditorJointPage = joints;
 }
 
-void PickPivotBone(HWND hDlg) {
-    MMDApp* app = g_Block;
-    mdl::ModelRecord* model = app->SelectedModel();
-    const int sel =
-        static_cast<int>(SendMessageA(GetDlgItem(hDlg, kPivotBoneCombo), CB_GETCURSEL, 0, 0));
-    Joint& jt = app->PhysicsEditor().joints[app->state.selectedJointIndex];
-    const mdl::BoneRecord& bone = model->boneTable[sel];
-    jt.position[0] = bone.position[0];
-    jt.position[1] = bone.position[1];
-    jt.position[2] = bone.position[2];
-    char text[256];
+void PickPivotBone(HWND dialog, int row) {
+    auto& app = *g_Block;
+    auto* model = app.SelectedModel();
+    if (!model || row < 0 || static_cast<unsigned>(row) >= model->boneCount)
+        return;
+    auto& joint = app.PhysicsEditor().joints[app.state.selectedJointIndex];
+    const auto& bone = model->boneTable[row];
     for (int axis = 0; axis < 3; ++axis) {
-        sprintf_s(text, sizeof text, "%5.4f", jt.position[axis]);
-        SetWindowTextA(GetDlgItem(hDlg, kJointPosXEdit + axis), text);
+        joint.position[axis] = bone.position[axis];
+        ShowJointField(dialog, kJointPosXEdit + axis, joint.position[axis], JointValue::position);
     }
 }
 
@@ -823,58 +691,126 @@ void ApplyBodyRecordToEdits(HWND hDlg, int idx) {
     SendMessageA(GetDlgItem(hDlg, kBoneAlignCheckbox), BM_SETCHECK, rb.mode == 2 ? 1 : 0, 0);
 }
 
-void ApplyJointRecordToEdits(HWND hDlg, int idx) {
-    MMDApp* app = g_Block;
-    auto& bodies = app->PhysicsEditor().bodies;
-    auto& joints = app->PhysicsEditor().joints;
-    char text[256];
-
-    if (idx == -1) {
-        for (int id = kDeleteJointButton; id <= kAngUpperZEdit; ++id)
-            EnableWindow(GetDlgItem(hDlg, id), FALSE);
-        SendMessageA(GetDlgItem(hDlg, kBodyACombo), CB_SETCURSEL, 0, 0);
-        SendMessageA(GetDlgItem(hDlg, kBodyBCombo), CB_SETCURSEL, 0, 0);
-        SendMessageA(GetDlgItem(hDlg, kPivotBoneCombo), CB_SETCURSEL, -1, 0);
+void ApplyJointRecordToEdits(HWND dialog, int slot) {
+    auto& editor = g_Block->PhysicsEditor();
+    for (int id = kDeleteJointButton; id <= kAngUpperZEdit; ++id)
+        EnableWindow(GetDlgItem(dialog, id), slot >= 0);
+    if (slot < 0) {
+        SendDlgItemMessageA(dialog, kBodyACombo, CB_SETCURSEL, 0, 0);
+        SendDlgItemMessageA(dialog, kBodyBCombo, CB_SETCURSEL, 0, 0);
+        SendDlgItemMessageA(dialog, kPivotBoneCombo, CB_SETCURSEL, -1, 0);
         for (int id = kJointPosXEdit; id <= kAngUpperZEdit; ++id)
-            SetWindowTextA(GetDlgItem(hDlg, id), "");
+            SetDlgItemTextA(dialog, id, "");
         return;
     }
+    const auto& joint = editor.joints[slot];
+    SetDlgItemTextA(dialog, kJointNameEdit, joint.name);
+    const auto bodyRow = [&](int index) {
+        return index >= 0 && index < kMaxEditRecords ? editor.bodies[index].bodyId : -1;
+    };
+    SendDlgItemMessageA(dialog, kBodyACombo, CB_SETCURSEL, bodyRow(joint.rigidA), 0);
+    SendDlgItemMessageA(dialog, kBodyBCombo, CB_SETCURSEL, bodyRow(joint.rigidB), 0);
+    VisitJointFields(joint, [&](int id, float value, JointValue type) {
+        ShowJointField(dialog, id, value, type);
+    });
+}
 
-    const Joint& jt = joints[idx];
-    for (int id = kDeleteJointButton; id <= kAngUpperZEdit; ++id)
-        EnableWindow(GetDlgItem(hDlg, id), TRUE);
-    SetWindowTextA(GetDlgItem(hDlg, kJointNameEdit), jt.name);
-    SendMessageA(GetDlgItem(hDlg, kBodyACombo), CB_SETCURSEL, BodyComboIndex(bodies[jt.rigidA]), 0);
-    SendMessageA(GetDlgItem(hDlg, kBodyBCombo), CB_SETCURSEL, BodyComboIndex(bodies[jt.rigidB]), 0);
+template <class Record>
+int FindSlot(const std::vector<Record>& records, std::int32_t Record::* index, int row) {
+    const auto entry = std::find_if(records.begin(), records.end(),
+                                    [&](const Record& record) { return record.*index == row; });
+    return entry == records.end() ? -1 : static_cast<int>(entry - records.begin());
+}
 
-    for (int axis = 0; axis < 3; ++axis) {
-        sprintf_s(text, sizeof text, "%5.4f", jt.position[axis]);
-        SetWindowTextA(GetDlgItem(hDlg, kJointPosXEdit + axis), text);
-        sprintf_s(text, sizeof text, "%3.2f", jt.rotation[axis] / kPiShort * 180.0f);
-        SetWindowTextA(GetDlgItem(hDlg, kJointRotXEdit + axis), text);
+void ChangePhysicsSelection(HWND dialog, HWND combo, int control) {
+    const int row = static_cast<int>(SendMessageA(combo, CB_GETCURSEL, 0, 0));
+    if (row < 0)
+        return;
+    auto& app = *g_Block;
+    auto& editor = app.PhysicsEditor();
+    auto& bodyIndex = app.state.selectedRigidIndex;
+    auto& jointIndex = app.state.selectedJointIndex;
+    switch (control) {
+    case kBodyListCombo:
+        CollectBodyEdits(&app);
+        bodyIndex = FindSlot(editor.bodies, &Rigid::bodyId, row);
+        ApplyBodyRecordToEdits(dialog, bodyIndex);
+        break;
+    case kJointListCombo:
+        CollectJointEdits(&app);
+        jointIndex = FindSlot(editor.joints, &Joint::constraint, row);
+        ApplyJointRecordToEdits(dialog, jointIndex);
+        break;
+    case kBodyACombo:
+    case kBodyBCombo: {
+        const int slot = FindSlot(editor.bodies, &Rigid::bodyId, row);
+        if (slot >= 0 && jointIndex >= 0) {
+            auto& joint = editor.joints[jointIndex];
+            (control == kBodyACombo ? joint.rigidA : joint.rigidB) = slot;
+        }
+        break;
     }
-    const int kLinearUpperEdits[3] = {kLinUpperXEdit, kLinUpperYEdit, kLinUpperZEdit};
-    const int kLinearLowerEdits[3] = {kLinLowerXEdit, kLinLowerYEdit, kLinLowerZEdit};
-    for (int axis = 0; axis < 3; ++axis) {
-        sprintf_s(text, sizeof text, "%3.2f", jt.limits[axis]);
-        SetWindowTextA(GetDlgItem(hDlg, kLinearUpperEdits[axis]), text);
-        sprintf_s(text, sizeof text, "%3.2f", jt.limits[3 + axis]);
-        SetWindowTextA(GetDlgItem(hDlg, kLinearLowerEdits[axis]), text);
+    case kBoneCombo:
+        if (bodyIndex >= 0)
+            editor.bodies[bodyIndex].boneIndex = row - 1;
+        break;
+    case kGroupCombo:
+        if (bodyIndex >= 0)
+            editor.bodies[bodyIndex].group = static_cast<std::uint8_t>(row);
+        break;
+    case kPivotBoneCombo:
+        if (jointIndex >= 0)
+            PickPivotBone(dialog, row);
+        break;
     }
-    const int kAngUpperEdits[3] = {kAngUpperXEdit, kAngUpperYEdit, kAngUpperZEdit};
-    const int kAngLowerEdits[3] = {kAngLowerXEdit, kAngLowerYEdit, kAngLowerZEdit};
-    for (int axis = 0; axis < 3; ++axis) {
-        sprintf_s(text, sizeof text, "%3.2f", jt.limits[6 + axis] / kPiShort * 180.0f);
-        SetWindowTextA(GetDlgItem(hDlg, kAngUpperEdits[axis]), text);
-        sprintf_s(text, sizeof text, "%3.2f", jt.limits[9 + axis] / kPiShort * 180.0f);
-        SetWindowTextA(GetDlgItem(hDlg, kAngLowerEdits[axis]), text);
+}
+
+void RemoveJoint(HWND dialog, Joint& joint, int row) {
+    SendDlgItemMessageA(dialog, kJointListCombo, CB_DELETESTRING, row, 0);
+    joint.constraint = -1;
+    for (auto& other : g_Block->PhysicsEditor().joints)
+        if (other.constraint > row)
+            --other.constraint;
+}
+
+void RemovePhysicsSelection(HWND dialog, bool removeBody) {
+    auto& app = *g_Block;
+    auto& editor = app.PhysicsEditor();
+    auto& bodyIndex = app.state.selectedRigidIndex;
+    auto& jointIndex = app.state.selectedJointIndex;
+    // MMD reselects row zero but changes the active slot only when slot zero owns it.
+    auto selectFirst = [&](int combo, int firstRow, int& slot) {
+        if (!SendDlgItemMessageA(dialog, combo, CB_GETCOUNT, 0, 0))
+            slot = -1;
+        else if (firstRow == 0)
+            slot = 0;
+        SendDlgItemMessageA(dialog, combo, CB_SETCURSEL, 0, 0);
+    };
+    if (removeBody) {
+        const int row =
+            static_cast<int>(SendDlgItemMessageA(dialog, kBodyListCombo, CB_GETCURSEL, 0, 0));
+        if (row < 0)
+            return;
+        for (int combo : {kBodyListCombo, kBodyACombo, kBodyBCombo})
+            SendDlgItemMessageA(dialog, combo, CB_DELETESTRING, row, 0);
+        for (auto& joint : editor.joints)
+            if (joint.constraint >= 0 && (joint.rigidA == bodyIndex || joint.rigidB == bodyIndex))
+                RemoveJoint(dialog, joint, joint.constraint);
+        editor.bodies[bodyIndex].bodyId = -1;
+        for (auto& other : editor.bodies)
+            if (other.bodyId > row)
+                --other.bodyId;
+        selectFirst(kBodyListCombo, editor.bodies.front().bodyId, bodyIndex);
+        ApplyBodyRecordToEdits(dialog, bodyIndex);
+    } else {
+        const int row =
+            static_cast<int>(SendDlgItemMessageA(dialog, kJointListCombo, CB_GETCURSEL, 0, 0));
+        if (row < 0)
+            return;
+        RemoveJoint(dialog, editor.joints[jointIndex], row);
     }
-    for (int axis = 0; axis < 3; ++axis) {
-        sprintf_s(text, sizeof text, "%3.2f", jt.springs[axis]);
-        SetWindowTextA(GetDlgItem(hDlg, kSpringLinXEdit + axis), text);
-        sprintf_s(text, sizeof text, "%3.2f", jt.springs[3 + axis]);
-        SetWindowTextA(GetDlgItem(hDlg, kSpringAngXEdit + axis), text);
-    }
+    selectFirst(kJointListCombo, editor.joints.front().constraint, jointIndex);
+    ApplyJointRecordToEdits(dialog, jointIndex);
 }
 
 void CommitPhysicsEdits(HWND hDlg) {
@@ -1041,63 +977,10 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
         CollectJointEdits(app);
         AddJoint(hDlg);
         return 0;
-    case kDeleteBodyButton: {
-        const int sel =
-            static_cast<int>(SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_GETCURSEL, 0, 0));
-        SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_DELETESTRING, sel, 0);
-        SendMessageA(GetDlgItem(hDlg, kBodyACombo), CB_DELETESTRING, sel, 0);
-        SendMessageA(GetDlgItem(hDlg, kBodyBCombo), CB_DELETESTRING, sel, 0);
-        for (int i = 0; i < kMaxEditRecords; ++i) {
-            if (joints[i].constraint >= 0 && (joints[i].rigidA == app->state.selectedRigidIndex ||
-                                              joints[i].rigidB == app->state.selectedRigidIndex)) {
-                SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_DELETESTRING,
-                             joints[i].constraint, 0);
-                for (int m = 0; m < kMaxEditRecords; ++m)
-                    if (joints[m].constraint > joints[i].constraint)
-                        --joints[m].constraint;
-                joints[i].constraint = -1;
-            }
-        }
-        SetBodyComboIndex(bodies[app->state.selectedRigidIndex], -1);
-        for (int n = 0; n < kMaxEditRecords; ++n)
-            if (BodyComboIndex(bodies[n]) > sel)
-                SetBodyComboIndex(bodies[n], BodyComboIndex(bodies[n]) - 1);
-        if (SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_GETCOUNT, 0, 0) != 0) {
-            if (BodyComboIndex(bodies[0]) == 0)
-                app->state.selectedRigidIndex = 0;
-        } else {
-            app->state.selectedRigidIndex = -1;
-        }
-        SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_SETCURSEL, 0, 0);
-        ApplyBodyRecordToEdits(hDlg, app->state.selectedRigidIndex);
-        if (SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_GETCOUNT, 0, 0) != 0) {
-            if (joints[0].constraint == 0)
-                app->state.selectedJointIndex = 0;
-        } else {
-            app->state.selectedJointIndex = -1;
-        }
-        SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_SETCURSEL, 0, 0);
-        ApplyJointRecordToEdits(hDlg, app->state.selectedJointIndex);
+    case kDeleteBodyButton:
+    case kDeleteJointButton:
+        RemovePhysicsSelection(hDlg, control == kDeleteBodyButton);
         return 0;
-    }
-    case kDeleteJointButton: {
-        const int sel =
-            static_cast<int>(SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_GETCURSEL, 0, 0));
-        SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_DELETESTRING, sel, 0);
-        joints[app->state.selectedJointIndex].constraint = -1;
-        for (int i = 0; i < kMaxEditRecords; ++i)
-            if (joints[i].constraint > sel)
-                --joints[i].constraint;
-        if (SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_GETCOUNT, 0, 0) != 0) {
-            if (joints[0].constraint == 0)
-                app->state.selectedJointIndex = 0;
-        } else {
-            app->state.selectedJointIndex = -1;
-        }
-        SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_SETCURSEL, 0, 0);
-        ApplyJointRecordToEdits(hDlg, app->state.selectedJointIndex);
-        return 0;
-    }
     case kCopyBodyButton:
         CollectBodyEdits(app);
         app->PhysicsEditor().copiedBody = bodies[app->state.selectedRigidIndex];
@@ -1129,16 +1012,10 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
         const Joint& src = app->PhysicsEditor().copiedJoint;
         jt.rigidA = src.rigidA;
         jt.rigidB = src.rigidB;
-        jt.position[0] = src.position[0];
-        jt.position[1] = src.position[1];
-        jt.position[2] = src.position[2];
-        jt.rotation[0] = src.rotation[0];
-        jt.rotation[1] = src.rotation[1];
-        jt.rotation[2] = src.rotation[2];
-        for (int f = 0; f < 12; ++f)
-            jt.limits[f] = src.limits[f];
-        for (int f = 0; f < 6; ++f)
-            jt.springs[f] = src.springs[f];
+        std::copy_n(src.position, 3, jt.position);
+        std::copy_n(src.rotation, 3, jt.rotation);
+        std::copy_n(src.limits, 12, jt.limits);
+        std::copy_n(src.springs, 6, jt.springs);
         ApplyJointRecordToEdits(hDlg, app->state.selectedJointIndex);
         return 0;
     }
@@ -1167,12 +1044,8 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
         return 0;
     }
     case kBodyPageRadio:
-        CollectJointEdits(app);
-        FlipPhysicsDialogPage(hDlg, 1);
-        return 0;
     case kJointPageRadio:
-        CollectBodyEdits(app);
-        FlipPhysicsDialogPage(hDlg, 0);
+        SwitchPhysicsPage(hDlg, control == kJointPageRadio);
         return 0;
     default:
         break;
@@ -1190,66 +1063,8 @@ INT_PTR CALLBACK PhysicsModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM 
             RemindEnhancedModelSave(*app);
         return control == IDOK;
     }
-    if (HIWORD(wParam) != CBN_SELCHANGE)
-        return 0;
-    if (hCtrl == GetDlgItem(hDlg, kBodyListCombo)) {
-        CollectBodyEdits(app);
-        const int sel =
-            static_cast<int>(SendMessageA(GetDlgItem(hDlg, kBodyListCombo), CB_GETCURSEL, 0, 0));
-        for (int idx = 0; idx < kMaxEditRecords; ++idx) {
-            if (BodyComboIndex(bodies[idx]) == sel) {
-                ApplyBodyRecordToEdits(hDlg, idx);
-                app->state.selectedRigidIndex = idx;
-            }
-        }
-        return 0;
-    }
-    if (hCtrl == GetDlgItem(hDlg, kJointListCombo)) {
-        CollectJointEdits(app);
-        const int sel =
-            static_cast<int>(SendMessageA(GetDlgItem(hDlg, kJointListCombo), CB_GETCURSEL, 0, 0));
-        for (int idx = 0; idx < kMaxEditRecords; ++idx) {
-            if (joints[idx].constraint == sel) {
-                ApplyJointRecordToEdits(hDlg, idx);
-                app->state.selectedJointIndex = idx;
-            }
-        }
-        return 0;
-    }
-    if (hCtrl == GetDlgItem(hDlg, kBodyACombo)) {
-        const int sel =
-            static_cast<int>(SendMessageA(GetDlgItem(hDlg, kBodyACombo), CB_GETCURSEL, 0, 0));
-        for (int idx = 0; idx < kMaxEditRecords; ++idx) {
-            if (BodyComboIndex(bodies[idx]) == sel)
-                joints[app->state.selectedJointIndex].rigidA = idx;
-        }
-        return 0;
-    }
-    if (hCtrl == GetDlgItem(hDlg, kBodyBCombo)) {
-        const int sel =
-            static_cast<int>(SendMessageA(GetDlgItem(hDlg, kBodyBCombo), CB_GETCURSEL, 0, 0));
-        for (int idx = 0; idx < kMaxEditRecords; ++idx) {
-            if (BodyComboIndex(bodies[idx]) == sel)
-                joints[app->state.selectedJointIndex].rigidB = idx;
-        }
-        return 0;
-    }
-    if (hCtrl == GetDlgItem(hDlg, kBoneCombo)) {
-        bodies[app->state.selectedRigidIndex].boneIndex =
-            static_cast<int>(SendMessageA(GetDlgItem(hDlg, kBoneCombo), CB_GETCURSEL, 0, 0) &
-                             0xFFFF) -
-            1;
-        return 0;
-    }
-    if (hCtrl == GetDlgItem(hDlg, kGroupCombo)) {
-        bodies[app->state.selectedRigidIndex].group = static_cast<std::uint8_t>(
-            SendMessageA(GetDlgItem(hDlg, kGroupCombo), CB_GETCURSEL, 0, 0));
-        return 0;
-    }
-    if (hCtrl == GetDlgItem(hDlg, kPivotBoneCombo)) {
-        PickPivotBone(hDlg);
-        return 0;
-    }
+    if (HIWORD(wParam) == CBN_SELCHANGE && hCtrl && hCtrl == GetDlgItem(hDlg, control))
+        ChangePhysicsSelection(hDlg, hCtrl, control);
     return 0;
 }
 
