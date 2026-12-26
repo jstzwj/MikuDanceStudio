@@ -13,6 +13,10 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "timeline_interpolation.hpp"
 #include "keyframe_time.hpp"
+#include "../model/global_key_track.hpp"
+#if defined(_M_IX86)
+#include "mikudancestudio/mmd_math.hpp"
+#endif
 
 namespace mikudancestudio {
 namespace {
@@ -141,11 +145,26 @@ void ApplyGravity(MMDApp& app, const mdl::GravityKey& key, FrameTime frame) {
             InterpolateKeyValue(left.direction[axis], key.direction[axis], t);
 }
 
+float AccessoryFraction(std::uint32_t frame, std::uint32_t first, std::uint32_t last) {
+#if defined(_M_IX86)
+    return mmd_math::keyframeFraction(frame - first, last - first);
+#else
+    return static_cast<float>(frame - first) / static_cast<float>(last - first);
+#endif
+}
+
+float AccessoryFraction(FrameTime frame, std::uint32_t first, std::uint32_t last) {
+    return timeline::Fraction(frame, first, last);
+}
+
+template <class Time>
 void ApplyAccessory(mdl::AccessoryRecord& accessory, const mdl::AccessoryKey* keys,
-                    std::uint32_t index, FrameTime frame) {
-    const auto& key = keys[index];
-    const bool between = frame < static_cast<FrameTime>(key.frame);
-    const auto& left = between ? keys[key.previous] : key;
+                    std::uint32_t index, Time frame) {
+    const auto& right = keys[index];
+    const bool between = frame < static_cast<Time>(right.frame);
+    const auto& left = between ? keys[right.previous] : right;
+
+    // The entire attachment and pose change together at the next key.
     accessory.visible = left.visible;
     accessory.shadowEnabled = left.shadowEnabled;
     accessory.parentModel = left.parentModel;
@@ -153,12 +172,12 @@ void ApplyAccessory(mdl::AccessoryRecord& accessory, const mdl::AccessoryKey* ke
     std::memcpy(accessory.rotation, left.rotation, sizeof(left.rotation));
     std::memcpy(accessory.position, left.position, sizeof(left.position));
     if (between) {
-        const float t = timeline::Fraction(frame, left.frame, key.frame);
-        accessory.scale = t * (key.scale - left.scale) + left.scale;
-        accessory.opacity = t * (key.opacity - left.opacity) + left.opacity;
+        const float t = AccessoryFraction(frame, left.frame, right.frame);
+        accessory.scale = InterpolateKeyValue(left.scale, right.scale, t);
+        accessory.opacity = InterpolateKeyValue(left.opacity, right.opacity, t);
     } else {
-        accessory.scale = key.scale;
-        accessory.opacity = key.opacity;
+        accessory.scale = left.scale;
+        accessory.opacity = left.opacity;
     }
 }
 
@@ -215,6 +234,17 @@ void UpdateSceneTracks(MMDApp& app, FrameTime frame, bool start) {
 }
 
 } // namespace
+
+void ApplyAccessoryTrack(MMDApp* app, int slot) {
+    if (!app || slot < 0 || slot >= mdl::kAccessorySlotCount)
+        return;
+    const auto* keys = app->AccessoryKeys(slot);
+    auto* object = app->AccessorySlot(slot);
+    if (!keys || !object)
+        return;
+    const std::uint32_t frame = app->CurrentFrame();
+    ApplyAccessory(*object, keys, mdl::FindKeyAtOrAfter(keys, frame), frame);
+}
 
 void ReloadModels(MMDApp* app) {
     if (!app || !app->CameraKeys())

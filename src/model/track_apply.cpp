@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <cstring>
 
-#include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #if defined(_M_IX86)
 #include "mikudancestudio/mmd_math.hpp"
@@ -93,40 +92,6 @@ void ApplyGravityTrack(MMDApp* app) {
     app->state.gravityY = InterpolateKeyValue(prev.direction[1], rec.direction[1], t);
     app->state.gravityZ = InterpolateKeyValue(prev.direction[2], rec.direction[2], t);
     RefreshPhysicsDialog(app);
-}
-
-void ApplyAccessoryTrack(MMDApp* app, int slot) {
-    if (!app || slot < 0 || slot >= mdl::kAccessorySlotCount)
-        return;
-    const auto* keys = app->AccessoryKeys(slot);
-    auto* object = app->AccessorySlot(slot);
-    if (!keys || !object)
-        return;
-
-    const std::uint32_t frame = app->CurrentFrame();
-    const auto& right = keys[mdl::FindKeyAtOrAfter(keys, frame)];
-    const auto& current = right.frame <= frame ? right : keys[right.previous];
-    object->visible = current.visible;
-    object->shadowEnabled = current.shadowEnabled;
-    object->parentModel = current.parentModel;
-    object->parentBone = current.parentBone;
-    std::memcpy(object->rotation, current.rotation, sizeof object->rotation);
-    std::memcpy(object->position, current.position, sizeof object->position);
-    if (right.frame <= frame) {
-        object->scale = right.scale;
-        object->opacity = right.opacity;
-        return;
-    }
-
-    // Only scale and opacity interpolate between accessory keys.
-#if defined(_M_IX86)
-    const float t = mmd_math::keyframeFraction(frame - current.frame, right.frame - current.frame);
-#else
-    const float t = static_cast<float>(static_cast<std::int32_t>(frame - current.frame)) /
-                    static_cast<float>(static_cast<std::int32_t>(right.frame - current.frame));
-#endif
-    object->scale = InterpolateKeyValue(current.scale, right.scale, t);
-    object->opacity = InterpolateKeyValue(current.opacity, right.opacity, t);
 }
 
 } // namespace mikudancestudio

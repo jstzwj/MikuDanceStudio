@@ -51,15 +51,16 @@ cmake --build build-x86/build --config Release --target accessory_playback_test
 ctest --test-dir build-x86/build -C Release -R '^accessory_playback$' --output-on-failure
 ```
 
-可选原版 A/B 测试只在 x64 构建。它复用已有 `OriginalPhysicsModule`，校验原版文件 SHA-256，解析导入并调用原版函数；不启动原版 GUI，不分发原版二进制，也不修改原版文件。夹具创建隐藏的 Win32 窗口，无需 GPU 或第三方模型资产。
+为每个构建目录设置对应架构的 `MDS_ORIGINAL_MMD_EXE` 后，运行 `accessory_playback_native`。测试使用隐藏的 Win32 窗口，校验原版文件并调用其定位、初始化、推进和停止函数。x86 通过 CTest 使用原版加载器。
 
 ```powershell
-cmake --build build-x64/build --config Release --target accessory_playback_reference_test
-& build-x64/build/Release/accessory_playback_reference_test.exe `
-  'C:/path/to/MikuMikuDanceE_v932x64/MikuMikuDance.exe'
+foreach ($arch in 'x64', 'x86') {
+    cmake --build "build-$arch/build" --config Release --target accessory_playback_reference_test
+    ctest --test-dir "build-$arch/build" -C Release -R '^accessory_playback_native$' --output-on-failure
+}
 ```
 
-对照两种槽密度、两种停止模式、5 个开始时间，以及每次 181 个推进调用（包括 `advance=1` 分支），共 **3,660 个观测点、933,300 次槽状态检查**。全部游标、活动标记及完整附件记录逐字节相同，7 个控件的启用状态和停止编辑帧一致，透明模式及眨眼阶段保持完整。
+每种架构覆盖两种槽密度和两种停止模式。每组先按 10 个帧号定位，再从 5 个开始时间分别初始化、推进 181 次并停止。合计 **3,700 个观测点、943,500 次槽状态检查**。逐字节比较游标、活动标记和完整附件记录，并核对停止帧、7 个控件、透明模式和眨眼阶段。第 7 帧切换到模型槽 7，第 31 帧解除绑定。期间只有缩放和透明度参与插值。
 
 MSVC ASan 专项在 x86/x64 均通过：测试、`playback_state.cpp`、`timeline_advance.cpp`、`app_ctor.cpp` 使用 `/fsanitize=address /Zi` 编译，其余依赖沿用正常 Release 库。隔离副本仅把运行时活动标记改回 55 项，两架构均在 `InitAccessoryTracks` 的 `playback_state.cpp:228` 报告一字节堆越界写；这个复现不需要加载附件。副本位于 `out/issue7/asan-old-*`，没有回写工作区代码。
 

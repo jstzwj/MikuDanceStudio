@@ -1,5 +1,3 @@
-// Optional x64 oracle: execute the verified original functions with synthetic
-// accessory tracks. No original executable or third-party assets are distributed.
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -67,7 +65,7 @@ struct Fixture {
                 key.next = i == 2 ? 0 : i + 1;
                 key.visible = static_cast<std::uint8_t>(i != 1);
                 key.shadowEnabled = static_cast<std::uint8_t>(i == 1);
-                key.parentModel = -1;
+                key.parentModel = i == 1 ? 7 : -1;
                 key.parentBone = i;
                 for (int axis = 0; axis < 3; ++axis) {
                     key.position[axis] = static_cast<float>(slot + i * 100 + axis);
@@ -109,10 +107,23 @@ void Compare(Fixture& port, Fixture& original, const char* stage, float seconds)
 
 void Run(const OriginalPhysicsModule& binary, bool dense, bool returnToCursor) {
     Fixture port(dense), original(dense);
-    const auto initialize = binary.Function<void (*)(MMDAppState*)>(0x69210);
-    const auto advance = binary.Function<void (*)(MMDAppState*, char)>(0x69A20);
-    const auto stop = binary.Function<void (*)(MMDAppState*)>(0x6A980);
-    // Include near-half-thousandth values and non-exact float fractions.
+    constexpr bool x64 = sizeof(void*) == 8;
+    using Scene = void(__thiscall*)(MMDAppState*);
+    using Step = void(__thiscall*)(MMDAppState*, int);
+    const auto initialize = binary.Function<Scene>(x64 ? 0x69210 : 0x33A40);
+    const auto advance = binary.Function<Step>(x64 ? 0x69A20 : 0x175A0);
+    const auto stop = binary.Function<Scene>(x64 ? 0x6A980 : 0x341E0);
+    const auto seek = binary.Function<Step>(x64 ? 0x5E150 : 0x13120);
+    for (int frame : {0, 1, 6, 7, 8, 30, 31, 32, 6, 0}) {
+        port.app->CurrentFrame() = original.app->CurrentFrame() = frame;
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+            if (!port.app->AccessorySlot(slot))
+                continue;
+            ApplyAccessoryTrack(port.app.get(), slot);
+            seek(&original.app->state, slot);
+        }
+        Compare(port, original, "seek", frame / 30.0f);
+    }
     for (float start : {0.0f, 0.1f, 0.23333333f, 0.500016689f, 2.0f}) {
         port.app->CurrentFrame() = original.app->CurrentFrame() = 0;
         port.app->state.playbackReturnsToStartFrame =
@@ -153,20 +164,21 @@ void Run(const OriginalPhysicsModule& binary, bool dense, bool returnToCursor) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::fprintf(stderr,
-                     "usage: accessory_playback_reference_test <original MikuMikuDance.exe>\n");
-        return 1;
-    }
+int wmain(int argc, wchar_t** argv) {
     try {
-        OriginalPhysicsModule binary(std::filesystem::absolute(argv[1]));
+        const bool named = argc == 3 && std::wstring(argv[1]) == L"--original";
+        Check(named || argc == 2, "expected [--original] MikuMikuDance.exe");
+        OriginalPhysicsModule binary(std::filesystem::absolute(argv[named ? 2 : 1]));
+#if defined(_M_IX86)
+        unsigned control;
+        _controlfp_s(&control, _PC_24, _MCW_PC);
+#endif
         for (bool returnToCursor : {false, true}) {
             Run(binary, false, returnToCursor);
             Run(binary, true, returnToCursor);
         }
-        Check(mismatches == 0, "accessory playback differs from the original x64 executable");
-        std::printf("Original x64 accessory playback: %d observations across all %d slots; "
+        Check(mismatches == 0, "accessory playback differs from the original executable");
+        std::printf("Original accessory playback: %d observations across all %d slots; "
                     "all cursor, flag and payload bytes match\n",
                     observations, mdl::kAccessorySlotCount);
         return 0;
