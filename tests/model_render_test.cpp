@@ -18,6 +18,7 @@
 extern "C" {
 int ExpGetCurrentMaterial();
 int ExpGetCurrentObject();
+int ExpGetCurrentTechnic();
 }
 using namespace mikudancestudio;
 namespace {
@@ -171,10 +172,14 @@ HRESULT WINAPI Shader(void*, void*) {
 struct AccessoryMesh {
     void** vtable;
     unsigned draws = 0;
+    std::vector<std::array<int, 3>> submissions;
 };
 HRESULT WINAPI Subset(void* p, DWORD index) {
-    Check(index == 0, "accessory material subset");
-    ++static_cast<AccessoryMesh*>(p)->draws;
+    auto& mesh = *static_cast<AccessoryMesh*>(p);
+    Check(ExpGetCurrentMaterial() == static_cast<int>(index), "exported accessory material");
+    ++mesh.draws;
+    mesh.submissions.push_back(
+        {ExpGetCurrentObject(), ExpGetCurrentTechnic(), ExpGetCurrentMaterial()});
     return S_OK;
 }
 struct Buffer {
@@ -423,9 +428,8 @@ void TestEffectAndShadows() {
     f.materials[3].doubleSided = 1;
     f.device.draws.clear();
     DrawModelShadowCasters(f.app.get(), f.model.get());
-    Check(f.device.stages[1][D3DTSS_COLOROP] == D3DTOP_ADD &&
-              f.effect.begins == 2 && f.effect.ends == 2 &&
-              f.effect.passes == 3 && f.effect.passEnds == 3,
+    Check(f.device.stages[1][D3DTSS_COLOROP] == D3DTOP_ADD && f.effect.begins == 2 &&
+              f.effect.ends == 2 && f.effect.passes == 3 && f.effect.passEnds == 3,
           "shadow casters use the frame's effect and preserve the texture cascade");
     Check(f.device.draws.size() == 1 && f.device.draws[0].start == 9 &&
               f.device.draws[0].material == 3 && f.device.draws[0].cull == D3DCULL_NONE,
@@ -578,6 +582,40 @@ void TestAccessoryEffectInputs() {
     RenderAccessoriesShadow(f.app.get());
     Check(mesh.draws == 2 && accessory.currentMaterial == -1 && !f.app->ActiveRenderObject(),
           "depth pass skips the 0.98 alpha marker and releases the accessory");
+
+    auto& app = *f.app;
+    app.AccessoryRenderSplitOrder() = 1;
+    std::array<D3DMATERIAL9, 2> materials{material, material};
+    materials[1].Diffuse.a = 1.0f;
+    accessory.materials = materials.data();
+    accessory.materialCount = 2;
+    accessory.order = 1;
+    auto before = accessory;
+    before.order = 0;
+    before.shadowEnabled = 0;
+    before.materialCount = 1;
+    app.AccessorySlot(mdl::kAccessorySlotCount - 1) = &before;
+    mesh.submissions.clear();
+    RenderAccessoriesEffectRange(&app, 0, 2);
+    Check(mesh.submissions == std::vector<std::array<int, 3>>{{-1, 1, 0}, {3, 2, 0}, {3, 2, 1}},
+          "MMEffect sees draw order, fixed fallback and effect subsets independently of slots");
+    mesh.submissions.clear();
+    RenderAccessoriesShadow(&app);
+    Check(mesh.submissions == std::vector<std::array<int, 3>>{{3, 5, 1}},
+          "depth excludes unshadowed accessories and retains subset index after the alpha marker");
+    accessory.additiveBlend = 1;
+    mesh.submissions.clear();
+    RenderAccessoriesShadow(&app);
+    Check(mesh.submissions.empty(), "additive accessories do not write depth");
+    RenderAccessoriesProjectedGroundShadowGeometry(&app);
+    Check(mesh.submissions == std::vector<std::array<int, 3>>{{3, 3, 0}, {3, 3, 1}},
+          "ground shadows keep both subsets of an additive accessory");
+    accessory.visible = 0;
+    mesh.submissions.clear();
+    RenderAccessoriesEffectRange(&app, 1, 2);
+    RenderAccessoriesProjectedGroundShadowGeometry(&app);
+    Check(mesh.submissions.empty() && !app.ActiveRenderObject() && accessory.currentMaterial == -1,
+          "hidden accessory leaves no draw state");
 }
 }
 int main() {

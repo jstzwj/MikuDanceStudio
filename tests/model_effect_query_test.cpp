@@ -23,6 +23,7 @@ float ExpGetPmdMorphValue(int, int);
 int ExpGetPmdDisp(int);
 void* ExpGetPmdID(int);
 int ExpGetAcsOrder(int);
+float* ExpGetAcsMaterial(float*, int, int);
 float* ExpGetAcsWorldMat(float*, int);
 int ExpGetCurrentObject();
 int ExpGetCurrentMaterial();
@@ -152,6 +153,16 @@ int main() {
           "an unavailable parent leaves the local accessory pose intact");
     after.parentModel = kModelSlotCount - 1;
     after.parentBone = 1;
+
+    std::array<D3DMATERIAL9, 2> accessoryMaterials{};
+    accessoryMaterials[0].Diffuse.r = 7;
+    accessoryMaterials[1].Diffuse.r = 11;
+    after.materials = &accessoryMaterials[1];
+    after.materialCount = 1;
+    ExpGetAcsMaterial(material, 1, -1);
+    Check(std::memcmp(material, zero, sizeof zero) == 0, "idle accessory has no current material");
+    ExpGetAcsMaterial(material, 1, 0);
+    Check(material[0] == 11, "accessory material follows its own table");
 
     first->currentMaterial = 4;
     last->currentMaterial = 7;

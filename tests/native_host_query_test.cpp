@@ -97,6 +97,8 @@ void CompareQueries(MMDApp& app, NativeMmdQueries& native) {
             D3DMATERIAL9 n{};
             native.Call<D3DMATERIAL9*>("ExpGetPmdMaterial", &n, i, subset);
             Equal(p, n, "ExpGetPmdMaterial");
+            if (subset < 0)
+                continue;
             const auto a = ExpGetAcsMaterial(i, subset);
             native.Call<D3DMATERIAL9*>("ExpGetAcsMaterial", &n, i, subset);
             Equal(a, n, "ExpGetAcsMaterial");
@@ -202,6 +204,11 @@ int Run(const std::filesystem::path& original) {
     app->AccessorySlot(254) = &after;
     app->state.currentFrame = 37;
     app->state.englishUI = 1;
+    native.Sync(*app);
+    D3DMATERIAL9 preceding{};
+    native.Call<D3DMATERIAL9*>("ExpGetAcsMaterial", &preceding, 0, -1);
+    Equal(preceding, accessoryMaterials.front(), "native negative subset");
+    Equal(ExpGetAcsMaterial(0, -1), D3DMATERIAL9{}, "guarded negative subset");
     // Keep active-pointer packing independent of pass/repeat values.
     for (int split : {0, 1, 2, 9}) {
         app->AccessoryRenderSplitOrder() = split;
@@ -213,6 +220,13 @@ int Run(const std::filesystem::path& original) {
             app->state.renderPassCount = 3;
             CompareQueries(*app, native);
         }
+    }
+    std::swap(before.order, after.order);
+    app->AccessoryRenderSplitOrder() = 1;
+    for (auto* accessory : {&before, &after}) {
+        app->ActiveRenderObject() = accessory;
+        accessory->currentMaterial = 0;
+        CompareQueries(*app, native);
     }
     before.parentModel = -1;
     after.parentModel = kModelSlotCount - 1;

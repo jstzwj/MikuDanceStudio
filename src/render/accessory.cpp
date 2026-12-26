@@ -50,6 +50,25 @@ inline void TraceAccessoryLoadStage(const char*, const void*) {
 }
 #endif
 
+// MMEffect can query the active object while transforms and passes are being bound.
+class AccessoryDraw {
+public:
+    AccessoryDraw(MMDApp& app, mdl::AccessoryRecord& accessory, AccessoryRenderPass pass)
+        : app_(app), accessory_(accessory) {
+        app.ActiveRenderPass() = pass;
+        app.ActiveRenderObject() = &accessory;
+        accessory.currentMaterial = -1;
+    }
+    ~AccessoryDraw() {
+        accessory_.currentMaterial = -1;
+        app_.ActiveRenderObject() = nullptr;
+    }
+
+private:
+    MMDApp& app_;
+    mdl::AccessoryRecord& accessory_;
+};
+
 D3DXMATRIX BindAccessoryLight(ID3DXEffect& effect, const D3DXMATRIX& world, const MMDApp& app) {
     const D3DXMATRIX light(app.LightViewProjection());
     D3DXMATRIX projected;
@@ -58,7 +77,8 @@ D3DXMATRIX BindAccessoryLight(ID3DXEffect& effect, const D3DXMATRIX& world, cons
     return projected;
 }
 
-void BindAccessoryTransforms(ID3DXEffect& effect, MMDApp& app, const mdl::AccessoryRecord& accessory) {
+void BindAccessoryTransforms(ID3DXEffect& effect, MMDApp& app,
+                             const mdl::AccessoryRecord& accessory) {
     auto world = AccessoryWorldMatrix(app, accessory);
     BindAccessoryLight(effect, world, app);
     const D3DXMATRIX camera(app.WorldViewProjection());
@@ -185,35 +205,25 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
                                                 : D3DBLEND_INVSRCALPHA);
     device->SetRenderState(D3DRS_NORMALIZENORMALS, TRUE);
 
-    const DWORD count = accessory->materialCount;
-    auto* materials = accessory->materials;
-    accessory->currentMaterial = -1;
     if (projectedGroundShadow) {
         D3DMATERIAL9 shadow{};
         const float gray = app->ProjectedShadowAmbientIntensity();
         shadow.Diffuse.a = 0.7f;
-        shadow.Ambient.r = gray;
-        shadow.Ambient.g = gray;
-        shadow.Ambient.b = gray;
-        shadow.Ambient.a = gray;
+        shadow.Ambient = {gray, gray, gray, gray};
         shadow.Specular.a = 1.0f;
         device->SetMaterial(&shadow);
         device->SetTexture(0, nullptr);
-        for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
-            mme::DrawAccessorySubset(app, accessory, i);
-            ResetAccessoryTextureStages(device);
-        }
-    } else {
-        for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
+    }
+    for (DWORD i = 0; i < accessory->materialCount; ++i) {
+        accessory->currentMaterial = static_cast<int>(i);
+        if (!projectedGroundShadow) {
             ConfigureFixedTexture(accessory, renderer, device, i, AccessoryScreenTexture(app));
-            D3DMATERIAL9 material = materials[i];
+            D3DMATERIAL9 material = accessory->materials[i];
             material.Diffuse.a *= accessory->opacity;
             device->SetMaterial(&material);
-            mme::DrawAccessorySubset(app, accessory, i);
-            ResetAccessoryTextureStages(device);
         }
+        mme::DrawAccessorySubset(app, accessory, i);
+        ResetAccessoryTextureStages(device);
     }
     accessory->currentMaterial = -1;
     device->SetRenderState(D3DRS_NORMALIZENORMALS, FALSE);
@@ -574,7 +584,7 @@ void RenderAccessoryEffectOne(MMDApp* app, mdl::AccessoryRecord* accessory, ID3D
     auto* materials = accessory->materials;
     accessory->currentMaterial = -1;
     for (DWORD i = 0; i < count; ++i) {
-        ++accessory->currentMaterial;
+        accessory->currentMaterial = static_cast<int>(i);
         const auto* material = &materials[i];
         device->SetMaterial(material);
         float edge[4] = {
@@ -627,18 +637,16 @@ void DrawAccessoryRange(MMDApp* app, int firstOrder, int lastOrder, ID3DXEffect*
         if (slot < 0)
             continue;
         auto* accessory = app->AccessorySlot(slot);
+        const bool shaded = effect && accessory->shadowEnabled;
+        AccessoryDraw draw(*app, *accessory,
+                           shaded ? AccessoryRenderPass::Effect
+                                  : AccessoryRenderPass::FixedFunction);
         if (!accessory->visible)
             continue;
-
-        app->ActiveRenderObject() = accessory;
-        if (effect && accessory->shadowEnabled) {
-            app->ActiveRenderPass() = AccessoryRenderPass::Effect;
+        if (shaded)
             RenderAccessoryEffectOne(app, accessory, effect);
-        } else {
-            app->ActiveRenderPass() = AccessoryRenderPass::FixedFunction;
+        else
             RenderAccessoryFixedOne(app, accessory, false);
-        }
-        app->ActiveRenderObject() = nullptr;
     }
     SetAccessoryLight(app, device, false);
 }
@@ -673,9 +681,8 @@ void RenderAccessoriesProjectedGroundShadowGeometry(MMDApp* app) {
         if (accessory->shadowEnabled == 0)
             continue;
         device->SetRenderState(D3DRS_ALPHABLENDENABLE, app->ProjectedShadowBlendEnabled());
-        app->ActiveRenderObject() = accessory;
+        AccessoryDraw draw(*app, *accessory, AccessoryRenderPass::ProjectedGroundShadow);
         RenderAccessoryFixedOne(app, accessory, true);
-        app->ActiveRenderObject() = nullptr;
     }
     const D3DMATERIAL9 shadowMaterial = app->ProjectedShadowMaterial();
     device->SetMaterial(&shadowMaterial);
@@ -695,6 +702,7 @@ void RenderAccessoriesShadow(MMDApp* app) {
         if (accessory == nullptr || accessory->visible == 0 || accessory->shadowEnabled == 0 ||
             accessory->additiveBlend != 0)
             continue;
+        AccessoryDraw draw(*app, *accessory, AccessoryRenderPass::ModelEffect);
         const auto world = AccessoryWorldMatrix(*app, *accessory);
         const auto light = BindAccessoryLight(*effect, world, *app);
         effect->SetMatrix("matWorldViewProj", &light);
@@ -706,16 +714,12 @@ void RenderAccessoriesShadow(MMDApp* app) {
         effect->BeginPass(0);
         auto* materials = accessory->materials;
         const DWORD count = accessory->materialCount;
-        app->ActiveRenderObject() = accessory;
-        accessory->currentMaterial = -1;
         for (DWORD i = 0; i < count; ++i) {
-            ++accessory->currentMaterial;
+            accessory->currentMaterial = static_cast<int>(i);
             if (materials[i].Diffuse.a != 0.98f)
                 mme::DrawAccessorySubset(app, accessory, i);
         }
         effect->EndPass();
-        accessory->currentMaterial = -1;
-        app->ActiveRenderObject() = nullptr;
     }
 }
 
