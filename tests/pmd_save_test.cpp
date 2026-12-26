@@ -186,7 +186,10 @@ void Test(bool pmx, bool facial) {
     app->SelectedModel() = model.get();
     app->Renderer() = renderer.get();
     File file;
+    app->EnhancedModelDirty() = 1;
     SaveEnhancedModel(app.get(), file.path);
+    Check(!app->EnhancedModelDirty() && app->SceneModified(),
+          "enhanced save marks the project dirty");
     Check(wcscmp(model->path, file.path) == 0 && unselected->path[0] == 0,
           "menu wrapper saves the selected sparse model slot and updates only its path");
     Check(vertices[1].position[0] == 10 && vertices[3].position[0] == 30,
@@ -299,6 +302,22 @@ void Test(bool pmx, bool facial) {
     Check(
         actual == expected.data,
         "PMD stream preserves field widths, index stride, morph remap, display groups and physics");
+
+    // The combined material name can exceed the 20-byte PMD field.
+    wcscpy_s(material.texturePath, L"root\\0123456789abcdef.png");
+    SaveEnhancedModel(app.get(), file.path);
+    const auto extended = file.Read();
+    constexpr std::size_t textureOffset = 3 + 4 + 20 + 256 + 4 + 4 * 38 + 4 + 3 * 2 + 4 + 50;
+    Check(extended.size() == actual.size() &&
+              std::memcmp(extended.data() + textureOffset, "0123456789abcdef.png", 20) == 0,
+          "long material names are bounded after SJIS conversion");
+    base[1].vertexIndex = base[0].vertexIndex;
+    SaveEnhancedModel(app.get(), file.path);
+    const auto duplicate = file.Read();
+    constexpr std::size_t smileIndex = textureOffset + 20 + 2 + 39 + 2 + 11 + 4 + 2 + 25 + 32 + 25;
+    Check(duplicate.size() == actual.size() && duplicate[smileIndex] == 0 &&
+              vertices[3].position[0] == 10,
+          "last base position and first matching morph index");
 }
 } // namespace
 int main() {

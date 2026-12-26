@@ -620,6 +620,69 @@ BOOL WINAPI CaptureSave(OPENFILENAMEW* dialog) {
 }
 
 #ifdef MDS_COMPARE_FILE_INPUT
+template <class Dispatch>
+void CompareEnhancedSave(Fixture& f, MMDAppState& native, Dispatch dispatch) {
+    auto& app = *f.app;
+    auto& model = *app.SelectedModel();
+    auto& material = model.materials[0];
+    const auto savedMaterial = material;
+    const std::wstring oldPath = model.path;
+    const auto savedFolder = std::wstring(app.DirModel());
+    // Fill the entire texture field, including its terminator.
+    swprintf_s(material.texturePath, L"%lsmy_diff.png", model.modelDirectory);
+    swprintf_s(material.spherePath, L"%lsmap.sph", model.modelDirectory);
+    const auto target = f.directory / L"enhanced.pmd";
+    const auto failed = f.directory / L"missing" / L"enhanced.pmd";
+    for (const auto& output : {std::filesystem::path{}, target, failed}) {
+        replacement = output;
+        const auto run = [&](bool original) {
+            wcscpy_s(model.path, oldPath.c_str());
+            wcscpy_s(app.state.dirModel, savedFolder.c_str());
+            app.EnhancedModelDirty() = 1;
+            app.SceneModified() = 0;
+            native = app.state;
+            prompts.clear();
+            if (original)
+                dispatch(MDS_CMD_SAVE_ENHANCED_MODEL);
+            else
+                CommandDispatch(nullptr, MDS_CMD_SAVE_ENHANCED_MODEL);
+            const auto& state = original ? native : app.state;
+            Check(state.enhancedModelDirty == (output.empty() ? 1 : 0) &&
+                      state.sceneModified == (output.empty() ? 0 : 1) &&
+                      std::wstring(model.path) == (output == target ? target.native() : oldPath) &&
+                      prompts.size() == (output == failed ? 1u : 0u),
+                  "enhanced save cancellation, path and edit flags");
+            std::string bytes;
+            if (output == target) {
+                std::ifstream file(output, std::ios::binary);
+                bytes.assign(std::istreambuf_iterator<char>(file), {});
+                Check(bytes.size() > 1000, "enhanced PMD was written");
+                file.close();
+                std::filesystem::remove(output);
+            }
+            return std::make_tuple(bytes, prompts, std::wstring(state.dirModel));
+        };
+        const auto expected = run(true);
+        Check(run(false) == expected, "enhanced PMD bytes, folder and error match MMD");
+    }
+    // An invalid vertex reference must be rejected before the destination is truncated.
+    std::ofstream(target, std::ios::binary) << "existing";
+    auto& entry = model.morphs[1].vertexEntries[0];
+    const auto vertex = entry.vertexIndex;
+    entry.vertexIndex = model.vertexCount;
+    prompts.clear();
+    Check(SavePmdFile(model, target.c_str(), app.Renderer()) != 0 && prompts.size() == 1 &&
+              oldPath == model.path && std::filesystem::file_size(target) == 8,
+          "unrepresentable morph leaves previous file and model path intact");
+    entry.vertexIndex = vertex;
+    material = savedMaterial;
+    wcscpy_s(model.path, oldPath.c_str());
+    wcscpy_s(app.state.dirModel, savedFolder.c_str());
+    app.EnhancedModelDirty() = app.SceneModified() = 0;
+    replacement.clear();
+    prompts.clear();
+}
+
 void CompareOriginal(Fixture& f, const wchar_t* path) {
     OriginalPhysicsModule image(path);
     ReferenceImport open(image, "GetOpenFileNameW", reinterpret_cast<FARPROC>(CaptureOpen));
@@ -699,6 +762,7 @@ void CompareOriginal(Fixture& f, const wchar_t* path) {
     }
     app.FloatingWindow() = nullptr;
     Check(!mismatches && prompts.empty(), "dialog parameters and keys match MMD");
+    CompareEnhancedSave(f, *native, dispatch);
     for (bool english : {true, false}) {
         app.EnglishUI() = english;
         app.CameraMode() = 1;

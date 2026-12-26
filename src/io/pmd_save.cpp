@@ -1,261 +1,221 @@
-// PMD 1.0 writer: x86 0x490230, x64 0x7FF7CB4D59B0.
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "binary_output.hpp"
 
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
-#include <fcntl.h>
-#include <io.h>
-#include <share.h>
-#include <sys/stat.h>
+#include <fstream>
+#include <iterator>
+#include <string>
+#include <vector>
 
 namespace mikudancestudio {
-// ===========================================================================
-// 0x490230 (x64 sub_7FF7CB4D59B0) - "save enhanced model" writer.
-// The original is a model method taking the destination path and renderer.
-// Serialises the whole model as a PMD file (field order mirrors the reader
-// in src/model/pmd_load.cpp):
-//   header ("Pmd", 1.0f, name[20], comment[256]) - vertex count + 38-byte
-//   records (edge flag normalised to 0/1) - index count + u16 indices -
-//   material count + 70-byte records (texture+sphere names combined with
-//   '*' after stripping the model-directory prefix, converted to SJIS) -
-//   bone count + 39-byte records - IK count + chains - morph count +
-//   entries (indices of morph 0 written verbatim, later morphs remapped
-//   through morph 0's table) - facial display list - bone group names -
-//   rigid-body display list - English section (flag always 1; morph names
-//   skip morph 0, group names start at 2/3 like the reader) - the ten
-//   100-byte toon file names - rigid bodies (83 bytes) - joints (124
-//   bytes, limits in the reader's shuffled order).  On success the saved
-//   path becomes model->path.
-// Quirk kept verbatim: before writing vertices, every morph-0 entry
-// OVERWRITES (not adds to) the raw vertex position with its offset.
-// ===========================================================================
-int SavePmdFile(mdl::ModelRecord& model, const wchar_t* path, D3DRenderer* renderer) {
+namespace {
+using binary::Write;
+using mdl::ModelRecord;
 
-    int fh = -1;
-    const errno_t openErr =
-        _wsopen_s(&fh, path, _O_BINARY | _O_WRONLY | _O_CREAT | _O_TRUNC, _SH_DENYNO, _S_IWRITE);
-    if (openErr != 0 || fh == -1) {
-        char text[0x100];
-        if (model.englishUI != 0) // English-data byte (set at load)
-            sprintf_s(text, 0x100, "Cannot save file:%d", openErr);
-        else // 0x54FED0: "Cannot save file:%d"
-            sprintf_s(text, 0x100,
-                      "\x83\x74\x83\x40\x83\x43\x83\x8B\x82\xaa\x95\xdb"
-                      "\x91\xb6\x82\xc5\x82\xab\x82\xdc\x82\xb9\x82\xf1"
-                      ":%d",
-                      openErr);
-        return MessageBoxA(static_cast<HWND>(model.hwnd), text, "", 0);
-    }
+constexpr int kNameBytes = 20;
 
-    // ---- header ----------------------------------------------------------
-    _write(fh, "Pmd", 3);
-    const float version = 1.0f;
-    _write(fh, &version, 4);
-    _write(fh, model.name, 0x14);
-    _write(fh, model.comment, 0x100);
+int SaveError(const ModelRecord& model, int error) {
+    const char jp[] = "\x83\x74\x83\x40\x83\x43\x83\x8b\x82\xaa\x95\xdb\x91\xb6"
+                      "\x82\xc5\x82\xab\x82\xdc\x82\xb9\x82\xf1:%d";
+    char message[256];
+    sprintf_s(message, model.englishUI ? "Cannot save file:%d" : jp, error);
+    return MessageBoxA(static_cast<HWND>(model.hwnd), message, "", MB_OK);
+}
 
-    // ---- morph-0 pre-pass (positions overwritten, see note above) --------
-    if (model.morphs != nullptr && model.morph0Count != 0) {
-        for (std::uint32_t k = 0; k < model.morph0Count; ++k) {
-            const mdl::PmdVertexMorphEntry& e = model.morph0Table[k];
-            std::memcpy(model.rawVertices[e.vertexIndex].position, e.offset, 12);
-        }
-    }
+// PMD encodes the base morph with mesh indices and all later morphs with
+// indices into that base. The first occurrence wins for duplicate vertices.
+bool IndexMorphs(const ModelRecord& model, std::vector<int>& indices) {
+    if (!model.morphs)
+        return model.morphCount == 0;
+    if (model.morph0Count && !model.morph0Table)
+        return false;
+    for (std::uint32_t i = 0; i < model.morph0Count; ++i)
+        if (model.morph0Table[i].vertexIndex >= model.vertexCount)
+            return false;
 
-    // ---- vertices --------------------------------------------------------
-    _write(fh, &model.vertexCount, 4);
-    for (std::uint32_t i = 0; i < model.vertexCount; ++i) {
-        const mdl::PmdVertex& v = model.rawVertices[i];
-        _write(fh, v.position, 12);
-        _write(fh, v.normal, 12);
-        _write(fh, v.uv, 8);
-        _write(fh, &v.bone[0], 2);
-        _write(fh, &v.bone[1], 2);
-        _write(fh, &v.weightPercent, 1);
-        const std::uint8_t edge = v.edgeDisabled != 0 ? 1 : 0;
-        _write(fh, &edge, 1);
-    }
-
-    // ---- indices ---------------------------------------------------------
-    _write(fh, &model.indexCount, 4);
-    // Both loaders normalize CPU indices to 32 bits. The PMD stream keeps
-    // only the low word (x64 0x7FF7CB4D5D34, x86 0x490523).
-    for (std::uint32_t i = 0; i < model.indexCount; ++i) {
-        const std::uint16_t index = static_cast<std::uint16_t>(model.indices[i]);
-        _write(fh, &index, 2);
-    }
-
-    // ---- materials -------------------------------------------------------
-    _write(fh, &model.materialCount, 4);
-    mdl::ModelMaterialRecord* const materials = model.materials;
-    const std::size_t dirLen = std::wcslen(model.modelDirectory);
-    for (std::uint32_t i = 0; i < model.materialCount; ++i) {
-        const mdl::ModelMaterialRecord& mat = materials[i];
-        _write(fh, mat.diffuse, 16);
-        _write(fh, &mat.specularPower, 4);
-        _write(fh, mat.specular, 12);
-        _write(fh, mat.ambient, 12);
-        _write(fh, &mat.toonReference, 1);
-        const std::uint8_t sphereFlag = mat.doubleSided != 0 ? 1 : 0;
-        _write(fh, &sphereFlag, 1);
-        _write(fh, &mat.faceVertexCount, 4);
-        // combined texture[*sphere] name, stripped of the directory prefix
-        wchar_t combined[20];
-        const wchar_t* name;
-        if (mat.spherePath[0] != L'\0') {
-            wcscpy_s(combined, 0x14, mat.texturePath + dirLen);
-            wcscat_s(combined, 0x14, L"*");
-            wcscat_s(combined, 0x14, mat.spherePath + dirLen);
-            name = combined;
-        } else {
-            name = mat.texturePath[0] != L'\0' ? mat.texturePath + dirLen : mat.texturePath;
-        }
-        char sjis[0x100] = "";
-        WideToSjis(renderer, sjis, name, 0x100);
-        _write(fh, sjis, 0x14);
-    }
-
-    // ---- bones -----------------------------------------------------------
-    _write(fh, &model.boneCount, 2);
-    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
-        const mdl::BoneRecord& bone = model.boneTable[i];
-        _write(fh, bone.name, 0x14);
-        const std::uint16_t parent = static_cast<std::uint16_t>(bone.parent);
-        _write(fh, &parent, 2);
-        const std::uint16_t tail = static_cast<std::uint16_t>(bone.tailBone);
-        _write(fh, &tail, 2);
-        _write(fh, &bone.type, 1);
-        const std::uint16_t tailIdx = static_cast<std::uint16_t>(bone.tailIdx);
-        _write(fh, &tailIdx, 2);
-        _write(fh, bone.position, 12);
-    }
-
-    // ---- IK chains -------------------------------------------------------
-    _write(fh, &model.ikChainCount, 2);
-    for (std::uint32_t i = 0; i < model.ikChainCount; ++i) {
-        const mdl::IkChain& ik = model.ikChains[i];
-        const std::uint16_t bone = static_cast<std::uint16_t>(ik.boneIndex);
-        _write(fh, &bone, 2);
-        const std::uint16_t target = static_cast<std::uint16_t>(ik.targetBone);
-        _write(fh, &target, 2);
-        _write(fh, &ik.linkCount, 1);
-        _write(fh, &ik.iterations, 2);
-        _write(fh, &ik.maxAngle, 4);
-        for (int k = 0; k < ik.linkCount; ++k)
-            _write(fh, &ik.links[k], 2);
-    }
-
-    // ---- morphs ----------------------------------------------------------
-    _write(fh, &model.morphCount, 2);
+    if (!model.morphCount)
+        return true;
+    if (model.vertexCount > indices.max_size())
+        return false;
+    indices.assign(model.vertexCount, -1);
     for (std::uint32_t i = 0; i < model.morphCount; ++i) {
-        const mdl::MorphRecord& morph = model.morphs[i];
-        _write(fh, morph.name, 0x14);
-        _write(fh, &morph.offsetCount, 4);
-        _write(fh, &morph.panel, 1);
-        const mdl::PmdVertexMorphEntry* const base = model.morphs[0].vertexEntries;
-        const std::int32_t baseCount = model.morphs[0].offsetCount;
-        for (std::int32_t k = 0; k < morph.offsetCount; ++k) {
-            const mdl::PmdVertexMorphEntry& e = morph.vertexEntries[k];
-            if (i == 0) {
-                _write(fh, &e.vertexIndex, 4); // morph 0: raw index
-            } else if (baseCount != 0) {
-                // later morphs: remap through morph 0's table; an unfound
-                // index skips the dword but still writes its offsets
-                std::int32_t j = 0;
-                while (j < baseCount && base[j].vertexIndex != e.vertexIndex)
-                    ++j;
-                if (j < baseCount)
-                    _write(fh, &j, 4);
+        const auto& morph = model.morphs[i];
+        if (morph.offsetCount < 0 || (morph.offsetCount && !morph.vertexEntries))
+            return false;
+        for (int j = 0; j < morph.offsetCount; ++j) {
+            const auto vertex = morph.vertexEntries[j].vertexIndex;
+            if (vertex >= indices.size())
+                return false;
+            if (indices[vertex] < 0) {
+                if (i != 0)
+                    return false;
+                indices[vertex] = j;
             }
-            _write(fh, e.offset, 12);
+        }
+    }
+    return true;
+}
+
+void WriteGeometry(std::ostream& file, ModelRecord& model) {
+    // Saving restores the live PMD mesh to the base pose as well.
+    if (model.morphs) {
+        for (std::uint32_t i = 0; i < model.morph0Count; ++i) {
+            const auto& entry = model.morph0Table[i];
+            auto& vertex = model.rawVertices[entry.vertexIndex];
+            std::memcpy(vertex.position, entry.offset, sizeof entry.offset);
         }
     }
 
-    // ---- facial display list ---------------------------------------------
-    _write(fh, &model.facialFrameCount, 1);
-    for (int k = 0; k < model.facialFrameCount; ++k)
-        _write(fh, &model.displayFrames[k].targetIndex, 2);
+    Write(file, model.vertexCount);
+    for (std::uint32_t i = 0; i < model.vertexCount; ++i) {
+        const auto& vertex = model.rawVertices[i];
+        Write(file, vertex.position, vertex.normal, vertex.uv, vertex.bone, vertex.weightPercent,
+              static_cast<std::uint8_t>(vertex.edgeDisabled != 0));
+    }
+    Write(file, model.indexCount);
+    for (std::uint32_t i = 0; i < model.indexCount; ++i)
+        Write(file, static_cast<std::uint16_t>(model.indices[i]));
+}
 
-    // ---- bone group names --------------------------------------------------
-    // reader adds 2 (+1 with the facial group) back to this byte
-    const bool hasFacial = model.facialFrameCount != 0;
-    const std::uint8_t groupByte =
-        static_cast<std::uint8_t>(model.groupCount - (hasFacial ? 3 : 2));
-    _write(fh, &groupByte, 1);
-    mdl::DisplayGroup* const groups = model.displayGroups;
-    for (int m = hasFacial ? 3 : 2; m < model.groupCount; ++m)
-        _write(fh, groups[m].name, 0x32);
+void WriteMaterials(std::ostream& file, const ModelRecord& model, D3DRenderer* renderer) {
+    const auto directory = std::wcslen(model.modelDirectory);
+    const auto relative = [directory](const wchar_t* path) {
+        return std::wcslen(path) >= directory ? path + directory : path;
+    };
 
-    // ---- rigid-body display list -------------------------------------------
-    _write(fh, &model.displayBoneCount, 4);
-    mdl::FrameGroup* const displayBones = model.displayBones;
-    for (std::uint32_t k = 0; k < model.displayBoneCount; ++k) {
-        const mdl::FrameGroup& rb = displayBones[k];
-        _write(fh, &rb.targetIndex, 2);
-        // reader adds 1 (+1 with the facial group) back
-        const std::uint8_t groupIdx =
-            static_cast<std::uint8_t>(rb.groupIndex - (hasFacial ? 2 : 1));
-        _write(fh, &groupIdx, 1);
+    Write(file, model.materialCount);
+    for (std::uint32_t i = 0; i < model.materialCount; ++i) {
+        const auto& mat = model.materials[i];
+        Write(file, mat.diffuse, mat.specularPower, mat.specular, mat.ambient, mat.toonReference,
+              static_cast<std::uint8_t>(mat.doubleSided != 0), mat.faceVertexCount);
+
+        std::wstring texture = relative(mat.texturePath);
+        if (*mat.spherePath) {
+            texture += L'*';
+            texture += relative(mat.spherePath);
+        }
+        char sjis[256]{};
+        WideToSjis(renderer, sjis, texture.c_str(), sizeof sjis);
+        file.write(sjis, kNameBytes);
+    }
+}
+
+void WriteSkeleton(std::ostream& file, const ModelRecord& model) {
+    Write(file, static_cast<std::uint16_t>(model.boneCount));
+    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
+        const auto& bone = model.boneTable[i];
+        Write(file, bone.name, static_cast<std::uint16_t>(bone.parent),
+              static_cast<std::uint16_t>(bone.tailBone), bone.type,
+              static_cast<std::uint16_t>(bone.tailIdx), bone.position);
     }
 
-    // ---- English section ---------------------------------------------------
-    const std::uint8_t hasEnglish = 1;
-    _write(fh, &hasEnglish, 1);
-    _write(fh, model.nameEn, 0x14);
-    _write(fh, model.commentEn, 0x100);
+    Write(file, static_cast<std::uint16_t>(model.ikChainCount));
+    for (std::uint32_t i = 0; i < model.ikChainCount; ++i) {
+        const auto& ik = model.ikChains[i];
+        Write(file, static_cast<std::uint16_t>(ik.boneIndex),
+              static_cast<std::uint16_t>(ik.targetBone), ik.linkCount, ik.iterations, ik.maxAngle);
+        for (int j = 0; j < ik.linkCount; ++j)
+            Write(file, ik.links[j]);
+    }
+}
+
+void WriteMorphs(std::ostream& file, const ModelRecord& model, const std::vector<int>& indices) {
+    Write(file, static_cast<std::uint16_t>(model.morphCount));
+    for (std::uint32_t i = 0; i < model.morphCount; ++i) {
+        const auto& morph = model.morphs[i];
+        Write(file, morph.name, morph.offsetCount, morph.panel);
+        for (int j = 0; j < morph.offsetCount; ++j) {
+            const auto& entry = morph.vertexEntries[j];
+            const auto index =
+                i == 0 ? entry.vertexIndex : static_cast<std::uint32_t>(indices[entry.vertexIndex]);
+            Write(file, index, entry.offset);
+        }
+    }
+}
+
+void WriteDisplay(std::ostream& file, const ModelRecord& model) {
+    Write(file, model.facialFrameCount);
+    for (int i = 0; i < model.facialFrameCount; ++i)
+        Write(file, model.displayFrames[i].targetIndex);
+
+    // The file omits built-in groups and numbers the custom groups from one.
+    const int first = model.facialFrameCount ? 3 : 2;
+    Write(file, static_cast<std::uint8_t>(model.groupCount - first));
+    for (int i = first; i < model.groupCount; ++i)
+        Write(file, model.displayGroups[i].name);
+    Write(file, model.displayBoneCount);
+    for (std::uint32_t i = 0; i < model.displayBoneCount; ++i) {
+        const auto& bone = model.displayBones[i];
+        Write(file, bone.targetIndex, static_cast<std::uint8_t>(bone.groupIndex - first + 1));
+    }
+
+    constexpr std::uint8_t englishNames = 1;
+    Write(file, englishNames);
+    file.write(model.nameEn, kNameBytes);
+    Write(file, model.commentEn);
     for (std::uint32_t i = 0; i < model.boneCount; ++i)
-        _write(fh, model.boneTable[i].nameEn, 0x14);
-    for (std::uint32_t i = 1; i < model.morphCount; ++i) // skips morph 0
-        _write(fh, model.morphs[i].nameEn, 0x14);
-    for (int m = hasFacial ? 3 : 2; m < model.groupCount; ++m)
-        _write(fh, groups[m].nameEn, 0x32);
+        Write(file, model.boneTable[i].nameEn);
+    for (std::uint32_t i = 1; i < model.morphCount; ++i)
+        Write(file, model.morphs[i].nameEn);
+    for (int i = first; i < model.groupCount; ++i)
+        Write(file, model.displayGroups[i].nameEn);
+    Write(file, model.pmdToonFileNames);
+}
 
-    // ---- toon file names ----------------------------------------------------
-    for (int i = 0; i < 10; ++i)
-        _write(fh, model.pmdToonFileNames[i], 0x64);
-
-    // ---- rigid bodies --------------------------------------------------------
-    _write(fh, &model.rigidCount, 4);
+void WritePhysics(std::ostream& file, const ModelRecord& model) {
+    Write(file, model.rigidCount);
     for (std::uint32_t i = 0; i < model.rigidCount; ++i) {
-        const mdl::RigidRecord& rigid = model.rigidTable[i];
-        _write(fh, rigid.name, 0x14);
-        const std::uint16_t bone = static_cast<std::uint16_t>(rigid.boneIndex);
-        _write(fh, &bone, 2);
-        _write(fh, &rigid.group, 1);
-        _write(fh, &rigid.noCollapse, 2);
-        _write(fh, &rigid.shape, 1);
-        _write(fh, rigid.size, 12);
-        _write(fh, rigid.position, 12);
-        _write(fh, rigid.rotation, 12);
-        _write(fh, &rigid.mass, 4);
-        _write(fh, &rigid.linearDamping, 4);
-        _write(fh, &rigid.angularDamping, 4);
-        _write(fh, &rigid.restitution, 4);
-        _write(fh, &rigid.friction, 4);
-        _write(fh, &rigid.mode, 1);
+        const auto& body = model.rigidTable[i];
+        Write(file, body.name, static_cast<std::uint16_t>(body.boneIndex), body.group,
+              body.noCollapse, body.shape, body.size, body.position, body.rotation, body.mass,
+              body.linearDamping, body.angularDamping, body.restitution, body.friction, body.mode);
     }
-
-    // ---- joints ---------------------------------------------------------------
-    _write(fh, &model.jointCount, 4);
+    Write(file, model.jointCount);
     for (std::uint32_t i = 0; i < model.jointCount; ++i) {
-        const mdl::JointRecord& joint = model.jointTable[i];
-        _write(fh, joint.name, 0x14);
-        _write(fh, &joint.rigidA, 4);
-        _write(fh, &joint.rigidB, 4);
-        _write(fh, joint.position, 12);
-        _write(fh, joint.rotation, 12);
-        _write(fh, &joint.limits[3], 12);
-        _write(fh, &joint.limits[0], 12);
-        _write(fh, &joint.limits[9], 12);
-        _write(fh, &joint.limits[6], 12);
-        _write(fh, joint.springs, 24);
+        const auto& joint = model.jointTable[i];
+        Write(file, joint.name, joint.rigidA, joint.rigidB, joint.position, joint.rotation);
+        // PMD stores lower limits before upper limits for each of position and rotation.
+        for (int axis : {3, 0, 9, 6})
+            Write(file, joint.limits[axis], joint.limits[axis + 1], joint.limits[axis + 2]);
+        Write(file, joint.springs);
     }
+}
+} // namespace
 
-    _close(fh);
-    return wcscpy_s(model.path, 0x100, path);
+int SavePmdFile(mdl::ModelRecord& model, const wchar_t* path, D3DRenderer* renderer) {
+    if (!path || !*path || std::wcslen(path) >= std::size(model.path))
+        return SaveError(model, EINVAL);
+    try {
+        std::vector<int> indices;
+        if ((model.vertexCount && !model.rawVertices) || !IndexMorphs(model, indices))
+            return SaveError(model, EINVAL);
+
+        std::ofstream file(path, std::ios::binary);
+        if (!file)
+            return SaveError(model, errno);
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        file.write("Pmd", 3);
+        Write(file, 1.0f);
+        file.write(model.name, kNameBytes);
+        Write(file, model.comment);
+        WriteGeometry(file, model);
+        WriteMaterials(file, model, renderer);
+        WriteSkeleton(file, model);
+        WriteMorphs(file, model, indices);
+        WriteDisplay(file, model);
+        WritePhysics(file, model);
+        file.close();
+    } catch (const std::ios_base::failure&) {
+        return SaveError(model, errno ? errno : EIO);
+    } catch (const std::bad_alloc&) {
+        return SaveError(model, ENOMEM);
+    }
+    return path == model.path ? 0 : wcscpy_s(model.path, path);
 }
 
 } // namespace mikudancestudio

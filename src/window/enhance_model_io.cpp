@@ -1,15 +1,3 @@
-// ===========================================================================
-// Enhance-model IO: toon collect (0x41EA20), save model (0x41EC10), model colour (0x4A4850)
-// ===========================================================================
-// Split out of src/window/command_view_menu.cpp (the menu-251..302 command
-// family) so the dialog's helper bodies can be ported independently.
-// Every function keeps its original x86 VA; behaviour notes live in the
-// per-function comments.  Ported against the x64 twin
-// (MikuMikuDanceE_v932x64, session 99824acb):
-//   0x41EA20 -> sub_7FF7CB4AD5D0   0x41EC10 -> sub_7FF7CB4D59B0
-//   0x4A4850 -> sub_7FF7CB4F2240   0x40B5A0 -> sub_7FF7CB43AB40
-//   0x4076E0 -> sub_7FF7CB428F30
-// =========================================================================//
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -23,11 +11,6 @@
 #include <cstring>
 #include <cwchar>
 
-#include <fcntl.h>
-#include <io.h>
-#include <share.h>
-#include <sys/stat.h>
-
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -36,18 +19,6 @@
 
 namespace mikudancestudio {
 
-// ===========================================================================
-// 0x41EA20 (x64 sub_7FF7CB4AD5D0) - OK collector of the enhance-model toon
-// dialog (menu 261, edits 709..718).  For each of the ten slots:
-//   * a name equal to the default "toonNN.bmp" is accepted as-is (skip);
-//   * otherwise the name is converted to wide and probed as
-//     <model directory>\<name> through the shared texture cache
-//     (LoadTextureShared, 0x407490); on success the SJIS name is stored
-//     into the model's pmdToonFileNames slot;
-//   * on failure the EN/JP "Cannot find ..." box appears and the function
-//     will report failure.
-// Returns 1 when every non-default name resolved.
-// ===========================================================================
 int CollectToonFileNames(HWND hDlg) { // VA 0x0041EA20
     MMDApp* app = g_Block;
     mdl::ModelRecord& model = *app->SelectedModel();
@@ -102,19 +73,15 @@ int CollectToonFileNames(HWND hDlg) { // VA 0x0041EA20
     return allFound;
 }
 
-// The menu resolves the selected model immediately before writing.
-void SaveEnhancedModel(MMDApp* app, const wchar_t* path) { // VA 0x0041EC10
+void SaveEnhancedModel(MMDApp* app, const wchar_t* path) {
+    if (!app || !app->SelectedModel() || !path || !*path)
+        return;
     SavePmdFile(*app->SelectedModel(), path, app->Renderer());
+    // Accepting the save dialog transfers the dirty flag even if the file cannot be opened.
+    app->EnhancedModelDirty() = 0;
+    app->SceneModified() = 1;
 }
 
-// ===========================================================================
-// 0x4A4850 (x64 sub_7FF7CB4F2240) - SetModelColor:
-// set model colour (ground-shadow tint sweep; called from pmm_load_v1/v2
-// and the menu-286 colour picker).  Skips models whose physicsMode byte is
-// 2, then locks the 16-byte-stride secondary vertex buffer (FVF 0x42:
-// position + diffuse) and fills every vertex's colour with opaque
-// ARGB(r, g, b).
-// ===========================================================================
 void SetModelColor(mdl::ModelRecord* modelPtr, int r, int g, int b) {
     mdl::ModelRecord& model = *modelPtr;
     if (model.physicsMode == 2)
