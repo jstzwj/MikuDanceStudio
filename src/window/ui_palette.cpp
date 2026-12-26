@@ -122,7 +122,7 @@ void PaintTimelinePanelBackground(HDC hdc) {
     const COLORREF colC = app->ThemeColorAt(10);
     const COLORREF colD = app->ThemeColorAt(11);
     const BottomPanelLayout panelLayout = ComputeBottomPanelLayout(app);
-    std::int32_t xOff = panelLayout.leading;
+    std::int32_t xOff = app->CameraMode() ? panelLayout.light : panelLayout.morph;
     if (app->CameraMode() != 0) {                                                        // 0x2F8
         if (app->PanelExpanded(UiPanel::Camera) != 0) {                                  // 0x2F9
             FillPanelBottom(hdc, 0x169, bottom - 157, 0x202, bottom - 3, colC, colD, 1); // 0x42D123
@@ -154,7 +154,7 @@ void PaintTimelinePanelBackground(HDC hdc) {
         FillPanelBottom(hdc, 0x254 - xOff, bottom - 157, 0x266 - xOff, bottom - 3, colE, colF,
                         1); // 0x42D213
     }
-    xOff = panelLayout.afterLightOrFace;
+    xOff = panelLayout.selfShadow;
 
     // Block C (0x42D21E..0x42D27E): only when 0x2F8 set; note the swapped
     // colour roles - colour 0xA0628, edge 0xA0604 (push ho=0xA0604 first).
@@ -168,7 +168,7 @@ void PaintTimelinePanelBackground(HDC hdc) {
                             1); // 0x42D279
         }
     }
-    xOff = panelLayout.afterSelfShadow;
+    xOff = panelLayout.accessory;
 
     // Block D (0x42D284..0x42D2E0): only when 0x2F8 set; colours 0xA0610/4.
     if (app->CameraMode() != 0) { // 0x2F8
@@ -184,7 +184,7 @@ void PaintTimelinePanelBackground(HDC hdc) {
     }
 
     // Final offset (0x42D2E6..0x42D2FA): 0x2F8 set -> -180, else +13.
-    const std::int32_t xFinal = panelLayout.final;
+    const std::int32_t xFinal = panelLayout.playback;
 
     // Three closing rows (0x42D2FA..0x42D38E).
     FillPanelBottom(hdc, 0x371 - xFinal, bottom - 157, 0x412 - xFinal, bottom - 0x52,

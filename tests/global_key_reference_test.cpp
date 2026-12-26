@@ -248,13 +248,23 @@ void CompareKeyboardPolling(const OriginalPhysicsModule& image) {
         BYTE down[256]{};
         for (int key : keys)
             down[key] = 0x80;
-        Check(SetKeyboardState(down), "set thread keyboard state");
+        // Check both sides of each poll so a change in Win32 input can be
+        // distinguished from a difference in the two key state machines.
+        const auto verifyInput = [&] {
+            BYTE current[256]{};
+            Check(GetKeyboardState(current), "read back simulated keyboard state");
+            for (int i = 0; i < 256; ++i)
+                Check((current[i] & 0x80) == down[i], "keyboard sample changed during polling");
+        };
         app->MessageSeen() = native->messageSeen = 0;
+        Check(SetKeyboardState(down), "set original input sample");
+        verifyInput();
         poll(native.get());
-        // Each implementation starts from the same thread keyboard state, including
-        // when another window gains focus during a parallel test run.
-        Check(SetKeyboardState(down), "restore input sample for port");
+        verifyInput();
+        Check(SetKeyboardState(down), "set port input sample");
+        verifyInput();
         PollFrameInput(app.get());
+        verifyInput();
         ++frames;
         if (std::memcmp(&app->state.upKeyState, &native->upKeyState, end - start) ||
             app->MessageSeen() != native->messageSeen) {

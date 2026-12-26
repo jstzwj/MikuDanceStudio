@@ -165,10 +165,8 @@ void HandleWindowPaint(MMDApp* app) {
     Lbl(app, kLabelOff, hdc, 12, 244, rc.bottom - 18);
 
     // --- manipulation-mode panel labels ----------------------------------
-    // v9 accumulates the horizontal shift of the right-hand panels exactly
-    // like the original (each active panel reserves its width).
     const BottomPanelLayout panelLayout = ComputeBottomPanelLayout(app);
-    int panelShift = panelLayout.leading;
+    int panelShift = app->CameraMode() ? panelLayout.light : panelLayout.morph;
     if (app->CameraMode() != 0) {
         if (app->PanelExpanded(UiPanel::Camera) != 0) {
             if (en) {
@@ -278,7 +276,7 @@ void HandleWindowPaint(MMDApp* app) {
             Lbl(app, kJpLblSaku, hdc, 12, 599 - panelShift, rc.bottom - 70);
         }
     }
-    panelShift = panelLayout.afterLightOrFace;
+    panelShift = panelLayout.selfShadow;
 
     // self-shadow panel
     if (app->CameraMode() != 0) {
@@ -313,11 +311,10 @@ void HandleWindowPaint(MMDApp* app) {
             }
         }
     }
-    panelShift = panelLayout.afterSelfShadow;
 
     // accessory panel
     if (app->CameraMode() != 0) {
-        panelShift = panelLayout.accessory;
+        panelShift = panelLayout.accessory - 180;
         if (app->PanelExpanded(UiPanel::Accessory) != 0) {
             if (en) {
                 Lbl(app, "accessory manipulation", hdc, 12, 723 - panelShift, rc.bottom - 155);
@@ -366,7 +363,7 @@ void HandleWindowPaint(MMDApp* app) {
             }
         }
     }
-    panelShift = panelLayout.final;
+    panelShift = panelLayout.playback;
 
     // viewpoint cluster
     if (en) {

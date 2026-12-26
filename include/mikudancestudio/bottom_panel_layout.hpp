@@ -6,50 +6,47 @@
 
 namespace mikudancestudio {
 
-// Horizontal-collapse state shared by the bottom-panel background and its
-// GDI labels. The original advances the offset only for collapsed panels.
-struct BottomPanelLayout {
-    int leading;
-    int afterLightOrFace;
-    int afterSelfShadow;
-    int accessory;
-    int final;
+enum class BottomPanelLayer {
+    Paint,
+    Controls
 };
 
-inline BottomPanelLayout ComputeBottomPanelLayout(const MMDApp* app) {
+// X coordinates are relative to the fully expanded panel strip. Hidden controls
+// are positioned as well, so mode switches can show them immediately.
+struct BottomPanelLayout {
+    int light;
+    int selfShadow;
+    int accessory;
+    int morph;
+    int playback;
+};
+
+inline BottomPanelLayout
+ComputeBottomPanelLayout(const MMDApp* app, BottomPanelLayer layer = BottomPanelLayer::Paint) {
     const bool camera = app->CameraMode() != 0;
-    const bool cameraExpanded = app->PanelExpanded(UiPanel::Camera) != 0;
-    const bool lightExpanded = app->PanelExpanded(UiPanel::Light) != 0;
-    const bool accessoryExpanded = app->PanelExpanded(UiPanel::Accessory) != 0;
-    const bool boneExpanded = app->PanelExpanded(UiPanel::Bone) != 0;
-    const bool facialExpanded = app->PanelExpanded(UiPanel::Morph) != 0;
-    const bool shadowExpanded = app->PanelExpanded(UiPanel::SelfShadow) != 0;
-
-    BottomPanelLayout result{};
-    if (camera)
-        result.leading = cameraExpanded ? -18 : 117;
-    else
-        result.leading = boneExpanded ? 35 : 214;
-
-    result.afterLightOrFace = result.leading;
-    if (camera) {
-        if (!lightExpanded)
-            result.afterLightOrFace += 162;
-    } else if (!facialExpanded) {
-        result.afterLightOrFace += 251;
+    const auto collapsed = [&](UiPanel panel) { return !app->PanelExpanded(panel); };
+    BottomPanelLayout layout{};
+    layout.light = camera && collapsed(UiPanel::Camera) ? 117 : -18;
+    layout.selfShadow = layout.light;
+    if (camera && collapsed(UiPanel::Light))
+        layout.selfShadow += 162;
+    layout.accessory = layout.selfShadow;
+    if (camera && collapsed(UiPanel::SelfShadow)) {
+        // MMD shifts controls one pixel farther than their painted backgrounds.
+        layout.accessory += layer == BottomPanelLayer::Controls ? 160 : 159;
     }
-
-    result.afterSelfShadow = result.afterLightOrFace;
-    if (camera && !shadowExpanded)
-        result.afterSelfShadow += 159;
-
-    result.accessory = camera ? result.afterSelfShadow - 180 : result.afterSelfShadow;
-    result.final = result.accessory;
-    if (camera && !accessoryExpanded)
-        result.final += 178;
-    if (!camera)
-        result.final += 13;
-    return result;
+    if (camera) {
+        layout.playback = layout.accessory - 180;
+        if (collapsed(UiPanel::Accessory))
+            layout.playback += 178;
+        layout.morph = layout.playback;
+    } else {
+        layout.morph = collapsed(UiPanel::Bone) ? 214 : 35;
+        layout.playback = layout.morph + 13;
+        if (collapsed(UiPanel::Morph))
+            layout.playback += 251;
+    }
+    return layout;
 }
 
 } // namespace mikudancestudio

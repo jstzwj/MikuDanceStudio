@@ -1,5 +1,6 @@
 #include "original_model.hpp"
 #include "../src/app/pump_input.hpp"
+#include "../src/window/panel_layout.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include "mikudancestudio/screen_vertex.hpp"
 
@@ -1095,6 +1096,79 @@ void CompareMenuCommands(MMDApp& app, MMDApp& native, HMENU menu, WNDPROC origin
     }
 }
 
+void ComparePanelLayout(MMDApp& app, NativeEditor& editor) {
+    auto& native = *editor.app;
+    const HWND window = app.MainWindow();
+    RECT client{};
+    GetClientRect(window, &client);
+    using Layout = void(__thiscall*)(MMDAppState*);
+    const auto resize = editor.binary.Function<Layout>(sizeof(void*) == 8 ? 0x1D250 : 0x43300);
+    const auto sidebar = editor.binary.Function<Layout>(sizeof(void*) == 8 ? 0x1CB40 : 0x42EB0);
+
+    const auto controls = [&] {
+        std::array<RECT, panel::kExpandSelfShadowPanelButton - panel::kUndoButton + 1> rects{};
+        for (int id = panel::kUndoButton; id <= panel::kExpandSelfShadowPanelButton; ++id)
+            Check(GetWindowRect(GetDlgItem(window, id), &rects[id - panel::kUndoButton]),
+                  "read panel geometry");
+        return rects;
+    };
+    const auto compare = [&](bool sidebarOnly) {
+        if (sidebarOnly)
+            RelayoutSidebarControls(&app);
+        else
+            HandleWindowSize(&app);
+        const auto actual = controls();
+        (sidebarOnly ? sidebar : resize)(&native.state);
+        const auto expected = controls();
+        Check(app.SidebarWidth() == native.SidebarWidth() &&
+                  EqualRect(&app.ViewportRect(), &native.ViewportRect()),
+              "sidebar width and fitted viewport");
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            if (EqualRect(&actual[i], &expected[i]))
+                continue;
+            std::fprintf(stderr, "control %d at (%ld,%ld), native (%ld,%ld)\n",
+                         panel::kUndoButton + static_cast<int>(i), actual[i].left, actual[i].top,
+                         expected[i].left, expected[i].top);
+            Check(false, "panel control bounds");
+        }
+    };
+    for (bool camera : {false, true}) {
+        for (int mask = 0; mask < (camera ? 16 : 4); ++mask) {
+            for (auto* side : {&app, &native}) {
+                side->CameraMode() = camera;
+                side->SidebarRatio() = static_cast<float>(245 + mask * 19) / client.right;
+                side->PanelExpanded(UiPanel::Camera) = mask & 1;
+                side->PanelExpanded(UiPanel::Light) = (mask >> 1) & 1;
+                side->PanelExpanded(UiPanel::SelfShadow) = (mask >> 2) & 1;
+                side->PanelExpanded(UiPanel::Accessory) = (mask >> 3) & 1;
+                side->PanelExpanded(UiPanel::Bone) = mask & 1;
+                side->PanelExpanded(UiPanel::Morph) = (mask >> 1) & 1;
+            }
+            compare(false);
+        }
+    }
+    for (int width : {250, 317, 475}) {
+        app.SidebarWidth() = native.SidebarWidth() = width;
+        compare(true);
+    }
+
+    const auto viewport = editor.binary.Function<Layout>(sizeof(void*) == 8 ? 0x1FA90 : 0xCAC0);
+    // Reuse the fixture's hidden control window as the detached viewport.
+    app.FloatingWindow() = native.FloatingWindow() = window;
+    for (int width : {441, 616, 900}) {
+        MoveWindow(window, 0, 0, width, 600, FALSE);
+        LayoutViewportPanels(&app);
+        const auto actual = controls();
+        viewport(&native.state);
+        const auto expected = controls();
+        for (int id = panel::kModelEditToggle; id <= panel::kCoordAxisCheckbox; ++id) {
+            const int index = id - panel::kUndoButton;
+            Check(EqualRect(&actual[index], &expected[index]), "floating viewport control bounds");
+        }
+    }
+    app.FloatingWindow() = native.FloatingWindow() = nullptr;
+}
+
 void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
     auto& app = *fixture.app;
     auto& native = *editor.app;
@@ -1318,6 +1392,7 @@ void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
     }
     CompareControlDrawing(fixture, editor, original);
     CompareMenuCommands(app, native, panelState.menu, original);
+    ComparePanelLayout(app, editor);
     CompareWindowSettings(fixture, editor, original);
 }
 

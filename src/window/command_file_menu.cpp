@@ -19,6 +19,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "panel_layout.hpp"
 
 #include "dialog_scaffold.hpp"
 #include "frame_clipboard.hpp"
@@ -175,8 +176,6 @@ static const wchar_t kAccTypeGravityJp[] = L"\x91CD\x529B";                // gr
 // so the canvas "too big" MessageBox caption is EMPTY (the original pushes
 // this address directly as lpCaption).
 static const char kEmptyCaption[] = "";
-
-void LayoutViewportPanels(MMDApp* app);
 
 namespace {
 

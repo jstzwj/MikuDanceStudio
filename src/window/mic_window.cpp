@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikudancestudio/panel_controls.hpp"
+#include "panel_layout.hpp"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
 
@@ -13,7 +14,6 @@
 
 namespace mikudancestudio {
 
-void LayoutViewportPanels(MMDApp* app);
 void DisablePlaybackMenus(HWND hwnd);
 void RestorePlaybackMenus(MMDApp* app);
 
