@@ -100,17 +100,17 @@ struct OriginalModelCalls {
     mdl::ModelRecord* model;
     D3DRenderer* renderer;
 
-    void Seek(int frame) {
+    void Seek(int frame, int mode = 0) {
         using Apply = void(__thiscall*)(mdl::ModelRecord*, int, int);
-        module.Function<Apply>(sizeof(void*) == 8 ? 0xCBD90 : 0xB4260)(model, frame, 0);
+        module.Function<Apply>(sizeof(void*) == 8 ? 0xCBD90 : 0xB4260)(model, frame, mode);
     }
     void Morph() {
         using Apply = void(__thiscall*)(mdl::ModelRecord*);
         module.Function<Apply>(sizeof(void*) == 8 ? 0xBD780 : 0x970B0)(model);
     }
-    void Pose(int pass, mdl::ModelRecord** models) {
+    void Pose(int pass, mdl::ModelRecord** models, int mode = 0) {
         using Apply = void(__thiscall*)(mdl::ModelRecord*, int, mdl::ModelRecord**, int);
-        module.Function<Apply>(sizeof(void*) == 8 ? 0xB9F70 : 0xA9220)(model, pass, models, 0);
+        module.Function<Apply>(sizeof(void*) == 8 ? 0xB9F70 : 0xA9220)(model, pass, models, mode);
     }
 
     void Skin(MMDApp& app, const D3DXMATRIX& world) {

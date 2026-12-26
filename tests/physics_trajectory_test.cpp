@@ -1,4 +1,5 @@
-#include "original_model.hpp"
+#include <omp.h>
+#include "scene_render_fixture.hpp"
 #include "physics_tolerance.hpp"
 #include "../src/window/window_commands.hpp"
 #include "mikudancestudio/menu_commands.h"
@@ -9,6 +10,7 @@
 #include "BulletDynamics/ConstraintSolver/btSequentialImpulseConstraintSolver.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdlib>
 #include <functional>
 #include <intrin.h>
@@ -950,18 +952,14 @@ struct WorldStageProbe {
 };
 #endif
 
-struct ReferenceScene : OriginalModelScene {
+struct ReferenceScene : OriginalModel {
     using ModelCall = void(__thiscall*)(mdl::ModelRecord*);
-    using PoseCall = void(__thiscall*)(mdl::ModelRecord*, int, mdl::ModelRecord**, int);
-    using SeekCall = void(__thiscall*)(mdl::ModelRecord*, std::uint32_t, int);
     static constexpr bool x64 = sizeof(void*) == 8;
 
     ReferenceScene(OriginalPhysicsModule& binary, Fixture& port, const std::filesystem::path& path)
-        : OriginalModelScene(binary, port, path, 1, true) {}
+        : OriginalModel(binary, port, path, 1, true) {}
 
-    void Seek(int frame, int mode) {
-        module.Function<SeekCall>(x64 ? 0xCBD90 : 0xB4260)(model.get(), frame, mode);
-    }
+    void Seek(int frame, int mode) { Calls().Seek(frame, mode); }
     void Mode(int mode) {
         using SetMode = void(__thiscall*)(mdl::ModelRecord*, int);
         module.Function<SetMode>(x64 ? 0xC2EE0 : 0xB2210)(model.get(), mode);
@@ -1057,8 +1055,8 @@ struct ReferenceScene : OriginalModelScene {
         mdl::ModelRecord* models[kModelSlotCount]{};
         models[0] = model.get();
         auto pose = [&](int after, int source) {
-            module.Function<ModelCall>(x64 ? 0xBD780 : 0x970B0)(model.get());
-            module.Function<PoseCall>(x64 ? 0xB9F70 : 0xA9220)(model.get(), after, models, source);
+            Calls().Morph();
+            Calls().Pose(after, models, source);
             if (observe)
                 observe(after ? "pose1" : "pose0");
         };
@@ -1096,8 +1094,128 @@ struct ReferenceScene : OriginalModelScene {
     }
 };
 
+void ConfigurePlayback(MMDApp& app) {
+    app.CameraMode() = 0;
+    app.PlaybackActive() = 1;
+    app.state.messageSeen = 1;
+    app.PhysicsResetPending() = 0;
+    app.GravityMagnitude() = 9.8f;
+    app.GravityDirection()[0] = app.GravityDirection()[2] = 0;
+    app.GravityDirection()[1] = -1;
+}
+
+float CompareDeformedBuffer(const std::vector<unsigned char>& actual,
+                            const std::vector<unsigned char>& expected, std::size_t stride,
+                            std::size_t motionBytes) {
+    Check(!actual.empty() && actual.size() == expected.size() && actual.size() % stride == 0,
+          "skin buffer size");
+    float maximum = 0;
+    for (std::size_t vertex = 0; vertex < actual.size(); vertex += stride) {
+        const auto* a = actual.data() + vertex;
+        const auto* b = expected.data() + vertex;
+        for (std::size_t offset = 0; offset < motionBytes; offset += sizeof(float)) {
+            float x, y;
+            std::memcpy(&x, a + offset, sizeof(x));
+            std::memcpy(&y, b + offset, sizeof(y));
+            const float delta = std::abs(x - y);
+            Check(delta <= TrajectoryComparison::rawTolerance, "deformed position or normal");
+            maximum = std::max(maximum, delta);
+        }
+        Check(std::memcmp(a + motionBytes, b + motionBytes, stride - motionBytes) == 0,
+              "deformed UV or outline color");
+    }
+    return maximum;
+}
+
+void CheckDeformationPipeline(OriginalPhysicsModule& binary) {
+    Fixture fixture(true);
+    Check(fixture.ready, "D3D9 fixture unavailable");
+    const auto path = fixture.directory / L"deformation.pmx";
+    WriteComplexModel(path, true, true);
+    auto& port = fixture.LoadModelFile(path, 0, 0);
+    ReferenceScene ref(binary, fixture, path);
+    auto& native = *ref.model;
+    auto& app = *fixture.app;
+    ConfigurePlayback(app);
+    app.CameraFov() = 30;
+    app.CameraDistance() = -45;
+    D3DXMATRIX world;
+    D3DXMatrixIdentity(&world);
+    omp_set_num_threads(1);
+
+    for (auto* model : {&port, &native}) {
+        Check(model->vertexCount == 3 && model->boneCount == 7 && model->morphCount == 4 &&
+                  model->pmxAdditionalUvCount == 1,
+              "deformation fixture layout");
+        SeedMotion(*model);
+        // Keep the leg IK on two vertices and skin the morphed vertex to both dynamic bones.
+        auto& vertex = model->pmxVertices[1];
+        vertex.bone[0] = 5;
+        vertex.bone[1] = 6;
+    }
+    struct Frame {
+        int cursor;
+        int mode;
+        bool settle;
+        float group;
+        float uv;
+    };
+    constexpr Frame frames[] = {
+        {0, 0, false, 0.f, 0.f},      {24, 0, false, .625f, -.375f},
+        {48, 1, true, .75f, .5f},    {49, 1, false, -.375f, .25f},
+        {12, 1, true, .125f, -.5f},  {0, 0, false, 0.f, 0.f},
+    };
+    TrajectoryComparison comparison;
+    int previousMode = -1;
+    for (const auto& frame : frames) {
+        if (frame.mode != previousMode) {
+            CmdViewMenu(&app, fixture.window,
+                        frame.mode ? MDS_CMD_PHYSICS_ALWAYS : MDS_CMD_PHYSICS_DISABLED);
+            ref.Mode(frame.mode);
+            previousMode = frame.mode;
+        }
+        SeekModelFrame(port, frame.cursor, frame.mode);
+        ref.Seek(frame.cursor, frame.mode);
+        for (auto* model : {&port, &native}) {
+            model->morphs[2].value = frame.group;
+            model->morphs[3].value = frame.uv;
+        }
+        app.PhysicsResetPending() = frame.settle;
+        app.state.physicsBodiesMoved = 0;
+        g_CatchupDtBudget = kStep;
+        PhysicsFrame(&app, 0);
+        ref.Frame(frame.mode, frame.settle, false);
+
+        UpdateModelVertexBuffers(&app, &port, &world._11);
+        ref.Skin(app, world);
+        const auto main = Buffer(port.vertexBuffer);
+        const auto edges = Buffer(port.vertexBuffer2);
+        const auto nativeMain = Buffer(native.vertexBuffer);
+        const auto nativeEdges = Buffer(native.vertexBuffer2);
+        ref.CompareFrame(comparison, port, Capture(port), frame.cursor);
+        Check(comparison.Passed(), "deformation physics pose");
+        const float vertexDelta =
+            CompareDeformedBuffer(main, nativeMain, sizeof(mdl::SkinnedVertex<1>),
+                                  offsetof(mdl::SkinnedVertexBase, uv));
+        const float edgeDelta = CompareDeformedBuffer(edges, nativeEdges, sizeof(mdl::EdgeVertex),
+                                                       offsetof(mdl::EdgeVertex, diffuse));
+        if (frame.mode == 0) {
+            SameRenderModel(port, native);
+            Check(main == nativeMain && edges == nativeEdges, "deformation without physics");
+        } else {
+            // Replay just the skinning pass with identical bone matrices on both sides.
+            OriginalModelCalls{binary, &port, app.Renderer()}.Skin(app, world);
+            Check(main == Buffer(port.vertexBuffer) && edges == Buffer(port.vertexBuffer2),
+                  "skinning the same simulated pose");
+        }
+        std::printf("deformation frame=%d mode=%d reset=%d max vertex=%g outline=%g\n",
+                    frame.cursor, frame.mode, frame.settle, vertexDelta, edgeDelta);
+    }
+}
+
 void CheckSynchronization(const std::filesystem::path& original) {
     OriginalPhysicsModule binary(original);
+    CheckDeformationPipeline(binary);
     Fixture fixture(true);
     Check(fixture.ready, "D3D9 fixture unavailable");
     const auto path = fixture.directory / L"sync.pmx";
@@ -1207,13 +1325,7 @@ std::vector<Sample> Run(const std::filesystem::path& externalModel,
     Check(model.rigidCount > 0 && model.jointCount > 0 && model.ikChainCount > 0,
           "physics PMX must contain rigid bodies, joints and IK");
     auto& app = *f.app;
-    app.CameraMode() = 0;
-    app.PlaybackActive() = 1;
-    app.state.messageSeen = 1;
-    app.PhysicsResetPending() = 0;
-    app.GravityMagnitude() = 9.8f;
-    app.GravityDirection()[0] = app.GravityDirection()[2] = 0;
-    app.GravityDirection()[1] = -1;
+    ConfigurePlayback(app);
     SeedMotion(model);
     std::vector<Sample> trajectory;
     TrajectoryComparison comparison;

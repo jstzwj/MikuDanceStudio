@@ -7,6 +7,7 @@
 #include "mikudancestudio/physics_world.hpp"
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "../src/model/model_pose.hpp"
 #include "../src/physics/physics_step.hpp"
 #include "../src/window/window_commands.hpp"
 
@@ -401,8 +402,21 @@ bool CheckPoseOrder() {
         return false;
     bones[0].trans[0] = 4;
     EvaluateModelPoses(*app, true, 0);
-    return Check(bones[0].physicsOffset[0] == 4 && bones[1].physicsOffset[0] == 0,
-                 "both pose passes resolve duplicate orders the same way");
+    if (!Check(bones[0].physicsOffset[0] == 4 && bones[1].physicsOffset[0] == 0,
+               "both pose passes resolve duplicate orders the same way"))
+        return false;
+
+    app->CameraParentModel() = 3;
+    EvaluateCameraParentPose(*app);
+    if (!Check(bones[0].physicsOffset[0] == 4 && bones[1].physicsOffset[0] == 2,
+               "camera follow evaluates the parent slot even with duplicate orders"))
+        return false;
+    bones[1].trans[0] = 9;
+    for (int parent : {-1, kModelSlotCount}) {
+        app->CameraParentModel() = parent;
+        EvaluateCameraParentPose(*app);
+    }
+    return Check(bones[1].physicsOffset[0] == 2, "detached camera leaves the pose alone");
 }
 
 bool CheckRigidSynchronization() {

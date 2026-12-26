@@ -10,6 +10,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../model/model_pose.hpp"
 #include "../app/keyframe_time.hpp"
 #include "edit_history.hpp"
 #include "editor_state.hpp"
@@ -66,14 +67,7 @@ void RefreshFrameContext(MMDApp* app) {
         app->ViewOffsetX() = 0.0f;
         app->ViewOffsetY() = 0.0f;
         RefreshGlobalTracks(app);
-        const std::int32_t selected = app->CameraParentModel();
-        if (selected >= 0) {
-            mdl::ModelRecord* model = app->ModelSlot(selected);
-            if (model != nullptr) {
-                ModelApplyMorphs(model);
-                SetPhysicsMode(model, 0, app->ModelSlots(), app->PlaybackPhysicsMode());
-            }
-        }
+        EvaluateCameraParentPose(*app);
         PostModelReload(app);
         return;
     }

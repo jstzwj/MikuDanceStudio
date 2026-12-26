@@ -13,6 +13,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../model/bone_rotation.hpp"
+#include "../model/model_pose.hpp"
 #include "physics_step.hpp"
 
 namespace mikudancestudio {
@@ -282,10 +283,8 @@ void EvaluateModelPoses(MMDApp& app, bool afterPhysics, int mode, int skipSlot) 
             auto* model = models[slot];
             if (!model || model->comboSelIndex2 != order)
                 continue;
-            if (slot != skipSlot) {
-                ModelApplyMorphs(model);
-                SetPhysicsMode(model, afterPhysics, models, mode);
-            }
+            if (slot != skipSlot)
+                EvaluateModelPose(app, *model, afterPhysics, mode);
             break;
         }
     }

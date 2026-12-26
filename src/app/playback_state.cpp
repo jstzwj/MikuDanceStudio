@@ -17,6 +17,7 @@
 #include "../window/window_timers.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../model/model_pose.hpp"
 #include "../window/edit_history.hpp"
 #include "../window/editor_state.hpp"
 
@@ -283,13 +284,8 @@ void StopPlayback(MMDApp* app) {
 
     const bool follow = !app->CameraMode() && app->state.followCameraEnabled;
     if (app->CameraMode() || follow) {
-        const int parent = app->CameraParentModel();
-        if (follow && parent >= 0 && parent < kModelSlotCount) {
-            if (auto* model = app->ModelSlot(parent)) {
-                ModelApplyMorphs(model);
-                SetPhysicsMode(model, 0, app->ModelSlots(), app->PlaybackPhysicsMode());
-            }
-        }
+        if (follow)
+            EvaluateCameraParentPose(*app);
         app->ViewOffsetX() = app->ViewOffsetY() = 0;
         ReloadModels(app);
         RefreshLightPanel(app);
