@@ -1,39 +1,11 @@
 """Compare motion exports across architectures, then load each set in the other build."""
 
 import argparse
-import json
 from pathlib import Path
 import subprocess
 import tempfile
 
-
-def native_command(build, config, arch):
-    query = ["ctest", "--test-dir", str(build), "-C", config, "-R", "^motion_file_native$",
-             "--show-only=json-v1"]
-    tests = json.loads(subprocess.check_output(query))["tests"]
-    if len(tests) != 1 or "command" not in tests[0]:
-        raise RuntimeError(f"{build} needs motion_file_native and its original MMD executable")
-    # CTest supplies the fixed-address launcher for the 32-bit reference.
-    command = tests[0]["command"]
-    runner = Path(command[command.index("--original") - 1])
-    with runner.open("rb") as image:
-        image.seek(0x3C)
-        image.seek(int.from_bytes(image.read(4), "little"))
-        if image.read(4) != b"PE\0\0" or image.read(2) != {"x64": b"\x64\x86", "x86": b"\x4c\x01"}[arch]:
-            raise RuntimeError(f"{runner} is not the expected {arch} executable")
-    return command
-
-
-def compare(left, right):
-    data = left.read_bytes()
-    other = right.read_bytes()
-    if not data:
-        raise RuntimeError(f"{left.name} is empty")
-    if data != other:
-        offset = next((i for i, (a, b) in enumerate(zip(data, other)) if a != b),
-                      min(len(data), len(other)))
-        raise RuntimeError(f"{left.name} differs at byte {offset} ({len(data)} vs {len(other)} bytes)")
-    print(f"{left.name} matches ({len(data)} bytes)", flush=True)
+from native_comparison import compare, native_command
 
 
 def main():

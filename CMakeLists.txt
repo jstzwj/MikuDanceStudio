@@ -573,7 +573,7 @@ if(BUILD_TESTING)
         set_tests_properties(model_playback_native PROPERTIES TIMEOUT 60)
         add_test(NAME enhanced_model_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:enhanced_model_reference_test> $<TARGET_FILE:MikuDanceStudio> --original ${MDS_ORIGINAL_MMD_EXE})
-        set_tests_properties(enhanced_model_native PROPERTIES TIMEOUT 90)
+        set_tests_properties(enhanced_model_native PROPERTIES TIMEOUT 180)
         add_test(NAME motion_file_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:motion_file_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(motion_file_native PROPERTIES TIMEOUT 60)

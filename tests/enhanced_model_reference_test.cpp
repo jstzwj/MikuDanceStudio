@@ -1,5 +1,6 @@
 #include "original_model.hpp"
 #include "btBulletDynamicsCommon.h"
+#include <algorithm>
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 
@@ -72,16 +73,19 @@ struct Editors {
         }
     }
 
-    ~Editors() {
-        *global = previous;
-        fixture.renderer->ClearTextureCache();
-        for (auto& entry : original.renderer->resourcePool) {
+    void ReleaseTextures(D3DRenderer& renderer) {
+        for (auto& entry : renderer.resourcePool) {
             if (entry.texture)
                 entry.texture->Release();
             if (entry.path)
                 binary.Function<void(__cdecl*)(void*)>(x64 ? 0x11A39C : 0x104E31)(entry.path);
             entry = {};
         }
+    }
+    ~Editors() {
+        *global = previous;
+        fixture.renderer->ClearTextureCache();
+        ReleaseTextures(*original.renderer);
     }
 
     void Command(bool reference, int command) {
@@ -521,12 +525,16 @@ void TestPhysicsCommit(Editors& editors) {
                 d.Edit(718, "3.5");
                 d.Click(801);
                 Check(d.Row(741) == 1 && d.Row(742) == 2, "reopen compacted endpoints");
+                Check(Text(d.dialog, 753) == "0.38",
+                      "round angular spring to two decimals on reopen");
                 d.Edit(746, "-1");
             }
             d.Close(IDOK);
             Check(messages.size() == 1, "physics edit save reminder");
         }
         ComparePhysics(port, original);
+        Check(port.jointCount == 1 && port.jointTable[0].springs[5] == (pass == 0 ? 0.375f : 0.38f),
+              "second commit reads displayed spring");
         Check(port.rigidCount == 3 && port.rigidTable[1].noCollapse == 0x7f7d &&
                   port.jointCount == 1 && port.jointTable[0].rigidA == 1 &&
                   port.jointTable[0].rigidB == 2,
@@ -583,12 +591,82 @@ void TestPmxOwnership(Editors& editors) {
           "clear PMX physics and retain other model");
     app.SetSelectedModelSlot(0);
 }
+
+using Path = std::filesystem::path;
+
+std::string PmdBytes(const Path& path) {
+    std::ifstream input(path, std::ios::binary);
+    std::string bytes(std::istreambuf_iterator<char>(input), {});
+    Check(bytes.size() > 1000 && bytes.substr(0, 3) == "Pmd", "enhanced PMD output");
+    return bytes;
+}
+
+void ReadEnhancedPair(Editors& editors, const Path& directory) {
+    auto& f = editors.fixture;
+    auto& loaded = f.LoadModelFile(directory / L"original.pmd", 1, 2);
+    OriginalModelScene original(editors.binary, f, directory / L"port.pmd", 1, true);
+    ComparePhysics(loaded, *original.model);
+    for (const auto* model : {&loaded, original.model.get()}) {
+        Check(!std::strcmp(model->nameEn, "1234567890123456789") &&
+                  !std::strcmp(model->commentEn, "line1\nline2") &&
+                  !std::strcmp(model->boneTable[0].nameEn, "final") &&
+                  !std::strcmp(model->displayBones[0].nameEn, "final"),
+              "reload English model, bone and frame names");
+        Check(!std::strcmp(model->pmdToonFileNames[9], "custom.bmp"),
+              "reload custom toon filename");
+        Check(model->rigidCount == 3 && !std::strcmp(model->rigidTable[1].name, "link") &&
+                  model->rigidTable[1].boneIndex == 1 &&
+                  model->rigidTable[1].noCollapse == 0x7f7d && model->rigidTable[1].mass == 3.5f &&
+                  model->rigidTable[1].mode == 2 && model->rigidTable[1].friction == 0.625f &&
+                  model->jointCount == 1 && model->jointTable[0].rigidA == 1 &&
+                  model->jointTable[0].rigidB == 2 && model->jointTable[0].position[2] == -1 &&
+                  model->jointTable[0].springs[5] == 0.38f,
+              "reload edited rigid body and joint");
+    }
+    editors.ReleaseTextures(*original.renderer);
+}
+
+void TestSaveReload(Editors& editors, const Path& directory) {
+    auto& port = editors.App(false);
+    auto& original = editors.App(true);
+    const auto nativeFile = directory / L"original.pmd";
+    const auto portFile = directory / L"port.pmd";
+    for (auto* app : {&port, &original}) {
+        auto& model = *app->SelectedModel();
+        auto& material = model.materials[0];
+        swprintf_s(material.texturePath, L"%lsmy_diff.png", model.modelDirectory);
+        swprintf_s(material.spherePath, L"%lsmap.sph", model.modelDirectory);
+    }
+    using Save = int(__thiscall*)(mdl::ModelRecord*, const wchar_t*, D3DRenderer*);
+    Check(editors.binary.Function<Save>(x64 ? 0xB59B0 : 0x90230)(
+              original.SelectedModel(), nativeFile.c_str(), original.Renderer()) == 0,
+          "save original PMD");
+    port.EnhancedModelDirty() = 1;
+    port.SceneModified() = 0;
+    SaveEnhancedModel(&port, portFile.c_str());
+    Check(!port.EnhancedModelDirty() && port.SceneModified() &&
+              portFile == port.SelectedModel()->path,
+          "enhanced save state");
+    const auto actual = PmdBytes(portFile);
+    const auto expected = PmdBytes(nativeFile);
+    if (actual != expected) {
+        const auto mismatch =
+            std::mismatch(actual.begin(), actual.end(), expected.begin(), expected.end());
+        std::fprintf(stderr, "PMD mismatch at %zu of %zu / %zu bytes\n",
+                     static_cast<std::size_t>(mismatch.first - actual.begin()), actual.size(),
+                     expected.size());
+    }
+    Check(actual == expected, "edited PMD bytes match MMD");
+    ReadEnhancedPair(editors, directory);
+    std::printf("Edited PMD matches MMD (%zu bytes), both readers passed\n", actual.size());
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     try {
-        Check(argc == 4 && !std::wcscmp(argv[2], L"--original"),
+        Check((argc == 4 || argc == 6) && !std::wcscmp(argv[2], L"--original"),
               "expected resources and original MMD path");
         const auto resources = LoadLibraryExW(
             argv[1], nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
@@ -600,12 +678,24 @@ int wmain(int argc, wchar_t** argv) {
         Check(f.ready, "create enhanced model fixture");
         f.LoadModel(0, 1);
         Editors editors(f, image, resources);
+        auto directory = f.directory;
+        if (argc == 6) {
+            directory = std::filesystem::absolute(argv[5]);
+            if (!std::wcscmp(argv[4], L"--peer")) {
+                ReadEnhancedPair(editors, directory);
+                return 0;
+            }
+            Check(!std::wcscmp(argv[4], L"--export"), "expected --peer or --export");
+            std::filesystem::create_directories(directory);
+            WriteBitmap(directory / L"custom.bmp", 0xff112233);
+        }
         TestNames(editors);
         TestToon(editors);
         TestBodies(editors);
         TestJoints(editors);
         TestPhysicsCommit(editors);
         TestPmxOwnership(editors);
+        TestSaveReload(editors, directory);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
