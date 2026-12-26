@@ -7,7 +7,7 @@
 #include <cstdint>
 
 #include "../render/background_quad.hpp"
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -143,12 +143,8 @@ void RefreshMainWindowViewport(MMDApp* app) {
     viewport.MaxZ = 1.0f;
     device->SetViewport(&viewport); // 0x42C9E5
 
-    const float aspect = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
-    wrapper->aspectRatio = aspect;
-    d3dx::D3DXMATRIXF projection{};
-    const float fovRadians = s.CameraFov() * 0.01745329238474369f;
-    d3dx::Api::perspectiveFovLH(&projection, fovRadians, aspect, 1.0f, 100000.0f);
-    device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
+    wrapper->aspectRatio = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
+    ApplyCameraProjection(s);
 
     RefreshViewportOverlays(s);
 }
@@ -221,12 +217,8 @@ void RefreshSeparateWindowViewport(MMDApp* app) { // 0x4290F0..0x42976B
     viewport.MaxZ = 1.0f;
     device->SetViewport(&viewport);
 
-    const float aspect = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
-    wrapper->aspectRatio = aspect;
-    d3dx::D3DXMATRIXF projection{};
-    d3dx::Api::perspectiveFovLH(&projection, s.CameraFov() * 0.01745329238474369f, aspect, 1.0f,
-                         100000.0f);
-    device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&projection));
+    wrapper->aspectRatio = static_cast<float>(renderWidth) / static_cast<float>(renderHeight);
+    ApplyCameraProjection(s);
     RefreshViewportOverlays(s);
 }
 

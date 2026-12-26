@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -60,13 +60,7 @@ void HandleLightSlider(MMDApp& app, const panel::SliderBinding& binding, int pos
 } // namespace
 
 void ApplyPanelFov(MMDApp& app) {
-    auto& renderer = *app.Renderer();
-    constexpr float radiansPerDegree = 0.01745329238474369f;
-    d3dx::D3DXMATRIXF projection;
-    d3dx::Api::perspectiveFovLH(&projection, app.CameraFov() * radiansPerDegree,
-                                renderer.aspectRatio, 1.0f, 100000.0f);
-    renderer.device->SetTransform(D3DTS_PROJECTION,
-                                  reinterpret_cast<const D3DMATRIX*>(&projection));
+    ApplyCameraProjection(app);
     SelectTimelineTrack(GlobalTimelineTrack::Camera);
 }
 

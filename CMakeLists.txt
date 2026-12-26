@@ -100,6 +100,7 @@ add_library(mikudancestudio_core STATIC
     src/render/capture.cpp
     src/render/capture_downsample.cpp
     src/app/image_capture.cpp
+    src/render/camera.cpp
     src/render/debug_geometry.cpp
     src/render/accessory.cpp
     src/render/model_renderers.cpp

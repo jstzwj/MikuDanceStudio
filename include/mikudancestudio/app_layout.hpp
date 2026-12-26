@@ -581,14 +581,7 @@ struct MMDAppState {
     unsigned char playbackAlwaysOnOffMode;
     RawPad<2> pad323;
     std::int32_t savedPlaybackPhysicsMode;
-#if defined(_M_X64)
-    // the x64 blob carries the full 64-byte view-rotation matrix
-    // (0xA1680..0xA16BF); the port works on the AppRuntimeState on both builds
-    RawPad<64> pad324;
-#else
-    // +0xA0674 view-rotation matrix (D3DMATRIX)
     float reservedViewRotationTransform[16];
-#endif
     // Mouse-move filters for the viewport margins (+0xA06B4..0xA06B6).
     unsigned char ignoreMouseMovesBelowViewport;
     unsigned char ignoreMouseMovesOverViewControls;

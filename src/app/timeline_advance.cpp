@@ -7,7 +7,7 @@
 #include <cstring>
 
 #include "mikudancestudio/accessory_layout.hpp"
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -64,18 +64,6 @@ float CameraEase(const mdl::CameraKey& key, int ch, float t) {
 #endif
 }
 
-void ApplyProjection(MMDApp& app) {
-    auto* renderer = app.Renderer();
-    if (!renderer || !renderer->device)
-        return;
-    constexpr double radians = 0.01745329238474369;
-    d3dx::D3DXMATRIXF projection{};
-    d3dx::Api::perspectiveFovLH(&projection, static_cast<float>(app.CameraFov() * radians),
-                                renderer->aspectRatio, 1.0f, 100000.0f);
-    renderer->device->SetTransform(D3DTS_PROJECTION,
-                                   reinterpret_cast<const D3DMATRIX*>(&projection));
-}
-
 template <class Real>
 void InterpolateCamera(MMDApp& app, const mdl::CameraKey& left, const mdl::CameraKey& right,
                        float t) {
@@ -117,7 +105,7 @@ void ApplyCamera(MMDApp& app, const mdl::CameraKey& key, FrameTime frame, bool s
         RefillBoneRegisterCombo(&app, left.parentModel);
     app.CameraParentModel() = left.parentModel;
     app.CameraParentBone() = left.parentBone;
-    ApplyProjection(app);
+    ApplyCameraProjection(app);
 }
 
 void ApplyLight(MMDApp& app, const mdl::LightKey& key, FrameTime frame) {

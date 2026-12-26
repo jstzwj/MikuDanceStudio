@@ -1,3 +1,4 @@
+#include "d3d9_adapter_fixture.hpp"
 #include "d3d9_device_fixture.hpp"
 #include "../src/render/device_lifecycle.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -58,7 +59,7 @@ struct Attempt {
     bool usesRendererParameters;
 };
 
-struct Adapter : IDirect3D9 {
+struct Adapter : TestAdapter {
     D3DRenderer* renderer;
     Device device;
     size_t successOn;
@@ -108,32 +109,7 @@ struct Adapter : IDirect3D9 {
         ++releases;
         return 0;
     }
-    ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
-    HRESULT STDMETHODCALLTYPE RegisterSoftwareDevice(void*) override { return E_NOTIMPL; }
-    UINT STDMETHODCALLTYPE GetAdapterCount() override { return 1; }
-    HRESULT STDMETHODCALLTYPE GetAdapterIdentifier(UINT, DWORD, D3DADAPTER_IDENTIFIER9*) override {
-        return E_NOTIMPL;
-    }
-    UINT STDMETHODCALLTYPE GetAdapterModeCount(UINT, D3DFORMAT) override { return 0; }
-    HRESULT STDMETHODCALLTYPE EnumAdapterModes(UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*) override {
-        return E_NOTIMPL;
-    }
-    HRESULT STDMETHODCALLTYPE GetAdapterDisplayMode(UINT, D3DDISPLAYMODE*) override {
-        return E_NOTIMPL;
-    }
-    HRESULT STDMETHODCALLTYPE CheckDeviceFormat(UINT, D3DDEVTYPE, D3DFORMAT, DWORD, D3DRESOURCETYPE,
-                                                D3DFORMAT) override {
-        return E_NOTIMPL;
-    }
-    HRESULT STDMETHODCALLTYPE CheckDeviceFormatConversion(UINT, D3DDEVTYPE, D3DFORMAT,
-                                                          D3DFORMAT) override {
-        return E_NOTIMPL;
-    }
-    HRESULT STDMETHODCALLTYPE GetDeviceCaps(UINT, D3DDEVTYPE, D3DCAPS9*) override {
-        return E_NOTIMPL;
-    }
-    HMONITOR STDMETHODCALLTYPE GetAdapterMonitor(UINT) override { return nullptr; }
+
 };
 
 Adapter* adapter;

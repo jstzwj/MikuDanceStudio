@@ -603,6 +603,7 @@ MIKUDANCESTUDIO_APP_OFF64(accessoryEditDialogOpen, 661101);
 MIKUDANCESTUDIO_APP_OFF64(reservedSelectNavRecords, 661104);
 MIKUDANCESTUDIO_APP_OFF64(physicsBodiesMoved, 661112);
 MIKUDANCESTUDIO_APP_OFF64(savedPlaybackPhysicsMode, 661116);
+MIKUDANCESTUDIO_APP_OFF64(reservedViewRotationTransform, 661120);
 MIKUDANCESTUDIO_APP_OFF64(ignoreMouseMovesBelowViewport, 661184);
 MIKUDANCESTUDIO_APP_OFF64(ignoreMouseMovesOverViewControls, 661185);
 MIKUDANCESTUDIO_APP_OFF64(ignoreMouseMovesOutsideViewportWidth, 661186);

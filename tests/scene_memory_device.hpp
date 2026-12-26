@@ -4,6 +4,7 @@
 // device. Texture creation deliberately fails; this never validates rendering.
 #include "d3d9_device_fixture.hpp"
 #include <algorithm>
+#include "d3d9_adapter_fixture.hpp"
 #include <vector>
 
 template <class Interface, class Descriptor> class SceneMemoryBuffer final : public Interface {
@@ -85,11 +86,35 @@ public:
 
 class SceneMemoryDevice final : public SnapshotDeviceFixture {
     ULONG references_ = 1;
+    // D3DX queries the adapter identity even for a mesh stored entirely in CPU buffers.
+    struct MemoryAdapter : TestAdapter {
+        HRESULT STDMETHODCALLTYPE GetAdapterIdentifier(UINT adapter, DWORD,
+                                                       D3DADAPTER_IDENTIFIER9* info) override {
+            if (adapter || !info)
+                return D3DERR_INVALIDCALL;
+            *info = {};
+            return S_OK;
+        }
+    } fallback_;
     IDirect3D9* d3d_;
-    D3DMATRIX world_{};
+    D3DMATRIX world_{}, view_{}, projection_{};
+
+    D3DMATRIX* Transform(D3DTRANSFORMSTATETYPE state) {
+        switch (state) {
+        case D3DTS_WORLD:
+            return &world_;
+        case D3DTS_VIEW:
+            return &view_;
+        case D3DTS_PROJECTION:
+            return &projection_;
+        default:
+            return nullptr;
+        }
+    }
 
 public:
-    explicit SceneMemoryDevice(IDirect3D9* d3d = nullptr) : SnapshotDeviceFixture(nullptr), d3d_(d3d) {
+    explicit SceneMemoryDevice(IDirect3D9* d3d = nullptr)
+        : SnapshotDeviceFixture(nullptr), d3d_(d3d && !d3d->GetAdapterCount() ? &fallback_ : d3d) {
         if (d3d_)
             d3d_->AddRef();
     }
@@ -138,22 +163,23 @@ public:
                                            const D3DMATRIX* matrix) override {
         if (!matrix)
             return D3DERR_INVALIDCALL;
-        if (state == D3DTS_WORLD)
-            world_ = *matrix;
+        if (auto* value = Transform(state))
+            *value = *matrix;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetTransform(D3DTRANSFORMSTATETYPE state,
                                            D3DMATRIX* matrix) override {
-        if (!matrix || state != D3DTS_WORLD)
+        auto* value = Transform(state);
+        if (!matrix || !value)
             return D3DERR_INVALIDCALL;
-        *matrix = world_;
+        *matrix = *value;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetLight(DWORD, const D3DLIGHT9*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE LightEnable(DWORD, BOOL) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9*) override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(const D3DVERTEXELEMENT9* elements,
-                                                      IDirect3DVertexDeclaration9** result) override {
+    HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(
+        const D3DVERTEXELEMENT9* elements, IDirect3DVertexDeclaration9** result) override {
         if (!elements || !result)
             return D3DERR_INVALIDCALL;
         for (UINT i = 0; i <= MAXD3DDECLLENGTH; ++i) {

@@ -1,5 +1,5 @@
 #include <omp.h>
-#include "scene_render_fixture.hpp"
+#include "original_camera.hpp"
 #include "animated_scene_fixture.hpp"
 
 namespace {
@@ -115,7 +115,10 @@ std::vector<DWORD> Draw(Fixture& f, RenderTarget* target, OriginalPhysicsModule*
     auto& app = *f.app;
     if (target)
         InitRenderStates(&app);
-    SetupFrameWorldTransform(&app);
+    if (native)
+        ApplyOriginalCamera(*native, app);
+    else
+        SetupFrameWorldTransform(&app);
     D3DXMATRIX world;
     Hr(f.device->GetTransform(D3DTS_WORLD, &world), "read world");
     for (int slot : {0, 7}) {
@@ -199,6 +202,7 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
         expected.ApplyTimelineLightState();
         auto pixels = Draw(port, portTarget.get(), nullptr);
         auto original = Draw(native, nativeTarget.get(), &image);
+        CompareCamera(port, native);
         for (int slot : {0, 7}) {
             const auto& model = *app.ModelSlot(slot);
             const auto& originalModel = *expected.ModelSlot(slot);

@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "../model/global_key_track.hpp"
 #include "../model/key_links.hpp"
@@ -779,30 +779,11 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 446 (0x00486392): perspective FOV toggle.  When byte 0x31C != 0:
-    // clear it and rebuild the projection - D3DXMatrixPerspectiveFovLH(
-    // &m, fov = 0x9E1E8 * pi/180, aspect = locale->aspectRatio (0x1D4EC),
-    // zn = 1, zf = 100000.0), scene (locale->device, 0x1D4E0) vtable slot 0xB0
-    // (obj, 3, &m), SelectTimelineTrack(GlobalTimelineTrack::Camera).  Else: byte 0x31C = 1 +
-    // SelectTimelineTrack(GlobalTimelineTrack::Camera).
-    // ------------------------------------------------------------------
     case panel::kPerspectiveCheckbox: {
-        if (app->CameraPerspective() != 0) {
-            app->CameraPerspective() = 0;
-            d3dx::D3DXMATRIXF mat{};
-            D3DRenderer* locale = app->Renderer();
-            const float fov = static_cast<float>(static_cast<double>(app->CameraFov()) *
-                                                 0.0174532925199433); // dbl_52BB20 (pi/180)
-            const float aspect = locale->aspectRatio;                 // 0x1D4EC
-            { d3dx::Api::perspectiveFovLH(&mat, fov, aspect, 1.0f, 100000.0f); }
-            IDirect3DDevice9* device = locale->device;
-            device->SetTransform(D3DTS_PROJECTION, reinterpret_cast<const D3DMATRIX*>(&mat));
-            SelectTimelineTrack(GlobalTimelineTrack::Camera);
-        } else {
-            app->CameraPerspective() = 1;
-            SelectTimelineTrack(GlobalTimelineTrack::Camera);
-        }
+        app->CameraPerspective() = !app->CameraPerspective();
+        if (!app->CameraPerspective())
+            ApplyCameraProjection(*app);
+        SelectTimelineTrack(GlobalTimelineTrack::Camera);
         break;
     }
 
