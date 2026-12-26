@@ -22,7 +22,7 @@
 #include "mikudancestudio/path_workspace.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "model_file.hpp"
+#include "model_geometry.hpp"
 #include "model_load_storage.hpp"
 #include "model_physics.hpp"
 #include "material_texture.hpp"
@@ -33,23 +33,6 @@ using model_load::AllocateUninitialized;
 namespace {
 
 #include "model_labels.inc"
-
-IDirect3DDevice9* DevOf(D3DRenderer* renderer) {
-    return renderer->device;
-}
-
-bool FailBox(HWND hwnd, bool en, bool enData, const char* enMsg, const char* jpMsg,
-             const char* enTitle, const char* jpTitle) {
-    char text[256];
-    if (enData) {
-        sprintf_s(text, 0x100, "%s", enMsg);
-        MessageBoxA(hwnd, text, enTitle, 0);
-    } else {
-        sprintf_s(text, 0x100, "%s", jpMsg);
-        MessageBoxA(hwnd, text, jpTitle, 0);
-    }
-    return false;
-}
 
 #ifdef MIKUDANCESTUDIO_DIAG
 void LogPmdRigid(const wchar_t* path, std::uint32_t rigidIndex, std::int32_t boneIndex,
@@ -146,32 +129,17 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         return false;
     }
 
-    IDirect3DDevice9* dev = DevOf(renderer);
-
     file.Read(model.vertexCount);
-    const std::uint32_t vertCount = model.vertexCount;
-    if (vertCount != 0) {
-        if (dev == nullptr) {
+    const auto vertCount = model.vertexCount;
+    if (vertCount) {
+        constexpr auto vertexBytes = offsetof(mdl::PmdVertex, edgeDisabled) + 1;
+        file.Require(vertCount, vertexBytes);
+        if (!model_load::CreateVertexBuffers(model, renderer->device, 0))
             return false;
-        }
-        constexpr auto format = mdl::ModelVertexFormat(0);
-        if (dev->CreateVertexBuffer(format.stride * vertCount, D3DUSAGE_WRITEONLY, format.fvf,
-                                    D3DPOOL_MANAGED, &model.vertexBuffer, nullptr) != D3D_OK) {
-            FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
-                    kMsgNoPerfJp, "open file", kTitleOpenFailJp);
-            return false;
-        }
-        if (dev->CreateVertexBuffer(mdl::kEdgeFormat.stride * vertCount, D3DUSAGE_WRITEONLY,
-                                    mdl::kEdgeFormat.fvf, D3DPOOL_MANAGED, &model.vertexBuffer2,
-                                    nullptr) != D3D_OK) {
-            FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
-                    kMsgNoPerfJp, "open file", kTitleLoad2Jp);
-            return false;
-        }
         model.rawVertices = AllocateArray<mdl::PmdVertex>(vertCount);
         auto* recs = model.rawVertices;
         for (std::uint32_t i = 0; i < vertCount; ++i)
-            file.ReadBytes(&recs[i], 0x26);
+            file.ReadBytes(&recs[i], vertexBytes);
 
         mdl::SkinnedVertexBase* mainVertices = nullptr;
         if (SUCCEEDED(model.vertexBuffer->Lock(0, sizeof(*mainVertices) * vertCount,
@@ -192,52 +160,23 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
         }
     }
 
-    file.Read(model.indexCount);
-    const std::uint32_t idxCount = model.indexCount;
-    file.Require(idxCount, 2);
-    if (idxCount != 0) {
-        if (dev == nullptr)
-            return false;
-        if (dev->CreateIndexBuffer(2 * idxCount, 0, static_cast<D3DFORMAT>(101), D3DPOOL_MANAGED,
-                                   &model.indexBuffer, nullptr) != D3D_OK) {
-            FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
-                    kMsgNoPerfJp, "CreateIndexBuffer", "CreateIndexBuffer");
-            return false;
-        }
-        std::int32_t*& idx = model.indices;
-        idx = AllocateArray<std::int32_t>(idxCount);
-        std::uint16_t* gpuIndices = nullptr;
-        if (model.indexBuffer->Lock(0, 0, reinterpret_cast<void**>(&gpuIndices), 0) != D3D_OK) {
-            FailBox(hwnd, true, enData, "The performance of the graphics card doesn't suffice.",
-                    kMsgNoPerfJp, "pIndBuf->Lock", "pIndBuf->Lock");
-            return false;
-        }
-        for (std::uint32_t j = 0; j < idxCount; ++j) {
-            std::uint16_t index = 0;
-            file.ReadBytes(&index, 2);
-            idx[j] = index;
-            gpuIndices[j] = index;
-        }
-        model.indexBuffer->Unlock();
-    }
-
+    if (!model_load::ReadIndices(file, model, renderer->device, 2))
+        return false;
+    auto remaining = model.indexCount;
     file.Read(model.materialCount);
     const std::uint32_t matCount = model.materialCount;
+    file.Require(matCount, 70);
     if (matCount != 0) {
         mdl::ModelMaterialRecord*& materials = model.materials;
         materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
         for (std::uint32_t i = 0; i < matCount; ++i) {
             mdl::ModelMaterialRecord& mat = materials[i];
-            file.Read(mat.diffuse);
-            std::memcpy(mat.diffuseMirror, mat.diffuse, sizeof(mat.diffuseMirror));
-            file.Read(mat.specularPower);
-            file.Read(mat.specular);
-            file.Read(mat.ambient);
+            model_load::ReadMaterialColors(file, mat, model_load::MaterialFormat::pmd);
             file.Read(mat.toonReference);
             std::uint8_t sphereFlag = 0;
             file.ReadBytes(&sphereFlag, 1);
             mat.doubleSided = sphereFlag ? 1 : 0;
-            file.Read(mat.faceVertexCount);
+            model_load::ReadMaterialFaces(file, mat, remaining);
             char texture[21]{};
             file.ReadBytes(texture, 20);
             if (!texture[0])

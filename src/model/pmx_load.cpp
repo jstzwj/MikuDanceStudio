@@ -21,7 +21,7 @@
 #include "vertex_layout.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "model_file.hpp"
+#include "model_geometry.hpp"
 #include "model_load_storage.hpp"
 #include "model_physics.hpp"
 #include "material_texture.hpp"
@@ -68,10 +68,6 @@ static const wchar_t kFmtPmxWrongMorphDataJp[] = L"\x30E2\x30C7\x30EB"
                                                  L"\n"
                                                  L"\x5F37\x5236\x7684\x306B"
                                                  L"\x5909\x63DB\x3057\x307E\x3059";
-
-IDirect3DDevice9* DevOf(D3DRenderer* renderer) {
-    return renderer->device;
-}
 
 template <std::size_t AdditionalUvCount>
 void InitializePmxMainVertices(const mdl::PmxVertex* source, std::int32_t count,
@@ -149,6 +145,157 @@ void TracePmxOffset(const ModelFile& file, const char* phase, int index, int val
 inline void TracePmxOffset(const ModelFile&, const char*, int, int) {
 }
 #endif
+bool ReadPmxGeometry(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* renderer) {
+    file.Read(model.vertexCount);
+    const std::int32_t vertCount = static_cast<std::int32_t>(model.vertexCount);
+    if (vertCount != 0) {
+        file.Require(model.vertexCount,
+                     37 + model.pmxBoneIndexSize + 16 * model.pmxAdditionalUvCount);
+        if (!model_load::CreateVertexBuffers(model, renderer->device, model.pmxAdditionalUvCount))
+            return false;
+        auto* verts = model.pmxVertices = AllocateArray<mdl::PmxVertex>(vertCount);
+        const std::uint8_t boneIdxSize = model.pmxBoneIndexSize;
+
+        for (std::int32_t i = 0; i < vertCount; ++i) {
+            mdl::PmxVertex& rec = verts[i];
+            file.Read(rec.position);
+            file.Read(rec.normal);
+            file.Read(rec.uv);
+            const int addl = model.pmxAdditionalUvCount;
+            for (int j = 0; j < addl; ++j)
+                for (int c = 0; c < 4; ++c)
+                    file.Read(rec.additionalUvByComponent[c][j]);
+            file.Read(rec.weightType);
+            switch (rec.weightType) {
+            case mdl::PmxWeightType::bdef2:
+                rec.bone[0] = file.ReadIndex(boneIdxSize);
+                rec.bone[1] = file.ReadIndex(boneIdxSize);
+                file.Read(rec.weight[0]);
+                break;
+            case mdl::PmxWeightType::bdef4:
+                for (int b = 0; b < 4; ++b)
+                    rec.bone[b] = file.ReadIndex(boneIdxSize);
+                file.Read(rec.weight);
+                break;
+            case mdl::PmxWeightType::sdef: {
+                rec.bone[0] = file.ReadIndex(boneIdxSize);
+                rec.bone[1] = file.ReadIndex(boneIdxSize);
+                file.Read(rec.weight[0]);
+                file.Read(rec.sdef.center);
+                file.Read(rec.sdef.r0Offset);
+                file.Read(rec.sdef.r1Offset);
+                const float w = rec.weight[0];
+                float mid[3];
+                for (int c = 0; c < 3; ++c)
+                    mid[c] = w * rec.sdef.r0Offset[c] + (1.0f - w) * rec.sdef.r1Offset[c];
+                for (int c = 0; c < 3; ++c) {
+                    rec.sdef.r0Offset[c] -= mid[c];
+                    rec.sdef.r1Offset[c] -= mid[c];
+                }
+                break;
+            }
+            case mdl::PmxWeightType::bdef1:
+                rec.bone[0] = file.ReadIndex(boneIdxSize);
+                break;
+            default:
+                throw model_load::InvalidModel{};
+            }
+            file.Read(rec.edgeScale);
+            rec.hasPmxEdgeData = 1;
+        }
+
+        void* data = nullptr;
+        if (SUCCEEDED(model.vertexBuffer->Lock(0, 0, &data, 0))) {
+            mdl::WritePmxVertices(model.pmxAdditionalUvCount, data, [&](auto* output) {
+                InitializePmxMainVertices(verts, vertCount, output);
+            });
+            model.vertexBuffer->Unlock();
+        }
+
+        mdl::EdgeVertex* edgeVertices = nullptr;
+        if (SUCCEEDED(
+                model.vertexBuffer2->Lock(0, 0, reinterpret_cast<void**>(&edgeVertices), 0))) {
+            InitializePmxEdgeVertices(verts, vertCount, edgeVertices);
+            model.vertexBuffer2->Unlock();
+        }
+    }
+
+    if (!model_load::ReadIndices(file, model, renderer->device, model.pmxVertexIndexSize))
+        return false;
+
+    return true;
+}
+
+void ReadPmxMaterials(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* renderer) {
+    const auto vertCount = static_cast<std::int32_t>(model.vertexCount);
+    std::uint32_t texCount = 0;
+    file.ReadBytes(&texCount, 4);
+    file.Require(texCount, 4);
+    auto texPaths = std::make_unique<PmxText[]>(texCount);
+    for (std::uint32_t i = 0; i < texCount; ++i)
+        texPaths[i] = ReadTextPayload(file, TextLength(file));
+    for (int i = 0; i < 10; ++i)
+        strcpy_s(model.pmdToonFileNames[i], sizeof(model.pmdToonFileNames[i]), kSharedToonNames[i]);
+
+    file.Read(model.materialCount);
+    const std::int32_t matCount = static_cast<std::int32_t>(model.materialCount);
+    mdl::ModelMaterialRecord*& materials = model.materials;
+    auto remaining = model.indexCount;
+    file.Require(model.materialCount, 84 + 2 * model.pmxTextureIndexSize);
+    if (matCount != 0) {
+        materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
+        const int texIdxSize = model.pmxTextureIndexSize;
+        const auto readTexture = [&](auto& path) {
+            const auto index = file.ReadIndex(texIdxSize);
+            if (index >= 0 && static_cast<std::uint32_t>(index) < texCount &&
+                LoadMaterialTexture(renderer, model.modelDirectory, texPaths[index].get(), path))
+                return true;
+            path[0] = L'\0';
+            return false;
+        };
+        for (std::int32_t i = 0; i < matCount; ++i) {
+            mdl::ModelMaterialRecord& mat = materials[i];
+            file.Skip(TextLength(file));
+            file.Skip(TextLength(file));
+            model_load::ReadMaterialColors(file, mat, model_load::MaterialFormat::pmx);
+            file.ReadBytes(&mat.flags, 1);
+            file.Read(mat.edgeColor);
+            file.Read(mat.edgeSize);
+            mat.doubleSided = (mat.flags & 0x10) != 0;
+            readTexture(mat.texturePath);
+            readTexture(mat.spherePath);
+            file.ReadBytes(&mat.sphereMode, 1);
+            std::uint8_t sharedToon = 0;
+            file.ReadBytes(&sharedToon, 1);
+            if (sharedToon)
+                file.ReadBytes(&mat.toonReference, 1);
+            else
+                mat.toonReference = readTexture(mat.toonPath) ? 0xFE : 0xFF;
+            file.Skip(TextLength(file));
+            model_load::ReadMaterialFaces(file, mat, remaining);
+        }
+    }
+    if (vertCount > 0) {
+        std::vector<float> edgeKey(vertCount, 999.79999f);
+        std::vector<std::int32_t> vertMat(vertCount);
+        std::uint32_t faceCursor = 0;
+        for (std::int32_t mi = 0; mi < matCount; ++mi) {
+            const mdl::ModelMaterialRecord& mat = materials[mi];
+            const std::int32_t faces = mat.faceVertexCount;
+            for (std::int32_t f = 0; f < faces; ++f) {
+                const std::int32_t vi = model.indices[faceCursor++];
+                if (mat.edgeSize < edgeKey[vi]) {
+                    edgeKey[vi] = mat.edgeSize;
+                    vertMat[vi] = mi;
+                }
+            }
+        }
+        for (std::int32_t v = 0; v < vertCount; ++v)
+            model.pmxVertices[v].materialIndex = vertMat[v];
+    }
+
+    TracePmxOffset(file, "materials-end", matCount, static_cast<int>(texCount));
+}
 
 }
 
@@ -222,225 +369,12 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
         }
     }
 
-    file.Read(model.vertexCount);
-    const std::int32_t vertCount = static_cast<std::int32_t>(model.vertexCount);
-    if (vertCount != 0) {
-        IDirect3DDevice9* dev = DevOf(renderer);
-        if (!dev)
-            return false;
-        const auto format = mdl::ModelVertexFormat(model.pmxAdditionalUvCount);
-        auto*& vb = model.vertexBuffer;
-        if (dev->CreateVertexBuffer(format.stride * vertCount, D3DUSAGE_WRITEONLY, format.fvf,
-                                    D3DPOOL_MANAGED, &vb, nullptr) != D3D_OK) {
-            sprintf_s(text, 0x100,
-                      enData ? "The performance of the graphics card doesn't suffice."
-                             : kMsgNoPerfJp);
-            MessageBoxA(hwnd, text, enData ? "open file" : kTitleOpenFailJp, 0);
-            return false;
-        }
-        auto*& vb2 = model.vertexBuffer2;
-        if (dev->CreateVertexBuffer(mdl::kEdgeFormat.stride * vertCount, D3DUSAGE_WRITEONLY,
-                                    mdl::kEdgeFormat.fvf, D3DPOOL_MANAGED, &vb2,
-                                    nullptr) != D3D_OK) {
-            sprintf_s(text, 0x100,
-                      enData ? "The performance of the graphics card doesn't suffice."
-                             : kMsgNoPerfJp);
-            MessageBoxA(hwnd, text, enData ? "open file" : kTitleLoad2Jp, 0);
-            return false;
-        }
-
-        model.pmxVertices = AllocateUninitialized<mdl::PmxVertex>(vertCount);
-        auto* verts = model.pmxVertices;
-        std::memset(verts, 0, 40 * vertCount);
-
-        const std::uint8_t boneIdxSize = model.pmxBoneIndexSize;
-
-        for (std::int32_t i = 0; i < vertCount; ++i) {
-            mdl::PmxVertex& rec = verts[i];
-            file.ReadBytes(&rec, 0x20);
-            const int addl = model.pmxAdditionalUvCount;
-            for (int j = 0; j < addl; ++j)
-                for (int c = 0; c < 4; ++c)
-                    file.ReadBytes(&rec.additionalUvByComponent[c][j], 4);
-            file.ReadBytes(&rec.weightType, 1);
-            switch (rec.weightType) {
-            case mdl::PmxWeightType::bdef2:
-                rec.bone[0] = file.ReadIndex(boneIdxSize);
-                rec.bone[1] = file.ReadIndex(boneIdxSize);
-                file.ReadBytes(rec.weight, 4);
-                break;
-            case mdl::PmxWeightType::bdef4:
-                for (int b = 0; b < 4; ++b)
-                    rec.bone[b] = file.ReadIndex(boneIdxSize);
-                file.ReadBytes(rec.weight, 0x10);
-                break;
-            case mdl::PmxWeightType::sdef: {
-                rec.bone[0] = file.ReadIndex(boneIdxSize);
-                rec.bone[1] = file.ReadIndex(boneIdxSize);
-                file.ReadBytes(rec.weight, 4);
-                file.ReadBytes(rec.sdef.center, 0xC);
-                file.ReadBytes(rec.sdef.r0Offset, 0xC);
-                file.ReadBytes(rec.sdef.r1Offset, 0xC);
-                const float w = rec.weight[0];
-                float mid[3];
-                for (int c = 0; c < 3; ++c)
-                    mid[c] = w * rec.sdef.r0Offset[c] + (1.0f - w) * rec.sdef.r1Offset[c];
-                for (int c = 0; c < 3; ++c) {
-                    rec.sdef.r0Offset[c] -= mid[c];
-                    rec.sdef.r1Offset[c] -= mid[c];
-                }
-                break;
-            }
-            case mdl::PmxWeightType::bdef1:
-                rec.bone[0] = file.ReadIndex(boneIdxSize);
-                break;
-            default:
-                break;
-            }
-            file.ReadBytes(&rec.edgeScale, 4);
-            rec.hasPmxEdgeData = 1;
-        }
-
-        void* data = nullptr;
-        if (model.pmxAdditionalUvCount <= mdl::kMaxAdditionalUvs &&
-            SUCCEEDED(vb->Lock(0, 0, &data, 0))) {
-            mdl::WritePmxVertices(model.pmxAdditionalUvCount, data, [&](auto* output) {
-                InitializePmxMainVertices(verts, vertCount, output);
-            });
-            vb->Unlock();
-        }
-
-        mdl::EdgeVertex* edgeVertices = nullptr;
-        if (SUCCEEDED(vb2->Lock(0, 0, reinterpret_cast<void**>(&edgeVertices), 0))) {
-            InitializePmxEdgeVertices(verts, vertCount, edgeVertices);
-            vb2->Unlock();
-        }
-    }
-
-    file.Read(model.indexCount);
-    const std::int32_t faceCount = static_cast<std::int32_t>(model.indexCount);
-    if (faceCount != 0) {
-        IDirect3DDevice9* dev = DevOf(renderer);
-        file.Require(faceCount, model.pmxVertexIndexSize);
-        const bool wideIdx = model.pmxVertexIndexSize >= 4;
-        IDirect3DIndexBuffer9*& ib = model.indexBuffer;
-        if (dev->CreateIndexBuffer((wideIdx ? 4 : 2) * faceCount, 0,
-                                   wideIdx ? D3DFMT_INDEX32 : D3DFMT_INDEX16, D3DPOOL_MANAGED, &ib,
-                                   nullptr) != D3D_OK) {
-            sprintf_s(text, 0x100,
-                      enData ? "The performance of the graphics card doesn't suffice."
-                             : kMsgNoPerfJp);
-            MessageBoxA(hwnd, text, "CreateIndexBuffer", 0);
-            return false;
-        }
-        model.indices = AllocateArray<std::int32_t>(faceCount);
-        auto* indices = model.indices;
-        const auto showIndexLockFailure = [&]() {
-            sprintf_s(text, 0x100,
-                      enData ? "The performance of the graphics card doesn't suffice."
-                             : kMsgNoPerfJp);
-            MessageBoxA(hwnd, text, "pIndBuf->Lock", 0);
-        };
-        if (wideIdx) {
-            std::uint32_t* gpuIndices = nullptr;
-            if (ib->Lock(0, 0, reinterpret_cast<void**>(&gpuIndices), 0) == D3D_OK) {
-                for (std::int32_t i = 0; i < faceCount; ++i) {
-                    const std::int32_t value = file.ReadVertexIndex(model.pmxVertexIndexSize);
-                    indices[i] = value;
-                    gpuIndices[i] = static_cast<std::uint32_t>(value);
-                }
-                ib->Unlock();
-            } else {
-                showIndexLockFailure();
-                return false;
-            }
-        } else {
-            std::uint16_t* gpuIndices = nullptr;
-            if (ib->Lock(0, 0, reinterpret_cast<void**>(&gpuIndices), 0) == D3D_OK) {
-                for (std::int32_t i = 0; i < faceCount; ++i) {
-                    const std::int32_t value = file.ReadVertexIndex(model.pmxVertexIndexSize);
-                    indices[i] = value;
-                    gpuIndices[i] = static_cast<std::uint16_t>(value);
-                }
-                ib->Unlock();
-            } else {
-                showIndexLockFailure();
-                return false;
-            }
-        }
-    }
-
-    std::uint32_t texCount = 0;
-    file.ReadBytes(&texCount, 4);
-    file.Require(texCount, 4);
-    auto texPaths = std::make_unique<PmxText[]>(texCount);
-    for (std::uint32_t i = 0; i < texCount; ++i)
-        texPaths[i] = ReadTextPayload(file, TextLength(file));
-    for (int i = 0; i < 10; ++i)
-        strcpy_s(model.pmdToonFileNames[i], sizeof(model.pmdToonFileNames[i]), kSharedToonNames[i]);
-
-    file.Read(model.materialCount);
-    const std::int32_t matCount = static_cast<std::int32_t>(model.materialCount);
-    mdl::ModelMaterialRecord*& materials = model.materials;
-    if (matCount != 0) {
-        materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
-        const int texIdxSize = model.pmxTextureIndexSize;
-        const auto readTexture = [&](auto& path) {
-            const auto index = file.ReadIndex(texIdxSize);
-            if (index >= 0 && static_cast<std::uint32_t>(index) < texCount &&
-                LoadMaterialTexture(renderer, model.modelDirectory, texPaths[index].get(), path))
-                return true;
-            path[0] = L'\0';
-            return false;
-        };
-        for (std::int32_t i = 0; i < matCount; ++i) {
-            mdl::ModelMaterialRecord& mat = materials[i];
-            file.Skip(TextLength(file));
-            file.Skip(TextLength(file));
-            file.Read(mat.diffuse);
-            std::memcpy(mat.diffuseMirror, mat.diffuse, sizeof(mat.diffuseMirror));
-            file.Read(mat.specular);
-            file.Read(mat.specularPower);
-            file.Read(mat.ambient);
-            file.ReadBytes(&mat.flags, 1);
-            file.Read(mat.edgeColor);
-            file.Read(mat.edgeSize);
-            mat.doubleSided = (mat.flags & 0x10) != 0;
-            readTexture(mat.texturePath);
-            readTexture(mat.spherePath);
-            file.ReadBytes(&mat.sphereMode, 1);
-            std::uint8_t sharedToon = 0;
-            file.ReadBytes(&sharedToon, 1);
-            if (sharedToon)
-                file.ReadBytes(&mat.toonReference, 1);
-            else
-                mat.toonReference = readTexture(mat.toonPath) ? 0xFE : 0xFF;
-            file.Skip(TextLength(file));
-            file.Read(mat.faceVertexCount);
-        }
-    }
-    if (vertCount > 0) {
-        std::vector<float> edgeKey(vertCount, 999.79999f);
-        std::vector<std::int32_t> vertMat(vertCount);
-        std::int32_t faceCursor = 0;
-        for (std::int32_t mi = 0; mi < matCount; ++mi) {
-            const mdl::ModelMaterialRecord& mat = materials[mi];
-            const std::int32_t faces = mat.faceVertexCount;
-            for (std::int32_t f = 0; f < faces; ++f) {
-                const std::int32_t vi = model.indices[faceCursor++];
-                if (mat.edgeSize < edgeKey[vi]) {
-                    edgeKey[vi] = mat.edgeSize;
-                    vertMat[vi] = mi;
-                }
-            }
-        }
-        for (std::int32_t v = 0; v < vertCount; ++v)
-            model.pmxVertices[v].materialIndex = vertMat[v];
-    }
-    texPaths.reset();
-
-    TracePmxOffset(file, "materials-end", matCount, static_cast<int>(texCount));
-
+    if (!ReadPmxGeometry(file, model, renderer))
+        return false;
+    ReadPmxMaterials(file, model, renderer);
+    const auto vertCount = static_cast<std::int32_t>(model.vertexCount);
+    const auto matCount = static_cast<std::int32_t>(model.materialCount);
+    auto* materials = model.materials;
     file.Read(model.boneCount);
     const std::int32_t boneCount = static_cast<std::int32_t>(model.boneCount);
     TracePmxOffset(file, "bones-begin", boneCount, 0);

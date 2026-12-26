@@ -144,7 +144,9 @@ std::vector<unsigned char> PmxPrefix(std::uint8_t indexWidth) {
     Append(bytes, std::uint8_t{0});
     Append(bytes, 1.0f);
     Append(bytes, std::int32_t{1});
-    if (indexWidth == 4)
+    if (indexWidth == 1)
+        Append(bytes, std::uint8_t{0});
+    else if (indexWidth == 4)
         Append(bytes, std::uint32_t{0});
     else
         Append(bytes, std::uint16_t{0});
@@ -349,7 +351,7 @@ int main() {
         PmxDeviceFixture positiveIndex(&memory);
         positiveIndex.nonzeroIndexCreate = true;
         RunFailure(positiveIndex, "CreateIndexBuffer", 2, 1);
-        for (std::uint8_t width : {2, 4}) {
+        for (std::uint8_t width : {1, 2, 4}) {
             PmxDeviceFixture positiveLock(&memory);
             positiveLock.failIndexLock = true;
             positiveLock.indexLockResult = S_FALSE;
