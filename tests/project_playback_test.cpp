@@ -144,6 +144,49 @@ std::vector<DWORD> Draw(Fixture& f, RenderTarget* target, OriginalPhysicsModule*
     return target->Pixels();
 }
 
+void CheckCameraTracking(Fixture& port, Fixture& original, OriginalPhysicsModule& image) {
+    using Center = CameraAttachmentReference;
+    for (auto* app : {port.app.get(), original.app.get()}) {
+        D3DXMATRIX basis;
+        D3DXMatrixRotationY(&basis, .375f);
+        app->CameraAttachmentBasis() = basis;
+        app->CameraYaw() = -.4375f;
+        app->CameraPitch() = .1875f;
+        app->CameraRoll() = .125f;
+        app->CameraPositionZ() = -32.25f;
+        app->CameraParentModel() = 0;
+        app->CameraParentBone() = 6;
+        app->ModelSlot(7)->selectedBone = 1;
+    }
+
+    // Keep the saved basis and eye across transitions, as the editor does.
+    const auto check = [&](int selection, bool track, bool playing, Center center, bool suppress) {
+        for (auto* app : {port.app.get(), original.app.get()}) {
+            app->CameraMode() = selection < 0;
+            app->SetSelectedModelSlot(selection < 0 ? 0 : selection);
+            app->state.followCameraEnabled = track;
+            app->PlaybackActive() = playing;
+            app->CameraReferenceMode() = center;
+            app->CameraAttachmentTransformSuppressed() = suppress;
+        }
+        SetupFrameWorldTransform(port.app.get());
+        ApplyOriginalCamera(image, *original.app);
+        CompareCamera(port, original);
+    };
+    check(7, false, false, Center::SelectedBone, false);
+    check(7, true, false, Center::ModelRoot, false);
+    check(7, true, false, Center::SelectedBone, false);
+    check(7, true, true, Center::SelectedBone, false);
+    check(0, true, false, Center::None, false);
+    check(-1, false, false, Center::None, false);
+    check(0, true, false, Center::None, true);
+    check(7, false, false, Center::ModelRoot, false);
+    for (auto* app : {port.app.get(), original.app.get()})
+        app->CameraParentModel() = -1;
+    check(7, true, true, Center::None, false);
+    check(-1, false, false, Center::None, false);
+}
+
 int Run(OriginalPhysicsModule& image, bool numericOnly) {
     Fixture port(numericOnly);
     Fixture native(numericOnly);
@@ -268,6 +311,7 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
     reference.Advance(6.0f / 30);
     Check(app.PlaybackActive() && app.PlaybackClockAnchorLow() == 193, "loop clock restart");
     evaluate();
+    CheckCameraTracking(port, native, image);
     Check(!dialogs, "no unexpected project dialogs");
     Check(samples == 204, "load, pose, seeks, continuous playback and loop");
     std::printf("%d model pose and skinning comparisons\n", samples);

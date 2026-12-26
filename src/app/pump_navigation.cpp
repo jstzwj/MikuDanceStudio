@@ -21,60 +21,8 @@ void SelectNextEditTarget(MMDApp* app);
 
 namespace {
 
-constexpr float kNumpadDistance = -45.0f;            // 0xC2340000
-constexpr float kNumpadCloseUpDistance = -30.0f;
-constexpr float kNumpadTargetY = 10.0f;              // 0x41200000
-
 bool CameraFollowsParent(const MMDApp& app) {
     return app.state.cameraParentModel >= 0 && (app.state.followCameraEnabled & 1) != 0;
-}
-
-// Camera/accessory-mode branch shared by every preset key (x64 sites
-// 0x4501F4 / 0x45034F / 0x4504B8 / 0x450631 / 0x45079A / 0x4508F2 /
-// 0x4509A4): the rotation preset + fixed distance, then the target-panel
-// refresh.
-void ApplyNumpadCameraPreset(MMDApp* app, float pitch, float yaw) {
-    app->CameraPitch() = pitch;                       // 0x310 / x64 0x348
-    app->CameraYaw() = yaw;                           // 0x314 / x64 0x34C
-    app->CameraRoll() = 0.0f;                         // 0x318 / x64 0x350
-    app->CameraDistance() = kNumpadDistance;          // 0xA08DC / 0xA1900
-    SelectTimelineTrack(GlobalTimelineTrack::Camera); // 0x440AC0
-}
-
-struct NumpadViewPreset {
-    int key;
-    float pitch;
-    float yaw;
-};
-
-void ApplyNumpadModelPreset(MMDApp* app, const NumpadViewPreset& preset) {
-    const int parent = app->CameraParentModel();
-    const bool followingParent = CameraFollowsParent(*app);
-    if (followingParent && parent == app->SelectedModelSlot() && app->PlaybackActive() == 0)
-        return;
-
-    if (preset.key == 0) {
-        app->CameraAttachmentTransformSuppressed() = 0;
-        app->ViewOffsetX() = 0.0f;
-        app->ViewOffsetY() = 0.0f;
-        ReloadModels(app);
-        PostModelReload(app);
-        return;
-    }
-
-    if (followingParent)
-        app->CameraAttachmentTransformSuppressed() = 1;
-    app->ViewOffsetX() = 0.0f;
-    app->CameraDistance() = preset.key == 1 ? kNumpadCloseUpDistance : kNumpadDistance;
-    const bool useReferenceHeight =
-        preset.pitch == 0.0f && app->CameraReferenceMode() != CameraAttachmentReference::SelectedBone;
-    app->ViewOffsetY() = useReferenceHeight ? kNumpadTargetY : 0.0f;
-    app->CameraPitch() = preset.pitch;
-    app->CameraYaw() = preset.yaw;
-    app->CameraRoll() = 0.0f;
-    D3DMATRIX& basis = app->CameraAttachmentBasis();
-    basis = {};
-    basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
 }
 
 void PanFreeCamera(MMDApp* app, int dx, int dy, ViewportDragScalar scale) {
@@ -248,27 +196,74 @@ void ConsumeMiddleButtonPan(MMDApp* app) {
         SetCameraFollowHintHighlighted(app, false);
 }
 
+void ApplyViewPreset(MMDApp& app, ViewPreset preset) {
+    if (IsEditingCameraFollowTarget(app))
+        return;
+
+    float pitch = 0.0f, yaw = 0.0f;
+    switch (preset) {
+    case ViewPreset::Front:
+        break;
+    case ViewPreset::Back:
+        yaw = kViewHalfTurn;
+        break;
+    case ViewPreset::Left:
+        yaw = kViewQuarterTurn;
+        break;
+    case ViewPreset::Right:
+        yaw = -kViewQuarterTurn;
+        break;
+    case ViewPreset::Top:
+        pitch = -kViewQuarterTurn;
+        break;
+    case ViewPreset::Bottom:
+    case ViewPreset::CloseUp:
+        pitch = kViewQuarterTurn;
+        break;
+    }
+
+    if (!app.CameraMode()) {
+        app.ViewOffsetX() = 0.0f;
+        if (preset == ViewPreset::Bottom) {
+            app.CameraAttachmentTransformSuppressed() = 0;
+            app.ViewOffsetY() = 0.0f;
+            ReloadModels(&app);
+            PostModelReload(&app);
+            return;
+        }
+        if (CameraFollowsParent(app))
+            app.CameraAttachmentTransformSuppressed() = 1;
+        const bool center = app.CameraReferenceMode() == CameraAttachmentReference::SelectedBone;
+        app.ViewOffsetY() = pitch == 0.0f && !center ? 10.0f : 0.0f;
+        auto& basis = app.CameraAttachmentBasis();
+        basis = {};
+        basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
+    }
+    app.CameraDistance() = !app.CameraMode() && preset == ViewPreset::CloseUp ? -30.0f : -45.0f;
+    app.CameraPitch() = pitch;
+    app.CameraYaw() = yaw;
+    app.CameraRoll() = 0.0f;
+}
+
 void ConsumeNumpadViewPresets(MMDApp* app, const KeyboardInputContext& input) {
     if (!ViewportInputEnabled(*app) || app->PlaybackActive() || !input.focusNotInPanelEdit)
         return;
 
     // Multiple keys can be pressed in one frame. Process the reload before the close-up.
-    static constexpr NumpadViewPreset presets[] = {
-        {2, 0.0f, 0.0f},
-        {4, 0.0f, kViewQuarterTurn},
-        {6, 0.0f, -kViewQuarterTurn},
-        {8, 0.0f, kViewHalfTurn},
-        {5, -kViewQuarterTurn, 0.0f},
-        {0, kViewQuarterTurn, 0.0f},
-        {1, kViewQuarterTurn, 0.0f},
+    static constexpr struct {
+        int number;
+        ViewPreset preset;
+    } shortcuts[] = {
+        {2, ViewPreset::Front}, {4, ViewPreset::Left}, {6, ViewPreset::Right},
+        {8, ViewPreset::Back},  {5, ViewPreset::Top},  {0, ViewPreset::Bottom},
+        {1, ViewPreset::CloseUp},
     };
-    for (const auto& preset : presets) {
-        if (app->state.numpadKeyState[preset.key] != key::Pressed)
+    for (const auto& shortcut : shortcuts) {
+        if (app->state.numpadKeyState[shortcut.number] != key::Pressed)
             continue;
-        if (app->CameraMode() != 0)
-            ApplyNumpadCameraPreset(app, preset.pitch, preset.yaw);
-        else
-            ApplyNumpadModelPreset(app, preset);
+        ApplyViewPreset(*app, shortcut.preset);
+        if (app->CameraMode())
+            SelectTimelineTrack(GlobalTimelineTrack::Camera);
         PostViewRefresh(app);
     }
 }

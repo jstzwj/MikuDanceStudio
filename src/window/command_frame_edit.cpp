@@ -138,59 +138,6 @@ void DeleteMarkedKeyframes(MMDApp* app) {
         SeekModelFrame(*model, app->CurrentFrame(), app->PlaybackPhysicsMode());
 }
 
-static void ApplyViewPreset(MMDApp* app, std::uint16_t button) {
-    if (app->CameraMode() == 0) {
-        const int parent = app->CameraParentModel();
-        const bool followingParent = parent >= 0 && (app->state.followCameraEnabled & 1) != 0;
-        if (followingParent && parent == app->SelectedModelSlot() && app->PlaybackActive() == 0)
-            return;
-
-        if (button == panel::kViewBottomButton) {
-            app->CameraAttachmentTransformSuppressed() = 0;
-            app->ViewOffsetX() = 0.0f;
-            app->ViewOffsetY() = 0.0f;
-            ReloadModels(app);
-            PostModelReload(app);
-            return;
-        }
-
-        if (followingParent)
-            app->CameraAttachmentTransformSuppressed() = 1;
-        app->ViewOffsetX() = 0.0f;
-        const bool useReferenceHeight =
-            button != panel::kViewTopButton &&
-            app->CameraReferenceMode() != CameraAttachmentReference::SelectedBone;
-        app->ViewOffsetY() = useReferenceHeight ? 10.0f : 0.0f;
-        D3DMATRIX& basis = app->CameraAttachmentBasis();
-        basis = {};
-        basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
-    }
-
-    float pitch = 0.0f;
-    float yaw = 0.0f;
-    switch (button) {
-    case panel::kViewBackButton:
-        yaw = kViewHalfTurn;
-        break;
-    case panel::kViewTopButton:
-        pitch = -kViewQuarterTurn;
-        break;
-    case panel::kViewLeftButton:
-        yaw = kViewQuarterTurn;
-        break;
-    case panel::kViewRightButton:
-        yaw = -kViewQuarterTurn;
-        break;
-    case panel::kViewBottomButton:
-        pitch = kViewQuarterTurn;
-        break;
-    }
-    app->CameraPitch() = pitch;
-    app->CameraYaw() = yaw;
-    app->CameraRoll() = 0.0f;
-    app->CameraDistance() = -45.0f;
-}
-
 namespace {
 
 struct FrameRange {
@@ -600,11 +547,16 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     case panel::kViewTopButton:
     case panel::kViewLeftButton:
     case panel::kViewRightButton:
-    case panel::kViewBottomButton:
-        ApplyViewPreset(app, id);
+    case panel::kViewBottomButton: {
+        static constexpr ViewPreset views[] = {
+            ViewPreset::Front, ViewPreset::Back, ViewPreset::Top,
+            ViewPreset::Left, ViewPreset::Right, ViewPreset::Bottom,
+        };
+        ApplyViewPreset(*app, views[id - panel::kViewFrontButton]);
         PostViewRefresh(app);
         SelectTimelineTrack(GlobalTimelineTrack::Camera);
         break;
+    }
 
     case panel::kPlayButton:
         editor::TogglePlayback(*app);

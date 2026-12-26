@@ -62,6 +62,11 @@ void CompareCamera(Fixture& port, Fixture& original) {
     }
     auto& a = *port.app;
     auto& b = *original.app;
+    Check(a.ViewOffsetX() == b.ViewOffsetX() && a.ViewOffsetY() == b.ViewOffsetY() &&
+              a.CameraDistance() == b.CameraDistance(),
+          "camera eye differs from MMD");
+    Check(!std::memcmp(&a.CameraAttachmentBasis(), &b.CameraAttachmentBasis(), sizeof(D3DMATRIX)),
+          "saved camera basis differs from MMD");
     Check(!std::memcmp(&a.ViewRotationTransform(), &b.ViewRotationTransform(), sizeof(D3DMATRIX)),
           "camera rotation differs from MMD");
     Check(!std::memcmp(&a.SceneLight().Direction, &b.SceneLight().Direction, sizeof(D3DVECTOR)),
