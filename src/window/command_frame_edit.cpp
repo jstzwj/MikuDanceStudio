@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "file_dialog.hpp"
 #include "window_commands.hpp"
+#include "outside_parent.hpp"
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 #include <Windows.h>
@@ -675,46 +676,24 @@ static void DeleteSelectedModel(MMDApp* app, HWND hwnd) {
     }
     ApplyModelComboSelection(app);
 }
-// ------------------------------------------------------------------
-// 442 (0x0048D759): accessory edit dialog.  Dirty 0xBC, dialog flag
-// byte 0xA0665 = 1, DialogBoxParamA(instance, template 0x329 EN /
-// 0x328 JP, hwnd, sub_47A3F0, 0); on result != 2 (cancelled): dirty
-// 0xA0B0D, flag 0xA0665 = 0, free the dialog buffers 0xA0B1C /
-// 0xA0B24 / 0xA0668; when byte 0xA0664 != 0:
-// SeekModelFrame(model, frame 0x980, 0xA0CC4) + RebuildTimelineTrackPanel +
-// SelectionReeval.
-// ------------------------------------------------------------------
-static void EditAccessoryAttachments(MMDApp* app, HWND hwnd) {
+static void EditOutsideParent(MMDApp* app, HWND hwnd) {
+    if (!app->SelectedModel())
+        return;
+    OutsideParentDialog editor(*app);
     app->state.enterKeyState = 1;
     app->state.accessoryEditDialogOpen = 1;
-    const std::intptr_t result =
-        DialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
-                        app->state.englishUI != 0 ? MAKEINTRESOURCEA(MDS_DLG_OUTSIDE_PARENT_EN)
-                                                  : MAKEINTRESOURCEA(MDS_DLG_OUTSIDE_PARENT_JP),
-                        hwnd, &SelectNavDlgProc, 0);
-    if (result == IDCANCEL) {
-        return; // was: break (switch exit)
-    }
-    app->SceneModified() = 1;
+    const int resource = app->state.englishUI ? MDS_DLG_OUTSIDE_PARENT_EN : MDS_DLG_OUTSIDE_PARENT_JP;
+    const auto result = DialogBoxParamA(static_cast<HINSTANCE>(app->HInstance()),
+                                        MAKEINTRESOURCEA(resource), hwnd,
+                                        OutsideParentDialog::DialogProc,
+                                        reinterpret_cast<LPARAM>(&editor));
     app->state.accessoryEditDialogOpen = 0;
-    if (app->DialogOrders().modelIndices != nullptr) {
-        app->DialogOrders().modelIndices.reset();
-    }
-    if (app->SelectableBoneIndices() != nullptr) {
-        ::operator delete(app->SelectableBoneIndices());
-        app->SelectableBoneIndices() = nullptr;
-    }
-    if (app->SelectNavRecords() != nullptr) {
-        delete[] app->SelectNavRecords();
-        app->SelectNavRecords() = nullptr;
-    }
-    if (app->AccessoryApplyGate() == 0) {
-        return; // was: break (switch exit)
-    }
-    mdl::ModelRecord* model = app->SelectedModel();
-    // original: sub_4B4260(ecx = model, frame = app+0x980,
-    // app+0xA0CC4)
-    SeekModelFrame(*model, app->state.currentFrame, app->PlaybackPhysicsMode());
+    if (result == IDCANCEL)
+        return;
+    app->SceneModified() = 1;
+    if (!editor.Registered())
+        return;
+    SeekModelFrame(*app->SelectedModel(), app->CurrentFrame(), app->PlaybackPhysicsMode());
     RebuildTimelineTrackPanel(app);
     SelectionReeval(app);
 }
@@ -945,9 +924,8 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         app->SceneModified() = 1;
         break;
 
-    case panel::
-        kEditExternalParentButton: // accessory edit dialog (0x0048D759) -> EditAccessoryAttachments
-        EditAccessoryAttachments(app, hwnd);
+    case panel::kEditExternalParentButton:
+        EditOutsideParent(app, hwnd);
         break;
 
     case panel::kSelectRangeButton: // frame-range selection (0x004829E4) -> SelectKeyframesInRange

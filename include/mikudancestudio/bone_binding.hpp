@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
+#include <vector>
 
 namespace mikudancestudio::mdl {
 
@@ -24,11 +25,10 @@ static_assert(offsetof(BoneOrderEntry, windowEnd) == 8);
 static_assert(offsetof(BoneOrderEntry, linkedModel) == 12);
 static_assert(offsetof(BoneOrderEntry, linkedBone) == 16);
 
-inline BoneOrderEntry* CopyBoneBindings(const BoneOrderEntry* source, std::size_t count) {
-    auto* copy = new BoneOrderEntry[count];
-    if (count != 0)
-        std::copy_n(source, count, copy);
-    return copy;
+inline std::vector<BoneOrderEntry> CopyBoneBindings(const BoneOrderEntry* source, std::size_t count) {
+    if (!count)
+        return {};
+    return {source, source + count};
 }
 
 inline void DetachBoneBindings(BoneOrderEntry* entries, std::size_t count,

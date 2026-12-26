@@ -121,8 +121,6 @@ public:
     HWND& EdgeThicknessDialog() { return m_runtime.dialogs.edgeThickness; }
     HWND& FrameCopyOrPhysicsDialog() { return m_runtime.dialogs.frameCopyOrPhysics; }
     PhysicsEditorState& PhysicsEditor() { return m_runtime.dialogs.physics; }
-    mdl::BoneOrderEntry*& SelectNavRecords() { return m_runtime.dialogs.selectNavRecords; }
-
     // English-name editor dialog HWND (x86 blob slot 0xA0B50).
     HWND& EnglishNameDialog() { return m_runtime.dialogs.englishNames; }
 
@@ -174,11 +172,6 @@ public:
     unsigned char* CameraFrameScratch() { return m_runtime.dialogs.cameraFrameScratch; }
     unsigned char* BoneFrameScratch() { return m_runtime.dialogs.boneFrameScratch; }
 
-
-    // Bone indices shown by the display-group editor (former blob slot 0xA0B24).
-    // The accessory apply gate retains its separate original slot 0xA0664.
-    std::int32_t*& SelectableBoneIndices() { return m_runtime.dialogs.selectableBoneIndices; }
-    unsigned char& AccessoryApplyGate() { return m_runtime.dialogs.accessoryApplyGate; }
 
     // Render/screenshot save path (x86 blob slot 0x9F134).
     auto& CaptureSavePath() { return m_runtime.capture.savePath; }

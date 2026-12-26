@@ -7,6 +7,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../src/app/pump_input.hpp"
+#include "../src/window/outside_parent.hpp"
 #include "d3d9_device_fixture.hpp"
 
 #include <commctrl.h>
@@ -137,10 +138,6 @@ struct Fixture {
     }
     ~Fixture() {
         app->ReleaseTimelineSelectionRecords();
-        delete[] app->SelectNavRecords();
-        app->SelectNavRecords() = nullptr;
-        ::operator delete(app->SelectableBoneIndices());
-        app->SelectableBoneIndices() = nullptr;
         for (auto& ring : model->undoRings)
             for (auto& slot : ring.slots) {
                 ::operator delete(slot.bonePose);
@@ -2581,29 +2578,41 @@ void TestBindingDialog() {
     for (int id = 688; id <= 693; ++id)
         Child(dialog, id);
     Child(dialog, mds::panel::kOrderUpButton, "BUTTON");
+    mds::OutsideParentDialog editor(*f.app);
     for (int english : {0, 1}) {
         f.app->state.englishUI = english;
-        mds::InitSelectNavDialog(f.app.get(), dialog);
+        editor.Initialize(dialog);
         Check(
-            f.app->DialogOrders().modelIndices[0] == mds::kModelSlotCount - 1 &&
-                f.app->DialogOrders().modelIndices[1] == 7 &&
+            SendDlgItemMessageA(dialog, mds::panel::kMorphNameCombo, CB_GETITEMDATA, 2, 0) ==
+                    mds::kModelSlotCount - 1 &&
+                SendDlgItemMessageA(dialog, mds::panel::kMorphNameCombo, CB_GETITEMDATA, 3, 0) == 7 &&
                 SendDlgItemMessageA(dialog, mds::panel::kBoneNameCombo, CB_GETCURSEL, 0, 0) == 2 &&
                 SendDlgItemMessageA(dialog, mds::panel::kMorphNameCombo, CB_GETCURSEL, 0, 0) == 2 &&
                 SendDlgItemMessageA(dialog, mds::panel::kGroupNameCombo, CB_GETCOUNT, 0, 0) == 2 &&
                 SendDlgItemMessageA(dialog, mds::panel::kGroupNameCombo, CB_GETCURSEL, 0, 0) == 1,
             "binding dialog maps display order, last model slot and filtered bone indices");
     }
+    editor.Command(mds::panel::kBonePrevButton, 0);
+    editor.Command(mds::panel::kBonePrevButton, 0);
+    editor.Command(mds::panel::kBonePrevButton, 0);
+    Check(editor.CurrentBinding()->boneIndex == -1 && TextIs(dialog, 688, "------") &&
+              !IsWindowEnabled(GetDlgItem(dialog, mds::panel::kOrderUpButton)),
+          "root disables registration and bounds previous navigation");
+    editor.Command(mds::panel::kBoneNextButton, 0);
+    editor.Command(mds::panel::kBoneNextButton, 0);
+    editor.Command(mds::panel::kBoneNextButton, 0);
+    Check(editor.CurrentBinding()->boneIndex == 2, "next stops at the last movable bone");
     Pick(dialog, mds::panel::kGroupNameCombo, 0);
-    mds::CommitTargetBonePick(f.app.get(), dialog);
-    Check(f.app->SelectNavRecords()[2].linkedBone == 0,
+    editor.Command(mds::panel::kGroupNameCombo, CBN_SELCHANGE);
+    Check(editor.CurrentBinding()->linkedBone == 0 && bindings[2].linkedBone == 2,
           "target combo commits the mapped bone index");
     Pick(dialog, mds::panel::kGroupNameCombo, 1);
-    mds::CommitTargetBonePick(f.app.get(), dialog);
+    editor.Command(mds::panel::kGroupNameCombo, CBN_SELCHANGE);
     // The expected cross-model preview offset is computed independently below.
     Check(NumberNear(dialog, 688, -26) && NumberNear(dialog, 689, 2) && NumberNear(dialog, 690, -9),
           "binding preview preserves matrix order and uses target matInit");
     f.app->CurrentFrame() = 20;
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, -24, -2, 18) &&
               std::fabs(std::fabs(f.bones[2].rotQuat[2]) - 1) < 0.000001f &&
               std::fabs(f.bones[2].rotQuat[3]) < 0.000001f,
@@ -2611,28 +2620,28 @@ void TestBindingDialog() {
     Check(
         f.selected[0] == 0 && f.selected[1] == 0 && f.selected[2] == 1 && f.edited[2] == 0 &&
             f.edited[0] == 2 && f.model->maxFrame == 20 && f.app->LastRegisteredFrame() == 20 &&
-            f.app->AccessoryApplyGate() == 1 && paints == 1,
+            editor.Registered() && paints == 1,
         "binding apply selects and registers only its bone before refreshing and setting the apply gate");
     Pick(dialog, mds::panel::kMorphNameCombo, 0);
     f.bones[2].parent = 0;
-    mds::RebuildTargetBoneList(f.app.get(), dialog, 0);
-    Check(f.app->SelectNavRecords()[2].linkedModel == -1 && NumberNear(dialog, 688, 3) &&
+    editor.Command(mds::panel::kMorphNameCombo, CBN_SELCHANGE);
+    Check(editor.CurrentBinding()->linkedModel == -1 && NumberNear(dialog, 688, 3) &&
               NumberNear(dialog, 689, 25) && NumberNear(dialog, 690, -19),
           "root preview uses the parent bone index and inverse parent matrix");
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, 3, 25, -19),
           "root apply retains parent-relative matrix order");
     Pick(dialog, mds::panel::kMorphNameCombo, 1);
-    mds::RebuildTargetBoneList(f.app.get(), dialog, 0);
-    Check(f.app->SelectNavRecords()[2].linkedModel == -2 && NumberNear(dialog, 688, 7) &&
+    editor.Command(mds::panel::kMorphNameCombo, CBN_SELCHANGE);
+    Check(editor.CurrentBinding()->linkedModel == -2 && NumberNear(dialog, 688, 7) &&
               NumberNear(dialog, 689, 19) && NumberNear(dialog, 690, 30),
           "ground preview keeps its sentinel and uses the bone matrix directly");
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, 7, 19, 30), "ground apply keeps the bone matrix directly");
     f.bones[2].parent = -1;
     Pick(dialog, mds::panel::kMorphNameCombo, 0);
-    mds::RebuildTargetBoneList(f.app.get(), dialog, 0);
-    mds::ApplyBoneAttach(f.app.get(), dialog);
+    editor.Command(mds::panel::kMorphNameCombo, CBN_SELCHANGE);
+    editor.Command(mds::panel::kOrderUpButton, 0);
     Check(PositionNear(f.bones[2].trans, 7, 19, 30) &&
               std::memcmp(f.bones[2].matInit, current, sizeof current) == 0,
           "parentless root uses the bone matrix without mutating the source matrix");
@@ -2642,7 +2651,7 @@ void TestBindingDialog() {
         0.75f, 0.6614378094673157f, 0, 0, -0.6614378094673157f, 0.75f, 0, 0, 0, 0, 1, 0, 0, 0, 0,
         1};
     std::memcpy(f.bones[2].matInit, roundingMatrix, sizeof roundingMatrix);
-    mds::RefreshSelectNavDisplay(f.app.get(), dialog);
+    editor.Command(mds::panel::kBoneNameCombo, CBN_SELCHANGE);
 #if defined(_M_X64)
     const char* expectedAngle = "-41.409626";
 #else
@@ -2653,18 +2662,22 @@ void TestBindingDialog() {
     const float epsilonMatrix[16] = {1, 0,          0, 0, 0, 1, 0.000001f, 0,
                                      0, -0.000001f, 1, 0, 0, 0, 0,         1};
     std::memcpy(f.bones[2].matInit, epsilonMatrix, sizeof epsilonMatrix);
-    mds::RefreshSelectNavDisplay(f.app.get(), dialog);
+    editor.Command(mds::panel::kBoneNameCombo, CBN_SELCHANGE);
     Check(TextIs(dialog, 691, "0.000057"),
           "binding angle equal to the float epsilon is retained on both architectures");
     const float gimbalMatrix[16] = {1, 1.3e-15f, 1.3e-7f, 0, -1.3e-7f, 1e-8f, 1, 0,
                                     0, -1,       1e-8f,   0, 0,        0,     0, 1};
     std::memcpy(f.bones[2].matInit, gimbalMatrix, sizeof gimbalMatrix);
-    mds::RefreshSelectNavDisplay(f.app.get(), dialog);
+    editor.Command(mds::panel::kBoneNameCombo, CBN_SELCHANGE);
     Check(TextIs(dialog, 693, "-180.000015"),
           "binding gimbal correction adds the original float pi before converting to degrees");
+    editor.Initialize(dialog);
+    Check(!editor.Registered() && editor.CurrentBinding()->linkedBone == 2 &&
+              editor.CurrentBinding()->linkedModel == mds::kModelSlotCount - 1,
+          "reopening discards unregistered parent edits");
     f.model->boneOrderTable = nullptr;
 }
-}
+} // namespace
 
 namespace {
 struct ConstructionRecord {

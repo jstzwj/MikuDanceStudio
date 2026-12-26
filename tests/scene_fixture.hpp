@@ -755,7 +755,6 @@ struct Fixture {
         ReleaseAccessoriesAndTracks(*app);
         ReleaseGlobalTimelineTracks(*app);
         app->ReleaseTimelineSelectionRecords();
-        delete[] app->SelectNavRecords();
         if (physics->world)
             DisposePhysicsWorld(physics.get());
         if (device)

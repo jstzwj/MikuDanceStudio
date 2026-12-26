@@ -139,7 +139,6 @@ void InstallControlSubclass(MMDApp* app, HWND control, int id);
 
 // ---- dialog procs (dialog_procs.cpp) --------------------------------------
 INT_PTR CALLBACK FrameRangeDlgProc(HWND, UINT, WPARAM, LPARAM); // VA 0x0044C5D0
-INT_PTR CALLBACK SelectNavDlgProc(HWND, UINT, WPARAM, LPARAM);  // VA 0x0047A3F0
 // English-name editor; window procedure and helpers: english_name_dialog.cpp.
 INT_PTR CALLBACK EnglishNameDlgProc(HWND, UINT, WPARAM, LPARAM);   // VA 0x00464BD0
 INT_PTR CALLBACK EdgeThicknessDlgProc(HWND, UINT, WPARAM, LPARAM); // VA 0x0044C7F0
@@ -250,13 +249,6 @@ void PostModelReload(MMDApp*);                                // VA 0x0041A650 (
                                                               //  alias of this - decl removed)
 void SelectionReeval(MMDApp*);                                // VA 0x00430510
 void DragInterpolationControlPoint(MMDApp*);                  // VA 0x00416280
-void InitSelectNavDialog(MMDApp*, HWND);                      // VA 0x00466630
-void SyncSelectAttachCombo(MMDApp*, HWND);                    // VA 0x00461C20
-void RebuildTargetBoneList(MMDApp*, HWND, int keepSelection); // VA 0x0043D2E0
-void CommitTargetBonePick(MMDApp*, HWND);                     // VA 0x0043D560
-void RefreshSelectNavDisplay(MMDApp*, HWND);                  // VA 0x004250C0
-void ApplyBoneAttach(MMDApp*, HWND);                          // VA 0x0043D610
-void ResetModelSelection(MMDApp*);                            // VA 0x004256C0
 void StepFrame(MMDApp* app, bool forward);                    // VA 0x00430F20 / 0x004312E0
 void SeekTimelineAtX(MMDApp* app, int x);
 bool PostDeviceReset(MMDApp*);                                // VA 0x00440DB0

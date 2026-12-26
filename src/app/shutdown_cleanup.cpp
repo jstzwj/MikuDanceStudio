@@ -47,9 +47,6 @@ void DisposeRenderer(D3DRenderer& renderer) {
 void ShutdownCleanup(MMDApp* app) {
     auto& s = *app;
 
-    delete[] s.SelectNavRecords();
-    s.SelectNavRecords() = nullptr;
-
     if (s.state.depthDeviceEnabled != 0) {
         s.OpenNi().clean();
         s.state.depthDeviceEnabled = 0;
@@ -88,8 +85,6 @@ void ShutdownCleanup(MMDApp* app) {
     delete s.RecordingCompletionFlag();
     s.RecordingCompletionFlag() = nullptr;
     s.PhysicsEditor().ReleaseRecords();
-    ::operator delete(s.SelectableBoneIndices());
-    s.SelectableBoneIndices() = nullptr;
 
     ReleaseResource(s.GroundGridIndices());
     ReleaseResource(s.GroundGridVertices());

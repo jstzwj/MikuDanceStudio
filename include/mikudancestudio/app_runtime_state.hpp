@@ -61,10 +61,7 @@ struct DialogRuntimeState {
     std::int32_t blinkStartFrame = 0;
     std::int32_t blinkEndFrame = 0;
     std::int32_t frameRangeStartFrame = 0;
-    std::int32_t* selectableBoneIndices = nullptr;
-    std::uint8_t accessoryApplyGate = 0;
     PhysicsEditorState physics;
-    mdl::BoneOrderEntry* selectNavRecords = nullptr;
     DialogOrderArrays orders;
     alignas(float) unsigned char cameraFrameScratch[172]{};
     alignas(void*) unsigned char boneFrameScratch[140]{};

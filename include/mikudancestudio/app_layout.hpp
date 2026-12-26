@@ -566,8 +566,7 @@ struct MMDAppState {
     // 35-entry UI theme colour table (0xA0C98..0xA0CDC)
     std::uint32_t themeColors[35];
 #if defined(_M_X64)
-    RawPad<1> pad319; // accessory-apply gate byte lives in the MMDApp
-                      // DialogRuntimeState::accessoryApplyGate (blob slot 0xA166C)
+    RawPad<1> pad319;
 #else
     // accessory-edit dialog close gate: the post-close refresh runs
     // only while nonzero

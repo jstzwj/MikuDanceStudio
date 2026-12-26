@@ -11,8 +11,6 @@
 int main() {
     using namespace mikudancestudio;
     static_assert(std::is_same_v<decltype(mdl::ModelRecord::boneOrderTable), mdl::BoneOrderEntry*>);
-    static_assert(
-        std::is_same_v<decltype(DialogRuntimeState::selectNavRecords), mdl::BoneOrderEntry*>);
     int failures = 0;
     const auto check = [&](bool ok, const char* name) {
         std::printf("%s: %s\n", ok ? "PASS" : "FAIL", name);
@@ -40,12 +38,12 @@ int main() {
     entries[1] = {0, 9, 300, 42, 81};
     entries[2] = {2, 17, 999, -2, 0};
     entries[3] = {3, 99, 101, 7, 5};
-    std::unique_ptr<mdl::BoneOrderEntry[]> copy(mdl::CopyBoneBindings(entries, 4));
+    auto copy = mdl::CopyBoneBindings(entries, 4);
     copy[1].linkedBone = 63;
     check(entries[1].linkedBone == 81 && copy[1].windowStart == 9 && copy[1].windowEnd == 300 &&
               copy[2].linkedModel == -2,
           "dialog copy preserves intervals and ground sentinel without mutating model");
-    std::copy_n(copy.get(), 4, entries);
+    std::copy(copy.begin(), copy.end(), entries);
     check(entries[1].linkedBone == 63, "apply copies typed binding edits back");
     mdl::DetachBoneBindings(entries, 4, 42);
     check(entries[1].linkedModel == -1 && entries[1].linkedBone == 0 && entries[1].boneIndex == 0 &&
@@ -59,7 +57,7 @@ int main() {
               model->boneOrderTable[0].linkedModel == -1,
           "rebuilding releases previous table and retains root for empty model");
     delete[] model->boneOrderTable;
-    std::unique_ptr<mdl::BoneOrderEntry[]> empty(mdl::CopyBoneBindings(nullptr, 0));
+    check(mdl::CopyBoneBindings(nullptr, 0).empty(), "empty binding list");
     mdl::DetachBoneBindings(nullptr, 0, 42);
     return failures ? 1 : 0;
 }
