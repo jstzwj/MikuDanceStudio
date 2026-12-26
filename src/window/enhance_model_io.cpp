@@ -1,7 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
-#include <commdlg.h>
 #include <d3d9.h>
 
 #include <cmath>
@@ -10,6 +9,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <iterator>
+#include <string>
+
+#include "dialog_scaffold.hpp"
+#include "enhanced_model_messages.hpp"
+#include "mikudancestudio/dialog_resources.h"
+#include "mikudancestudio/panel_controls.hpp"
 
 #include "mikudancestudio/d3d_wrapper.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
@@ -19,58 +25,79 @@
 
 namespace mikudancestudio {
 
-int CollectToonFileNames(HWND hDlg) { // VA 0x0041EA20
-    MMDApp* app = g_Block;
-    mdl::ModelRecord& model = *app->SelectedModel();
-    D3DRenderer* renderer = app->Renderer();
-    int allFound = 1;
-    for (int i = 1; i <= 10; ++i) {
-        char name[0x100];
-        GetWindowTextA(GetDlgItem(hDlg, 708 + i), name, 0x100);
-        char def[0x100];
-        sprintf_s(def, 0x100, "toon%02d.bmp", i);
-        if (std::strcmp(name, def) == 0)
-            continue; // default toon name: no file probe, no store
-        wchar_t rel[0x100];
-        wcscpy_s(rel, 0x100, L"");
-        if (name[0] != '\0')
-            ConvertAnsiToWide(renderer, name, rel, 0x100);
-        wchar_t path[0x100];
-        swprintf_s(path, 0x100, L"%s%s", model.modelDirectory, rel);
-        if (path[0] != L'\0' && LoadTextureShared(renderer, path) != 0) {
-            strcpy_s(model.pmdToonFileNames[i - 1], 0x64, name);
+namespace {
+void MissingToon(HWND dialog, bool english, const char* name) {
+    constexpr char missing[] = "\xc3\xb8\xbd\xc1\xac\xcc\xa7\xb2\xd9\x81\x46%s"
+                               "\x82\xaa\x8c\xa9\x82\xc2\x82\xa9\x82\xe8\x82\xdc"
+                               "\x82\xb9\x82\xf1\x81\x42\n\n"
+                               "%s\x82\xf0\xd3\xc3\xde\xd9\xcc\xa7\xb2\xd9"
+                               "(*.pmd)\x82\xc6\x93\xaf\x82\xb6\x83\x74\x83\x48"
+                               "\x83\x8b\x83\x5f\x93\xe0\x82\xc9\x92\x75\x82\xa2"
+                               "\x82\xc4\x89\xba\x82\xb3\x82\xa2\x81\x42";
+    constexpr char caption[] = "\x83\x67\x83\x44\x81\x5B\x83\x93\x83\x65\x83\x4E"
+                               "\x83\x58\x83\x60\x83\x83";
+    char message[640];
+    sprintf_s(message,
+              english
+                  ? "Cannot find '%s'.\n\nPlease put '%s' in the same folder as model file (*.pmd)."
+                  : missing,
+              name, name);
+    MessageBoxA(dialog, message, english ? "toon texture" : caption, MB_OK);
+}
+
+bool ApplyToonNames(MMDApp& app, HWND dialog) {
+    auto& model = *app.SelectedModel();
+    auto& names = model.pmdToonFileNames;
+    bool complete = true;
+    for (int i = 0; i < static_cast<int>(std::size(names)); ++i) {
+        char name[256]{}, standard[16];
+        GetDlgItemTextA(dialog, panel::kToon01Edit + i, name, sizeof name);
+        sprintf_s(standard, "toon%02d.bmp", i + 1);
+        if (std::strcmp(name, standard) == 0)
+            continue;
+
+        // Each successful slot is permanent even if another slot fails validation.
+        wchar_t relative[256]{};
+        ConvertAnsiToWide(app.Renderer(), name, relative, std::size(relative));
+        const std::wstring path = std::wstring(model.modelDirectory) + relative;
+        if (std::strlen(name) < sizeof names[i] &&
+            LoadTextureShared(app.Renderer(), path.c_str())) {
+            strcpy_s(names[i], name);
         } else {
-            allFound = 0;
-            char text[0x100];
-            const char* caption;
-            if (app->state.englishUI != 0) {
-                sprintf_s(text, 0x100,
-                          "Cannot find '%s'.\n\n"
-                          "Please put '%s' in the same folder as model file "
-                          "(*.pmd).",
-                          name, name);
-                caption = "toon texture";
-            } else {
-                // 0x52F0F0: "Toon texture:%s was not found.\n\n
-                //            Place %s in the same folder as the model file (*.pmd).
-                //            "
-                sprintf_s(text, 0x100,
-                          "\xc3\xb8\xbd\xc1\xac\xcc\xa7\xb2\xd9\x81\x46%s"
-                          "\x82\xaa\x8c\xa9\x82\xc2\x82\xa9\x82\xe8\x82\xdc"
-                          "\x82\xb9\x82\xf1\x81\x42\n\n"
-                          "%s\x82\xf0\xd3\xc3\xde\xd9\xcc\xa7\xb2\xd9"
-                          "(*.pmd)\x82\xc6\x93\xaf\x82\xb6\x83\x74\x83\x48"
-                          "\x83\x8b\x83\x5f\x93\xe0\x82\xc9\x92\x75\x82\xa2"
-                          "\x82\xc4\x89\xba\x82\xb3\x82\xa2\x81\x42",
-                          name, name);
-                // 0x52F148: "トゥーンテクスチャ"
-                caption = "\x83\x67\x83\x44\x81\x5B\x83\x93\x83\x65\x83\x4E"
-                          "\x83\x58\x83\x60\x83\x83";
-            }
-            MessageBoxA(hDlg, text, caption, 0);
+            complete = false;
+            MissingToon(dialog, app.EnglishUI() != 0, name);
         }
     }
-    return allFound;
+    return complete;
+}
+
+INT_PTR CALLBACK ToonTextureDlgProc(HWND dialog, UINT message, WPARAM command, LPARAM) {
+    auto& app = *g_Block;
+    if (message == WM_INITDIALOG) {
+        MakeDialogTopmostIfRequested(&app, dialog);
+        int edit = panel::kToon01Edit;
+        for (const auto& name : app.SelectedModel()->pmdToonFileNames)
+            PrefillEdit(dialog, edit++, name);
+    } else if (message == WM_COMMAND) {
+        if (command == IDOK)
+            EndDialog(dialog, ApplyToonNames(app, dialog) ? IDOK : IDCANCEL);
+        else if (command == IDCANCEL)
+            EndDialog(dialog, IDCANCEL);
+    }
+    return FALSE;
+}
+} // namespace
+
+void EditToonTextures(MMDApp& app) {
+    if (app.CameraMode() || !app.SelectedModel())
+        return;
+    app.state.enterKeyState = 1;
+    const int id = app.EnglishUI() ? MDS_DLG_TOON_TEXTURE_EN : MDS_DLG_TOON_TEXTURE_JP;
+    const auto result =
+        DialogBoxParamA(static_cast<HINSTANCE>(app.HInstance()), MAKEINTRESOURCEA(id),
+                        app.MainWindow(), ToonTextureDlgProc, 0);
+    if (result == IDOK)
+        RemindEnhancedModelSave(app, MB_TOPMOST);
 }
 
 void SaveEnhancedModel(MMDApp* app, const wchar_t* path) {

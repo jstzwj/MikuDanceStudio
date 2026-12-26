@@ -1,12 +1,33 @@
 #include "original_model.hpp"
 #include "mikudancestudio/dialog_resources.h"
+#include "mikudancestudio/menu_commands.h"
 
 namespace {
 constexpr bool x64 = sizeof(void*) == 8;
 
+struct ToonInput {
+    int action;
+    const char* first;
+    const char* second;
+    const char* last;
+    bool initialized = false;
+};
+ToonInput* toonInput = nullptr;
 std::vector<std::wstring> messages;
 LRESULT CALLBACK CaptureMessage(int code, WPARAM window, LPARAM data) {
     auto dialog = reinterpret_cast<HWND>(window);
+    if (code == HCBT_ACTIVATE && toonInput && GetDlgItem(dialog, panel::kToon01Edit + 9)) {
+        auto& input = *toonInput;
+        toonInput = nullptr;
+        char first[100]{};
+        GetDlgItemTextA(dialog, panel::kToon01Edit, first, sizeof first);
+        input.initialized = !std::strcmp(first, "previous.bmp");
+        SetDlgItemTextA(dialog, panel::kToon01Edit, input.first);
+        SetDlgItemTextA(dialog, panel::kToon02Edit, input.second);
+        SetDlgItemTextA(dialog, panel::kToon01Edit + 9, input.last);
+        PostMessageA(dialog, WM_COMMAND, input.action, 0);
+        return CallNextHookEx(nullptr, code, window, data);
+    }
     if (code == HCBT_ACTIVATE && GetDlgItem(dialog, IDOK) && GetDlgItem(dialog, 0xffff)) {
         wchar_t title[128]{}, text[1024]{};
         GetWindowTextW(dialog, title, _countof(title));
@@ -35,6 +56,7 @@ struct Editors {
         app.PlaybackPhysicsMode() = 0;
         app.HInstance() = module;
         native->state = app.state;
+        native->state.reservedHInstance = resources;
         native->ModelSlot(0) = original.model.get();
         native->Renderer() = original.renderer.get();
         native->Physics() = &original.scene;
@@ -45,7 +67,30 @@ struct Editors {
         }
     }
 
-    ~Editors() { *global = previous; }
+    ~Editors() {
+        *global = previous;
+        fixture.renderer->ClearTextureCache();
+        for (auto& entry : original.renderer->resourcePool) {
+            if (entry.texture)
+                entry.texture->Release();
+            if (entry.path)
+                binary.Function<void(__cdecl*)(void*)>(x64 ? 0x11A39C : 0x104E31)(entry.path);
+            entry = {};
+        }
+    }
+
+    void Command(bool reference, int command) {
+        if (!reference) {
+            CommandDispatch(nullptr, command);
+            return;
+        }
+#ifdef _M_X64
+        binary.Function<void (*)(HWND, WPARAM)>(0x3F550)(nullptr, command);
+#else
+        using Dispatch = void(__thiscall*)(MMDAppState*, HWND, WPARAM);
+        binary.Function<Dispatch>(0x7E8A0)(&native->state, nullptr, command);
+#endif
+    }
     MMDApp& App(bool reference) { return reference ? *native : *fixture.app; }
 
     HWND Open(int id, DLGPROC proc) {
@@ -135,6 +180,62 @@ void TestNames(Editors& editors) {
         Check(run(false, close) == expected, "English name dialog prompts match MMD");
     }
 }
+void WriteBitmap(const std::filesystem::path& file, DWORD pixel, int size = 2) {
+    BITMAPFILEHEADER header{};
+    BITMAPINFOHEADER info{};
+    info.biSize = sizeof(info);
+    info.biWidth = info.biHeight = size;
+    info.biPlanes = 1;
+    info.biBitCount = 32;
+    info.biSizeImage = size * size * sizeof(pixel);
+    header.bfType = 0x4d42;
+    header.bfOffBits = sizeof(header) + sizeof(info);
+    header.bfSize = header.bfOffBits + info.biSizeImage;
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    out.write(reinterpret_cast<const char*>(&info), sizeof(info));
+    for (int i = 0; i < size * size; ++i)
+        out.write(reinterpret_cast<const char*>(&pixel), sizeof(pixel));
+    Check(out.good(), "write toon bitmap");
+}
+
+void TestToon(Editors& editors) {
+    const auto texture = editors.fixture.directory / L"custom.bmp";
+    WriteBitmap(texture, 0xff112233);
+    const auto run = [&](bool reference, ToonInput input, bool success) {
+        auto& app = editors.App(reference);
+        auto& names = app.SelectedModel()->pmdToonFileNames;
+        for (int i = 0; i < 10; ++i)
+            sprintf_s(names[i], "toon%02d.bmp", i + 1);
+        strcpy_s(names[0], "previous.bmp");
+        app.EnhancedModelDirty() = 0;
+        messages.clear();
+        toonInput = &input;
+        editors.Command(reference, MDS_CMD_TOON_TEXTURES);
+        Check(!toonInput && input.initialized, "initial toon texture names");
+        Check(app.EnhancedModelDirty() == (success ? 1 : 0), "toon dirty state");
+        Check(messages.size() == (input.action == IDCANCEL ? 0u : 1u),
+              "toon failure or save reminder");
+        Check(!std::strcmp(names[0], input.action == IDOK && std::strcmp(input.first, "toon01.bmp")
+                                         ? input.first
+                                         : "previous.bmp"),
+              "default names skip the original slot");
+        Check(!std::strcmp(names[1], "toon02.bmp"), "failed toon keeps original name");
+        if (input.action == IDOK) {
+            Check(!std::strcmp(names[9], "custom.bmp"), "later toon slots still applied");
+            Check(app.Renderer()->FindTexture(texture.c_str()) != nullptr,
+                  "toon texture cache entry");
+        }
+        return messages;
+    };
+    for (const auto input : {ToonInput{IDCANCEL, "custom.bmp", "missing.bmp", "custom.bmp"},
+                             ToonInput{IDOK, "custom.bmp", "missing.bmp", "custom.bmp"},
+                             ToonInput{IDOK, "toon01.bmp", "toon02.bmp", "custom.bmp"}}) {
+        const bool success = input.action == IDOK && !std::strcmp(input.second, "toon02.bmp");
+        const auto expected = run(true, input, success);
+        Check(run(false, input, success) == expected, "toon prompts match MMD");
+    }
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -153,6 +254,7 @@ int wmain(int argc, wchar_t** argv) {
         f.LoadModel(0, 1);
         Editors editors(f, image, resources);
         TestNames(editors);
+        TestToon(editors);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

@@ -294,16 +294,8 @@ INT_PTR CALLBACK EnglishNameDlgProc(HWND dialog, UINT msg, WPARAM wParam, LPARAM
         DestroyWindow(dialog);
         app.EnglishNameDialog() = nullptr;
         EnableWindow(GetDlgItem(app.MainWindow(), panel::kMainComboModel), TRUE);
-        if (id == IDOK) {
-            if (app.EnglishUI())
-                MessageBoxA(
-                    app.MainWindow(),
-                    "Please preserve the edit result as a new model by 'save enhanced model'.",
-                    "enhance model", MB_OK);
-            else
-                MessageBoxA(app.MainWindow(), kMsgEnhanceModelJp, kCaptionEnhanceModelJp, MB_OK);
-            app.EnhancedModelDirty() = 1;
-        }
+        if (id == IDOK)
+            RemindEnhancedModelSave(app);
         return TRUE;
     }
     for (const auto& controls : kLists) {

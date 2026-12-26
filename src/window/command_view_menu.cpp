@@ -31,7 +31,6 @@
 #include "btBulletDynamicsCommon.h"
 
 #include "dialog_scaffold.hpp"
-#include "enhanced_model_messages.hpp"
 
 namespace mikudancestudio {
 
@@ -50,9 +49,7 @@ void UpdateShapeControls(HWND hDlg, int mode, int idx);               // VA 0x00
 void CommitPhysicsEdits(HWND hDlg);                                   // VA 0x004220F0
 void PickPivotBone(HWND hDlg);                                        // VA 0x00420DC0
 INT_PTR CALLBACK PhysicsModelDlgProc(HWND, UINT, WPARAM, LPARAM);     // VA 0x00465020
-// enhance-model IO (toon collect / save model): enhance_model_io.cpp
-int CollectToonFileNames(HWND hDlg); // VA 0x0041EA20
-// (SaveEnhancedModel / SetModelColor declared in ported_funcs.hpp; RefreshMenuLanguage below)
+void EditToonTextures(MMDApp& app);
 void RefreshMenuLanguage(MMDApp* app); // VA 0x0040B5A0
 // misc dialog bodies: misc_dialogs.cpp
 void ApplyCameraFrameScaleAdd(MMDApp* app, HWND hDlg); // VA 0x0043DAD0
@@ -115,17 +112,6 @@ void BoneRotationWriteback(MMDApp* app, const d3dx::D3DXMATRIXF& m) {
 static const char kCaptionPhysEngineJp[] =
     "\x95\xA8\x97\x9D\x83\x47\x83\x93\x83\x57\x83\x93\x82\xC9\x82\xC2"
     "\x82\xA2\x82\xC4";
-// ---- dialog helpers retained in this translation unit ----------------------
-
-// VA 0x0041E9C0 - enhance-model dialog init: mirrors the ten 100-byte SJIS
-// toon texture file-name slots of the active model (+0x33D8) into edits 709..718.
-void FillToonTextureEdits(MMDApp* app, HWND hDlg) { // VA 0x0041E9C0
-    mdl::ModelRecord* model = app->SelectedModel();
-    for (int i = 0; i < 10; ++i)
-        SendMessageA(GetDlgItem(hDlg, panel::kToon01Edit + i), EM_REPLACESEL, 0,
-                     reinterpret_cast<LPARAM>(model->pmdToonFileNames[i]));
-}
-
 // ---- JP strings of the dialogs, byte-exact -------------------------------
 // 0x52E628: "ON (X mark)" (SJIS 0x88F3 = mark); 0x52E624: "OFF".
 static const char kOnXMarkJp[] = "ON (X\x88\xF3)";
@@ -210,42 +196,6 @@ INT_PTR CALLBACK FacialMultiplyDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             EndDialog(hDlg, IDCANCEL);
             return 0;
         }
-    }
-    return 0;
-}
-
-// ===========================================================================
-// 0x43C9A0 - case 261 "enhance model" dialog (template caption "toon
-// texture" / トゥーンテクスチャ; 0x2AA EN / 0x2A9 JP).
-// WM_INITDIALOG: top-most gate + sub_41E9C0 init.
-// WM_COMMAND: id 1 -> EndDialog(1) when sub_41EA20 succeeds else EndDialog(2);
-// id 2 -> EndDialog(2).
-// Reference: MikuMikuDance.exe sub_43C9A0.
-// ===========================================================================
-INT_PTR CALLBACK EnhanceModelDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
-                                     LPARAM lParam) { // VA 0x0043C9A0
-    (void)lParam;
-    if (msg == WM_INITDIALOG) {
-        MMDApp* app = g_Block;
-        MakeDialogTopmostIfRequested(app, hDlg);
-        FillToonTextureEdits(app, hDlg); // 0x41E9C0
-        return 0;
-    }
-    if (msg != WM_COMMAND) {
-        return 0;
-    }
-    const WORD id = LOWORD(wParam);
-    if (id == IDOK) {
-        if (CollectToonFileNames(hDlg) != 0) { // 0x41EA20
-            EndDialog(hDlg, IDOK);
-        } else {
-            EndDialog(hDlg, IDCANCEL);
-        }
-        return 0;
-    }
-    if (id == IDCANCEL) {
-        EndDialog(hDlg, IDCANCEL);
-        return 0;
     }
     return 0;
 }
@@ -614,28 +564,9 @@ bool CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         RefreshMenuLanguage(app);
         break;
     }
-    case MDS_CMD_TOON_TEXTURES: {
-        if (app->CameraMode() != 0) {
-            break;
-        }
-        app->state.enterKeyState = 1;
-        const INT_PTR r = DialogBoxParamA(
-            hInst, MAKEINTRESOURCEA(english ? MDS_DLG_TOON_TEXTURE_EN : MDS_DLG_TOON_TEXTURE_JP),
-            hwnd, EnhanceModelDlgProc, 0);
-        if (r == IDCANCEL) {
-            break;
-        }
-        if (english) {
-            MessageBoxA(hwnd,
-                        "Please preserve the edit result as a new model by "
-                        "'save enhanced model'.",
-                        "enhance model", MB_TOPMOST);
-        } else {
-            MessageBoxA(hwnd, kMsgEnhanceModelJp, kCaptionEnhanceModelJp, MB_TOPMOST);
-        }
-        app->EnhancedModelDirty() = 1;
+    case MDS_CMD_TOON_TEXTURES:
+        EditToonTextures(*app);
         break;
-    }
     case MDS_CMD_PHYSICS_MODEL: {
         if (app->FrameCopyOrPhysicsDialog() != nullptr) {
             break;
