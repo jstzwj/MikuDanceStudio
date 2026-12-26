@@ -6,6 +6,7 @@
 #include <Windows.h>
 #include <d3d9.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -301,126 +302,74 @@ std::uint32_t PackPmxEdgeColor(const mdl::ModelMaterialRecord& material, bool op
     return (alpha << 24) | (red << 16) | (green << 8) | blue;
 }
 
-// One PMX morph's vertex/UV contribution (the x64 direct ladder at
-// RVA 0xC2030..0xC2659; group references RVA 0xC1870 reuse it with the
-// group weight folded in after the morph value, one multiply at a time).
-// Bone (2) and material (8) morphs live in ModelApplyMorphs instead.
-void AccumPmxVertexMorph(mdl::PmxVertex* vertices, const mdl::MorphRecord& morph, float value,
-                         float groupWeight) {
-    if (morph.type == mdl::PmxMorphType::vertex) {
-        const int count = morph.offsetCount;
-        for (int k = 0; k < count; ++k) {
-            const mdl::PmdVertexMorphEntry& entry = morph.vertexEntries[k];
-            mdl::PmxVertex& vertex = vertices[entry.vertexIndex];
-            vertex.position[0] += entry.offset[0] * value * groupWeight;
-            vertex.position[1] += entry.offset[1] * value * groupWeight;
-            vertex.position[2] += entry.offset[2] * value * groupWeight;
-        }
-        return;
+template <class Vertex> void RestorePositions(Vertex* vertices, const mdl::ModelRecord& model) {
+    for (std::uint32_t i = 0; i < model.morph0Count; ++i) {
+        const auto& base = model.morph0Table[i];
+        std::copy_n(base.offset, 3, vertices[base.vertexIndex].position);
     }
-    if (morph.type < mdl::PmxMorphType::uv || morph.type > mdl::PmxMorphType::additionalUv4)
-        return;
-    const int family = mdl::UvMorphFamily(morph.type);
-    const int count = morph.uvCounts[family];
-    const mdl::PmxUvMorphEntry* entries = morph.uvEntries[family];
-    for (int k = 0; k < count; ++k) {
-        const mdl::PmxUvMorphEntry& entry = entries[k];
-        mdl::PmxVertex& vertex = vertices[entry.vertexIndex];
+}
+
+template <class Vertex>
+void AddVertexOffsets(Vertex* vertices, const mdl::MorphRecord& morph, MorphWeights weights) {
+    for (int i = 0; i < morph.offsetCount; ++i) {
+        const auto& entry = morph.vertexEntries[i];
+        auto& position = vertices[entry.vertexIndex].position;
+        for (int axis = 0; axis < 3; ++axis)
+            position[axis] += (entry.offset[axis] * weights.value) * weights.reference;
+    }
+}
+
+template <class Update>
+void UpdateUvComponents(mdl::PmxVertex* vertices, int family, const mdl::PmxUvMorphEntry* entries,
+                        int count, Update update) {
+    for (int i = 0; i < count; ++i) {
+        const auto& entry = entries[i];
+        auto& vertex = vertices[entry.vertexIndex];
         if (family == 0) {
-            vertex.uv[0] += entry.offset[0] * value * groupWeight;
-            vertex.uv[1] += entry.offset[1] * value * groupWeight;
+            for (int c = 0; c < 2; ++c)
+                update(vertex.uv[c], entry.offset[c]);
         } else {
-            for (int component = 0; component < 4; ++component)
-                vertex.additionalUvByComponent[component][family - 1] +=
-                    entry.offset[component] * value * groupWeight;
+            for (int c = 0; c < 4; ++c)
+                update(vertex.additionalUvByComponent[c][family - 1], entry.offset[c]);
         }
     }
 }
 
-// RVA 0xC1415..0xC17EB plus 0xC17FE..0xC2670: the PMX twin of
-// the PMD morph pass. Morph zero's aggregated position table and the five
-// flattened UV base tables restore every morph-targeted component first,
-// then each morph (including morph zero - unlike PMD) accumulates its
-// weighted offsets; group morphs scale the vertex/UV morphs they reference.
-void ApplyPmxVertexMorphs(mdl::ModelRecord* model) {
-    mdl::ModelRecord& record = *model;
-    mdl::MorphRecord* morphs = model->morphs;
-    mdl::PmxVertex* vertices = record.pmxVertices;
-    if (morphs == nullptr || vertices == nullptr)
+void ApplyPmxVertexMorphs(const mdl::ModelRecord& model) {
+    auto* vertices = model.pmxVertices;
+    if (!vertices || !model.morphs)
         return;
-
-    const mdl::PmdVertexMorphEntry* base = model->morph0Table;
-    const std::uint32_t baseCount = model->morph0Count;
-    if (base != nullptr) {
-        for (std::uint32_t i = 0; i < baseCount; ++i) {
-            mdl::PmxVertex& vertex = vertices[base[i].vertexIndex];
-            vertex.position[0] = base[i].offset[0];
-            vertex.position[1] = base[i].offset[1];
-            vertex.position[2] = base[i].offset[2];
-        }
+    RestorePositions(vertices, model);
+    for (unsigned family = 0; family <= mdl::kMaxAdditionalUvs; ++family) {
+        UpdateUvComponents(vertices, family, model.uvMorphTables.byFamily[family],
+                           model.uvMorphCounts.byFamily[family],
+                           [](float& component, float base) { component = base; });
     }
-
-    for (int family = 0; family < 5; ++family) {
-        const mdl::PmxUvMorphEntry* entries = model->uvMorphTables.byFamily[family];
-        const std::int32_t count = model->uvMorphCounts.byFamily[family];
-        if (entries == nullptr || count <= 0)
-            continue;
-        for (int i = 0; i < count; ++i) {
-            mdl::PmxVertex& vertex = vertices[entries[i].vertexIndex];
-            if (family == 0) {
-                vertex.uv[0] = entries[i].offset[0];
-                vertex.uv[1] = entries[i].offset[1];
-            } else {
-                for (int component = 0; component < 4; ++component)
-                    vertex.additionalUvByComponent[component][family - 1] =
-                        entries[i].offset[component];
-            }
+    ForEachActiveMorph(model, [&](const mdl::MorphRecord& morph, MorphWeights weights) {
+        if (morph.type == mdl::PmxMorphType::vertex) {
+            AddVertexOffsets(vertices, morph, weights);
+            return;
         }
-    }
-
-    ForEachActiveMorph(record, [&](const mdl::MorphRecord& morph, MorphWeights weights) {
-        AccumPmxVertexMorph(vertices, morph, weights.value, weights.reference);
+        const int family = mdl::UvMorphFamily(morph.type);
+        if (static_cast<unsigned>(family) > mdl::kMaxAdditionalUvs)
+            return;
+        UpdateUvComponents(vertices, family, morph.uvEntries[family], morph.uvCounts[family],
+                           [weights](float& component, float offset) {
+                               component += (offset * weights.value) * weights.reference;
+                           });
     });
 }
 
-// 0x4B0C74..0x4B0CE9 and 0x4B1C9C..0x4B1D8B.  PMD morph zero is
-// the base table; all following morphs contain offsets indexed through it.
-void ApplyPmdVertexMorphs(mdl::ModelRecord* model) {
-    mdl::ModelRecord& record = *model;
-    mdl::PmdVertex* vertices = record.rawVertices;
-    const mdl::PmdVertexMorphEntry* base = model->morph0Table;
-    const std::uint32_t baseCount = model->morph0Count;
-    if (vertices == nullptr || base == nullptr)
+void ApplyPmdVertexMorphs(const mdl::ModelRecord& model) {
+    auto* vertices = model.rawVertices;
+    if (!vertices || !model.morph0Table || !model.morphs)
         return;
-
-    for (std::uint32_t i = 0; i < baseCount; ++i) {
-        const mdl::PmdVertexMorphEntry& entry = base[i];
-        mdl::PmdVertex& vertex = vertices[entry.vertexIndex];
-        vertex.position[0] = entry.offset[0];
-        vertex.position[1] = entry.offset[1];
-        vertex.position[2] = entry.offset[2];
-    }
-
-    mikudancestudio::mdl::MorphRecord* morphs = model->morphs;
-    const int morphCount = record.morphCount;
-    if (morphs == nullptr || morphCount <= 1)
-        return;
-    for (int i = 1; i < morphCount; ++i) {
-        mikudancestudio::mdl::MorphRecord* morph = &morphs[i];
-        const float weight = morph->value;
-        if (weight == 0.0f)
-            continue;
-        auto* entries = morph->vertexEntries;
-        const std::uint32_t count = morph->offsetCount;
-        if (entries == nullptr)
-            continue;
-        for (std::uint32_t k = 0; k < count; ++k) {
-            const mdl::PmdVertexMorphEntry& entry = entries[k];
-            mdl::PmdVertex& vertex = vertices[entry.vertexIndex];
-            vertex.position[0] += entry.offset[0] * weight;
-            vertex.position[1] += entry.offset[1] * weight;
-            vertex.position[2] += entry.offset[2] * weight;
-        }
+    RestorePositions(vertices, model);
+    // The first PMD morph is the reference pose.
+    for (std::uint32_t i = 1; i < model.morphCount; ++i) {
+        const auto& morph = model.morphs[i];
+        if (morph.value != 0.0f && morph.vertexEntries)
+            AddVertexOffsets(vertices, morph, {morph.value, 1.0f});
     }
 }
 
@@ -531,9 +480,9 @@ void UpdateModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const float 
 
     const bool pmx = model->physicsMode == 2;
     if (pmx)
-        ApplyPmxVertexMorphs(model);
+        ApplyPmxVertexMorphs(*model);
     else
-        ApplyPmdVertexMorphs(model);
+        ApplyPmdVertexMorphs(*model);
 
     auto* mainBuffer = model->vertexBuffer;
     auto* edgeBuffer = model->vertexBuffer2;

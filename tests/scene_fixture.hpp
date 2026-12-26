@@ -174,7 +174,8 @@ void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = fal
     b.Text("PMX ", 4);
     b.F(2);
     b.U(8, 1);
-    for (int value : {0, renderFeatures ? 1 : 0, 1, 1, 1, 1, 1, 1})
+    const int additionalUvs = renderFeatures ? (uvMorphType > 4 ? int(uvMorphType) - 3 : 1) : 0;
+    for (int value : {0, additionalUvs, 1, 1, 1, 1, 1, 1})
         b.U(value, 1); // UTF-16, optional extra UV, one-byte indices
     text(L"complex");
     text(L"complex");
@@ -190,8 +191,10 @@ void WriteComplexModel(const std::filesystem::path& path, bool withPhysics = fal
         b.F(0);
         b.F(0);
         if (renderFeatures) {
-            vector(.25f * i, .5f, .75f);
-            b.F(1);    // additional UV1
+            for (int uv = 0; uv < additionalUvs; ++uv) {
+                vector(.25f * i, .5f + uv, .75f - uv);
+                b.F(1);
+            }
             b.U(3, 1); // SDEF, two bones and weight
             b.U(1, 1);
             b.U(2, 1);

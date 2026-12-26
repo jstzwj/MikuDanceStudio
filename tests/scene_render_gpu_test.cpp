@@ -2,6 +2,56 @@
 #include "scene_render_fixture.hpp"
 
 namespace {
+void CheckVertexMorphs(Fixture& fixture, OriginalPhysicsModule& binary, int threads) {
+    auto& app = *fixture.app;
+    D3DXMATRIX world;
+    D3DXMatrixIdentity(&world);
+    for (unsigned type : {1, 3, 4, 5, 6, 7}) {
+        const bool pmx = type != 1;
+        const auto path = fixture.directory / (pmx ? L"morph.pmx" : L"morph.pmd");
+        if (pmx)
+            WriteComplexModel(path, false, true, type);
+        else
+            WriteModel(path);
+        auto& port = app.ModelSlot(1);
+        PendingModel pending(port);
+        Check(pending.Load(app, path.c_str()), "vertex morph fixture");
+        OriginalModel original(binary, fixture, path, threads);
+        auto& native = *original.model;
+        SeekModelFrame(*port, 0, 0);
+        ModelApplyMorphs(port);
+        SetPhysicsMode(port, 0, app.ModelSlots(), 0);
+        SetPhysicsMode(port, 1, app.ModelSlots(), 0);
+        original.Pose();
+        if (pmx) {
+            for (auto* model : {port, &native}) {
+                auto& link = model->morphs[2].groupEntries[1];
+                link.morphIndex = 3;
+                link.weight = -.625f;
+            }
+        }
+        for (float value : {.375f, -.625f, -.625f, 0.f}) {
+            for (auto* model : {port, &native}) {
+                if (pmx) {
+                    model->morphs[0].value = value;
+                    model->morphs[2].value = value * .75f;
+                    model->morphs[3].value = value;
+                } else {
+                    model->morphs[0].value = 1;
+                    model->morphs[1].value = value;
+                }
+            }
+            UpdateModelVertexBuffers(&app, port, &world._11);
+            original.Skin(app, world);
+            if (Buffer(port->vertexBuffer) != Buffer(native.vertexBuffer) ||
+                Buffer(port->vertexBuffer2) != Buffer(native.vertexBuffer2)) {
+                std::fprintf(stderr, "vertex morph type=%u weight=%g\n", type, value);
+                throw std::runtime_error("vertex or UV buffer differs from MMD");
+            }
+        }
+    }
+}
+
 int Run(const std::filesystem::path& modelPath, const std::filesystem::path& original,
         const std::filesystem::path& output, bool numericOnly, int threads, bool renderFeatures) {
     Check(threads >= 1 && threads <= 64, "render thread count 1..64");
@@ -201,6 +251,8 @@ int Run(const std::filesystem::path& modelPath, const std::filesystem::path& ori
         report << "\n],\"failures\":" << failures << "}\n";
     for (int i = 0; i < 11; ++i)
         app.ToonTexture(i) = nullptr;
+    if (numericOnly && renderFeatures && binary)
+        CheckVertexMorphs(f, *binary, threads);
     Check(dialogs == 0, "unexpected model/render dialog");
     return failures ? 1 : 0;
 }
