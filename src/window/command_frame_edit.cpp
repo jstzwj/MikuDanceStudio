@@ -17,6 +17,7 @@
 #include "mikudancestudio/accessory_layout.hpp"
 #include "../model/global_key_track.hpp"
 #include "../model/key_links.hpp"
+#include "../model/model_references.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/view_preset_angles.hpp"
@@ -515,167 +516,56 @@ static void SyncKeyframeSelection(MMDApp* app) {
         SyncModelSelection(*model);
     RefreshFrameSelection(*app);
 }
-// ------------------------------------------------------------------
-// 437 (0x0047FCF5): delete model selected in combo 0x1B4.  Gate
-// dword[0xA0B50]; CB_GETCURSEL(0x1B4) -> slot lookup by model byte
-// +0x2D7C (x64 has 255 slots: search loop 0x7FF7CB460A73 mov r13d,0FFh,
-// any-model loop 0x7FF7CB460C2C and per-slot fixup loop 0x7FF7CB460DB5 all use
-// r13=0xFF as the bound); confirm MessageBox (JP caption "Delete model"
-// unconditionally; EN text "Trying to delete Model(%s)...", JP
-// JP "Delete model: %s..."; name at model+0x227A EN / +0x2248 JP;
-// flags 0x40001 when 0xA0D38 else 1); teardown of the model-edit
-// sub-window (SeekSelectedModelToCurrentFrame, free 0xA0B7C/0xA0C30, DestroyWindow 0xA0B74,
-// enable 0x1B4/0x198); dispose model (0x40A710(model, 1)), clear the
-// slot, 0xA042C = any-model flag; combo rebuild (CB_RESETCONTENT
-// 0x1B4/0x1DA/0x1C1 with old id, CB_SETCURSEL 0x1B4, CB_GETLBTEXT +
-// CB_ADDSTRING 0x1D7 -> 0x1B2); menu 0x120/0x121 enable, then per
-// remaining model: menu disable + id fixups (2D7C/2D7D decrement, bone
-// table 0x4CCE4, camera frame pointers model+0x26E8); when the deleted
-// slot was the edited one (0xA0430) reset it and re-sync combos 0x1C1/
-// 0x1C2; clear bone-frame references (0x374 +0x4C/+0x50) and
-// accessory-frame references (0x9DD70 +0x230/+0x234 and the 0x384
-// blob +0x10/+0x0C); ApplyModelComboSelection.
-// ------------------------------------------------------------------
 static void DeleteSelectedModel(MMDApp* app, HWND hwnd) {
-    if (app->EnglishNameDialog() != nullptr) {
-        return; // was: break (switch exit)
-    }
-    const LRESULT sel = SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_GETCURSEL, 0, 0);
+    if (app->EnglishNameDialog())
+        return;
+    const auto row = SendDlgItemMessageA(hwnd, panel::kMainComboModel, CB_GETCURSEL, 0, 0);
     app->state.enterKeyState = 1;
-    std::int32_t found = -1;
-    // Slot search loop: x64 0x7FF7CB460A73 mov r13d,0FFh (bound 255)
-    for (std::int32_t i = 0; i < kModelSlotCount; ++i) {
-        mdl::ModelRecord* m = app->ModelSlot(i);
-        if (m != nullptr && m->comboSelIndex == sel) {
-            found = i;
-            break;
-        }
-    }
-    if (found < 0) {
-        return; // was: break (switch exit)
-    }
-    app->state.enterKeyState = 1;
-    mdl::ModelRecord* model = app->ModelSlot(found);
-    const mdl::ModelRecord& record = *model;
-    char text[0x100];
-    if (app->state.englishUI != 0) {
-        sprintf_s(text, 0x100, kMsgDelModelEn, record.nameEn);
-    } else {
-        sprintf_s(text, 0x100, kMsgDelModelJp, record.name);
-    }
-    const std::uint32_t flags =
-        app->state.floatingWindow != 0 ? (MB_OKCANCEL | MB_TOPMOST) : MB_OKCANCEL;
-    if (MessageBoxA(hwnd, text, kCaptionDelModelJp, flags) != IDOK) {
-        return; // was: break (switch exit)
-    }
-    if (app->FrameCopyOrPhysicsDialog() != 0) {
+    const int slot = editor::FindModelSlotByComboId(*app, static_cast<int>(row));
+    if (slot < 0)
+        return;
+    const auto& model = *app->ModelSlot(slot);
+    char text[256];
+    if (app->EnglishUI())
+        sprintf_s(text, kMsgDelModelEn, model.nameEn);
+    else
+        sprintf_s(text, kMsgDelModelJp, model.name);
+    const UINT flags = MB_OKCANCEL | (app->FloatingWindow() ? MB_TOPMOST : 0);
+    if (MessageBoxA(hwnd, text, kCaptionDelModelJp, flags) != IDOK)
+        return;
+    if (app->FrameCopyOrPhysicsDialog()) {
         SeekSelectedModelToCurrentFrame(app);
-        DestroyWindow(reinterpret_cast<HWND>(app->FrameCopyOrPhysicsDialog()));
+        DestroyWindow(app->FrameCopyOrPhysicsDialog());
         app->FrameCopyOrPhysicsDialog() = nullptr;
         EnableWindow(GetDlgItem(hwnd, panel::kMainComboModel), TRUE);
         EnableWindow(GetDlgItem(hwnd, panel::kPlayButton), TRUE);
     }
-    const std::int32_t oldSel = record.comboSelIndex;
-    const std::int32_t oldIdx = record.comboSelIndex2;
-    ClearModelSlot(app->ModelSlot(found));
+    const RemovedModel removed{slot, model.comboSelIndex, model.comboSelIndex2};
+    ClearModelSlot(app->ModelSlot(slot));
     app->SceneModified() = 1;
     app->state.mainModelComboSelection = 0;
-    // Any-model scan loop: x64 0x7FF7CB460C2C mov rcx,r13 (=0xFF, same bound)
-    for (std::int32_t i = 0; i < kModelSlotCount; ++i) {
-        if (app->ModelSlot(i) != nullptr) {
+    for (const auto* remaining : app->state.modelSlots) {
+        if (remaining) {
             app->state.mainModelComboSelection = 1;
+            break;
         }
     }
-    // combo rebuild: 0x1B4 / 0x1DA / 0x1C1 reset with the old id as
-    // wParam, 0x1B4 cursor 0, accessory names 0x1D7 -> 0x1B2
-    SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_DELETESTRING,
-                 static_cast<WPARAM>(sel), 0);
-    SendMessageA(GetDlgItem(hwnd, panel::kMainComboGround), CB_DELETESTRING,
-                 static_cast<WPARAM>(sel), 0);
-    SendMessageA(GetDlgItem(hwnd, panel::kMainComboNormal), CB_DELETESTRING,
-                 static_cast<WPARAM>(sel), 0);
-    SendMessageA(GetDlgItem(hwnd, panel::kMainComboModel), CB_SETCURSEL, 0, 0);
-    const LRESULT accCount =
-        SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_GETCOUNT, 0, 0);
-    for (std::int32_t i = 0; i < accCount; ++i) {
-        char buf[0x100];
-        SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_GETLBTEXT, static_cast<WPARAM>(i),
-                     reinterpret_cast<LPARAM>(buf));
-        SendMessageA(GetDlgItem(hwnd, panel::kRegisterScopeCombo), CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(buf));
+
+    for (int id : {panel::kMainComboModel, panel::kMainComboGround, panel::kMainComboNormal})
+        SendDlgItemMessageA(hwnd, id, CB_DELETESTRING, row, 0);
+    SendDlgItemMessageA(hwnd, panel::kMainComboModel, CB_SETCURSEL, 0, 0);
+    const auto count = SendDlgItemMessageA(hwnd, panel::kAccessoryCombo, CB_GETCOUNT, 0, 0);
+    for (int index = 0; index < count; ++index) {
+        char label[256];
+        SendDlgItemMessageA(hwnd, panel::kAccessoryCombo, CB_GETLBTEXT, index,
+                            reinterpret_cast<LPARAM>(label));
+        SendDlgItemMessageA(hwnd, panel::kRegisterScopeCombo, CB_ADDSTRING, 0,
+                            reinterpret_cast<LPARAM>(label));
     }
-    EnableMenuItem(GetMenu(hwnd), MDS_CMD_MODEL_DRAW_ORDER, 1);
-    EnableMenuItem(GetMenu(hwnd), MDS_CMD_MODEL_CALCULATION_ORDER, 1);
-    // Per-slot fixup: x64 0x7FF7CB460DB5 mov rax,r13 (=0xFF) + trailing dec rax/jne
-    for (std::int32_t j = 0; j < kModelSlotCount; ++j) {
-        mdl::ModelRecord* m = app->ModelSlot(j);
-        if (m == nullptr) {
-            continue;
-        }
-        EnableMenuItem(GetMenu(hwnd), MDS_CMD_MODEL_DRAW_ORDER, 0);
-        EnableMenuItem(GetMenu(hwnd), MDS_CMD_MODEL_CALCULATION_ORDER, 0);
-        if (m->comboSelIndex > oldSel) {
-            --m->comboSelIndex;
-        }
-        if (m->comboSelIndex2 > oldIdx) {
-            --m->comboSelIndex2;
-        }
-        // bone parent table 0x4CCE4 (0x14 stride) - entries pointing at
-        // the deleted slot index are severed
-        mdl::ModelRecord& record = *m;
-        mdl::DetachBoneBindings(record.boneOrderTable, record.boneOrderCount, found);
-        mdl::DisplayKey* displayKeys = m->displayKeys;
-        for (std::int32_t keyIndex = 0; keyIndex < static_cast<int>(mdl::kDisplayKeyCapacity);
-             ++keyIndex) {
-            auto* states = mdl::SelectorStates(displayKeys[keyIndex]);
-            const std::int32_t cnt = record.boneOrderCount;
-            for (std::int32_t k = 0; k < cnt; ++k) {
-                if (states[k].modelIndex == found) {
-                    states[k].modelIndex = -1;
-                    states[k].boneIndex = 0;
-                }
-            }
-        }
-    }
-    if (app->CameraParentModel() == found) {
-        app->CameraParentModel() = -1;
-        app->CameraParentBone() = 0;
-        SendMessageA(GetDlgItem(hwnd, panel::kMainComboNormal), CB_SETCURSEL, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneRegisterCombo), CB_RESETCONTENT, 0, 0);
-    }
-    // Clear camera key attachment references to the deleted model.
-    {
-        auto* keys = app->CameraKeys();
-        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-            if (keys[i].parentModel == found) {
-                keys[i].parentModel = -1;
-                keys[i].parentBone = 0;
-            }
-        }
-    }
-    // clear accessory references (0x9DD70 slots + 0x384 frame blobs)
-    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-        mdl::AccessoryRecord* acc = app->AccessorySlot(i);
-        if (acc == nullptr) {
-            continue;
-        }
-        if (acc->parentModel == found) {
-            acc->parentModel = -1;
-            acc->parentBone = 0;
-        }
-        auto* keys = app->AccessoryKeys(i);
-        if (keys != nullptr) {
-            for (std::size_t keyIndex = 0; keyIndex < mdl::kTimelineKeyCapacity; ++keyIndex) {
-                mdl::AccessoryKey& key = keys[keyIndex];
-                if (key.parentModel == found) {
-                    key.parentModel = -1;
-                    key.visible = 0;
-                }
-            }
-        }
-    }
+    RemoveModelReferences(*app, removed);
     ApplyModelComboSelection(app);
 }
+
 static void EditOutsideParent(MMDApp* app, HWND hwnd) {
     if (!app->SelectedModel())
         return;

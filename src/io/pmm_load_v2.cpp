@@ -24,6 +24,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../model/model_slot.hpp"
+#include "../model/model_references.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -71,7 +72,7 @@ struct PmmModelLoadWorkspace {
     std::int32_t ikCount = 0;
     std::int32_t selectorCount = 0;
     std::int32_t displayOrder = 0;
-    std::int32_t previousDisplayOrder = 0;
+    std::int32_t calculationOrder = 0;
     std::unique_ptr<NameMapping[]> boneNameMap;
     std::unique_ptr<NameMapping[]> morphNameMap;
     std::unique_ptr<IndexMapping[]> ikIndexMap;
@@ -313,11 +314,7 @@ bool SkipModelState(int fd, PmmModelLoadWorkspace& workspace) {
         Rd(fd, &b, 1); // 0x4511AE
         Rd(fd, &v, 4); // 0x4511BB
         Rd(fd, &b, 1); // 0x4511C8
-        // x64 0x7FF7CB49A281 (LABEL_97 tail, shared by both
-        // skip variants): the last byte lands in the record's
-        // +588 slot (the comboSelIndex2 file position) and
-        // feeds the success-tail comboSelIndex2 decrement.
-        Rd(fd, &workspace.previousDisplayOrder, 1);
+        Rd(fd, &workspace.calculationOrder, 1);
     }
     return true;
 }
@@ -1098,79 +1095,20 @@ static bool ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char model
 }
 
 static void RestoreModelReferences(MMDApp& app, const PmmModelLoadWorkspace& source) {
-    if (!source.skipped && source.bonesMatch)
+    if (source.skipped) {
+        RemoveModelReferences(app, {source.modelSlot, source.displayOrder, source.calculationOrder});
+        return;
+    }
+    if (source.bonesMatch)
         return;
 
-    const auto restore = [&](std::int32_t& slot, std::int32_t& bone) {
-        if (slot != source.modelSlot)
-            return;
-        if (source.skipped) {
-            slot = -1;
-            bone = 0;
-        } else {
-            const int mapped = source.mappedBone(bone);
-            bone = mapped < 0 ? 0 : mapped;
-        }
-    };
-
-    const auto main = app.MainWindow();
-    if (source.skipped) {
-        EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, MF_GRAYED);
-        EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, MF_GRAYED);
-    }
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        auto* model = app.ModelSlot(slot);
-        if (!model)
-            continue;
-        if (source.skipped) {
-            EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_DRAW_ORDER, MF_ENABLED);
-            EnableMenuItem(GetMenu(main), MDS_CMD_MODEL_CALCULATION_ORDER, MF_ENABLED);
-            if (model->comboSelIndex > source.displayOrder)
-                --model->comboSelIndex;
-            if (model->comboSelIndex2 > source.previousDisplayOrder)
-                --model->comboSelIndex2;
-        }
-        for (std::uint32_t i = 0; i < model->boneOrderCount; ++i) {
-            auto& parent = model->boneOrderTable[i];
-            restore(parent.linkedModel, parent.linkedBone);
-        }
-        for (std::size_t i = 0; i < mdl::kDisplayKeyCapacity; ++i) {
-            auto* parents = mdl::SelectorStates(model->displayKeys[i]);
-            for (std::uint32_t j = 0; j < model->boneOrderCount; ++j)
-                restore(parents[j].modelIndex, parents[j].boneIndex);
-        }
-    }
-
-    if (app.CameraParentModel() == source.modelSlot) {
-        restore(app.CameraParentModel(), app.CameraParentBone());
-        if (source.skipped) {
-            SendDlgItemMessageA(main, panel::kMainComboNormal, CB_SETCURSEL, 0, 0);
-            SendDlgItemMessageA(main, panel::kBoneRegisterCombo, CB_RESETCONTENT, 0, 0);
-        } else {
-            SelectCameraParentBone(app);
-        }
-    }
-    for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-        auto& key = app.CameraKeys()[i];
-        restore(key.parentModel, key.parentBone);
-    }
-
-    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-        auto* accessory = app.AccessorySlot(slot);
-        if (!accessory)
-            continue;
-        restore(accessory->parentModel, accessory->parentBone);
-        for (std::size_t i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
-            auto& key = app.AccessoryKeys(slot)[i];
-            if (source.skipped && key.parentModel == source.modelSlot) {
-                // A detached accessory key keeps its bone number and becomes hidden.
-                key.parentModel = -1;
-                key.visible = 0;
-            } else {
-                restore(key.parentModel, key.parentBone);
-            }
-        }
-    }
+    UpdateModelParents(app, source.modelSlot,
+                       [&](std::int32_t&, std::int32_t& bone, mdl::AccessoryKey*) {
+                           const int mapped = source.mappedBone(bone);
+                           bone = mapped < 0 ? 0 : mapped;
+                       });
+    if (app.CameraParentModel() == source.modelSlot)
+        SelectCameraParentBone(app);
 }
 
 SceneReadResult ReadScene(PmmV2LoadContext& ctx, int fd,

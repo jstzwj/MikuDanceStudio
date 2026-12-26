@@ -527,6 +527,56 @@ void CameraPerspective(Fixture& f) {
     }
 }
 
+void DeleteParentModel(Fixture& f) {
+    auto& app = *f.app;
+    auto& parent = *app.ModelSlot(0);
+    auto& child = *app.ModelSlot(7);
+    parent.comboSelIndex2 = 1;
+    child.comboSelIndex2 = 0;
+    auto& binding = child.boneOrderTable[0];
+    binding.linkedModel = 0;
+    binding.linkedBone = 3;
+    binding.windowStart = 5;
+    binding.windowEnd = 30;
+    auto& last = mdl::SelectorStates(child.displayKeys[mdl::kDisplayKeyCapacity - 1])[0];
+    last = {0, 3};
+    auto& camera = app.CameraKeys()[mdl::kTimelineKeyCapacity - 1];
+    camera.parentModel = 0;
+    camera.parentBone = 3;
+    auto& attachment = app.AccessoryKeys(3)[mdl::kTimelineKeyCapacity - 1];
+    attachment.parentModel = 0;
+    attachment.parentBone = 3;
+    attachment.visible = 1;
+    app.SetSelectedModelSlot(0);
+    app.CameraMode() = 0;
+    f.Pick(panel::kMainComboModel, parent.comboSelIndex);
+    reply = {IDCANCEL};
+    CommandDispatch(nullptr, panel::kDeleteModelButton);
+    Check(reply.visits == 1 && app.ModelSlot(0) == &parent && binding.linkedModel == 0 &&
+              camera.parentModel == 0 && attachment.visible,
+          "cancelling deletion leaves model and parents intact");
+
+    reply = {IDOK};
+    CommandDispatch(nullptr, panel::kDeleteModelButton);
+    Check(reply.visits == 1 && !app.ModelSlot(0) && app.ModelSlot(7) == &child &&
+              child.comboSelIndex == 1 && child.comboSelIndex2 == 0,
+          "removal preserves sparse slots and compacts the two ranks independently");
+    Check(binding.linkedModel == -1 && binding.linkedBone == 0 && binding.windowStart == 5 &&
+              binding.windowEnd == 30 && last.modelIndex == -1 && last.boneIndex == 0 &&
+              mdl::SelectorStates(child.displayKeys[3])[0].modelIndex == 7,
+          "removal clears matching live and unlinked parent records only");
+    Check(app.CameraParentModel() == -1 && app.CameraParentBone() == 0 &&
+              camera.parentModel == -1 && camera.parentBone == 0,
+          "removal clears camera and final camera key");
+    Check(app.AccessorySlot(3)->parentModel == -1 && app.AccessorySlot(3)->parentBone == 0 &&
+              attachment.parentModel == -1 && attachment.parentBone == 3 && !attachment.visible,
+          "removal detaches accessory and hides its last key while retaining its bone number");
+    auto& replacement = f.LoadModel(0, 2);
+    Check(&replacement == app.ModelSlot(0) && last.modelIndex == -1 && camera.parentModel == -1 &&
+              attachment.parentModel == -1 && !attachment.visible,
+          "reusing a model slot cannot revive old bindings");
+}
+
 void ModelMigration(Fixture& f) {
     const auto path = f.directory / L"complex.pmx";
     WriteComplexModel(path);
@@ -787,6 +837,7 @@ int wmain(int argc, wchar_t** argv) {
         ClearsUnloadedBackgroundPaths(f);
         CameraPerspective(f);
         ModelMigration(f);
+        DeleteParentModel(f);
         LegacyChainRecovery(f);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
