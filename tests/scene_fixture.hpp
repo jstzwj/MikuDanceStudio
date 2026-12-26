@@ -642,6 +642,7 @@ struct Fixture {
     IDirect3DDevice9* device = nullptr;
     std::filesystem::path directory;
     bool ready = false;
+    SceneMemoryDevice* memoryDevice = nullptr;
     explicit Fixture(bool allowMemoryDevice = false,
                      DWORD vertexProcessing = D3DCREATE_SOFTWARE_VERTEXPROCESSING) {
         app->state = {};
@@ -685,7 +686,7 @@ struct Fixture {
                             static_cast<unsigned long>(created));
                 if (!allowMemoryDevice)
                     return;
-                device = new SceneMemoryDevice(d3d);
+                device = memoryDevice = new SceneMemoryDevice(d3d);
                 std::puts("physics fixture uses CPU buffers; textures/rendering are not tested");
 #if defined(_M_IX86)
                 // A real D3D9 device without FPU_PRESERVE selects 24-bit

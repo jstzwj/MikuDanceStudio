@@ -177,6 +177,26 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetLight(DWORD, const D3DLIGHT9*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE LightEnable(DWORD, BOOL) override { return S_OK; }
+    // D3DXMesh submits untextured subsets to the device that created the mesh.
+    // Keep the primitive count for state comparisons without rasterizing anything.
+    UINT submittedTriangles = 0;
+    HRESULT STDMETHODCALLTYPE BeginScene() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE EndScene() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetStreamSource(UINT, IDirect3DVertexBuffer9*, UINT, UINT) override {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9*) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetFVF(DWORD) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE SetVertexDeclaration(IDirect3DVertexDeclaration9*) override {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT, UINT, UINT, UINT,
+                                                   UINT count) override {
+        if (type != D3DPT_TRIANGLELIST)
+            return D3DERR_NOTAVAILABLE;
+        submittedTriangles += count;
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE SetViewport(const D3DVIEWPORT9*) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE CreateVertexDeclaration(
         const D3DVERTEXELEMENT9* elements, IDirect3DVertexDeclaration9** result) override {

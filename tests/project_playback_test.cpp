@@ -111,7 +111,83 @@ void CompareTracks(MMDApp& a, MMDApp& b) {
     }
 }
 
-std::vector<DWORD> Draw(Fixture& f, RenderTarget* target, OriginalPhysicsModule* native) {
+struct AccessorySubmission {
+    D3DMATRIX placement{};
+    D3DMATERIAL9 material{};
+};
+
+// The original mesh keeps its own device reference. Observe what the renderer
+// sets immediately before DrawSubset, then forward to the same device.
+struct AccessoryDevice : SnapshotDeviceFixture {
+    MMDApp& app;
+    mdl::AccessoryRecord& accessory;
+    AccessorySubmission& submission;
+    int worldWrites = 0;
+    int materialWrites = 0;
+    const bool memory;
+
+    AccessoryDevice(Fixture& fixture, AccessorySubmission& output)
+        : SnapshotDeviceFixture(fixture.device), app(*fixture.app),
+          accessory(*app.AccessorySlot(kAccessory)), submission(output),
+          memory(fixture.memoryDevice != nullptr) {
+        app.Renderer()->device = this;
+    }
+    ~AccessoryDevice() { app.Renderer()->device = real; }
+    HRESULT STDMETHODCALLTYPE SetRenderState(D3DRENDERSTATETYPE state, DWORD value) override {
+        return memory ? S_OK : real->SetRenderState(state, value);
+    }
+    HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD stage, D3DTEXTURESTAGESTATETYPE state,
+                                                   DWORD value) override {
+        return memory ? S_OK : real->SetTextureStageState(stage, state, value);
+    }
+    HRESULT STDMETHODCALLTYPE SetTexture(DWORD stage, IDirect3DBaseTexture9* texture) override {
+        return memory ? S_OK : real->SetTexture(stage, texture);
+    }
+    HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL9* material) override {
+        ++materialWrites;
+        submission.material = *material;
+        return memory ? S_OK : real->SetMaterial(material);
+    }
+    HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE kind,
+                                           const D3DMATRIX* matrix) override {
+        if (kind == D3DTS_WORLD && ++worldWrites == 1)
+            submission.placement = *matrix;
+        return real->SetTransform(kind, matrix);
+    }
+};
+
+void DrawOriginalAccessory(OriginalPhysicsModule& image, AccessoryDevice& capture) {
+    auto& app = capture.app;
+    auto& accessory = capture.accessory;
+    D3DXMATRIX pose;
+    D3DXMatrixIdentity(&pose);
+    D3DVECTOR position{};
+    if (accessory.parentModel >= 0) {
+        const auto& bone = app.ModelSlot(accessory.parentModel)->boneTable[accessory.parentBone];
+        std::memcpy(&pose, bone.matInit, sizeof pose);
+        std::memcpy(&position, bone.position, sizeof position);
+    }
+    auto light = app.SceneLight();
+    light.Diffuse.r = light.Diffuse.g = light.Diffuse.b = 10;
+    light.Ambient.r -= .3f;
+    light.Ambient.g -= .3f;
+    light.Ambient.b -= .3f;
+    capture.SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
+    capture.SetLight(0, &light);
+#ifdef _WIN64
+    using Draw = void (*)(mdl::AccessoryRecord*, D3DRenderer*, int, const D3DMATRIX*,
+                          const D3DVECTOR*, IDirect3DTexture9*, float);
+    image.Function<Draw>(0xDD350)(&accessory, app.Renderer(), 0, &pose, &position, nullptr, 0);
+#else
+    using Draw = void(__thiscall*)(mdl::AccessoryRecord*, D3DRenderer*, int, D3DMATRIX, D3DVECTOR,
+                                   IDirect3DTexture9*, float);
+    image.Function<Draw>(0xC4A10)(&accessory, app.Renderer(), 0, pose, position, nullptr, 0);
+#endif
+    capture.SetLight(0, &app.SceneLight());
+}
+
+std::vector<DWORD> Draw(Fixture& f, RenderTarget* target, OriginalPhysicsModule* native,
+                        AccessorySubmission& submission) {
     auto& app = *f.app;
     if (target)
         InitRenderStates(&app);
@@ -128,20 +204,39 @@ std::vector<DWORD> Draw(Fixture& f, RenderTarget* target, OriginalPhysicsModule*
         else
             UpdateModelVertexBuffers(&app, model, &world._11);
     }
-    if (!target)
-        return {};
-    Hr(f.device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW), "cull");
-    Hr(f.device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1, 0), "clear");
+    if (target) {
+        Hr(f.device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW), "cull");
+        Hr(f.device->Clear(0, nullptr, D3DCLEAR_TARGET | D3DCLEAR_ZBUFFER, kBackground, 1, 0),
+           "clear");
+    }
     Hr(f.device->BeginScene(), "begin scene");
-    for (int slot : {0, 7}) {
-        auto* model = app.ModelSlot(slot);
+    if (target) {
+        for (int slot : {0, 7}) {
+            auto* model = app.ModelSlot(slot);
+            if (native)
+                OriginalModelCalls{*native, model, app.Renderer()}.Materials(app);
+            else
+                DrawModelMaterials(&app, model);
+        }
+    }
+    if (app.AccessorySlot(kAccessory)->visible) {
+        AccessoryDevice capture(f, submission);
+        if (f.memoryDevice)
+            f.memoryDevice->submittedTriangles = 0;
         if (native)
-            OriginalModelCalls{*native, model, app.Renderer()}.Materials(app);
+            DrawOriginalAccessory(*native, capture);
         else
-            DrawModelMaterials(&app, model);
+            RenderAccessoriesFixed(&app);
+        Check(capture.worldWrites == 2, "place and restore accessory");
+        Check(capture.materialWrites == 1, "accessory material submission");
+        if (f.memoryDevice)
+            Check(f.memoryDevice->submittedTriangles == 2, "two-sided accessory draw");
+        D3DMATRIX restored{};
+        Hr(f.device->GetTransform(D3DTS_WORLD, &restored), "read restored world");
+        Check(!std::memcmp(&restored, &world, sizeof world), "world after accessory");
     }
     Hr(f.device->EndScene(), "end scene");
-    return target->Pixels();
+    return target ? target->Pixels() : std::vector<DWORD>{};
 }
 
 void CheckCameraTracking(Fixture& port, Fixture& original, OriginalPhysicsModule& image) {
@@ -215,6 +310,11 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
     native.Reload((port.directory / L"playback.pmm").c_str());
     g_Block = &app;
     Reference reference{image, expected};
+    for (auto* scene : {&app, &expected}) {
+        const auto* accessory = scene->AccessorySlot(kAccessory);
+        Check(accessory && accessory->mesh && accessory->materialCount == 1,
+              "reload two-sided accessory mesh and material");
+    }
     Check(app.CameraMode() && !app.PlaybackPhysicsMode() && app.CurrentFrame() == 12,
           "loaded camera scene");
     Check(app.ModelSlot(7)->comboSelIndex2 < app.ModelSlot(0)->comboSelIndex2,
@@ -231,6 +331,7 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
     }
     std::vector<std::uint64_t> images;
     int samples = 0;
+    int accessoryDraws = 0;
     const auto compareFrame = [&] {
         for (int slot : {0, 7}) {
             auto& model = *app.ModelSlot(slot);
@@ -243,8 +344,15 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
                     sizeof(float) * 3);
         std::memcpy(expected.LightColor(), expected.state.reservedLightColor, sizeof(float) * 3);
         expected.ApplyTimelineLightState();
-        auto pixels = Draw(port, portTarget.get(), nullptr);
-        auto original = Draw(native, nativeTarget.get(), &image);
+        AccessorySubmission left, right;
+        auto pixels = Draw(port, portTarget.get(), nullptr, left);
+        auto original = Draw(native, nativeTarget.get(), &image, right);
+        Check(!std::memcmp(&left.placement, &right.placement, sizeof left.placement),
+              "accessory draw transform differs from MMD");
+        Check(!std::memcmp(&left.material, &right.material, sizeof left.material),
+              "accessory material differs from MMD");
+        if (app.AccessorySlot(kAccessory)->visible)
+            ++accessoryDraws;
         CompareCamera(port, native);
         for (int slot : {0, 7}) {
             const auto& model = *app.ModelSlot(slot);
@@ -261,7 +369,7 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
         if (difference.pixels)
             std::fprintf(stderr, "sample %zu, different pixels %u, max %u\n", images.size(),
                          difference.pixels, difference.maximum);
-        Check(!difference.pixels, "rendered PMX and PMD image");
+        Check(!difference.pixels, "rendered PMX, PMD and accessory image");
         images.push_back(Digest(pixels));
     };
     const auto evaluate = [&] {
@@ -314,7 +422,8 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
     CheckCameraTracking(port, native, image);
     Check(!dialogs, "no unexpected project dialogs");
     Check(samples == 204, "load, pose, seeks, continuous playback and loop");
-    std::printf("%d model pose and skinning comparisons\n", samples);
+    Check(accessoryDraws == 100, "accessory visibility across seeks and playback");
+    std::printf("%d pose and skinning comparisons, %d accessory draws\n", samples, accessoryDraws);
     if (numericOnly)
         return 0;
     std::sort(images.begin(), images.end());

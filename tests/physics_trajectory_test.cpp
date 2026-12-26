@@ -1,5 +1,7 @@
 #include <omp.h>
-#include "scene_render_fixture.hpp"
+#include "original_camera.hpp"
+#include "native_mmd_queries.hpp"
+#include "../src/model/accessory_transform.hpp"
 #include "physics_tolerance.hpp"
 #include "../src/window/window_commands.hpp"
 #include "mikudancestudio/menu_commands.h"
@@ -1166,6 +1168,55 @@ void SeedParentMotion(mdl::ModelRecord& child, mdl::ModelRecord& parent) {
     mdl::IkStates(keys[2])[0] = 0;
 }
 
+void AttachCameraAndAccessory(Fixture& fixture) {
+    auto& app = *fixture.app;
+    auto& key = app.CameraKeys()[0];
+    key.parentModel = 0;
+    key.parentBone = 6;
+    key.eye[0] = .75f;
+    key.eye[2] = -45;
+    key.target[1] = .125f;
+    const auto path = fixture.directory / L"attached.x";
+    WriteAccessory(path);
+    auto& accessory = AddFixtureAccessory(fixture, 3, path, "attached");
+    accessory.parentModel = 0;
+    accessory.parentBone = 6;
+    accessory.position[1] = 1.25f;
+    accessory.rotation[2] = -.15f;
+    accessory.scale = .375f;
+    accessory.visible = 1;
+    app.SelectedAccessorySlot() = 3;
+    fixture.Pick(panel::kAccessoryCombo, 0);
+    RegisterAccessoryKey(&app, 0, 3);
+}
+
+// Give both cameras the same PMM inputs and independent poses from the two solvers.
+void CheckAttachedView(MMDApp& app, ReferenceScene& ref, NativeMmdQueries& queries) {
+    auto original = std::make_unique<MMDApp>();
+    original->state = app.state;
+    original->SceneLight() = app.SceneLight();
+    original->ModelSlot(0) = ref.model.get();
+    original->ModelSlot(7) = ref.parent->model.get();
+    std::memcpy(original->state.reservedLightDirection, app.LightDirection(), sizeof(float) * 3);
+    const auto frame = SetupFrameWorldTransform(&app);
+    ApplyOriginalCamera(ref.module, *original);
+    auto compare = [](const D3DMATRIX& actual, const D3DMATRIX& expected, const char* what) {
+        for (int row = 0; row < 4; ++row)
+            for (int col = 0; col < 4; ++col)
+                Near(actual.m[row][col], expected.m[row][col], what);
+    };
+    D3DMATRIX world{}, view{}, placement{};
+    auto* device = original->Renderer()->device;
+    Hr(device->GetTransform(D3DTS_WORLD, &world), "read original attached world");
+    Hr(device->GetTransform(D3DTS_VIEW, &view), "read original attached view");
+    compare(frame.world, world, "camera after simulation");
+    compare(frame.view, view, "view after simulation");
+    queries.Sync(*original);
+    queries.Call<D3DMATRIX*>("ExpGetAcsWorldMat", &placement, 0);
+    compare(AccessoryWorldMatrix(app, *app.AccessorySlot(3)), placement,
+            "accessory after simulation");
+}
+
 void CheckDeformationPipeline(OriginalPhysicsModule& binary, bool parented) {
     Fixture fixture(true);
     Check(fixture.ready, "D3D9 fixture unavailable");
@@ -1177,6 +1228,7 @@ void CheckDeformationPipeline(OriginalPhysicsModule& binary, bool parented) {
     auto& native = *ref.model;
     SeedMotion(child);
     SeedMotion(native);
+    std::unique_ptr<NativeMmdQueries> queries;
     if (parented) {
         const auto parentPath = fixture.directory / L"parent.pmd";
         WriteModel(parentPath);
@@ -1188,15 +1240,26 @@ void CheckDeformationPipeline(OriginalPhysicsModule& binary, bool parented) {
         SeedParentMotion(native, *ref.parent->model);
         fixture.Pick(panel::kMainComboModel, 1);
         ApplyModelComboSelection(&app);
+        AttachCameraAndAccessory(fixture);
         fixture.Save(L"parented.pmm");
         fixture.Reload(L"parented.pmm");
         Check(app.ModelSlot(0) && app.ModelSlot(7) && app.ModelSlot(0)->comboSelIndex == 1 &&
                   app.ModelSlot(7)->comboSelIndex == 2 && app.ModelSlot(0)->comboSelIndex2 == 2 &&
                   app.ModelSlot(7)->comboSelIndex2 == 1,
               "PMM restores separate draw and calculation orders");
+        ReloadModels(&app);
+        ApplyAccessoryTrack(&app, 3);
+        const auto* accessory = app.AccessorySlot(3);
+        Check(app.CameraParentModel() == 0 && app.CameraParentBone() == 6 &&
+                  app.CameraPositionZ() == -45 && accessory && accessory->parentModel == 0 &&
+                  accessory->parentBone == 6 && accessory->scale == .375f &&
+                  accessory->position[1] == 1.25f && accessory->rotation[2] == -.15f,
+              "PMM restores camera and accessory on the simulated bone");
+        queries = std::make_unique<NativeMmdQueries>(binary);
     }
     auto& port = *app.ModelSlot(0);
     ConfigurePlayback(app);
+    app.CameraMode() = parented;
     app.CameraFov() = 30;
     app.CameraDistance() = -45;
     D3DXMATRIX world;
@@ -1289,6 +1352,8 @@ void CheckDeformationPipeline(OriginalPhysicsModule& binary, bool parented) {
             Check(main == Buffer(port.vertexBuffer) && edges == Buffer(port.vertexBuffer2),
                   "skinning the same simulated pose");
         }
+        if (parented)
+            CheckAttachedView(app, ref, *queries);
         std::printf("deformation parented=%d frame=%d mode=%d reset=%d max vertex=%g outline=%g\n",
                     parented, frame.cursor, frame.mode, frame.settle, vertexDelta, edgeDelta);
     }

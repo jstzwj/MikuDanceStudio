@@ -125,7 +125,16 @@ void SeedAnimatedScene(Fixture& f, bool renderFeatures = false) {
         for (int c = 0; c < 6; ++c)
             camera.interpolation[r][c] = 10 + r * 20 + c;
     const auto accessoryPath = f.directory / L"triangle.x";
-    WriteAccessory(accessoryPath);
+    if (renderFeatures) {
+        std::ofstream out(accessoryPath);
+        out << "xof 0303txt 0032\n"
+               "Mesh {3;0;0;0;,1;0;0;,0;1;0;;2;3;0,1,2;,3;2,1,0;;\n"
+               " MeshMaterialList {1;2;0,0;;\n"
+               " Material {0.8;0.6;0.3;1;;1;0;0;0;;0.5;0.1;0.2;;} } }\n";
+        Check(out.good(), "write two-sided accessory");
+    } else {
+        WriteAccessory(accessoryPath);
+    }
     auto& accessory = AddFixtureAccessory(f, 3, accessoryPath, "triangle");
     accessory.parentModel = parentSlot;
     accessory.parentBone = parentBone;
