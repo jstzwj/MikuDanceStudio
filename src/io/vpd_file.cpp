@@ -7,7 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +18,8 @@
 #include "../model/bone_edit_history.hpp"
 #include "../window/edit_history.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+
+#include "text_file.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -34,14 +36,6 @@ const char kRotationFormat[] = "  %f,%f,%f,%f;\t\t// Quaternion x,y,z,w\n";
 double PoseValue(float value) {
     constexpr double scale = 1'000'000.0;
     return std::round(static_cast<double>(value) * scale) / scale;
-}
-
-using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
-
-File OpenPoseFile(const wchar_t* path, const wchar_t* mode) {
-    FILE* file = nullptr;
-    _wfopen_s(&file, path, mode);
-    return File(file, std::fclose);
 }
 
 struct BonePose {
@@ -138,7 +132,7 @@ bool SaveVpdFile(MMDApp& app, const wchar_t* path) {
     if (!app.SelectedModel() || !path || !*path)
         return false;
     const auto& model = *app.SelectedModel();
-    auto file = OpenPoseFile(path, L"wt");
+    auto file = files::OpenTextFile(path, L"wt");
     if (!file)
         return false;
 
@@ -163,7 +157,7 @@ bool SaveVpdFile(MMDApp& app, const wchar_t* path) {
 bool LoadVpdFile(MMDApp& app, const wchar_t* path) {
     if (!app.SelectedModel() || !path || !*path)
         return false;
-    auto file = OpenPoseFile(path, L"rt");
+    auto file = files::OpenTextFile(path, L"rt");
     if (!file)
         return false;
 

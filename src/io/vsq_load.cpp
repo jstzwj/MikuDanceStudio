@@ -25,6 +25,8 @@
 
 #include "file_error.hpp"
 
+#include "text_file.hpp"
+
 namespace mikudancestudio {
 namespace {
 
@@ -315,6 +317,7 @@ bool SetNoteTimes(const Score& score, Note& note) {
             note.end = note.start + duration(note.length, tempo);
             return note.end * 30.0f < static_cast<float>(INT_MAX);
         }
+        // MMD subtracts the next absolute tick at each tempo boundary.
         const int ticks = score.tempos[i + 1].tick;
         seconds += duration(ticks, tempo);
         remaining -= ticks;
@@ -323,19 +326,17 @@ bool SetNoteTimes(const Score& score, Note& note) {
 }
 
 bool WriteTimingFile(const std::filesystem::path& path, const std::vector<Note>& notes) {
-    FILE* file = nullptr;
-    if (_wfopen_s(&file, path.c_str(), L"wt"))
+    auto file = files::OpenTextFile(path.c_str(), L"wt");
+    if (!file)
         return false;
     for (const auto& note : notes) {
-        if (std::fprintf(file, "%7.3f -%7.3f   %-4.*s %1.*s %c\n", PanelDecimal(note.start),
+        if (std::fprintf(file.get(), "%7.3f -%7.3f   %-4.*s %1.*s %c\n", PanelDecimal(note.start),
                          PanelDecimal(note.end), static_cast<int>(note.lyric.size()),
                          note.lyric.data(), static_cast<int>(note.consonant.size()),
-                         note.consonant.empty() ? "" : note.consonant.data(), note.vowel) < 0) {
-            std::fclose(file);
+                         note.consonant.empty() ? "" : note.consonant.data(), note.vowel) < 0)
             return false;
-        }
     }
-    return std::fclose(file) == 0;
+    return std::fclose(file.release()) == 0;
 }
 
 struct Mouth {

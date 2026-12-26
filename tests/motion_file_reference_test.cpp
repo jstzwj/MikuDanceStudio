@@ -4,6 +4,27 @@
 namespace {
 using Path = std::filesystem::path;
 constexpr bool x64 = sizeof(void*) == 8;
+Path peerDirectory;
+bool expectVsqError = false;
+
+LRESULT CALLBACK MotionDialog(int code, WPARAM window, LPARAM data) {
+    if (expectVsqError && code == HCBT_ACTIVATE) {
+        auto dialog = reinterpret_cast<HWND>(window);
+        char title[64]{}, text[128]{};
+        GetWindowTextA(dialog, title, sizeof title);
+        GetDlgItemTextA(dialog, 0xffff, text, sizeof text);
+        if (!std::strcmp(title, "vsq analysis") && !std::strcmp(text, "vsq analysis error!!")) {
+            expectVsqError = false;
+            SendMessageA(dialog, WM_COMMAND, IDOK, 0);
+            return CallNextHookEx(nullptr, code, window, data);
+        }
+    }
+    return CloseUnexpectedDialog(code, window, data);
+}
+
+Path InputFile(const Path& local) {
+    return peerDirectory.empty() ? local : peerDirectory / local.filename();
+}
 
 void OriginalMotion(OriginalPhysicsModule& mmd, MMDApp& app, const Path& file, bool save) {
     using Motion = int(__thiscall*)(MMDAppState*, const wchar_t*);
@@ -81,8 +102,8 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         m->boneTable[0].trans[0] = 7;
     }
     app.CurrentFrame() = native.CurrentFrame() = 20;
-    LoadVmdMotion(app, nativeFile.c_str());
-    OriginalMotion(mmd, native, portFile, false);
+    LoadVmdMotion(app, InputFile(nativeFile).c_str());
+    OriginalMotion(mmd, native, InputFile(portFile), false);
     auto& bone = model.boneKeys[model.boneKeys[0].next];
     auto& origBone = ref.boneKeys[ref.boneKeys[0].next];
     Check(bone.frame == 20 && origBone.frame == 20 && bone.physicsDisabled == 1 &&
@@ -117,8 +138,8 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         side->morphKeys[side->morphKeys[1].next].value = .125f;
         side->displayKeys[side->displayKeys[0].next].visible = 0;
     }
-    LoadVmdMotion(app, nativeFile.c_str());
-    OriginalMotion(mmd, native, portFile, false);
+    LoadVmdMotion(app, InputFile(nativeFile).c_str());
+    OriginalMotion(mmd, native, InputFile(portFile), false);
     Check(model.boneKeys[0].next == boneSlot && model.morphKeys[1].next == morphSlot &&
               model.displayKeys[0].next == displaySlot && !bone.next && !morph.next &&
               !display.next && bone.position[0] == origBone.position[0] &&
@@ -141,11 +162,13 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
     }
 }
 
-void WriteVsq(const Path& file, bool single, int tick, bool tempoChange = false) {
+void WriteVsq(const Path& file, bool single, int tick) {
     Bytes track;
     track.data = {0, 0xff, 0x51, 3, 7, 0xa1, 0x20};
-    if (tempoChange)
+    if (tick >= 1024)
         track.data.insert(track.data.end(), {0x83, 0x60, 0xff, 0x51, 3, 6, 0x1a, 0x80});
+    if (tick >= 1536)
+        track.data.insert(track.data.end(), {0x83, 0x60, 0xff, 0x51, 3, 9, 0x27, 0xc0});
     std::string text = "[EventList]\n0=ID#0000\n";
     if (!single)
         text += "96=ID#0001\n";
@@ -189,8 +212,8 @@ void TestLipSync(OriginalPhysicsModule& binary, Fixture& fixture, MMDApp& native
     }
     const auto portFile = fixture.directory / L"port.vsq";
     const auto nativeFile = fixture.directory / L"native.vsq";
-    for (int tick : {480, 544, 672, 960, 1024}) {
-        WriteVsq(portFile, false, tick, tick == 1024);
+    for (int tick : {480, 544, 672, 960, 1024, 1536}) {
+        WriteVsq(portFile, false, tick);
         std::filesystem::copy_file(portFile, nativeFile,
                                    std::filesystem::copy_options::overwrite_existing);
         std::wstring originalPath = nativeFile.wstring();
@@ -202,6 +225,9 @@ void TestLipSync(OriginalPhysicsModule& binary, Fixture& fixture, MMDApp& native
             std::fprintf(stderr, "tick %d, port [%s] vs MMD [%s]\n", tick, actual.c_str(),
                          expectedText.c_str());
         Check(actual == expectedText, "VSQ timing report and consonant conversion");
+        if (!referenceDirectory.empty())
+            std::filesystem::copy_file(fixture.directory / L"port.txt",
+                                       fixture.directory / (std::to_wstring(tick) + L".txt"));
         Check(app.CurrentFrame() == native.CurrentFrame() &&
                   app.state.timelineStartFrame == native.state.timelineStartFrame &&
                   app.LastRegisteredFrame() == native.LastRegisteredFrame(),
@@ -229,13 +255,12 @@ void TestLipSync(OriginalPhysicsModule& binary, Fixture& fixture, MMDApp& native
           "single VSQ lyric and uppercase extension");
 
     const auto report = BytesOf(fixture.directory / L"single.txt");
-    const auto before = dialogs;
     std::filesystem::resize_file(single, 22);
+    expectVsqError = true;
     LoadVsqFile(app, single.c_str());
-    Check(dialogs == before + 1 && app.CurrentFrame() == 34 &&
+    Check(!expectVsqError && app.CurrentFrame() == 34 &&
               BytesOf(fixture.directory / L"single.txt") == report,
           "truncated VSQ reports failure before changing the timeline or timing file");
-    dialogs = before;
 }
 
 void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
@@ -287,8 +312,8 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
             m->boneTable[i].rotQuat[1] = 0;
         }
     }
-    Check(LoadVpdFile(app, nativeFile.c_str()), "load original pose");
-    load(&native.state, portFile.c_str());
+    Check(LoadVpdFile(app, InputFile(nativeFile).c_str()), "load original pose");
+    load(&native.state, InputFile(portFile).c_str());
     for (int i : {0, 5}) {
         Check(model.boneSelection[i] == 1 && ref.boneSelection[i] == 1 &&
                   model.bonePhysicsState[i] == 1 && ref.bonePhysicsState[i] == 1,
@@ -318,8 +343,8 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         m->boneTable[5].trans[0] = 15;
         m->boneSelection[0] = m->boneSelection[5] = 0;
     }
-    Check(LoadVpdFile(app, nativeFile.c_str()), "load duplicate bone pose");
-    load(&native.state, portFile.c_str());
+    Check(LoadVpdFile(app, InputFile(nativeFile).c_str()), "load duplicate bone pose");
+    load(&native.state, InputFile(portFile).c_str());
     for (int i : {0, 5}) {
         Check(model.boneSelection[i] && ref.boneSelection[i] &&
                   model.boneTable[i].trans[0] == .125f && ref.boneTable[i].trans[0] == .125f,
@@ -341,9 +366,14 @@ void TestLegacyModel(OriginalPhysicsModule& mmd, Fixture& fixture) {
     const auto path = fixture.directory / L"legacy-model.pmd";
     const char fullName[] = "123456789abcdeF";
     const char name[] = "123456789abcde";
-    WriteModel(path, fullName);
+    if (peerDirectory.empty())
+        WriteModel(path, fullName);
+    else
+        std::filesystem::copy_file(peerDirectory / L"enhanced.pmd", path);
     auto& port = fixture.LoadModelFile(path, 1, 1);
     OriginalModelScene original(mmd, fixture, path, 1, true);
+    const auto enhanced = fixture.directory / L"enhanced.pmd";
+    Check(!SavePmdFile(port, enhanced.c_str(), app.Renderer()), "save enhanced motion model");
     app.SetSelectedModelSlot(1);
     app.CurrentFrame() = 4;
     app.PlaybackPhysicsMode() = 0;
@@ -475,8 +505,8 @@ void TestCamera(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
             target->ShadowKeys()[0] = {};
             target->ShadowKeys()[1] = {};
         }
-        LoadVmdMotion(app, (v1 ? legacyFile : nativeFile).c_str());
-        OriginalMotion(mmd, native, v1 ? legacyFile : portFile, false);
+        LoadVmdMotion(app, InputFile(v1 ? legacyFile : nativeFile).c_str());
+        OriginalMotion(mmd, native, InputFile(v1 ? legacyFile : portFile), false);
         for (auto* target : {&app, &native}) {
             const auto& camera = target->CameraKeys()[target->CameraKeys()[0].next];
             Check(camera.frame == 40 && camera.distance == -47.5f && camera.fov == (v1 ? 45 : 39) &&
@@ -500,11 +530,26 @@ void TestCamera(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int wmain(int argc, wchar_t** argv) {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-    SetWindowsHookExA(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
     try {
-        Check(argc == 3 && std::string(argv[1]) == "--original", "expected original MMD path");
+        Check(SetWindowsHookExA(WH_CBT, MotionDialog, nullptr, GetCurrentThreadId()) != nullptr,
+              "install motion dialog observer");
+        Check((argc == 3 || argc == 5) && std::wstring(argv[1]) == L"--original",
+              "expected original MMD path and optional --export or --peer directory");
+        if (argc == 5) {
+            const auto directory = std::filesystem::absolute(argv[4]);
+            if (std::wstring(argv[3]) == L"--export") {
+                Check(std::filesystem::create_directory(directory),
+                      "expected new output directory");
+                referenceDirectory = directory;
+            } else {
+                Check(std::wstring(argv[3]) == L"--peer" &&
+                          std::filesystem::is_directory(directory),
+                      "expected existing peer directory");
+                peerDirectory = directory;
+            }
+        }
         OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
         Fixture fixture(true);
         Check(fixture.ready, "scene fixture");
