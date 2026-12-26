@@ -2,6 +2,7 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "binary_output.hpp"
+#include "file_error.hpp"
 
 #include <cerrno>
 #include <cstdio>
@@ -20,11 +21,8 @@ using mdl::ModelRecord;
 constexpr int kNameBytes = 20;
 
 int SaveError(const ModelRecord& model, int error) {
-    const char jp[] = "\x83\x74\x83\x40\x83\x43\x83\x8b\x82\xaa\x95\xdb\x91\xb6"
-                      "\x82\xc5\x82\xab\x82\xdc\x82\xb9\x82\xf1:%d";
-    char message[256];
-    sprintf_s(message, model.englishUI ? "Cannot save file:%d" : jp, error);
-    return MessageBoxA(static_cast<HWND>(model.hwnd), message, "", MB_OK);
+    return files::ReportFileError(static_cast<HWND>(model.hwnd), model.englishUI != 0,
+                                  files::Operation::Save, error);
 }
 
 // PMD encodes the base morph with mesh indices and all later morphs with

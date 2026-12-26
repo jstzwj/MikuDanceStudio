@@ -13,8 +13,8 @@
 #include <vector>
 
 #include "mikudancestudio/bone_axis.hpp"
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "../model/bone_edit_history.hpp"
 #include "../window/edit_history.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -134,10 +134,10 @@ void ApplyPose(mdl::ModelRecord& model, const BonePose& pose, mdl::BonePoseSnaps
 }
 } // namespace
 
-bool SaveVpdFile(const wchar_t* path) {
-    if (!g_Block || !g_Block->SelectedModel() || !path || !*path)
+bool SaveVpdFile(MMDApp& app, const wchar_t* path) {
+    if (!app.SelectedModel() || !path || !*path)
         return false;
-    const auto& model = *g_Block->SelectedModel();
+    const auto& model = *app.SelectedModel();
     auto file = OpenPoseFile(path, L"wt");
     if (!file)
         return false;
@@ -151,7 +151,7 @@ bool SaveVpdFile(const wchar_t* path) {
     if (std::ferror(file.get()))
         return false;
 
-    const bool physics = g_Block->PlaybackPhysicsMode() >= 2;
+    const bool physics = app.PlaybackPhysicsMode() >= 2;
     int index = 0;
     for (std::uint32_t i = 0; i < model.boneCount; ++i) {
         if (model.boneSelection[i] && !WriteBone(file.get(), index++, model.boneTable[i], physics))
@@ -160,14 +160,14 @@ bool SaveVpdFile(const wchar_t* path) {
     return std::fclose(file.release()) == 0;
 }
 
-bool LoadVpdFile(const wchar_t* path) {
-    if (!g_Block || !g_Block->SelectedModel() || !path || !*path)
+bool LoadVpdFile(MMDApp& app, const wchar_t* path) {
+    if (!app.SelectedModel() || !path || !*path)
         return false;
     auto file = OpenPoseFile(path, L"rt");
     if (!file)
         return false;
 
-    auto& model = *g_Block->SelectedModel();
+    auto& model = *app.SelectedModel();
     std::vector<BonePose> pose;
     mdl::BonePoseSnapshot* snapshots;
     try {
@@ -177,7 +177,7 @@ bool LoadVpdFile(const wchar_t* path) {
     } catch (const std::bad_alloc&) {
         return false;
     }
-    editor::EnableUndo(g_Block->state.hwnd);
+    editor::EnableUndo(app.state.hwnd);
     for (std::size_t i = 0; i < pose.size(); ++i)
         ApplyPose(model, pose[i], snapshots[i]);
     return true;

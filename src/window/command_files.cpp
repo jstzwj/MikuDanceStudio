@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
@@ -124,7 +125,7 @@ void SavePose(MMDApp& app) {
     }
     Path path;
     if (ChooseOutput(app, Output::Pose, path))
-        SaveVpdFile(path);
+        SaveVpdFile(app, path);
 }
 
 void SaveMotion(MMDApp& app) {
@@ -145,6 +146,6 @@ void SaveMotion(MMDApp& app) {
     }
     Path path;
     if (ChooseOutput(app, Output::Motion, path))
-        SaveVmdFile(path);
+        SaveVmdFile(app, path);
 }
 } // namespace mikudancestudio::files

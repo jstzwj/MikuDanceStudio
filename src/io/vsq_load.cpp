@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
@@ -22,11 +23,11 @@
 #include "../window/panel_input.hpp"
 #include "../window/panel_number.hpp"
 
+#include "file_error.hpp"
+
 namespace mikudancestudio {
 namespace {
 
-const char kJpOpenFailFmt[] = "\x83\x74\x83\x40\x83\x43\x83\x8b\x82\xaa\x93\xc7\x82\xdd\x8d\x9e"
-                              "\x82\xdf\x82\xdc\x82\xb9\x82\xf1\x3a\x25\x64";
 const char kJpSysEx[] = "\x53\x79\x73\x45\x78\x83\x43\x83\x78\x83\x93\x83\x67\x82\xaa\x82"
                         "\xa0\x82\xe8\x82\xdc\x82\xb7\x81\x42\x82\xa8\x8e\xe8\x8f\xe3\x82"
                         "\xb0\x81\x5f\x28\x5e\x6f\x5e\x29\x81\x5f";
@@ -428,19 +429,17 @@ void FinishLipSync(MMDApp& app, mdl::ModelRecord& model, int frame) {
 
 } // namespace
 
-void LoadVsqFile(MMDApp* app, const wchar_t* path) {
-    if (!app || !path)
+void LoadVsqFile(MMDApp& app, const wchar_t* path) {
+    if (!path || !*path)
         return;
     std::ifstream input(path, std::ios::binary);
     if (!input) {
-        char error[256];
-        sprintf_s(error, app->EnglishUI() ? "Cannot open file:%d" : kJpOpenFailFmt, errno);
-        MessageBoxA(app->MainWindow(), error, "", MB_OK);
+        files::ReportFileError(app.MainWindow(), app.EnglishUI(), files::Operation::Open, errno);
         return;
     }
     const auto invalid = [&] {
-        MessageBoxA(app->MainWindow(), app->EnglishUI() ? "vsq analysis error!!" : kJpAnalysisErr,
-                    app->EnglishUI() ? "vsq analysis" : kJpVsqCaption, MB_OK);
+        MessageBoxA(app.MainWindow(), app.EnglishUI() ? "vsq analysis error!!" : kJpAnalysisErr,
+                    app.EnglishUI() ? "vsq analysis" : kJpVsqCaption, MB_OK);
     };
     Score score;
     std::vector<Note> notes;
@@ -448,7 +447,7 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {
         const auto result = ReadScore(input, score);
         input.close();
         if (result == ReadResult::SysEx) {
-            MessageBoxA(app->MainWindow(), kJpSysEx, kJpVsqCaption, MB_OK);
+            MessageBoxA(app.MainWindow(), kJpSysEx, kJpVsqCaption, MB_OK);
             return;
         }
         if (result != ReadResult::Success || !ReadNotes(score.lyrics, notes))
@@ -465,14 +464,14 @@ void LoadVsqFile(MMDApp* app, const wchar_t* path) {
         return invalid();
     }
 
-    auto* model = app->SelectedModel();
+    auto* model = app.SelectedModel();
     Mouth mouth{};
-    if (!model || !FindMouth(*app, *model, mouth))
+    if (!model || !FindMouth(app, *model, mouth))
         return;
     mdl::ClearModelKeySelection(*model);
     for (const auto& note : notes)
         RegisterNote(*model, mouth, note);
-    FinishLipSync(*app, *model, FrameAt(notes.back().end));
+    FinishLipSync(app, *model, FrameAt(notes.back().end));
 }
 
 } // namespace mikudancestudio

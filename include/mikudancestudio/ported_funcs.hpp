@@ -297,8 +297,6 @@ bool InitializeStereoDriver();
 void PostViewRefresh(MMDApp*);                                       // VA 0x0040D130
 
 // ---- file loaders reached from the command dialogs ------------------------
-bool LoadVpdFile(const wchar_t* path);
-bool SaveVpdFile(const wchar_t* path);
 void ResetAppState(MMDApp*);           // VA 0x0044E540
 // Real bodies (src/media/): __thiscall(app) like the original - the path is
 // read from app storage (+0xD0 WAV, +0x9E1EC AVI, +0x9E448 picture).
@@ -306,11 +304,6 @@ bool CheckDirectSound(MMDApp& app);
 void LoadWaveFile(MMDApp* app);
 void LoadSceneFile(MMDApp& app);
 void SaveSceneFile(MMDApp& app);
-void LoadVmdFile(const wchar_t* path);                   // wide-path wrapper of
-                                                         //  LoadVmdMotion (VA 0x00434B60)
-int LoadVmdMotion(MMDApp* app, const wchar_t* fileName); // VA 0x00434B60 (wide
-                                                         //  path, _wsopen_s per x64
-                                                         //  0x7FF7CB48D1B7)
 void PanelPaint(MMDApp* app);                            // VA 0x00414610 (ui_panel_paint.cpp)
 int MarkKeyTrackRangeByName(mdl::ModelRecord* model, std::uint32_t from, std::uint32_t to,
                             const char* name);    // VA 0x004A27F0
@@ -390,10 +383,8 @@ void SetModelColor(mdl::ModelRecord* model, int r, int g, int b); // VA 0x004A48
 void SeekSelectedModelToCurrentFrame(MMDApp* app);                // ,
 // VA 0x004220C0 (model_frame_seek.cpp)
 int SavePmdFile(mdl::ModelRecord& model, const wchar_t* path, D3DRenderer* renderer);
-void SaveEnhancedModel(MMDApp* app, const wchar_t* path); // ,
-                                                          // VA 0x0041EC10 (enhance_model_io.cpp)
-void ReloadTextureCache(D3DRenderer* renderer);           // VA 0x004076E0
-                                                          // (enhance_model_io.cpp)
+void SaveEnhancedModel(MMDApp* app, const wchar_t* path);
+void ReloadTextureCache(D3DRenderer* renderer);
 bool RegisterMorphKeyFromRecord(mdl::ModelRecord* model, const mdl::MorphClipboardRecord& rec,
                                 int frameOffset);                            // VA 0x0049F190
 void RegisterMorphKeyCurrent(mdl::ModelRecord* model, int morph, int frame); // 0x0049EEE0
@@ -403,7 +394,6 @@ bool RegisterDisplayKeyFromRecord(mdl::ModelRecord* model, int frame, unsigned c
                                   int frameOffset);                 // 0x0049F8C0
 void RegisterDisplayKeyCurrent(mdl::ModelRecord* model, int frame); // 0x0049F480
 void DeleteMarkedKeyframes(MMDApp* app);                            // VA 0x004316B0
-void SaveVmdFile(const wchar_t* path);             // VA 0x00419370 (src/io/vmd_save.cpp)
 void LoadAviFile(MMDApp* app);                     // VA 0x00433250 (real, src/media/media_load.cpp)
 void LoadBackgroundPicture(MMDApp* app);           // VA 0x004337A0 (real; the
                                                    //  was-0x4337A0 stub decl
@@ -440,7 +430,6 @@ bool RegisterKinectPoseCapture(mdl::ModelRecord* model, unsigned frame); // x64 
 void ModelVertexHistoryPush(mdl::ModelRecord* model, int samples);
 char ModelStandardPoseSetup(mdl::ModelRecord* model, bool recordEnable,
                             unsigned char mirrorLeftRight, unsigned char skeletonFlag);
-void LoadVsqFile(MMDApp* app, const wchar_t* path);
 
 void ShowWin32ErrorMessage(MMDApp* app, const char* context,
                            DWORD messageId); // VA 0x0040E440

@@ -1,3 +1,4 @@
+#include "mikudancestudio/motion_files.hpp"
 #include "original_model.hpp"
 
 namespace {
@@ -67,7 +68,7 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
     const auto nativeFile = fixture.directory / L"native.vmd";
     SeedModel(model);
     SeedModel(ref);
-    SaveVmdFile(portFile.c_str());
+    SaveVmdFile(app, portFile.c_str());
     OriginalMotion(mmd, native, nativeFile, true);
     CompareMotion(portFile, nativeFile);
     for (auto* m : {&model, &ref}) {
@@ -80,7 +81,7 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         m->boneTable[0].trans[0] = 7;
     }
     app.CurrentFrame() = native.CurrentFrame() = 20;
-    LoadVmdMotion(&app, nativeFile.c_str());
+    LoadVmdMotion(app, nativeFile.c_str());
     OriginalMotion(mmd, native, portFile, false);
     auto& bone = model.boneKeys[model.boneKeys[0].next];
     auto& origBone = ref.boneKeys[ref.boneKeys[0].next];
@@ -116,7 +117,7 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         side->morphKeys[side->morphKeys[1].next].value = .125f;
         side->displayKeys[side->displayKeys[0].next].visible = 0;
     }
-    LoadVmdMotion(&app, nativeFile.c_str());
+    LoadVmdMotion(app, nativeFile.c_str());
     OriginalMotion(mmd, native, portFile, false);
     Check(model.boneKeys[0].next == boneSlot && model.morphKeys[1].next == morphSlot &&
               model.displayKeys[0].next == displaySlot && !bone.next && !morph.next &&
@@ -193,7 +194,7 @@ void TestLipSync(OriginalPhysicsModule& binary, Fixture& fixture, MMDApp& native
         std::filesystem::copy_file(portFile, nativeFile,
                                    std::filesystem::copy_options::overwrite_existing);
         std::wstring originalPath = nativeFile.wstring();
-        LoadVsqFile(&app, portFile.c_str());
+        LoadVsqFile(app, portFile.c_str());
         load(&native.state, originalPath.data());
         const auto actual = BytesOf(fixture.directory / L"port.txt");
         const auto expectedText = BytesOf(fixture.directory / L"native.txt");
@@ -222,7 +223,7 @@ void TestLipSync(OriginalPhysicsModule& binary, Fixture& fixture, MMDApp& native
     }
     const auto single = fixture.directory / L"single.VSQ";
     WriteVsq(single, true, 544);
-    LoadVsqFile(&app, single.c_str());
+    LoadVsqFile(app, single.c_str());
     Check(app.CurrentFrame() == 34 && app.state.timelineStartFrame == 28 &&
               std::filesystem::exists(fixture.directory / L"single.txt"),
           "single VSQ lyric and uppercase extension");
@@ -230,7 +231,7 @@ void TestLipSync(OriginalPhysicsModule& binary, Fixture& fixture, MMDApp& native
     const auto report = BytesOf(fixture.directory / L"single.txt");
     const auto before = dialogs;
     std::filesystem::resize_file(single, 22);
-    LoadVsqFile(&app, single.c_str());
+    LoadVsqFile(app, single.c_str());
     Check(dialogs == before + 1 && app.CurrentFrame() == 34 &&
               BytesOf(fixture.directory / L"single.txt") == report,
           "truncated VSQ reports failure before changing the timeline or timing file");
@@ -271,7 +272,7 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
                 m->boneTable[0].hasRigidBody = static_cast<unsigned char>(flags);
                 m->boneTable[0].physicsDisabled = mode == 3;
             }
-            Check(SaveVpdFile(portFile.c_str()), "save pose");
+            Check(SaveVpdFile(app, portFile.c_str()), "save pose");
             save(&native.state, nativeFile.c_str());
             Check(BytesOf(portFile) == BytesOf(nativeFile),
                   "VPD physics source and six-decimal rounding");
@@ -286,7 +287,7 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
             m->boneTable[i].rotQuat[1] = 0;
         }
     }
-    Check(LoadVpdFile(nativeFile.c_str()), "load original pose");
+    Check(LoadVpdFile(app, nativeFile.c_str()), "load original pose");
     load(&native.state, portFile.c_str());
     for (int i : {0, 5}) {
         Check(model.boneSelection[i] == 1 && ref.boneSelection[i] == 1 &&
@@ -317,7 +318,7 @@ void TestPose(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         m->boneTable[5].trans[0] = 15;
         m->boneSelection[0] = m->boneSelection[5] = 0;
     }
-    Check(LoadVpdFile(nativeFile.c_str()), "load duplicate bone pose");
+    Check(LoadVpdFile(app, nativeFile.c_str()), "load duplicate bone pose");
     load(&native.state, portFile.c_str());
     for (int i : {0, 5}) {
         Check(model.boneSelection[i] && ref.boneSelection[i] &&
@@ -373,7 +374,7 @@ void TestLegacyModel(OriginalPhysicsModule& mmd, Fixture& fixture) {
     writeBone(fullName, 9, 1);
     motion.U(0);
     motion.Save(file);
-    LoadVmdMotion(&app, file.c_str());
+    LoadVmdMotion(app, file.c_str());
     OriginalMotion(mmd, *native, file, false);
     Check(!port.boneKeys[1].next && !original.model->boneKeys[1].next,
           "full-width V1 bone names retain the header suffix");
@@ -389,7 +390,7 @@ void TestLegacyModel(OriginalPhysicsModule& mmd, Fixture& fixture) {
     writeBone("missing", 50, 5);
     motion.U(0);
     motion.Save(file);
-    LoadVmdMotion(&app, file.c_str());
+    LoadVmdMotion(app, file.c_str());
     OriginalMotion(mmd, *native, file, false);
     auto& ref = *original.model;
     for (auto* model : {&port, &ref}) {
@@ -451,7 +452,7 @@ void TestCamera(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
         shadow.distance = .0125f;
         RebuildTimelineTrackPanel(target);
     }
-    SaveVmdFile(portFile.c_str());
+    SaveVmdFile(app, portFile.c_str());
     OriginalMotion(mmd, native, nativeFile, true);
     CompareMotion(portFile, nativeFile);
     const auto legacyFile = fixture.directory / L"legacy.vmd";
@@ -474,7 +475,7 @@ void TestCamera(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
             target->ShadowKeys()[0] = {};
             target->ShadowKeys()[1] = {};
         }
-        LoadVmdMotion(&app, (v1 ? legacyFile : nativeFile).c_str());
+        LoadVmdMotion(app, (v1 ? legacyFile : nativeFile).c_str());
         OriginalMotion(mmd, native, v1 ? legacyFile : portFile, false);
         for (auto* target : {&app, &native}) {
             const auto& camera = target->CameraKeys()[target->CameraKeys()[0].next];

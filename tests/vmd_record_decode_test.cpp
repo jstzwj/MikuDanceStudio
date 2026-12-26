@@ -1,4 +1,5 @@
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include <array>
@@ -61,7 +62,6 @@ namespace mikudancestudio {
 MMDApp::MMDApp() : state{} {
 }
 MMDApp* g_Block = nullptr;
-int LoadVmdMotion(MMDApp*, const wchar_t*);
 int RegisterCameraKey(MMDApp*, const mdl::CameraClipboardRecord& record) {
     cameras.push_back(record);
     return 1;
@@ -154,7 +154,7 @@ int main() {
             file.Float(.0125f);
         }
         file.Save(path);
-        mds::LoadVmdMotion(app.get(), path);
+        mds::LoadVmdMotion(*app, path);
         Check(cameras.size() == 2, "decode both camera records");
         if (cameras.size() != 2)
             continue;
@@ -183,7 +183,7 @@ int main() {
             file.Save(path);
             cameras.clear();
             light.frame = shadow.frame = 0;
-            mds::LoadVmdMotion(app.get(), path);
+            mds::LoadVmdMotion(*app, path);
             Check(cameras.empty() && !light.frame && !shadow.frame,
                   "a short shadow record prevents partial scene motion registration");
         }
@@ -230,7 +230,7 @@ int main() {
     file.Text("legIK", 20);
     file.Byte(0);
     file.Save(path);
-    Check(mds::LoadVmdMotion(app.get(), path) == 42, "model load reaches frame evaluation");
+    Check(mds::LoadVmdMotion(*app, path) == 42, "model load reaches frame evaluation");
     Check(bone.frame == 5 && bone.position[0] == .5f && bone.rotation[0] == 3.5f &&
               bone.physicsDisabled == 1 && bone.interpolation[0] == 20 &&
               bone.interpolation[15] == 53,
@@ -259,7 +259,7 @@ int main() {
     file.U32(0);
     file.Save(path);
     displayVisible = -1;
-    Check(mds::LoadVmdMotion(app.get(), path) == 42 && displayVisible == -1,
+    Check(mds::LoadVmdMotion(*app, path) == 42 && displayVisible == -1,
           "model import preserves MMD's mixed-track read order");
     Check(std::strcmp(morph.name, "123456789abcdeF") == 0 && morph.frame == 8 && morph.value == 0,
           "full-width morph name and nonfinite weight");

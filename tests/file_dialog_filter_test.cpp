@@ -683,6 +683,79 @@ void CompareEnhancedSave(Fixture& f, MMDAppState& native, Dispatch dispatch) {
     prompts.clear();
 }
 
+template <class Dispatch>
+void CompareMotionFileCommands(Fixture& f, MMDAppState& native, WNDPROC nativeWindow,
+                               Dispatch dispatch) {
+    auto& app = *f.app;
+    // Exercise the same missing inputs through the menu and WM_DROPFILES. The
+    // editor can mark a project dirty even when no records reach the undo ring.
+    for (const auto& [command, name] : {std::pair{MDS_CMD_LOAD_POSE, L"missing.vpd"},
+                                        std::pair{MDS_CMD_LOAD_MOTION, L"missing.vmd"},
+                                        std::pair{MDS_CMD_LOAD_LIP_SYNC, L"missing.vsq"}}) {
+        for (bool drop : {false, true}) {
+            const auto file = f.directory / name;
+            const int undo = app.SelectedModel()->UndoCursor();
+            const auto run = [&](bool original) {
+                app.PhysicsResetPending() = app.SceneModified() = 0;
+                app.CameraMode() = 0;
+                app.EnglishUI() = 1;
+                wcscpy_s(app.state.dirPose, L"poses");
+                wcscpy_s(app.state.dirMotion, L"motions");
+                native = app.state;
+                prompts.clear();
+                if (drop) {
+                    const auto procedure = original ? nativeWindow : MainWndProc;
+                    procedure(f.window, WM_DROPFILES,
+                              reinterpret_cast<WPARAM>(MakeDrop({file.c_str()})), 0);
+                } else {
+                    replacement = file;
+                    if (original)
+                        dispatch(command);
+                    else
+                        CommandDispatch(nullptr, command);
+                    replacement.clear();
+                }
+                const auto& state = original ? native : app.state;
+                Check(app.SelectedModel()->UndoCursor() == undo, "missing input creates no undo");
+                return std::make_tuple(prompts, state.sceneModified, state.physicsResetPending,
+                                       std::wstring(state.dirPose), std::wstring(state.dirMotion));
+            };
+            const auto expected = run(true);
+            Check(run(false) == expected,
+                  "failed import dialog, folder and editor flags match MMD");
+        }
+    }
+    const auto exportMotion = [&](bool original) {
+        replacement = f.directory / L"missing" / L"motion.vmd";
+        app.SceneModified() = 0;
+        wcscpy_s(app.state.dirMotion, L"motions");
+        native = app.state;
+        prompts.clear();
+        if (original)
+            dispatch(MDS_CMD_SAVE_MOTION);
+        else
+            CommandDispatch(nullptr, MDS_CMD_SAVE_MOTION);
+        replacement.clear();
+        const auto& state = original ? native : app.state;
+        Check(prompts.size() == 1 && !state.sceneModified,
+              "failed motion save preserves edit state");
+        return std::make_pair(prompts, std::wstring(state.dirMotion));
+    };
+    const auto expected = exportMotion(true);
+    Check(exportMotion(false) == expected, "motion save error and folder match MMD");
+
+    const std::wstring longFolder = L"folder\\" + std::wstring(270, L'd');
+    const auto pose = longFolder + L"\\absent.vpd";
+    wcscpy_s(app.state.dirPose, L"previous");
+    native = app.state;
+    for (const auto procedure : {nativeWindow, static_cast<WNDPROC>(MainWndProc)})
+        procedure(f.window, WM_DROPFILES, reinterpret_cast<WPARAM>(MakeDrop({pose.c_str()})), 0);
+    Check(longFolder == native.dirPose && longFolder == app.DirPose(),
+          "dropped motion paths keep their full directory beyond the dialog limit");
+    app.PhysicsResetPending() = 0;
+    prompts.clear();
+}
+
 void CompareOriginal(Fixture& f, const wchar_t* path) {
     OriginalPhysicsModule image(path);
     ReferenceImport open(image, "GetOpenFileNameW", reinterpret_cast<FARPROC>(CaptureOpen));
@@ -763,6 +836,7 @@ void CompareOriginal(Fixture& f, const wchar_t* path) {
     app.FloatingWindow() = nullptr;
     Check(!mismatches && prompts.empty(), "dialog parameters and keys match MMD");
     CompareEnhancedSave(f, *native, dispatch);
+    CompareMotionFileCommands(f, *native, nativeWindow, dispatch);
     for (bool english : {true, false}) {
         app.EnglishUI() = english;
         app.CameraMode() = 1;
@@ -808,8 +882,12 @@ void CompareOriginal(Fixture& f, const wchar_t* path) {
             const auto result =
                 procedure(f.window, WM_DROPFILES, reinterpret_cast<WPARAM>(data), 0);
             Check(!result, "WM_DROPFILES result");
-            // Cancelling the unsaved-project prompt leaves ownership with this fixture.
-            GlobalFree(reinterpret_cast<HGLOBAL>(data));
+            // The original returns early on cancellation without releasing the drop.
+            if (original)
+                GlobalFree(reinterpret_cast<HGLOBAL>(data));
+            else
+                Check(GlobalFlags(reinterpret_cast<HGLOBAL>(data)) == GMEM_INVALID_HANDLE,
+                      "cancelled drop releases its handle");
             return prompts;
         };
         const auto expected = drop(true);

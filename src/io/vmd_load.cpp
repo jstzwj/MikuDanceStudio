@@ -13,14 +13,16 @@
 #include <vector>
 
 #include "mikudancestudio/clipboard_layout.hpp"
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "../model/selected_keys.hpp"
 #include "../window/edit_history.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "vmd_format.hpp"
+
+#include "file_error.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -30,8 +32,6 @@ const char kJpTitleMotionLoad[] = "\x83\x82\x81\x5b\x83\x56\x83\x87\x83\x93\x83\
 const char kJpNotVmd[] = "\x82\xb1\x82\xcc\x83\x74\x83\x40\x83\x43\x83\x8b\x82\xcd\x20Vocaloid "
                          "Motion Data file \x82\xc5\x82\xcd\x82\xa0\x82\xe8\x82\xdc\x82\xb9"
                          "\x82\xf1";
-const char kJpCannotOpen[] = "\x83\x74\x83\x40\x83\x43\x83\x8b\x82\xaa\x93\xc7\x82\xdd\x8d\x9e"
-                             "\x82\xdf\x82\xdc\x82\xb9\x82\xf1:%d";
 const char kJpNoCamLight[] = "\x82\xb1\x82\xcc\x83\x82\x81\x5b\x83\x56\x83\x87\x83\x93\x83\x66"
                              "\x81\x5b\x83\x5e\x82\xc9\x82\xcd\x83\x4a\x83\x81\x83\x89\x81\x45"
                              "\x8f\xc6\x96\xbe\x82\xcc\x83\x66\x81\x5b\x83\x5e\x82\xcd\x82\xa0"
@@ -302,14 +302,12 @@ bool ConfirmTarget(MMDApp& app, const char* target, bool legacy) {
 }
 } // namespace
 
-int LoadVmdMotion(MMDApp* app, const wchar_t* path) {
-    if (!app || !path)
+int LoadVmdMotion(MMDApp& app, const wchar_t* path) {
+    if (!path || !*path)
         return 0;
     MotionReader file(path);
     if (!file.IsOpen()) {
-        char message[256];
-        sprintf_s(message, app->EnglishUI() ? "Cannot open file:%d" : kJpCannotOpen, errno);
-        MessageBoxA(app->MainWindow(), message, "", MB_OK);
+        files::ReportFileError(app.MainWindow(), app.EnglishUI(), files::Operation::Open, errno);
         return 0;
     }
 
@@ -318,42 +316,38 @@ int LoadVmdMotion(MMDApp* app, const wchar_t* path) {
         return 0;
     const bool legacy = header.Legacy();
     if (!legacy && !header.Current()) {
-        MessageBoxA(app->MainWindow(),
-                    app->EnglishUI() ? "This is not Vocaloid Motion Data file !!" : kJpNotVmd,
-                    app->EnglishUI() ? "load motion file" : kJpTitleMotionLoad, MB_OK);
+        MessageBoxA(app.MainWindow(),
+                    app.EnglishUI() ? "This is not Vocaloid Motion Data file !!" : kJpNotVmd,
+                    app.EnglishUI() ? "load motion file" : kJpTitleMotionLoad, MB_OK);
         return 0;
     }
 
     const auto length = legacy ? vmd::kLegacyTargetNameLength : vmd::kTargetNameLength;
-    if (!file.ReadBytes(header.text, length) || !ConfirmTarget(*app, header.text, legacy))
+    if (!file.ReadBytes(header.text, length) || !ConfirmTarget(app, header.text, legacy))
         return 0;
     try {
-        if (app->CameraMode()) {
+        if (app.CameraMode()) {
             if (!file.SkipTrack<vmd::BoneFrame>() || !file.SkipTrack<vmd::MorphFrame>())
                 return 0;
             if (file.AtEnd()) {
-                MessageBoxA(app->MainWindow(),
-                            app->EnglishUI() ? "This motion data has not camera/light data !!"
-                                             : kJpNoCamLight,
-                            app->EnglishUI() ? "load motion data" : kJpTitleMotionLoad, MB_OK);
+                MessageBoxA(app.MainWindow(),
+                            app.EnglishUI() ? "This motion data has not camera/light data !!"
+                                            : kJpNoCamLight,
+                            app.EnglishUI() ? "load motion data" : kJpTitleMotionLoad, MB_OK);
                 return 0;
             }
             SceneMotion motion;
             if (motion.Read(file, legacy))
-                motion.Apply(*app);
+                motion.Apply(app);
         } else {
             ModelMotion motion;
             if (motion.Read(file))
-                return motion.Apply(*app, *app->SelectedModel(), header);
+                return motion.Apply(app, *app.SelectedModel(), header);
         }
     } catch (const std::bad_alloc&) {
         return 0;
     }
     return 0;
-}
-
-void LoadVmdFile(const wchar_t* path) {
-    LoadVmdMotion(g_Block, path);
 }
 
 } // namespace mikudancestudio

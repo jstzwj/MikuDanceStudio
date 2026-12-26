@@ -6,9 +6,11 @@
 #include <shellapi.h>
 #include <cwchar>
 #include <string_view>
+#include <type_traits>
 
 #include "mikudancestudio/charset_conv.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
@@ -79,41 +81,32 @@ void Load(MMDApp& app, Type type, const wchar_t* path, Source source,
     case Type::Project:
         wcscpy_s(app.state.envFileName, path);
         LoadSceneFile(app);
-        break;
+        return;
     case Type::Model:
         LoadModelFile(&app, path);
-        break;
+        return;
     case Type::Accessory:
         LoadAccessoryFile(path);
-        break;
+        return;
     case Type::Pose:
-        LoadVpdFile(path);
-        if (source == Source::Dialog)
-            app.PhysicsResetPending() = 1;
+        LoadVpdFile(app, path);
         break;
     case Type::Motion:
-        LoadVmdFile(path);
-        app.SceneModified() = 1;
-        if (source == Source::Dialog)
-            app.PhysicsResetPending() = 1;
+        LoadVmdMotion(app, path);
         break;
     case Type::Wave:
         LoadWaveFile(&app);
-        app.SceneModified() = 1;
         break;
     case Type::Video:
         wcscpy_s(app.state.aviBackgroundPath, path);
         LoadAviFile(&app);
-        app.SceneModified() = 1;
         break;
     case Type::Picture:
         wcscpy_s(app.state.pictureBackgroundPath, path);
         LoadBackgroundPicture(&app);
-        app.SceneModified() = 1;
         break;
     case Type::LipSync:
-        LoadVsqFile(&app, path);
-        app.SceneModified() = 1;
+        LoadVsqFile(app, path);
         break;
     case Type::OpenNI: {
         if (app.state.depthDeviceEnabled)
@@ -121,9 +114,15 @@ void Load(MMDApp& app, Type type, const wchar_t* path, Source source,
         char sjisPath[256]{};
         WideToSjis(app.Renderer(), sjisPath, path, sizeof sjisPath);
         OpenNiInit(&app, sjisPath);
-        break;
+        return;
     }
     }
+
+    // The editor records an accepted import even when the reader reports an error.
+    if (type != Type::Pose)
+        app.SceneModified() = 1;
+    if (source == Source::Dialog && (type == Type::Pose || type == Type::Motion))
+        app.PhysicsResetPending() = 1;
 }
 
 bool AcceptDrop(MMDApp& app, const wchar_t* path) {
@@ -131,6 +130,11 @@ bool AcceptDrop(MMDApp& app, const wchar_t* path) {
     if (!pattern)
         return true;
     const auto type = pattern->type;
+    // Motion readers use the drop path directly. The other loaders first copy it
+    // into a fixed-size model, project or media path.
+    if (type != Type::Pose && type != Type::Motion && type != Type::LipSync &&
+        std::wcslen(path) >= std::extent_v<Path>)
+        return true;
     if (type == Type::Project && !ConfirmOpenProject(app, false))
         return false;
     if (app.CameraMode()) {
@@ -189,12 +193,13 @@ void OpenStartupFile(MMDApp& app) {
 } // namespace files
 
 void HandleDropFiles(HDROP drop) {
-    const UINT count = DragQueryFileA(drop, 0xFFFFFFFF, nullptr, 0);
+    const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
     for (UINT i = 0; i < count; ++i) {
-        files::Path path{};
-        DragQueryFileW(drop, i, path, _countof(path));
-        if (!files::AcceptDrop(*g_Block, path))
-            return;
+        wchar_t path[512]{};
+        if (DragQueryFileW(drop, i, nullptr, 0) >= _countof(path))
+            continue;
+        if (DragQueryFileW(drop, i, path, _countof(path)) && !files::AcceptDrop(*g_Block, path))
+            break;
     }
     DragFinish(drop);
 }

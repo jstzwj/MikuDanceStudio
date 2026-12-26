@@ -1,5 +1,5 @@
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "pmm_io_common.hpp"
@@ -209,7 +209,7 @@ void TestVmdModel() {
     lastDisplay.visible = 2;
     lastDisplay.ikStates = &ikState;
     TempFile file;
-    SaveVmdFile(file.path);
+    SaveVmdFile(*f.app, file.path);
     const auto bytes = file.Read();
     Bytes expected;
     expected.Text("fixture", 20);
@@ -241,7 +241,7 @@ void TestVmdModel() {
     target.record->UndoCursor() = mdl::kUndoHistoryDepth - 1;
     f.Select(target);
     f.app->state.currentFrame = 100;
-    Check(LoadVmdMotion(f.app.get(), file.path) == 42 && soughtModel == target.record.get() &&
+    Check(LoadVmdMotion(*f.app, file.path) == 42 && soughtModel == target.record.get() &&
               soughtFrame == 100 && soughtPhysics == 0 && paints == 1 && selections == 1 &&
               seeks == 1,
           "VMD import seeks the selected real slot after repaint and curve refresh");
@@ -271,18 +271,18 @@ void TestIncompleteMotionFiles() {
     model.display[0].allocated = 1;
     model.record->UndoCursor() = 3;
     TempFile file;
-    SaveVmdFile(file.path);
+    SaveVmdFile(*f.app, file.path);
     const auto valid = file.Read();
     auto incomplete = valid;
     incomplete.pop_back();
     file.Write(incomplete);
-    Check(LoadVmdMotion(f.app.get(), file.path) == 0 && model.record->UndoCursor() == 3 &&
+    Check(LoadVmdMotion(*f.app, file.path) == 0 && model.record->UndoCursor() == 3 &&
               model.bones[1].allocated && model.display[0].allocated && seeks == 0,
           "truncated IK state leaves the model and history untouched");
     auto huge = valid;
     std::memset(huge.data() + 50, 0xff, 4);
     file.Write(huge);
-    Check(LoadVmdMotion(f.app.get(), file.path) == 0 && model.record->UndoCursor() == 3 &&
+    Check(LoadVmdMotion(*f.app, file.path) == 0 && model.record->UndoCursor() == 3 &&
               model.bones[1].allocated && !model.record->undoDirty && paints == 0,
           "reject impossible track size before allocating undo buffers");
     for (const char* text : {"Vocaloid Pose Data file\n\nfixture.osm;\n-1;\n\n",
@@ -292,7 +292,7 @@ void TestIncompleteMotionFiles() {
                              "Vocaloid Pose Data file\n\nfixture.osm;\n1;\n\n"
                              "Bone0{target\n  1,2,3;\n  0,0,0,1;\n\n"}) {
         file.Write(text);
-        Check(!LoadVpdFile(file.path), "reject incomplete pose");
+        Check(!LoadVpdFile(*f.app, file.path), "reject incomplete pose");
         Check(model.record->UndoCursor() == 3 && !model.selected[1] &&
                   model.boneTable[1].trans[0] == 5,
               "incomplete VPD never applies a partial pose");
@@ -329,7 +329,7 @@ void TestVmdCamera() {
     shadow.mode = 2;
     shadow.distance = .0125f;
     TempFile file;
-    SaveVmdFile(file.path);
+    SaveVmdFile(*f.app, file.path);
     const auto bytes = file.Read();
     Bytes expected;
     expected.U32(0);
@@ -368,7 +368,7 @@ void TestVmdFixedAxis() {
             source.bones[1].rotation[1] = -.48f;
             source.bones[1].rotation[3] = .8f;
             TempFile file;
-            SaveVmdFile(file.path);
+            SaveVmdFile(*f.app, file.path);
             Model target;
             target.record->physicsMode = pmx ? 2 : 0;
             auto& bone = target.boneTable[1];
@@ -378,7 +378,7 @@ void TestVmdFixedAxis() {
             bone.tailBone = 0;
             target.boneTable[0].position[1] = 1;
             f.Select(target);
-            Check(LoadVmdMotion(f.app.get(), file.path) == 42, "load fixed-axis VMD");
+            Check(LoadVmdMotion(*f.app, file.path) == 42, "load fixed-axis VMD");
             const auto& key = target.bones[1];
             Check(std::fabs(key.rotation[0] - (mode == 2 ? .36f : 0.f)) < .000001f &&
                       std::fabs(key.rotation[1] - (mode == 2 ? -.48f : -.6f)) < .000001f &&
@@ -585,7 +585,7 @@ void TestVsq(bool pmx) {
     file.Write(midi.data);
     const std::wstring originalPath(file.path);
     expectVmdRefresh = false;
-    LoadVsqFile(f.app.get(), file.path);
+    LoadVsqFile(*f.app, file.path);
     Check(file.path == originalPath, "VSQ leaves the input path intact");
     const auto timing = originalPath.substr(0, originalPath.size() - 4) + L".txt";
     Check(DeleteFileW(timing.c_str()), "VSQ leaves a closed timing file");
@@ -634,7 +634,7 @@ void TestVpd() {
     TempFile file;
     for (unsigned flag : {0u, 1u, 2u, 3u}) {
         model.boneTable[1].hasRigidBody = static_cast<unsigned char>(flag);
-        Check(SaveVpdFile(file.path), "write selected pose");
+        Check(SaveVpdFile(*f.app, file.path), "write selected pose");
         const auto bytes = file.Read();
         const std::string text(bytes.begin(), bytes.end());
         Check(
@@ -657,7 +657,7 @@ void TestVpd() {
     file.Write("Vocaloid Pose Data file\n\nfixture.osm;\n2;\n\n"
                "Bone0{target\n  1,2,3;\n  0.36,-0.48,0,0.8;\n}\n\n"
                "Bone1{missing\n  4,5,6;\n  0,0,0,1;\n}\n\n");
-    Check(LoadVpdFile(file.path), "read complete pose");
+    Check(LoadVpdFile(*f.app, file.path), "read complete pose");
     for (int i : {1, 2}) {
         const auto& bone = model.boneTable[i];
         Check(

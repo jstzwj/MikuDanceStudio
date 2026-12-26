@@ -1,3 +1,4 @@
+#include "mikudancestudio/motion_files.hpp"
 #include "animated_scene_fixture.hpp"
 #include <btBulletDynamicsCommon.h>
 #ifdef MDS_COMPARE_PROJECTS
@@ -535,13 +536,13 @@ void ExerciseMotionAndPose(Fixture& f) {
         source.boneKeys[i].allocated = 1;
     for (unsigned i = 0; i < source.morphCount; ++i)
         source.morphKeys[i].allocated = 1;
-    SaveVmdFile((f.directory / L"motion.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"motion.vmd").c_str());
     auto& target = f.LoadModel(8, 3);
     app.SetSelectedModelSlot(8);
     f.Pick(panel::kMainComboModel, 3);
     app.state.mainModelComboSelection = 3;
     RebuildTimelineTrackPanel(&app);
-    LoadVmdMotion(&app, (f.directory / L"motion.vmd").c_str());
+    LoadVmdMotion(app, (f.directory / L"motion.vmd").c_str());
     SeekModelFrame(target, 24, 0);
     Near(target.boneTable[1].trans[0], 3.25f, "VMD fixed-frame translation");
     Near(target.boneTable[1].rotQuat[2], .6f, "VMD fixed-frame quaternion");
@@ -549,33 +550,33 @@ void ExerciseMotionAndPose(Fixture& f) {
     Check(target.boneKeys[target.boneKeys[1].next].interpolation[0] == 33,
           "VMD interpolation survives import");
     target.boneSelection[1] = 1;
-    SaveVpdFile((f.directory / L"pose.vpd").c_str());
+    SaveVpdFile(app, (f.directory / L"pose.vpd").c_str());
     target.boneTable[1].trans[0] = -7;
-    LoadVpdFile((f.directory / L"pose.vpd").c_str());
+    LoadVpdFile(app, (f.directory / L"pose.vpd").c_str());
     Near(target.boneTable[1].trans[0], 3.25f, "VPD pose import");
     std::int32_t frame = 0;
     UndoModelEdit(&target, frame);
     Near(target.boneTable[1].trans[0], -7, "VPD undo restores displaced pose");
     RedoModelEdit(&target, frame);
     Near(target.boneTable[1].trans[0], 3.25f, "VPD redo restores imported pose");
-    SaveVpdFile((f.directory / L"pose-again.vpd").c_str());
+    SaveVpdFile(app, (f.directory / L"pose-again.vpd").c_str());
     Check(ReadFile(f.directory / L"pose.vpd") == ReadFile(f.directory / L"pose-again.vpd"),
           "VPD text survives save/load/save");
-    SaveVmdFile((f.directory / L"motion-again.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"motion-again.vmd").c_str());
     CompareVmd(f.directory / L"motion.vmd", f.directory / L"motion-again.vmd");
     app.CameraMode() = 1;
     app.CurrentFrame() = 0;
     app.CameraKeys()[0].selected = app.CameraKeys()[24].selected = 1;
-    SaveVmdFile((f.directory / L"camera.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"camera.vmd").c_str());
     const auto expected = app.CameraKeys()[24];
     std::memset(app.CameraKeys(), 0, sizeof(mdl::CameraKey) * mdl::kTimelineKeyCapacity);
-    LoadVmdMotion(&app, (f.directory / L"camera.vmd").c_str());
+    LoadVmdMotion(app, (f.directory / L"camera.vmd").c_str());
     const auto& camera = app.CameraKeys()[app.CameraKeys()[0].next];
     Check(camera.frame == 24 && camera.fov == 42, "VMD camera frame and FOV");
     Near(camera.distance, expected.distance, "VMD camera distance");
     Check(std::memcmp(camera.interpolation, expected.interpolation, 24) == 0,
           "VMD camera interpolation");
-    SaveVmdFile((f.directory / L"camera-again.vmd").c_str());
+    SaveVmdFile(app, (f.directory / L"camera-again.vmd").c_str());
     CompareVmd(f.directory / L"camera.vmd", f.directory / L"camera-again.vmd");
 }
 

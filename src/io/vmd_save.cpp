@@ -10,22 +10,18 @@
 #include <limits>
 
 #include "mikudancestudio/global_key_layout.hpp"
-#include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
+#include "mikudancestudio/motion_files.hpp"
 #include "mikudancestudio/model.hpp"
 #include "../model/selected_keys.hpp"
+#include "binary_output.hpp"
+#include "file_error.hpp"
 #include "vmd_format.hpp"
 
 namespace mikudancestudio {
 namespace {
 
-const char kJpCannotSave[] = "\x83\x74\x83\x40\x83\x43\x83\x8b\x82\xaa\x95\xdb\x91\xb6\x82\xc5\x82"
-                             "\xab\x82\xdc\x82\xb9\x82\xf1:%d";
-
-template <class T> void Write(std::ostream& file, const T& value) {
-    file.write(reinterpret_cast<const char*>(&value), sizeof value);
-}
-
+using binary::Write;
 using mdl::SelectedSlots;
 using mdl::TrackRoot;
 
@@ -125,15 +121,13 @@ void WriteCameraAndLight(std::ostream& file, MMDApp& app) {
 }
 } // namespace
 
-void SaveVmdFile(const wchar_t* path) {
-    if (!g_Block || !path)
-        return;
-    auto& app = *g_Block;
-    if (!app.CameraMode() && !app.SelectedModel())
+void SaveVmdFile(MMDApp& app, const wchar_t* path) {
+    if (!path || !*path || (!app.CameraMode() && !app.SelectedModel()))
         return;
 
-    std::ofstream file(path, std::ios::binary);
-    if (file) {
+    try {
+        std::ofstream file(path, std::ios::binary);
+        file.exceptions(std::ios::badbit | std::ios::failbit);
         Write(file, vmd::kVersion2);
         if (app.CameraMode()) {
             const auto header = vmd::Header::CameraTarget();
@@ -145,12 +139,12 @@ void SaveVmdFile(const wchar_t* path) {
             WriteModel(file, model);
         }
         file.close();
-        if (file)
-            return;
+    } catch (const std::ios_base::failure&) {
+        files::ReportFileError(app.MainWindow(), app.EnglishUI(), files::Operation::Save,
+                               errno ? errno : EIO);
+    } catch (const std::bad_alloc&) {
+        files::ReportFileError(app.MainWindow(), app.EnglishUI(), files::Operation::Save, ENOMEM);
     }
-    char message[256];
-    sprintf_s(message, app.EnglishUI() ? "Cannot save file:%d" : kJpCannotSave, errno);
-    MessageBoxA(app.state.hwnd, message, "", MB_OK);
 }
 
 } // namespace mikudancestudio
