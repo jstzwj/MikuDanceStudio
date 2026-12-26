@@ -32,7 +32,6 @@ using mdl::TrackRoot;
 void WriteModel(std::ostream& file, const mdl::ModelRecord& model) {
     const auto [start, bones, morphs, displays] = mdl::ModelKeySelection(model);
 
-    file.write(model.name, 20);
     Write(file, static_cast<std::uint32_t>(bones.size()));
     for (auto slot : bones) {
         const auto& key = model.boneKeys[slot];
@@ -47,14 +46,7 @@ void WriteModel(std::ostream& file, const mdl::ModelRecord& model) {
         std::memcpy(frame.position, key.position, sizeof frame.position);
         std::memcpy(frame.rotation, key.rotation, sizeof frame.rotation);
 
-        // Each row is shifted by one byte. MMD fills the trailing copies with the
-        // low bytes of position.x, even when those bytes are nonzero.
-        std::uint8_t controls[19];
-        std::memcpy(controls, key.interpolation, sizeof key.interpolation);
-        std::memcpy(controls + sizeof key.interpolation, key.position, 3);
-        for (int channel = 0; channel < 4; ++channel)
-            std::memcpy(frame.interpolation[channel], controls + channel, sizeof key.interpolation);
-        frame.SetPhysicsDisabled(key.physicsDisabled != 0);
+        frame.EncodeControls(key.interpolation, key.physicsDisabled != 0);
         Write(file, frame);
     }
 
@@ -98,11 +90,6 @@ void WriteCameraAndLight(std::ostream& file, MMDApp& app) {
     const auto shadows = SelectedSlots(app.ShadowKeys(), mdl::kTimelineKeyCapacity,
                                        &mdl::SelfShadowKey::selected, start);
 
-    // The camera name overwrites the opening bytes of MMD's version string.
-    char name[20];
-    std::memcpy(name, vmd::kVersion2, sizeof name);
-    std::memcpy(name, vmd::kCameraLightName, sizeof vmd::kCameraLightName);
-    Write(file, name);
     Write(file, std::uint32_t{0}); // bones
     Write(file, std::uint32_t{0}); // morphs
     Write(file, static_cast<std::uint32_t>(cameras.size()));
@@ -113,10 +100,7 @@ void WriteCameraAndLight(std::ostream& file, MMDApp& app) {
         frame.pose.distance = key.distance;
         std::memcpy(frame.pose.eye, key.eye, sizeof key.eye);
         std::memcpy(frame.pose.target, key.target, sizeof key.target);
-        for (int channel = 0; channel < 6; ++channel)
-            for (int point = 0; point < 4; ++point)
-                frame.interpolation[channel][point] =
-                    key.interpolation[vmd::kCameraControlOrder[point]][channel];
+        frame.EncodeControls(key.interpolation);
         frame.fov = key.fov;
         frame.perspective = key.perspective != 0;
         Write(file, frame);
@@ -151,10 +135,15 @@ void SaveVmdFile(const wchar_t* path) {
     std::ofstream file(path, std::ios::binary);
     if (file) {
         Write(file, vmd::kVersion2);
-        if (app.CameraMode())
+        if (app.CameraMode()) {
+            const auto header = vmd::Header::CameraTarget();
+            file.write(header.text, vmd::kTargetNameLength);
             WriteCameraAndLight(file, app);
-        else
-            WriteModel(file, *app.SelectedModel());
+        } else {
+            const auto& model = *app.SelectedModel();
+            file.write(model.name, vmd::kTargetNameLength);
+            WriteModel(file, model);
+        }
         file.close();
         if (file)
             return;

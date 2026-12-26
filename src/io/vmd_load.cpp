@@ -9,6 +9,7 @@
 #include <cstring>
 #include <fstream>
 #include <new>
+#include <optional>
 #include <vector>
 
 #include "mikudancestudio/clipboard_layout.hpp"
@@ -107,43 +108,37 @@ private:
     std::uint64_t remaining = 0;
 };
 
-bool ReadCameras(MotionReader& file, bool legacy, std::vector<vmd::CameraFrame>& cameras) {
+struct SceneMotion {
+    std::vector<vmd::CameraFrame> cameras;
+    std::vector<vmd::LightFrame> lights;
+    std::vector<vmd::ShadowFrame> shadows;
+
+    bool Read(MotionReader& file, bool legacy);
+    void Apply(MMDApp& app) const;
+
+private:
+    bool ReadCameras(MotionReader& file, bool legacy);
+};
+
+bool SceneMotion::ReadCameras(MotionReader& file, bool legacy) {
     if (!legacy)
         return file.ReadTrack(cameras);
 
     std::vector<vmd::CameraFrameV1> frames;
     if (!file.ReadTrack(frames))
         return false;
-    cameras.resize(frames.size());
-    for (std::size_t i = 0; i < frames.size(); ++i) {
-        auto& camera = cameras[i];
-        camera.pose = frames[i].pose;
-        camera.fov = 45;
-        camera.perspective = 0;
-        for (auto& curve : camera.interpolation)
-            std::memcpy(curve, frames[i].interpolation, sizeof curve);
-    }
+    cameras.reserve(frames.size());
+    for (const auto& frame : frames)
+        cameras.push_back(vmd::CameraFrame::FromLegacy(frame));
     return true;
 }
 
-void LoadCameraAndLight(MMDApp& app, MotionReader& file, bool legacy) {
-    if (!file.SkipTrack<vmd::BoneFrame>() || !file.SkipTrack<vmd::MorphFrame>())
-        return;
-    if (file.AtEnd()) {
-        MessageBoxA(app.state.hwnd,
-                    app.EnglishUI() ? "This motion data has not camera/light data !!"
-                                    : kJpNoCamLight,
-                    app.EnglishUI() ? "load motion data" : kJpTitleMotionLoad, MB_OK);
-        return;
-    }
+bool SceneMotion::Read(MotionReader& file, bool legacy) {
+    return ReadCameras(file, legacy) && (file.AtEnd() || file.ReadTrack(lights)) &&
+           (legacy || file.AtEnd() || file.ReadTrack(shadows));
+}
 
-    std::vector<vmd::CameraFrame> cameras;
-    std::vector<vmd::LightFrame> lights;
-    std::vector<vmd::ShadowFrame> shadows;
-    if (!ReadCameras(file, legacy, cameras) || (!file.AtEnd() && !file.ReadTrack(lights)) ||
-        (!legacy && !file.AtEnd() && !file.ReadTrack(shadows)))
-        return;
-
+void SceneMotion::Apply(MMDApp& app) const {
     for (const auto& frame : cameras) {
         mdl::CameraClipboardRecord key{};
         key.frame = frame.pose.frame;
@@ -151,10 +146,7 @@ void LoadCameraAndLight(MMDApp& app, MotionReader& file, bool legacy) {
         key.distance = frame.pose.distance;
         std::memcpy(key.eye, frame.pose.eye, sizeof key.eye);
         std::memcpy(key.target, frame.pose.target, sizeof key.target);
-        for (int channel = 0; channel < 6; ++channel)
-            for (int point = 0; point < 4; ++point)
-                key.interpolation[6 * vmd::kCameraControlOrder[point] + channel] =
-                    frame.interpolation[channel][point];
+        frame.DecodeControls(key.interpolation);
         key.fov = frame.fov;
         key.perspective = frame.perspective != 0;
         if (!RegisterCameraKey(&app, key))
@@ -189,7 +181,20 @@ struct DisplayKey {
     std::vector<mdl::IkClipboardState> states;
 };
 
-bool ReadDisplays(MotionReader& file, std::vector<DisplayKey>& displays, bool& present) {
+struct ModelMotion {
+    std::vector<vmd::BoneFrame> bones;
+    std::vector<vmd::MorphFrame> morphs;
+    // Only a present display track resets the display-key search cursor.
+    std::optional<std::vector<DisplayKey>> displays;
+
+    bool Read(MotionReader& file);
+    int Apply(MMDApp& app, mdl::ModelRecord& model, const vmd::Header& header) const;
+};
+
+bool ModelMotion::Read(MotionReader& file) {
+    if (!file.ReadTrack(bones) || !file.ReadTrack(morphs))
+        return false;
+
     // The model importer consumes only the three counts here, even for mixed files.
     std::uint32_t count;
     for (int i = 0; i < 3; ++i) {
@@ -202,57 +207,37 @@ bool ReadDisplays(MotionReader& file, std::vector<DisplayKey>& displays, bool& p
         return true;
     if (!file.Read(count))
         return false;
-    present = true;
+    displays.emplace();
     for (std::uint32_t i = 0; i < count; ++i) {
         DisplayKey key;
         if (!file.Read(key.frame))
             return false;
-        if (key.frame.ikCount > 10000)
+        if (key.frame.ikCount > vmd::kMaxIkStates)
             break;
         if (!file.ReadArray(key.states, key.frame.ikCount))
             return false;
         for (auto& state : key.states)
             state.enabled = state.enabled != 0;
-        displays.push_back(std::move(key));
+        displays->push_back(std::move(key));
     }
     return true;
 }
 
-void CopyTrackName(char (&name)[30], const char (&field)[15]) {
-    std::memcpy(name, field, sizeof field);
-    name[sizeof name - 1] = '\0';
-    name[std::strcspn(name, "\n")] = '\0';
-}
-
-int LoadModelMotion(MMDApp& app, mdl::ModelRecord& model, MotionReader& file,
-                    const char (&target)[30]) {
-    std::vector<vmd::BoneFrame> bones;
-    std::vector<vmd::MorphFrame> morphs;
-    std::vector<DisplayKey> displays;
-    bool hasDisplayTrack = false;
-    if (!file.ReadTrack(bones) || !file.ReadTrack(morphs) ||
-        !ReadDisplays(file, displays, hasDisplayTrack))
-        return 0;
-
+int ModelMotion::Apply(MMDApp& app, mdl::ModelRecord& model, const vmd::Header& header) const {
     const int offset = app.CurrentFrame();
     BeginBoneKeyInsertionUndo(model, offset, bones.size());
     mdl::ClearModelKeySelection(model);
-    editor::EnableUndo(app.state.hwnd);
+    editor::EnableUndo(app.MainWindow());
 
     ResetBoneKeyCursor(&model);
     for (const auto& frame : bones) {
         mdl::BoneClipboardRecord key{};
-        // MMD reuses the header buffer for model and bone names. A full bone
-        // field inherits the suffix at byte 15. Morph names start with a clean buffer.
-        std::memcpy(key.name, target, sizeof key.name);
-        CopyTrackName(key.name, frame.name);
+        header.CopyBoneName(key.name, frame.name);
         key.frame = frame.frame;
         std::memcpy(key.position, frame.position, sizeof key.position);
         std::memcpy(key.rotation, frame.rotation, sizeof key.rotation);
         key.physicsDisabled = frame.PhysicsDisabled();
-        for (int channel = 0; channel < 4; ++channel)
-            for (int point = 0; point < 4; ++point)
-                key.interpolation[4 * point + channel] = frame.interpolation[channel][4 * point];
+        frame.DecodeControls(key.interpolation);
         if (!RegisterBoneKey(&model, key, offset, 0))
             break;
     }
@@ -260,7 +245,7 @@ int LoadModelMotion(MMDApp& app, mdl::ModelRecord& model, MotionReader& file,
     ResetMorphKeyCursor(&model);
     for (const auto& frame : morphs) {
         mdl::MorphClipboardRecord key{};
-        CopyTrackName(key.name, frame.name);
+        vmd::Header::CopyName(key.name, frame.name);
         key.frame = frame.frame;
         key.value = std::isfinite(frame.value) ? frame.value : 0.f;
         if (!RegisterMorphKeyFromRecord(&model, key, offset))
@@ -268,9 +253,9 @@ int LoadModelMotion(MMDApp& app, mdl::ModelRecord& model, MotionReader& file,
     }
     app.LastRegisteredFrame() = std::max(app.LastRegisteredFrame(), model.maxFrame);
 
-    if (hasDisplayTrack) {
+    if (displays) {
         ResetDisplayKeyCursor(&model);
-        for (const auto& key : displays) {
+        for (const auto& key : *displays) {
             if (!RegisterDisplayKeyFromRecord(
                     &model, static_cast<int>(key.frame.frame), key.frame.visible != 0,
                     static_cast<int>(key.states.size()), key.states.data(), 0, nullptr, offset))
@@ -290,7 +275,7 @@ bool ConfirmTarget(MMDApp& app, const char* target, bool legacy) {
     if (app.CameraMode()) {
         if (legacy || camera)
             return true;
-        MessageBoxA(app.state.hwnd,
+        MessageBoxA(app.MainWindow(),
                     english ? "This motion file has not cammera,light,shadow data."
                             : kJpNoCamLightShadow,
                     title, MB_OK);
@@ -301,7 +286,7 @@ bool ConfirmTarget(MMDApp& app, const char* target, bool legacy) {
     if (std::strcmp(target, app.SelectedModel()->name) == 0)
         return true;
     if (camera) {
-        MessageBoxA(app.state.hwnd,
+        MessageBoxA(app.MainWindow(),
                     english ? "This motion data if camera/light data !!" : kJpIsCamLight, title,
                     MB_OK);
         return false;
@@ -313,7 +298,7 @@ bool ConfirmTarget(MMDApp& app, const char* target, bool legacy) {
                         "Are you OK?"
                       : kJpModelMismatch,
               target);
-    return MessageBoxA(app.state.hwnd, message, title, MB_OKCANCEL) == IDOK;
+    return MessageBoxA(app.MainWindow(), message, title, MB_OKCANCEL) == IDOK;
 }
 } // namespace
 
@@ -324,27 +309,43 @@ int LoadVmdMotion(MMDApp* app, const wchar_t* path) {
     if (!file.IsOpen()) {
         char message[256];
         sprintf_s(message, app->EnglishUI() ? "Cannot open file:%d" : kJpCannotOpen, errno);
-        MessageBoxA(app->state.hwnd, message, "", MB_OK);
+        MessageBoxA(app->MainWindow(), message, "", MB_OK);
         return 0;
     }
 
-    char header[30]{};
-    if (!file.Read(header))
+    vmd::Header header;
+    if (!file.Read(header.text))
         return 0;
-    const bool legacy = std::strncmp(header, vmd::kVersion1, sizeof header) == 0;
-    if (!legacy && std::strncmp(header, vmd::kVersion2, sizeof header) != 0) {
-        MessageBoxA(app->state.hwnd,
+    const bool legacy = header.Legacy();
+    if (!legacy && !header.Current()) {
+        MessageBoxA(app->MainWindow(),
                     app->EnglishUI() ? "This is not Vocaloid Motion Data file !!" : kJpNotVmd,
                     app->EnglishUI() ? "load motion file" : kJpTitleMotionLoad, MB_OK);
         return 0;
     }
 
-    if (!file.ReadBytes(header, legacy ? 10 : 20) || !ConfirmTarget(*app, header, legacy))
+    const auto length = legacy ? vmd::kLegacyTargetNameLength : vmd::kTargetNameLength;
+    if (!file.ReadBytes(header.text, length) || !ConfirmTarget(*app, header.text, legacy))
         return 0;
     try {
-        if (!app->CameraMode())
-            return LoadModelMotion(*app, *app->SelectedModel(), file, header);
-        LoadCameraAndLight(*app, file, legacy);
+        if (app->CameraMode()) {
+            if (!file.SkipTrack<vmd::BoneFrame>() || !file.SkipTrack<vmd::MorphFrame>())
+                return 0;
+            if (file.AtEnd()) {
+                MessageBoxA(app->MainWindow(),
+                            app->EnglishUI() ? "This motion data has not camera/light data !!"
+                                             : kJpNoCamLight,
+                            app->EnglishUI() ? "load motion data" : kJpTitleMotionLoad, MB_OK);
+                return 0;
+            }
+            SceneMotion motion;
+            if (motion.Read(file, legacy))
+                motion.Apply(*app);
+        } else {
+            ModelMotion motion;
+            if (motion.Read(file))
+                return motion.Apply(*app, *app->SelectedModel(), header);
+        }
     } catch (const std::bad_alloc&) {
         return 0;
     }

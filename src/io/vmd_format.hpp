@@ -1,13 +1,42 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
+#include <iterator>
 
 namespace mikudancestudio::vmd {
 
 inline constexpr char kVersion1[30] = "Vocaloid Motion Data file";
 inline constexpr char kVersion2[30] = "Vocaloid Motion Data 0002";
 inline constexpr char kCameraLightName[] = "\x83\x4a\x83\x81\x83\x89\x81\x45\x8f\xc6\x96\xbe";
-inline constexpr int kCameraControlOrder[] = {0, 2, 1, 3};
+inline constexpr std::size_t kTargetNameLength = 20;
+inline constexpr std::size_t kLegacyTargetNameLength = 10;
+inline constexpr std::uint32_t kMaxIkStates = 10000;
+
+// Version, target and bone name successively replace the beginning of this buffer.
+struct Header {
+    char text[sizeof kVersion2]{};
+
+    bool Legacy() const { return std::strncmp(text, kVersion1, sizeof text) == 0; }
+    bool Current() const { return std::strncmp(text, kVersion2, sizeof text) == 0; }
+    static Header CameraTarget() {
+        // The bytes following the camera name belong to the version string.
+        Header header;
+        std::memcpy(header.text, kVersion2, sizeof header.text);
+        std::memcpy(header.text, kCameraLightName, sizeof kCameraLightName);
+        return header;
+    }
+    void CopyBoneName(char (&destination)[30], const char (&name)[15]) const {
+        // A full-width bone name inherits the unmodified suffix of the target.
+        std::memcpy(destination, text, sizeof text);
+        CopyName(destination, name);
+    }
+    static void CopyName(char (&destination)[30], const char (&name)[15]) {
+        std::memcpy(destination, name, sizeof name);
+        destination[sizeof destination - 1] = '\0';
+        destination[std::strcspn(destination, "\n")] = '\0';
+    }
+};
 
 // VMD stores little-endian scalars without alignment padding.
 #pragma pack(push, 1)
@@ -21,7 +50,19 @@ struct BoneFrame {
     bool PhysicsDisabled() const {
         return interpolation[0][2] == 0x63 && interpolation[0][3] == 0x0f;
     }
-    void SetPhysicsDisabled(bool disabled) {
+    void DecodeControls(std::uint8_t (&controls)[16]) const {
+        for (std::size_t channel = 0; channel < std::size(interpolation); ++channel)
+            for (std::size_t point = 0; point < 4; ++point)
+                controls[point * 4 + channel] = interpolation[channel][point * 4];
+    }
+    void EncodeControls(const std::uint8_t (&controls)[16], bool disabled) {
+        // The shifted rows end in the low bytes of the exported X coordinate.
+        for (std::size_t channel = 0; channel < std::size(interpolation); ++channel) {
+            auto& row = interpolation[channel];
+            const auto count = sizeof row - channel;
+            std::memcpy(row, controls + channel, count);
+            std::memcpy(row + count, position, channel);
+        }
         interpolation[0][2] = disabled ? 0x63 : 0;
         interpolation[0][3] = disabled ? 0x0f : 0;
     }
@@ -50,6 +91,29 @@ struct CameraFrame {
     std::uint8_t interpolation[6][4];
     std::int32_t fov;
     std::uint8_t perspective;
+
+    static CameraFrame FromLegacy(const CameraFrameV1& source) {
+        CameraFrame frame{};
+        frame.pose = source.pose;
+        frame.fov = 45;
+        for (auto& curve : frame.interpolation)
+            std::memcpy(curve, source.interpolation, sizeof curve);
+        return frame;
+    }
+
+    // The file groups coordinates by axis. The editor groups them by control point.
+    static constexpr int controlOrder[] = {0, 2, 1, 3};
+    void DecodeControls(std::uint8_t (&controls)[24]) const {
+        for (std::size_t channel = 0; channel < std::size(interpolation); ++channel)
+            for (std::size_t point = 0; point < std::size(controlOrder); ++point)
+                controls[controlOrder[point] * std::size(interpolation) + channel] =
+                    interpolation[channel][point];
+    }
+    void EncodeControls(const std::uint8_t (&controls)[4][6]) {
+        for (std::size_t channel = 0; channel < std::size(interpolation); ++channel)
+            for (std::size_t point = 0; point < std::size(controlOrder); ++point)
+                interpolation[channel][point] = controls[controlOrder[point]][channel];
+    }
 };
 
 struct LightFrame {

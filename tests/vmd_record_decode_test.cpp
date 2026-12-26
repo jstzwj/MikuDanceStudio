@@ -178,6 +178,15 @@ int main() {
         if (version == 2)
             Check(shadow.frame == 41 && shadow.mode == 2 && shadow.distance == .0125f,
                   "shadow's packed nine disk bytes decode independently of native padding");
+        if (version == 2) {
+            file.data.pop_back();
+            file.Save(path);
+            cameras.clear();
+            light.frame = shadow.frame = 0;
+            mds::LoadVmdMotion(app.get(), path);
+            Check(cameras.empty() && !light.frame && !shadow.frame,
+                  "a short shadow record prevents partial scene motion registration");
+        }
     }
     auto model = std::make_unique<mdl::ModelRecord>();
     auto boneKeys = std::make_unique<mdl::BoneKey[]>(mdl::kBoneKeyCapacity);

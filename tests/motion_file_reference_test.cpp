@@ -107,6 +107,30 @@ void TestModel(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
               expected.bonePose[0].position[0] == 7 &&
               undo.bonePose[0].poseEdited == expected.bonePose[0].poseEdited,
           "VMD undo");
+    // Reimport at the same offset. Each track must overwrite the existing slot.
+    const auto boneSlot = model.boneKeys[0].next;
+    const auto morphSlot = model.morphKeys[1].next;
+    const auto displaySlot = model.displayKeys[0].next;
+    for (auto* side : {&model, &ref}) {
+        side->boneKeys[side->boneKeys[0].next].position[0] = 3;
+        side->morphKeys[side->morphKeys[1].next].value = .125f;
+        side->displayKeys[side->displayKeys[0].next].visible = 0;
+    }
+    LoadVmdMotion(&app, nativeFile.c_str());
+    OriginalMotion(mmd, native, portFile, false);
+    Check(model.boneKeys[0].next == boneSlot && model.morphKeys[1].next == morphSlot &&
+              model.displayKeys[0].next == displaySlot && !bone.next && !morph.next &&
+              !display.next && bone.position[0] == origBone.position[0] &&
+              bone.position[0] == 1.234567f && morph.value == origMorph.value &&
+              morph.value == .625f && display.visible == origDisplay.visible &&
+              display.visible == 1,
+          "VMD reimport overwrites all three tracks at the active frame offset");
+    const auto& merged = model.undoRings[0].slots[model.UndoCursor()];
+    const auto& refMerged = ref.undoRings[0].slots[ref.UndoCursor()];
+    Check(merged.recordCount == 1 && merged.recordCount == refMerged.recordCount &&
+              merged.keySnapshots[0].index == refMerged.keySnapshots[0].index &&
+              merged.keySnapshots[0].index == boneSlot && model.maxFrame == ref.maxFrame,
+          "VMD overwrite snapshot and timeline length");
     using Seek = void(__thiscall*)(mdl::ModelRecord*, int, int);
     auto seek = mmd.Function<Seek>(x64 ? 0xCBD90 : 0xB4260);
     for (int frame : {0, 9, 20, 23, 26}) {
