@@ -6,11 +6,7 @@
 #include "mikudancestudio/accessory_layout.hpp"
 
 namespace mikudancestudio {
-// These dialogs reused one untyped scratch slot in the original application.
-// Both contain 32-bit slot indices, never object pointers. Separate owners keep
-// model and accessory slot namespaces from overwriting each other's workspace.
 struct DialogOrderArrays {
-    std::unique_ptr<std::int32_t[]> modelIndices;
     std::unique_ptr<std::int32_t[]> accessoryIndices;
 
     void SwapAccessories(std::size_t first, std::size_t second) noexcept {

@@ -17,6 +17,7 @@
 #include "mikudancestudio/mme_bridge.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/model_order.hpp"
 #include "../model/vertex_layout.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "capture.hpp"
@@ -694,17 +695,11 @@ namespace {
 
 template <class Draw>
 void ForEachModelInDrawOrder(MMDApp* app, Draw draw) {
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = app->ModelSlot(slot);
-            if (!model || model->comboSelIndex != order)
-                continue;
-            app->ActiveRenderObject() = model;
-            draw(model);
-            app->ActiveRenderObject() = nullptr;
-            break;
-        }
-    }
+    ForEachOrderedModel(*app, ModelOrder::Draw, [&](int, mdl::ModelRecord& model) {
+        app->ActiveRenderObject() = &model;
+        draw(&model);
+        app->ActiveRenderObject() = nullptr;
+    });
 }
 
 void RenderProjectedGroundShadowPass(MMDApp* app, IDirect3DDevice9* device,

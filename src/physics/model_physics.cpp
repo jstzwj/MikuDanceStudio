@@ -11,6 +11,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/model_order.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../model/bone_rotation.hpp"
 #include "../model/model_pose.hpp"
@@ -277,17 +278,10 @@ void SetPhysicsMode(mdl::ModelRecord* model, int afterPhysics, mdl::ModelRecord*
 }
 
 void EvaluateModelPoses(MMDApp& app, bool afterPhysics, int mode, int skipSlot) {
-    auto** models = app.ModelSlots();
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            auto* model = models[slot];
-            if (!model || model->comboSelIndex2 != order)
-                continue;
-            if (slot != skipSlot)
-                EvaluateModelPose(app, *model, afterPhysics, mode);
-            break;
-        }
-    }
+    ForEachOrderedModel(app, ModelOrder::Calculation, [&](int slot, mdl::ModelRecord& model) {
+        if (slot != skipSlot)
+            EvaluateModelPose(app, model, afterPhysics, mode);
+    });
 }
 
 void SyncKinematicBodies(MMDApp& app, int skipSlot) {

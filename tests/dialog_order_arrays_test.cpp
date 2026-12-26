@@ -26,8 +26,6 @@ int main() {
     slots[254] = second.get();
     const auto lookup = [&](int slot) { return slots.at(slot); };
     DialogOrderArrays arrays;
-    arrays.modelIndices.reset(new std::int32_t[3]());
-    arrays.modelIndices[1] = 99;
     arrays.accessoryIndices.reset(new std::int32_t[2]);
     BuildAccessoryOrderIndices(arrays.accessoryIndices.get(), 2, lookup);
     check(arrays.accessoryIndices[0] == 254 && arrays.accessoryIndices[1] == 7,
@@ -44,18 +42,12 @@ int main() {
     check(std::strcmp(first->name, "first row") == 0 &&
           std::strcmp(second->name, "second row") == 0,
           "Renaming must follow the reordered object");
-    check(arrays.modelIndices[0] == 0 && arrays.modelIndices[1] == 99,
-          "Accessory edits must not overwrite model indices or zero initialization");
-    arrays.accessoryIndices.reset();  // Cancel/OK close releases only its workspace.
-    check(!arrays.accessoryIndices && arrays.modelIndices[1] == 99,
-          "Closing one dialog must retain the other workspace");
+    arrays.accessoryIndices.reset();
+    check(!arrays.accessoryIndices, "Closing releases the accessory order");
     arrays.accessoryIndices.reset(new std::int32_t[2]);
     BuildAccessoryOrderIndices(arrays.accessoryIndices.get(), 2, lookup);
     check(arrays.accessoryIndices[0] == 7 && arrays.accessoryIndices[1] == 254,
           "Reopening must build the newly committed order");
-    arrays.modelIndices.reset(new std::int32_t[1]());
-    check(arrays.modelIndices[0] == 0 && arrays.accessoryIndices[1] == 254,
-          "Replacing the model array must preserve accessory order");
     std::printf("dialog order arrays: %s\n", failures == 0 ? "PASS" : "FAIL");
     return failures != 0;
 }

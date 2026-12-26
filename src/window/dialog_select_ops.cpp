@@ -10,6 +10,7 @@
 
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/model_order.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "../model/selected_keys.hpp"
@@ -162,21 +163,16 @@ void OutsideParentDialog::Initialize(HWND dialog) {
     SendMessageA(source, CB_SETCURSEL, selected, 0);
     AddChoice(parents, english ? "non" : kJpNone, -1);
     AddChoice(parents, english ? "ground" : kJpGround, -2);
-    for (int order = 0; order < kModelSlotCount; ++order) {
-        for (int slot = 0; slot < kModelSlotCount; ++slot) {
-            const auto* target = app_.ModelSlot(slot);
-            if (!target || target->comboSelIndex2 != order)
-                continue;
-            const char* name = english ? target->nameEn : target->name;
-            char current[256];
-            if (slot == app_.SelectedModelSlot()) {
-                sprintf_s(current, "(%s)", name);
-                name = current;
-            }
-            AddChoice(parents, name, slot);
-            break;
-        }
-    }
+    ForEachOrderedModel(app_, ModelOrder::Calculation,
+                        [&](int slot, const mdl::ModelRecord& target) {
+                            const char* name = english ? target.nameEn : target.name;
+                            char current[256];
+                            if (slot == app_.SelectedModelSlot()) {
+                                sprintf_s(current, "(%s)", name);
+                                name = current;
+                            }
+                            AddChoice(parents, name, slot);
+                        });
     SelectSource();
 }
 

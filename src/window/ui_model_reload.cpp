@@ -17,6 +17,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/model_order.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "editor_state.hpp"
 #include "frame_clipboard.hpp"
@@ -38,12 +39,7 @@ void SetBoneSelectionMode(MMDApp& app, bool enabled) {
 }
 
 int editor::FindModelSlotByComboId(const MMDApp& app, int comboId) {
-    for (int slot = 0; slot < kModelSlotCount; ++slot) {
-        const auto* model = app.ModelSlot(slot);
-        if (model && model->comboSelIndex == comboId)
-            return slot;
-    }
-    return -1;
+    return FindOrderedModel(app, ModelOrder::Draw, comboId);
 }
 
 namespace {

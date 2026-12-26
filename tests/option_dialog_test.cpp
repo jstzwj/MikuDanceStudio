@@ -85,26 +85,26 @@ void TestModelOrder(bool english, bool calculation) {
     strcpy_s(records[0]->nameEn, "first-en");
     strcpy_s(records[1]->name, "second-jp");
     strcpy_s(records[1]->nameEn, "second-en");
+    app->DialogOrders().accessoryIndices = std::make_unique<std::int32_t[]>(1);
+    app->DialogOrders().accessoryIndices[0] = 99;
     const auto proc = calculation ? mds::ModelCalculateOrderDlgProc : mds::ModelDisplayOrderDlgProc;
     proc(dialog.handle, WM_INITDIALOG, 0, 0);
     Check(SendMessageA(list, LB_GETCOUNT, 0, 0) == 2, "Order dialog includes both models");
     char text[100]{};
     SendMessageA(list, LB_GETTEXT, 0, reinterpret_cast<LPARAM>(text));
-    auto* slots = app->DialogOrders().modelIndices.get();
-    if (calculation) {
-        Check(std::strcmp(text, english ? "second-en" : "second-jp") == 0,
-              "Calculation list uses calculation order and model language");
-        Check(slots && slots[0] == secondSlot && slots[1] == firstSlot,
-              "Calculation rows hold raw slots, including the final model slot");
-        if (!slots || slots[0] != secondSlot || slots[1] != firstSlot) {
-            proc(dialog.handle, WM_COMMAND, IDCANCEL, 0);
-            return;
-        }
-    } else {
-        Check(std::strcmp(text, "draw-first") == 0 && slots && slots[1] == firstSlot + 1 &&
-                  slots[2] == secondSlot + 1,
-              "Draw list retains combo labels and slot+1 workspace");
-    }
+    const auto slotAt = [list](int row) { return SendMessageA(list, LB_GETITEMDATA, row, 0); };
+    const int top = calculation ? secondSlot : firstSlot;
+    const int bottom = calculation ? firstSlot : secondSlot;
+    Check(slotAt(0) == top && slotAt(1) == bottom, "List rows contain model slot indices");
+    Check(std::strcmp(text, calculation ? (english ? "second-en" : "second-jp") : "draw-first") == 0,
+          "Calculation uses localized names and draw uses combo labels");
+    proc(dialog.handle, WM_COMMAND, panel::kOrderDownButton, 0);
+    SendMessageA(list, LB_SETCURSEL, 0, 0);
+    proc(dialog.handle, WM_COMMAND, panel::kOrderUpButton, 0);
+    SendMessageA(list, LB_SETCURSEL, 1, 0);
+    proc(dialog.handle, WM_COMMAND, panel::kOrderDownButton, 0);
+    Check(slotAt(0) == top && slotAt(1) == bottom && SendMessageA(list, LB_GETCURSEL, 0, 0) == 1,
+          "No selection and moving beyond either end preserve row data");
     SendMessageA(list, LB_SETCURSEL, 1, 0);
     proc(dialog.handle, WM_COMMAND, panel::kOrderUpButton, 0);
     SendMessageA(list, LB_GETTEXT, 0, reinterpret_cast<LPARAM>(text));
@@ -122,15 +122,16 @@ void TestModelOrder(bool english, bool calculation) {
                   records[0]->comboSelIndex2 == 1 && records[1]->comboSelIndex2 == 0,
               "Draw apply preserves calculation order");
     }
-    Check(!app->DialogOrders().modelIndices, "OK releases the model-order workspace");
+    Check(app->DialogOrders().accessoryIndices[0] == 99, "Ordering models preserves accessory edits");
     SendMessageA(list, LB_RESETCONTENT, 0, 0);
     proc(dialog.handle, WM_INITDIALOG, 0, 0);
     SendMessageA(list, LB_SETCURSEL, 1, 0);
     proc(dialog.handle, WM_COMMAND, panel::kOrderUpButton, 0);
     proc(dialog.handle, WM_COMMAND, IDCANCEL, 0);
-    Check(!app->DialogOrders().modelIndices && records[0]->comboSelIndex == (calculation ? 1 : 2) &&
+    Check(app->DialogOrders().accessoryIndices[0] == 99 &&
+              records[0]->comboSelIndex == (calculation ? 1 : 2) &&
               records[0]->comboSelIndex2 == (calculation ? 0 : 1),
-          "Cancel releases workspace without applying the reorder");
+          "Cancel leaves both model orders and accessory edits alone");
 }
 
 void TestGravity() {

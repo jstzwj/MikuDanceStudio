@@ -31,6 +31,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/model_order.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "ui_controls.inc"
 
@@ -265,25 +266,11 @@ void LocalizeUI(MMDApp* app) {
                      (LPARAM)L"\x306a\x3057"); // 0x52D360
     }
 
-    // add every loaded model's name to all three selectors; x64 twin
-    // sub_7FF7CB438E70 runs the comboSelIndex (model+0x3108) slot scan and
-    // the order walk to 255 (cmp edx, 0FFh at 0x7FF7CB43A96C / cmp ebp,
-    // 0FFh at 0x7FF7CB43AA8D) - same family as english_name_dialog.cpp.
     for (int order = 1; order < kModelSlotCount; ++order) {
-        int slotIdx = -1;
-        for (int i = 0; i < kModelSlotCount; ++i) {
-            mdl::ModelRecord* slot = s.ModelSlot(i);
-            if (slot != nullptr && slot->comboSelIndex == order) {
-                slotIdx = i;
-                break;
-            }
-        }
-        if (slotIdx < 0)
+        const int slot = FindOrderedModel(s, ModelOrder::Draw, order);
+        if (slot < 0)
             continue;
-        mdl::ModelRecord* model = s.ModelSlot(slotIdx);
-        // nameEn/name: x86 8826/8776, x64 8946/8896 (x64 English fills
-        // use model+8946 at 0x7FF7CB43A9AE, Japanese model+8896 at
-        // 0x7FF7CB43AA21) - always through the typed buffers.
+        const auto* model = s.ModelSlot(slot);
         LPARAM name = reinterpret_cast<LPARAM>(english ? model->nameEn : model->name);
         SendMessageA(combo436, CB_ADDSTRING, 0, name);
         SendMessageA(combo474, CB_ADDSTRING, 0, name);
