@@ -762,6 +762,14 @@ void ExerciseCurves(Fixture& fixture, NativeEditor& editor) {
             selectChannel(channel);
             press(8 + 20 + 5, bottom - 8 - 36);
             release();
+            press(8 + 98, bottom - 8 - 107 - 5);
+            Check(app.DraggedInterpolationPoint() == InterpolationControlPoint::None,
+                  "five pixels above the second handle is outside its hit area");
+            release();
+            press(8 + 98 - 4, bottom - 8 - 107 + 4);
+            Check(app.DraggedInterpolationPoint() == InterpolationControlPoint::Second,
+                  "the handle hit area includes its four-pixel corners");
+            release();
             app.PlaybackActive() = native.PlaybackActive() = 1;
             press(8 + 20, bottom - 8 - 36);
             release();

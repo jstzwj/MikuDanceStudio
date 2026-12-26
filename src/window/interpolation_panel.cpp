@@ -8,6 +8,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <optional>
+#include <cstring>
 
 #include "interpolation_panel.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -19,7 +21,10 @@
 namespace mikudancestudio {
 namespace {
 
-constexpr int kMax = kCurvePanelSize - 1;
+constexpr int kHandleMax = kCurvePanelSize - 1;
+constexpr int kCurveBaseline = kHandleMax - 1;
+constexpr int kHandleTolerance = 5;
+constexpr int kCurveSteps = 100;
 
 int ChannelSelection(HWND window) {
     const HWND combo = GetDlgItem(window, panel::kInterpCurveCombo);
@@ -29,48 +34,58 @@ int ChannelSelection(HWND window) {
 struct Channels {
     int first, end;
 
-    Channels(int selected, int count)
-        : first(selected < count ? selected : 0), end(selected < count ? selected + 1 : count) {}
-
     bool All() const { return end - first > 1; }
 };
 
-// The clipboard takes the first marked key in storage order. Writes and
-// repainting use the same order but visit the entire selection.
+enum class KeyScope {
+    Selection,
+    FirstSelected
+};
+
 template <class Key, class Visit>
-void VisitKeys(Key* keys, std::size_t count, std::uint8_t Key::* mark, Channels channels,
-               Visit visit, bool firstOnly) {
+void VisitKeys(Key* keys, std::size_t count, std::uint8_t Key::* mark, int selected, Visit visit,
+               KeyScope scope) {
     if (!keys)
         return;
+    constexpr int channelCount = sizeof(Key::interpolation) / 4;
+    const Channels channels =
+        selected < channelCount ? Channels{selected, selected + 1} : Channels{0, channelCount};
     for (std::size_t i = 0; i < count; ++i) {
         if (!(keys[i].*mark))
             continue;
         visit(keys[i], channels);
-        if (firstOnly)
+        if (scope == KeyScope::FirstSelected)
             break;
     }
 }
 
 template <class Visit>
-void VisitSelection(MMDApp& app, int selected, Visit visit, bool firstOnly = false) {
+void VisitSelection(MMDApp& app, int selected, Visit visit, KeyScope scope = KeyScope::Selection) {
     if (selected < 0)
         return;
     if (app.CameraMode()) {
-        VisitKeys(app.CameraKeys(), mdl::kTimelineKeyCapacity, &mdl::CameraKey::selected,
-                  {selected, 6}, visit, firstOnly);
+        VisitKeys(app.CameraKeys(), mdl::kTimelineKeyCapacity, &mdl::CameraKey::selected, selected,
+                  visit, scope);
     } else if (auto* model = app.SelectedModel()) {
-        VisitKeys(model->boneKeys, mdl::kBoneKeyCapacity, &mdl::BoneKey::allocated, {selected, 4},
-                  visit, firstOnly);
+        VisitKeys(model->boneKeys, mdl::kBoneKeyCapacity, &mdl::BoneKey::allocated, selected, visit,
+                  scope);
     }
 }
 
-template <class Key> InterpolationCurve PreviewWithoutChannel(const Key& key) {
-    // Switching modes can remove the selected combo item. MMD then previews the byte
-    // immediately before each interpolation row, all within the same key record.
-    constexpr auto stride = sizeof(key.interpolation) / 4;
-    const auto* bytes = reinterpret_cast<const unsigned char*>(&key);
-    const auto* first = bytes + offsetof(Key, interpolation) - 1;
-    return {{first[0], first[stride]}, {first[2 * stride], first[3 * stride]}};
+// A mode switch can remove the active combo item. MMD then previews the byte preceding
+// each row. The first belongs to the previous field, the other three to the last channel.
+InterpolationCurve PreviewWithoutChannel(mdl::BoneKey& key) {
+    const auto last = mdl::CurveAt(key, 3).Read();
+    return {{static_cast<std::uint8_t>(key.next >> 24), last.first.x},
+            {last.first.y, last.second.x}};
+}
+
+InterpolationCurve PreviewWithoutChannel(mdl::CameraKey& key) {
+    std::uint32_t targetZ;
+    std::memcpy(&targetZ, &key.target[2], sizeof(targetZ));
+    const auto last = mdl::CurveAt(key, 5).Read();
+    return {{static_cast<std::uint8_t>(targetZ >> 24), last.first.x},
+            {last.first.y, last.second.x}};
 }
 
 void ClearPanel(HDC dc) {
@@ -110,21 +125,45 @@ void DrawCurve(HDC dc, InterpolationCurve curve) {
     HPEN pen = CreatePen(PS_SOLID, 1, RGB(0, 0, 255));
     HGDIOBJ previous = SelectObject(dc, pen);
     // MMD draws the curve one pixel above its control handles.
-    MoveToEx(dc, 0, 126, nullptr);
-    for (int step = 1; step < 100; ++step) {
-        const float t = step / 100.0f;
+    MoveToEx(dc, 0, kCurveBaseline, nullptr);
+    for (int step = 1; step < kCurveSteps; ++step) {
+        const float t = static_cast<float>(step) / kCurveSteps;
         const int x = SampleAxis(Coordinate(curve.first.x), Coordinate(curve.second.x), t);
         const int y = SampleAxis(Coordinate(curve.first.y), Coordinate(curve.second.y), t);
-        LineTo(dc, x, 126 - y);
+        LineTo(dc, x, kCurveBaseline - y);
     }
     SelectObject(dc, previous);
     DeleteObject(pen);
 }
 
+POINT HandlePosition(CurvePoint point) {
+    return {Coordinate(point.x), kHandleMax - Coordinate(point.y)};
+}
+
+CurvePoint DragPosition(int x, int y, int bottom) {
+    const auto panel = CurvePanelRect(bottom);
+    const auto clamp = [](int value) {
+        return static_cast<std::uint8_t>(std::clamp(value, 0, kHandleMax));
+    };
+    return {clamp(x - panel.left), clamp(panel.bottom - 1 - y)};
+}
+
+InterpolationControlPoint HitHandle(const MMDAppState& state, int x, int y, int bottom) {
+    const auto panel = CurvePanelRect(bottom);
+    const auto hit = [&](CurvePoint handle) {
+        return std::abs(x - panel.left - Coordinate(handle.x)) < kHandleTolerance &&
+               std::abs(y - panel.top - Coordinate(handle.y)) < kHandleTolerance;
+    };
+    if (hit(state.curveHandles[0]))
+        return InterpolationControlPoint::First;
+    if (hit(state.curveHandles[1]))
+        return InterpolationControlPoint::Second;
+    return InterpolationControlPoint::None;
+}
+
 void DrawHandles(MMDApp& app, InterpolationCurve curve) {
     HDC dc = app.CurveDC();
-    const POINT points[] = {{Coordinate(curve.first.x), kMax - Coordinate(curve.first.y)},
-                            {Coordinate(curve.second.x), kMax - Coordinate(curve.second.y)}};
+    const POINT points[] = {HandlePosition(curve.first), HandlePosition(curve.second)};
     for (int i = 0; i < 2; ++i)
         app.state.curveHandles[i] = {static_cast<std::uint8_t>(points[i].x),
                                      static_cast<std::uint8_t>(points[i].y)};
@@ -139,29 +178,24 @@ void DrawHandles(MMDApp& app, InterpolationCurve curve) {
         LineTo(dc, point.x - 3, point.y + 3);
     }
     SelectObject(dc, GetStockObject(BLACK_PEN));
-    MoveToEx(dc, 0, kMax, nullptr);
+    MoveToEx(dc, 0, kHandleMax, nullptr);
     LineTo(dc, points[0].x, points[0].y);
-    MoveToEx(dc, kMax, 0, nullptr);
+    MoveToEx(dc, kHandleMax, 0, nullptr);
     LineTo(dc, points[1].x, points[1].y);
     SelectObject(dc, previous);
     DeleteObject(pen);
 }
 
-} // namespace
-
-void SelectionReeval(MMDApp* app) {
-    const HWND window = app->MainWindow();
-    const HDC dc = app->CurveDC();
-    ClearPanel(dc);
-    app->state.curveHandlesVisible = 0;
-
+// Copy compares each channel with its counterpart on the first key. Shared handles
+// require a single curve across every selected channel and key.
+struct CurvePreview {
     std::array<InterpolationCurve, 6> firstKey{};
     InterpolationCurve baseline{};
     bool found = false;
-    const int selected = ChannelSelection(window);
-    const bool noChannel = selected == CB_ERR;
     bool matchingChannels = true;
-    VisitSelection(*app, noChannel ? 0 : selected, [&](auto& key, Channels channels) {
+    bool sharedHandles = false;
+
+    template <class Key> void DrawKey(HDC dc, Key& key, Channels channels, bool noChannel) {
         for (int c = channels.first; c < channels.end; ++c) {
             const auto curve = noChannel ? PreviewWithoutChannel(key) : mdl::CurveAt(key, c).Read();
             if (!found)
@@ -172,42 +206,48 @@ void SelectionReeval(MMDApp* app) {
             if (!found && c == channels.first) {
                 baseline = curve;
                 DrawCurve(dc, curve);
-                app->state.curveHandlesVisible = 1;
+                sharedHandles = true;
             } else if (curve != baseline) {
                 DrawCurve(dc, curve);
-                app->state.curveHandlesVisible = 0;
+                sharedHandles = false;
             }
         }
         found = true;
+    }
+};
+
+} // namespace
+
+void SelectionReeval(MMDApp* app) {
+    const HWND window = app->MainWindow();
+    HDC dc = app->CurveDC();
+    ClearPanel(dc);
+    const int selected = ChannelSelection(window);
+    const bool noChannel = selected == CB_ERR;
+    CurvePreview preview;
+    VisitSelection(*app, noChannel ? 0 : selected, [&](auto& key, Channels channels) {
+        preview.DrawKey(dc, key, channels, noChannel);
     });
 
-    // Different channels can be copied together even when they cannot
-    // be edited with a single pair of handles.
-    if (app->state.curveHandlesVisible)
-        DrawHandles(*app, baseline);
-    EnableWindow(GetDlgItem(window, panel::kCurveCopyButton), matchingChannels);
-    EnableWindow(GetDlgItem(window, panel::kCurveLinearButton), found);
+    app->state.curveHandlesVisible = preview.sharedHandles;
+    if (preview.sharedHandles)
+        DrawHandles(*app, preview.baseline);
+    EnableWindow(GetDlgItem(window, panel::kCurveCopyButton), preview.matchingChannels);
+    EnableWindow(GetDlgItem(window, panel::kCurveLinearButton), preview.found);
     EnableWindow(GetDlgItem(window, panel::kCurvePasteButton),
-                 found && app->state.curveClipboard.HasCurve());
+                 preview.found && app->state.curveClipboard.HasCurve());
     InvalidatePanel(window);
 }
 
 void BeginInterpolationDrag(MMDApp& app, int x, int y, int bottom) {
     if (!(app.state.curveHandlesVisible & 1) || app.PlaybackActive())
         return;
-    const auto panel = CurvePanelRect(bottom);
-    const int left = x - panel.left;
-    const int top = y - panel.top;
-    for (int i = 0; i < 2; ++i) {
-        const auto handle = app.state.curveHandles[i];
-        if (std::abs(left - Coordinate(handle.x)) >= 5 || std::abs(top - Coordinate(handle.y)) >= 5)
-            continue;
-        if (auto* model = app.SelectedModel())
-            SnapshotSelectedKeysForUndo(model, app.CurrentFrame());
-        app.DraggedInterpolationPoint() =
-            i == 0 ? InterpolationControlPoint::First : InterpolationControlPoint::Second;
+    const auto handle = HitHandle(app.state, x, y, bottom);
+    if (handle == InterpolationControlPoint::None)
         return;
-    }
+    if (auto* model = app.SelectedModel())
+        SnapshotSelectedKeysForUndo(model, app.CurrentFrame());
+    app.DraggedInterpolationPoint() = handle;
 }
 
 void DragInterpolationControlPoint(MMDApp* app) {
@@ -217,14 +257,8 @@ void DragInterpolationControlPoint(MMDApp* app) {
     const HWND window = app->MainWindow();
     RECT client{};
     GetClientRect(window, &client);
-    const auto clamp = [](int value) {
-        return static_cast<std::uint8_t>(std::clamp(value, 0, kMax));
-    };
-    const auto panel = CurvePanelRect(client.bottom);
-    const CurvePoint point{clamp(app->MouseX() - panel.left),
-                           clamp(panel.bottom - 1 - app->MouseY())};
-    InterpolationCurve preview{};
-    bool found = false;
+    const auto point = DragPosition(app->MouseX(), app->MouseY(), client.bottom);
+    std::optional<InterpolationCurve> preview;
     VisitSelection(*app, ChannelSelection(window), [&](auto& key, Channels channels) {
         for (int c = channels.first; c < channels.end; ++c) {
             auto curve = mdl::CurveAt(key, c);
@@ -234,12 +268,11 @@ void DragInterpolationControlPoint(MMDApp* app) {
                 curve.SetSecond(point);
         }
         preview = mdl::CurveAt(key, channels.first).Read();
-        found = true;
     });
-    if (found) {
+    if (preview) {
         ClearPanel(app->CurveDC());
-        DrawCurve(app->CurveDC(), preview);
-        DrawHandles(*app, preview);
+        DrawCurve(app->CurveDC(), *preview);
+        DrawHandles(*app, *preview);
         InvalidatePanel(window);
     }
 }
@@ -258,7 +291,7 @@ void CopyInterpolationCurve(MMDApp& app) {
                 mdl::CurveAt(clipboard, c).Set(curve);
         }
     };
-    VisitSelection(app, ChannelSelection(app.MainWindow()), copy, true);
+    VisitSelection(app, ChannelSelection(app.MainWindow()), copy, KeyScope::FirstSelected);
     SetFocus(app.MainWindow());
 }
 
