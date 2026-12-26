@@ -158,6 +158,7 @@ add_library(mikudancestudio_core STATIC
     src/window/timeline_drag.cpp
     src/window/timeline_selection.cpp
     src/window/ui_frame_step.cpp
+    src/window/keyframe_navigation.cpp
     src/window/ui_frame_refresh.cpp
     src/window/ui_mousemove.cpp
     src/window/ui_windowsize.cpp
@@ -851,7 +852,7 @@ if(BUILD_TESTING)
     target_link_libraries(model_key_selection_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_test(NAME model_key_selection COMMAND model_key_selection_test)
     add_executable(morph_navigation_test tests/morph_navigation_test.cpp
-        src/app/app_utilities.cpp)
+        src/window/keyframe_navigation.cpp)
     target_include_directories(morph_navigation_test PRIVATE include)
     target_compile_options(morph_navigation_test PRIVATE /Gy)
     target_link_options(morph_navigation_test PRIVATE /OPT:REF)
@@ -887,18 +888,16 @@ if(BUILD_TESTING)
         endif()
     endif()
     add_executable(accessory_selection_test tests/accessory_selection_test.cpp
-        src/app/app_utilities.cpp src/window/ui_refresh.cpp)
+        src/window/keyframe_navigation.cpp src/window/ui_refresh.cpp)
     target_include_directories(accessory_selection_test PRIVATE include)
     target_compile_options(accessory_selection_test PRIVATE /Gy)
     target_link_options(accessory_selection_test PRIVATE /OPT:REF)
     target_link_libraries(accessory_selection_test PRIVATE user32)
     add_test(NAME accessory_selection COMMAND accessory_selection_test)
     add_executable(edit_target_layout_test tests/edit_target_layout_test.cpp
-        src/window/ui_init.cpp src/model/model_query_helpers.cpp)
+        src/model/model_query_helpers.cpp)
     target_include_directories(edit_target_layout_test PRIVATE include)
-    target_compile_options(edit_target_layout_test PRIVATE /Gy)
-    target_link_options(edit_target_layout_test PRIVATE /OPT:REF)
-    target_link_libraries(edit_target_layout_test PRIVATE user32 dsound vfw32 avifil32 D3DXRuntime)
+    target_link_libraries(edit_target_layout_test PRIVATE user32)
     add_test(NAME edit_target_layout COMMAND edit_target_layout_test)
     add_executable(physics_floor_test tests/physics_floor_test.cpp)
     target_link_libraries(physics_floor_test PRIVATE mikudancestudio_core MMEffect dsound)

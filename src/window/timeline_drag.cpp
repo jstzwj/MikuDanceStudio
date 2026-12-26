@@ -209,7 +209,6 @@ void MoveSelectedKeys(MMDApp& app) {
     app.SceneModified() = 1;
 
     // Move the leading key first so the following key sees its updated neighbour.
-    // Move the leading key first so its neighbours see the space it just vacated.
     const auto moveBand = [&](Band band, auto move) {
         const auto& records = app.TimelineSelectionRecords(band);
         if (delta > 0)

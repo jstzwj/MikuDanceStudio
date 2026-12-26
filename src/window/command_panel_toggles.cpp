@@ -8,37 +8,26 @@
 
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <new>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "mikudancestudio/bone_axis.hpp"
+#include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "frame_key_selection.hpp"
+#include "panel_input.hpp"
 
 namespace mikudancestudio {
 
-// Active model = slot array at this+0x780 indexed by byte this+0x910.
-// (sub_47E8A0 pattern; the original re-derives it on every use.)
-static mdl::ModelRecord* ActiveModel(MMDApp* app) {
-    return app->SelectedModel();
-}
-
-// IDirect3DDevice9 slot 0xCC is SetLight(0, D3DLIGHT9*).
 void ApplySceneLight(MMDApp* app) {
     app->Renderer()->device->SetLight(0, &app->SceneLight());
 }
 
-// IDirect3DDevice9 slot 0xD4 is LightEnable(0, TRUE).
 void EnableSceneLight(MMDApp* app) {
     app->Renderer()->device->LightEnable(0, TRUE);
 }
 
-// Japanese strings, byte-exact Shift-JIS as in the binary.
-// 0x530648: "Delete accessory: %s.\nAll of the accessory's frame data will also be deleted.\n(This operation cannot be undone.)\n\nAre you sure you want to delete it?"
 static const char kMsgDelAccessoryJp[] =
     "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x81\x46"
     "%s"
@@ -51,120 +40,59 @@ static const char kMsgDelAccessoryJp[] =
     "\x82\xF1\x29\n\n"
     "\x8D\xED\x8F\x9C\x82\xB5\x82\xC4\x82\xE0\x82\xE6\x82\xEB\x82\xB5"
     "\x82\xA2\x82\xC5\x82\xB7\x82\xA9\x81\x48";
-// 0x530638: "Delete accessory"
 static const char kCaptionDelAccessoryJp[] =
     "\x83\x41\x83\x4E\x83\x5A\x83\x54\x83\x8A\x8D\xED\x8F\x9C";
 
-// ---------------------------------------------------------------------------
-// External targets ported in other translation units (declared here with
-// their original VAs; not yet registered in ported_funcs.hpp).
-// ---------------------------------------------------------------------------
-void PanelPaint(MMDApp* app);                         // VA 0x00414610
-
-// ---------------------------------------------------------------------------
-// Shared panel-operation dependencies (implemented in their own modules).
-// ---------------------------------------------------------------------------
-void PushBoneEditUndo(MMDApp* app);                              // VA 0x0042D6E0
-void RebuildCameraModePanel(MMDApp* app);                        // VA 0x0044D780
-void SyncAccessoryEditPanel(MMDApp* app);                        // VA 0x004134E0
-void CommitEditControl(MMDApp* app, HWND hwnd);                  // VA 0x00463640
-void DeleteAccessory(mdl::AccessoryRecord* accessory, int flag); // VA 0x0040A6F0
-
-// Delete the selected accessory, then rebuild its track and panel state.
 static void DeleteSelectedAccessory(MMDApp* app, HWND hwnd) {
-    const LRESULT sel = SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_GETCURSEL, 0, 0);
-    std::int32_t found = -1;
-    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-        mdl::AccessoryRecord* acc = app->AccessorySlot(i);
-        if (acc != nullptr && static_cast<int>(acc->order) == static_cast<int>(sel)) {
-            found = i;
-            break;
-        }
-    }
-    if (found < 0) {
+    const int selection =
+        static_cast<int>(SendDlgItemMessageA(hwnd, panel::kAccessoryCombo, CB_GETCURSEL, 0, 0));
+    const int slot = app->AccessorySlotForOrder(selection);
+    if (slot < 0)
         return;
-    }
-    app->state.enterKeyState = 1; // 0xBC
-    mdl::AccessoryRecord* acc = app->AccessorySlot(found);
 
-    char text[0x100];
-    if (app->state.englishUI != 0) {
-        sprintf_s(text, 0x100,
+    app->state.enterKeyState = key::Pressed;
+    const auto* accessory = app->AccessorySlot(slot);
+    char text[256];
+    if (app->EnglishUI()) {
+        sprintf_s(text,
                   "Trying to delete Accessory(%s).\n"
                   "All flame data about this accessory will be deleted "
                   "too.\n(This operation cannot undo!!)\n\nAre you OK?",
-                  acc->name);
+                  accessory->name);
     } else {
-        sprintf_s(text, 0x100, kMsgDelAccessoryJp, acc->name);
+        sprintf_s(text, kMsgDelAccessoryJp, accessory->name);
     }
-    const std::uint32_t flags =
-        app->state.floatingWindow != 0 ? (MB_OKCANCEL | MB_TOPMOST) : MB_OKCANCEL;
-    const char* caption = app->state.englishUI != 0 ? "delete accessory" : kCaptionDelAccessoryJp;
+    const std::uint32_t flags = app->FloatingWindow() ? (MB_OKCANCEL | MB_TOPMOST) : MB_OKCANCEL;
+    const char* caption = app->EnglishUI() ? "delete accessory" : kCaptionDelAccessoryJp;
     if (MessageBoxA(hwnd, text, caption, flags) != IDOK) {
         return;
     }
 
-    const std::int32_t oldSel = acc->order;
-    // dispose the accessory blob
-    if (acc != nullptr) {
-        DeleteAccessory(acc, 1);
-    }
-    app->AccessorySlot(found) = nullptr;
-    // dispose the previous frame blob of this slot
-    if (app->AccessoryKeys(found) != nullptr) {
-        ::operator delete(app->AccessoryKeys(found));
-        app->AccessoryKeys(found) = nullptr;
-    }
-    // Recreate the accessory timeline with the original frame-zero defaults.
+    const int removedOrder = accessory->order;
+    ReleaseAccessoryAndTrack(*app, slot);
     app->SceneModified() = 1;
-    auto* keys = static_cast<mdl::AccessoryKey*>(
-        ::operator new(mdl::kTimelineKeyCapacity * sizeof(mdl::AccessoryKey)));
-    app->AccessoryKeys(found) = keys;
-    memset(keys, 0, mdl::kTimelineKeyCapacity * sizeof(*keys));
-    keys[0].visible = 1;
-    keys[0].parentModel = -1;
-    keys[0].scale = 1.0f;
-    keys[0].opacity = 1.0f;
-    // combo rebuild: 0x1D7 select = oldSel, 0x1B2 index shifted
-    SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_DELETESTRING,
-                 static_cast<WPARAM>(sel), 0);
-    SendMessageA(GetDlgItem(hwnd, panel::kRegisterScopeCombo), CB_DELETESTRING,
-                 static_cast<WPARAM>(sel + 4), 0);
-    SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_SETCURSEL, 0, 0);
-    // fix indices above the deleted one
-    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-        mdl::AccessoryRecord* p = app->AccessorySlot(i);
-        if (p != nullptr && static_cast<int>(p->order) > oldSel) {
-            --p->order;
-        }
+    AllocateAccessoryTrack(*app, slot);
+
+    SendDlgItemMessageA(hwnd, panel::kAccessoryCombo, CB_DELETESTRING, selection, 0);
+    SendDlgItemMessageA(hwnd, panel::kRegisterScopeCombo, CB_DELETESTRING, selection + 4, 0);
+    SendDlgItemMessageA(hwnd, panel::kAccessoryCombo, CB_SETCURSEL, 0, 0);
+    for (auto* other : app->state.accessorySlots) {
+        if (other && other->order > removedOrder)
+            --other->order;
     }
-    // find the first slot with index 0 (new selection)
-    std::int32_t firstFree = 0x100;
-    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {
-        mdl::AccessoryRecord* p = app->AccessorySlot(i);
-        if (p != nullptr && p->order == 0) {
-            firstFree = i;
-            break;
-        }
-    }
-    if (firstFree == 0x100) {
-        app->state.selectedAccessorySlot = 0;
+    const int first = app->AccessorySlotForOrder(0);
+    if (first < 0) {
+        app->SelectedAccessorySlot() = 0;
         SendMessageA(GetDlgItem(hwnd, panel::kMainComboGround), CB_SETCURSEL, -1, 0);
     } else {
         SendMessageA(GetDlgItem(hwnd, panel::kAccessoryCombo), CB_SETCURSEL, 0, 0);
-        app->state.selectedAccessorySlot = static_cast<std::uint8_t>(firstFree);
+        app->SelectedAccessorySlot() = static_cast<std::uint8_t>(first);
         SyncAccessoryEditPanel(app);
     }
     SendMessageA(GetDlgItem(hwnd, panel::kAttachBoneCombo), CB_RESETCONTENT, 0, 0);
-    // clear the checkbox labels 0x1DE..0x1E4
-    char empty[0x100];
-    strcpy_s(empty, 0x100, "");
-    for (int ctl = panel::kAccPosXEdit; ctl <= panel::kAccScaleEdit; ++ctl) {
-        HWND edit = GetDlgItem(hwnd, ctl);
-        SendMessageA(edit, EM_SETSEL, 0, static_cast<LPARAM>(GetWindowTextLengthA(edit)));
-        SendMessageA(edit, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(empty));
-    }
-    EnableMenuItem(GetMenu(hwnd), MDS_CMD_ACCESSORY_SETTINGS, 1);
+    for (int ctl = panel::kAccPosXEdit; ctl <= panel::kAccScaleEdit; ++ctl)
+        panel::ReplaceEditText(hwnd, ctl, "");
+    EnableMenuItem(GetMenu(hwnd), MDS_CMD_ACCESSORY_SETTINGS, MF_GRAYED);
     RebuildCameraModePanel(app);
     SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_DELETESTRING, 5, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kInterpCurveCombo), CB_DELETESTRING, 4, 0);
@@ -176,11 +104,11 @@ static void DeleteSelectedAccessory(MMDApp* app, HWND hwnd) {
 }
 
 bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
+    const auto selectTool = [&](ViewportEditMode mode) {
+        panel::ClearOtherBoneTools(hwnd, id);
+        app->EditMode() = IsDlgButtonChecked(hwnd, id) ? mode : ViewportEditMode::None;
+    };
     switch (id) {
-    // ------------------------------------------------------------------
-    // 451 (0x00486431): camera reset - position/rotation floats cleared,
-    // camera angle gated on app+0xA0430 (camera-cluster flag, default -1).
-    // ------------------------------------------------------------------
     case panel::kResetCameraButton: {
         app->CameraPositionX() = 0.0f;
         app->CameraPositionZ() = 0.0f;
@@ -199,26 +127,16 @@ bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
 
-
-    // ------------------------------------------------------------------
-    // 452 (0x0048681D): clear frame selection; SelectTimelineTrack(GlobalTimelineTrack::Camera),
-    // RegisterCameraState(app, app+0x980), PanelPaint, SelectionReeval.
-    // ------------------------------------------------------------------
     case panel::kRegisterCameraButton: {
         app->SceneModified() = 1;
         editor::ClearGlobalKeySelection(*app);
         SelectTimelineTrack(GlobalTimelineTrack::Camera);
-        RegisterCameraState(app, app->state.currentFrame);
+        RegisterCameraState(app, app->CurrentFrame());
         PanelPaint(app);
         SelectionReeval(app);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 467 (0x0048648F): accessory reset - position (-0.5,-1.0,0.5),
-    // pose blob memset + kind 3, color 0.6, scene vtable 0xCC/0xD4,
-    // %3d / %+3.1f echoes into 461-466, TBM_SETPOS 455-460, Refresh(-2).
-    // ------------------------------------------------------------------
     case panel::kResetLightButton: {
         app->ResetSceneLight();
         float* const direction = app->LightDirection();
@@ -227,40 +145,33 @@ bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
 
         char buf[256];
         for (int ch = 0; ch < 3; ++ch) {
-            sprintf_s(
-                buf, 0x100, "%3d",
-                static_cast<int>(static_cast<double>(app->LightColor()[ch]) * 256.0)); // dbl_52B9E8
-            SetWindowTextA(GetDlgItem(hwnd, panel::kLightColorEditR + ch), buf);       // 461..463
+            sprintf_s(buf, 0x100, "%3d",
+                      static_cast<int>(static_cast<double>(app->LightColor()[ch]) * 256.0));
+            SetWindowTextA(GetDlgItem(hwnd, panel::kLightColorEditR + ch), buf);
         }
         for (int ax = 0; ax < 3; ++ax) {
             sprintf_s(buf, 0x100, "%+3.1f", static_cast<double>(direction[ax]));
-            SetWindowTextA(GetDlgItem(hwnd, panel::kLightDirEditX + ax), buf); // 464..466
+            SetWindowTextA(GetDlgItem(hwnd, panel::kLightDirEditX + ax), buf);
         }
         for (int ch = 0; ch < 3; ++ch) {
-            SendMessageA(
-                GetDlgItem(hwnd, panel::kLightColorSliderR + ch), TBM_SETPOS, 1,
-                static_cast<LPARAM>(static_cast<int>(static_cast<double>(app->LightColor()[ch]) *
-                                                     256.0))); // sliders 455..457
+            SendMessageA(GetDlgItem(hwnd, panel::kLightColorSliderR + ch), TBM_SETPOS, 1,
+                         static_cast<LPARAM>(
+                             static_cast<int>(static_cast<double>(app->LightColor()[ch]) * 256.0)));
         }
         for (int ax = 0; ax < 3; ++ax) {
             SendMessageA(
                 GetDlgItem(hwnd, panel::kLightDirSliderX + ax), TBM_SETPOS, 1,
-                static_cast<LPARAM>(static_cast<int>(static_cast<double>(direction[ax]) *
-                                                     100.0))); // sliders 458..460, dbl_52B8E0
+                static_cast<LPARAM>(static_cast<int>(static_cast<double>(direction[ax]) * 100.0)));
         }
         SelectTimelineTrack(GlobalTimelineTrack::Light);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 468 (0x004868C2): clear frame selection (like 452); Refresh(-2),
-    // RegisterLightState(app, app+0x980), PanelPaint.
-    // ------------------------------------------------------------------
     case panel::kRegisterLightButton: {
         app->SceneModified() = 1;
         editor::ClearGlobalKeySelection(*app);
         SelectTimelineTrack(GlobalTimelineTrack::Light);
-        RegisterLightState(app, app->state.currentFrame);
+        RegisterLightState(app, app->CurrentFrame());
         PanelPaint(app);
         break;
     }
@@ -269,220 +180,87 @@ bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         files::Open(*app, files::Type::Accessory);
         break;
 
-    // ------------------------------------------------------------------
-    // 473 (0x00486BA7): delete accessory selected in combo 0x1D7.
-    // CB_GETCURSEL(0x1D7) -> find slot (table 0x9DD70, id byte acc+0x49D);
-    // confirm box (EN/JP, MB_OKCANCEL + 0x40000 when app+0xA0D38 != 0);
-    // dispose slot blob, allocate fresh 0x927C0 blob, fix up indices,
-    // rebuild combos 0x1D7/0x1DA/0x1DB, clear checkbox labels 0x1DE..0x1E4,
-    // EnableMenuItem 0xF9, RebuildCameraModePanel, Refresh(-1), InvalidateSelectionReadouts.
-    // ------------------------------------------------------------------
     case panel::kDeleteAccessoryButton: {
         DeleteSelectedAccessory(app, hwnd);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 476 (0x00486F91): toggle accessory display flag byte acc+0x210,
-    // BM_SETCHECK into checkbox 0x1DC, Refresh(byte 0x9E170).
-    // ------------------------------------------------------------------
-    case panel::kAccessoryVisibleCheckbox: {
-        const std::uint8_t idx = app->state.selectedAccessorySlot;
-        mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
-        if (acc == nullptr) {
-            break;
-        }
-        if (acc->visible != 0) {
-            acc->visible = 0;
-            SendMessageA(GetDlgItem(hwnd, panel::kAccessoryVisibleCheckbox), BM_SETCHECK, 0, 0);
-        } else {
-            acc->visible = 1;
-            SendMessageA(GetDlgItem(hwnd, panel::kAccessoryVisibleCheckbox), BM_SETCHECK, 1, 0);
-        }
-        SelectAccessoryTimelineTrack(idx);
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 477 (0x0048A199): toggle accessory flag byte acc+0x49E; the case
-    // then falls into def_47E903, which is a no-op for this id (see the
-    // default note) - equivalent to break here.
-    // ------------------------------------------------------------------
-    case panel::kAccessoryAddBlendCheckbox: {
-        const std::uint8_t idx = app->state.selectedAccessorySlot;
-        mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
-        if (acc == nullptr) {
-            break;
-        }
-        acc->additiveBlend = acc->additiveBlend == 0 ? 1 : 0;
-        break;
-    }
-
-    // ------------------------------------------------------------------
-    // 486 (0x00487011): toggle accessory flag byte acc+0x49C,
-    // BM_SETCHECK into checkbox 0x1E6, Refresh(byte 0x9E170).
-    // ------------------------------------------------------------------
+    case panel::kAccessoryVisibleCheckbox:
     case panel::kAccessoryShadowCheckbox: {
-        const std::uint8_t idx = app->state.selectedAccessorySlot;
-        mdl::AccessoryRecord* acc = app->AccessorySlot(idx);
-        if (acc == nullptr) {
-            break;
+        const auto slot = app->SelectedAccessorySlot();
+        if (auto* accessory = app->AccessorySlot(slot)) {
+            auto& enabled = id == panel::kAccessoryVisibleCheckbox ? accessory->visible
+                                                                   : accessory->shadowEnabled;
+            enabled = !enabled;
+            CheckDlgButton(hwnd, id, enabled ? BST_CHECKED : BST_UNCHECKED);
+            SelectAccessoryTimelineTrack(slot);
         }
-        if (acc->shadowEnabled != 0) {
-            acc->shadowEnabled = 0;
-            SendMessageA(GetDlgItem(hwnd, panel::kAccessoryShadowCheckbox), BM_SETCHECK, 0, 0);
-        } else {
-            acc->shadowEnabled = 1;
-            SendMessageA(GetDlgItem(hwnd, panel::kAccessoryShadowCheckbox), BM_SETCHECK, 1, 0);
-        }
-        SelectAccessoryTimelineTrack(idx);
         break;
     }
+    case panel::kAccessoryAddBlendCheckbox:
+        if (auto* accessory = app->AccessorySlot(app->SelectedAccessorySlot()))
+            accessory->additiveBlend = !accessory->additiveBlend;
+        break;
 
-    // ------------------------------------------------------------------
-    // 487 (0x0048696B): sync the per-accessory checkboxes 0x1DE..0x1E4
-    // (CommitEditControl), clear the frame selection, then Refresh(byte 0x9E170)
-    // + RegisterAccessoryKey(app, app+0x980, byte 0x9E170) + PanelPaint.
-    // ------------------------------------------------------------------
     case panel::kRegisterAccessoryButton: {
         for (int ctl = panel::kAccPosXEdit; ctl <= panel::kAccScaleEdit; ++ctl) {
             CommitEditControl(app, GetDlgItem(hwnd, ctl));
         }
         app->SceneModified() = 1;
-        const std::uint8_t idx = app->state.selectedAccessorySlot;
+        const std::uint8_t idx = app->SelectedAccessorySlot();
         if (app->AccessorySlot(idx) == nullptr) {
             break;
         }
         editor::ClearGlobalKeySelection(*app);
         SelectAccessoryTimelineTrack(idx);
-        RegisterAccessoryKey(app, app->state.currentFrame, idx);
+        RegisterAccessoryKey(app, app->CurrentFrame(), idx);
         PanelPaint(app);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 490..493 (0x0047ECD6 / 0x0047ED57 / 0x0047EDDA / 0x0047EE5E):
-    // physics-mode radios 0x1EA..0x1ED.  The clicked radio stays checked;
-    // the other three are unchecked and app+0x914 stores the mode
-    // (0/1/3/4 when the corresponding radio is checked, 2 when none).
-    // ------------------------------------------------------------------
-    case panel::kBoneSelectRadio: {
-        SendMessageA(GetDlgItem(hwnd, panel::kBoxSelectRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneMoveRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneRotateRadio), BM_SETCHECK, 0, 0);
-        app->EditMode() = IsDlgButtonChecked(hwnd, panel::kBoneSelectRadio) != 0
-                              ? ViewportEditMode::Bone
-                              : ViewportEditMode::None;
+    case panel::kBoneSelectRadio:
+        selectTool(ViewportEditMode::Bone);
         break;
-    }
-
-    case panel::kBoxSelectRadio: {
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneMoveRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneRotateRadio), BM_SETCHECK, 0, 0);
-        app->EditMode() = IsDlgButtonChecked(hwnd, panel::kBoxSelectRadio) != 0
-                              ? ViewportEditMode::BoneBox
-                              : ViewportEditMode::None;
+    case panel::kBoxSelectRadio:
+        selectTool(ViewportEditMode::BoneBox);
         break;
-    }
-
-    case panel::kBoneMoveRadio: {
-        SendMessageA(GetDlgItem(hwnd, panel::kBoxSelectRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneRotateRadio), BM_SETCHECK, 0, 0);
-        app->EditMode() = IsDlgButtonChecked(hwnd, panel::kBoneMoveRadio) != 0
-                              ? ViewportEditMode::Move
-                              : ViewportEditMode::None;
+    case panel::kBoneMoveRadio:
+        selectTool(ViewportEditMode::Move);
         break;
-    }
-
-    case panel::kBoneRotateRadio: {
-        SendMessageA(GetDlgItem(hwnd, panel::kBoxSelectRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneMoveRadio), BM_SETCHECK, 0, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, 0, 0);
-        app->EditMode() = IsDlgButtonChecked(hwnd, panel::kBoneRotateRadio) != 0
-                              ? ViewportEditMode::Rotate
-                              : ViewportEditMode::None;
+    case panel::kBoneRotateRadio:
+        selectTool(ViewportEditMode::Rotate);
         break;
-    }
 
-    // ------------------------------------------------------------------
-    // 494 (0x0047FB24): select all bones.  A bone is selected when
-    // (flag word +0x1F4 has bit 0x400 and type byte +0x1E4 == 4) or
-    // type == 8 or type <= 6; then check radio 0x1EA, re-dispatch
-    // WM_COMMAND(0x1EA) and run RebuildTimelineTrackPanel + InvalidateSelectionReadouts.
-    // ------------------------------------------------------------------
     case panel::kSelectAllBonesButton: {
-        mdl::ModelRecord* model = ActiveModel(app);
-        if (model == nullptr) {
-            // Selected slot empty: walking the null record here is fatal;
-            // keep the radio bookkeeping below and skip the scan.
-            SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, 1, 0);
-            SendMessageA(hwnd, WM_COMMAND, panel::kBoneSelectRadio, 0);
-            RebuildTimelineTrackPanel(app);
-            InvalidateSelectionReadouts(app);
-            break;
-        }
-        const std::int32_t boneCount = model->boneCount;
-        mikudancestudio::mdl::BoneRecord* const bones = model->boneTable;
-        unsigned char* const sel = model->boneSelection;
-        for (std::int32_t i = 0; i < boneCount; ++i) {
-            const mdl::BoneType type = bones[i].type;
-            const std::uint16_t flag = bones[i].flags;
-            const bool hit = ((flag & mdl::kBoneFlagFixedAxis) == mdl::kBoneFlagFixedAxis &&
-                              type == mdl::BoneType::UnderIk) ||
-                             type == mdl::BoneType::FixedAxis || type <= mdl::BoneType::Effector;
-            if (hit) {
-                sel[i] = 1;
+        if (auto* model = app->SelectedModel()) {
+            for (std::uint32_t i = 0; i < model->boneCount; ++i) {
+                const auto& bone = model->boneTable[i];
+                if (bone.type <= mdl::BoneType::Effector || mdl::HasFixedRotationAxis(bone))
+                    model->boneSelection[i] = 1;
             }
         }
-        // raw command id kept: 0x1EA is the original's bone-select radio
-        // command; the WM_COMMAND switch below keys the same literal.
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, 1, 0);
+        CheckDlgButton(hwnd, panel::kBoneSelectRadio, BST_CHECKED);
         SendMessageA(hwnd, WM_COMMAND, panel::kBoneSelectRadio, 0);
         RebuildTimelineTrackPanel(app);
         InvalidateSelectionReadouts(app);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 495 (0x0047F3FA): reset the selected bone poses, preserving the old
-    // poses for undo. Root/unparented/parented handling lives in bone_pose_edit.cpp.
-    // ------------------------------------------------------------------
     case panel::kResetBonePoseButton: {
         ResetSelectedBonePose(app);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 496 (0x00481926): bone copy - count the selected bones, enable the
-    // paste controls 0x1F1/0x1F2, snapshot each selected bone's name,
-    // stored pos (0x140..0x148) and stored quat (0x14C..0x158) into a
-    // 0x30-stride record array at app+0x350 (name[20], pos[3], quat[4]).
-    // ------------------------------------------------------------------
     case panel::kCopyBonePoseButton: {
         CopySelectedBonePose(app, hwnd);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 497 (0x00481B4B): bone paste - clear the selection, bump the paste
-    // counter (model+0x31B4, wraps at 0x1E), allocate a 0x24-stride undo
-    // record blob (model+0x26FC, 28-byte stride per paste step) and paste
-    // each copied bone by exact name match: undo data (old pos/quat) into
-    // the record, new values into the bone frames, selection + frame
-    // flags, current bone = pasted index, then the language sweeps.
-    // ------------------------------------------------------------------
     case panel::kBonePasteButton: {
         PasteCopiedBonePose(app, hwnd);
         break;
     }
 
-    // ------------------------------------------------------------------
-    // 498 (0x0048203D): mirror the copied pose onto the opposite-side bone,
-    // falling back to the exact-name bone when no matching side suffix exists.
-    // Undo bookkeeping and axis mirroring live in bone_pose_clipboard.cpp.
-    // ------------------------------------------------------------------
     case panel::kBoneReversePasteButton: {
         PasteMirroredBonePose(app, hwnd);
         break;

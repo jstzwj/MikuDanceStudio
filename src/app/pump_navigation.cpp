@@ -12,20 +12,12 @@
 #include "mikudancestudio/view_preset_angles.hpp"
 
 #include "pump_input.hpp"
+#include "../window/window_commands.hpp"
 
 namespace mikudancestudio {
 
-// Sibling-TU bodies, declared locally the key_ladder.cpp way (kept out of
-// ported_funcs.hpp).
-void StepFrame(MMDApp* app, bool forward);   // VA 0x00430F20 (frame +1) / 0x004312E0
-                                             // (frame -1)/0x4312E0
-                                             // (ui_frame_step.cpp)
-void SelectPreviousDisplayBone(MMDApp* app); // VA 0x00438D60 (model_query_helpers.cpp)
-void SelectNextDisplayBone(MMDApp* app);     // VA 0x00438F50 (model_query_helpers.cpp)
-void SelectPrevEditTarget(MMDApp* app);      // VA 0x004391D0 (model_query_helpers.cpp)
-void SelectNextEditTarget(MMDApp* app);      // VA 0x00439520 (model_query_helpers.cpp)
-void JumpNextKeyframe(MMDApp* app);          // VA 0x00441070 (app_utilities.cpp)
-void JumpPrevKeyframe(MMDApp* app);          // VA 0x004414C0 (app_utilities.cpp)
+void SelectPrevEditTarget(MMDApp* app);
+void SelectNextEditTarget(MMDApp* app);
 
 namespace {
 

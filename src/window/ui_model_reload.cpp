@@ -21,6 +21,7 @@
 #include "editor_state.hpp"
 #include "frame_clipboard.hpp"
 #include "menu_state.hpp"
+#include "panel_input.hpp"
 #include "window_commands.hpp"
 
 namespace mikudancestudio {
@@ -28,6 +29,13 @@ namespace mikudancestudio {
 void SelectionReeval(MMDApp* app);          // 0x430510
 void ApplyGravityTrack(MMDApp* app);        // 0x412330
 void ApplyAccessoryTrack(MMDApp* app, int); // 0x413120
+
+void SetBoneSelectionMode(MMDApp& app, bool enabled) {
+    const HWND window = app.MainWindow();
+    panel::ClearOtherBoneTools(window, panel::kBoneSelectRadio);
+    CheckDlgButton(window, panel::kBoneSelectRadio, enabled ? BST_CHECKED : BST_UNCHECKED);
+    app.EditMode() = enabled ? ViewportEditMode::Bone : ViewportEditMode::None;
+}
 
 int editor::FindModelSlotByComboId(const MMDApp& app, int comboId) {
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
@@ -478,11 +486,7 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
         }
 
         app->state.mainModelComboSelection = selection;
-        SendMessageA(GetDlgItem(hwnd, panel::kBoxSelectRadio), BM_SETCHECK, BST_UNCHECKED, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneMoveRadio), BM_SETCHECK, BST_UNCHECKED, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneRotateRadio), BM_SETCHECK, BST_UNCHECKED, 0);
-        SendMessageA(GetDlgItem(hwnd, panel::kBoneSelectRadio), BM_SETCHECK, BST_CHECKED, 0);
-        app->EditMode() = ViewportEditMode::Bone;
+        SetBoneSelectionMode(*app, true);
 
         RefreshEditCommands(*app);
         mdl::ModelRecord* model = app->SelectedModel();

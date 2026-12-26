@@ -35,14 +35,12 @@
 #include <cstring>
 #include <new>
 
-#include "../model/global_key_track.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/image_resources.hpp"
 #include <cstdio>
 #include "mikudancestudio/ported_funcs.hpp"
-#include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "interpolation_panel.hpp"
 #include "menu_state.hpp"
@@ -375,30 +373,8 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     CheckMenuItem(menu, MDS_CMD_SCREEN_CAPTURE_OFF, MF_CHECKED);
     CheckMenuItem(menu, MDS_CMD_TOGGLE_GROUND_SHADOW_TRANSPARENCY, MF_CHECKED);
 
-    // ---- 0x46767B..0x467747: the four global track key arrays -------------
-    // 10000-key arrays consumed by PlaybackPoseAdvance (0x4175A0): camera
-    // 84B rec, light 40B rec, self-shadow 24B rec, physics-gravity 36B rec,
-    // plus 255 accessory slots of 10000 x 60B records (the 256th consumer
-    // slot at app+0x780 is deliberately left unallocated by the original -
-    // it reads the first model-slot pointer there, gated off by its zero
-    // active flag in a fresh app).
-    auto* cam = NewZeroedTrack<mdl::CameraKey>();
-    s.CameraKeys() = cam;
-    auto* trkLight = NewZeroedTrack<mdl::LightKey>();
-    s.LightKeys() = trkLight;
-    auto* trkShadow = NewZeroedTrack<mdl::SelfShadowKey>();
-    s.ShadowKeys() = trkShadow;
-    auto* trkPhys = NewZeroedTrack<mdl::GravityKey>();
-    s.GravityKeys() = trkPhys;
-    for (int i = 0; i < mdl::kAccessorySlotCount; ++i) { // 0x467705
-        auto* acc = NewZeroedTrack<mdl::AccessoryKey>();
-        s.AccessoryKeys(i) = acc;
-        acc[0].visible = 1;
-        acc[0].parentModel = -1;
-        acc[0].scale = 1.0f;
-        acc[0].opacity = 1.0f;
-        s.AccessorySlot(i) = nullptr;
-    }
+    AllocateGlobalTimelineTracks(s);
+    AllocateAccessoryTracks(s);
     TraceInitialAccessoryTrack(s);
 #ifdef MIKUDANCESTUDIO_DIAG
     if (std::getenv("MIKUDANCESTUDIO_PMM_GUARD_ACCESSORY_TRACKS") != nullptr) {
@@ -414,39 +390,9 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     }
 #endif
 
-    // ---- 0x467749..0x46787B: camera work record + per-key defaults --------
-    cam[0].distance = -45.0f; // flt_52A1E8
-    cam[0].eye[1] = 10.0f;    // flt_52A1E4
-    cam[0].perspective = 0;
-    cam[0].fov = 30;
-    for (std::size_t k = 0; k < mdl::kTimelineKeyCapacity; ++k) { // 0x467780
-        cam[k].parentModel = -1;
-        mdl::ResetCameraInterpolation(cam[k]);
-    }
-
-    // ---- 0x46787E..0x467967: light cluster + device light 0 ---------------
-    s.CameraFov() = 30.0f;
-    s.ResetSceneLight();
-    float* direction = s.LightDirection();
-    D3DLIGHT9& light = s.SceneLight();
+    InitializeDefaultTracks(s);
+    const float* direction = s.LightDirection();
     D3DRenderer* w = app->Renderer();
-    IDirect3DDevice9* dev = w->device; // +0x1D4E0
-    dev->SetLight(0, &light);
-    dev->LightEnable(0, TRUE); // vtable 0xD4
-
-    // ---- 0x467984..0x467A2E: track work records ---------------------------
-    trkLight[0].color[0] = 0.602f;
-    trkLight[0].color[1] = 0.602f;
-    trkLight[0].color[2] = 0.602f;
-    trkLight[0].direction[0] = -0.5f;
-    trkLight[0].direction[1] = -1.0f;
-    trkLight[0].direction[2] = 0.5f;
-    trkShadow[0].mode = w->standardEffectAvailable != 0 ? 1 : 0;
-    trkShadow[0].distance = 0.01125f; // flt_52A1D8
-    trkPhys[0].noise = 10;
-    trkPhys[0].acceleration = 9.8000002f; // flt_52A1DC
-    trkPhys[0].direction[1] = -1.0f;
-
     const int sidebar = app->SidebarWidth();                    // 657096
     HINSTANCE hInst = static_cast<HINSTANCE>(app->HInstance()); // this+0
 
@@ -597,37 +543,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     SendMessageA(GetDlgItem(hwnd, panel::kEditMode1Checkbox), BM_SETCHECK, BST_CHECKED, 0);
     SetSelfShadowDistanceControls(hwnd, s.ShadowDistance());
     return true;
-}
-
-// ---------------------------------------------------------------------------
-// x86 0x00410040 / x64 0x7FF7CB479B00 - RefillBoneRegisterCombo.
-// Clear the combo, append registerable bones in model order using the
-// selected UI language, then invalidate selection readouts. Negative or
-// empty slots leave the combo empty. ModelRecord/BoneRecord provide the
-// native layout (boneCount: x86 +11652 / x64 +12560).
-// ---------------------------------------------------------------------------
-void RefillBoneRegisterCombo(MMDApp* app, int slot) {
-    HWND combo = GetDlgItem(static_cast<HWND>(app->Hwnd()), panel::kBoneRegisterCombo);
-    SendMessageA(combo, CB_RESETCONTENT, 0, 0); // 0x41006D
-    if (slot >= 0) {
-        const mdl::ModelRecord* model = app->ModelSlot(slot);
-        if (model != nullptr) {
-            const auto* record = model;
-            const auto boneCount = static_cast<std::int32_t>(record->boneCount);
-            const mdl::BoneRecord* bones = record->boneTable;
-            for (std::int32_t i = 0; i < boneCount; ++i) { // 0x4100B1
-                const auto& bone = bones[i];
-                // The original compares the type byte as signed (x64 setl).
-                const auto type = static_cast<std::int8_t>(bone.type);
-                if (type < static_cast<std::int8_t>(mdl::BoneType::InertTip) ||
-                    type == static_cast<std::int8_t>(mdl::BoneType::FixedAxis)) {
-                    const char* name = app->EnglishUI() != 0 ? bone.nameEn : bone.name;
-                    SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
-                }
-            }
-        }
-    }
-    InvalidateSelectionReadouts(app); // 0x410132
 }
 
 } // namespace mikudancestudio

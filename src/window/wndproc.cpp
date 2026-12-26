@@ -155,7 +155,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         ReleaseCapture();
         return 0;
     case WM_RBUTTONDBLCLK:
-        HandleMouseActivate(app);
+        HandleRButtonDblClk(app);
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wParam, lParam);

@@ -413,6 +413,34 @@ void ExerciseTimeline(MMDApp& port, NativeEditor& editor) {
         editor.Paint();
         compare();
     };
+    using Rebuild = void(__thiscall*)(MMDAppState*);
+    const auto rebuild = editor.binary.Function<Rebuild>(sizeof(void*) == 8 ? 0x5F7F0 : 0x2F1E0);
+    for (int scroll : {0, 3}) {
+        for (bool expanded : {false, true}) {
+            for (auto* side : {&port, &native}) {
+                auto& model = *side->SelectedModel();
+                model.boneListPos = scroll;
+                for (int group = 2; group < model.groupCount; ++group)
+                    model.displayGroups[group].flags = expanded;
+            }
+            RebuildTimelineTrackPanel(&port);
+            rebuild(&native.state);
+            const auto& a = *port.SelectedModel();
+            const auto& b = *native.SelectedModel();
+            Check(
+                a.boneListRows == b.boneListRows && a.boneListSelLine == b.boneListSelLine &&
+                    !std::memcmp(a.boneListRowType, b.boneListRowType, sizeof a.boneListRowType) &&
+                    !std::memcmp(a.boneListRowRecord, b.boneListRowRecord,
+                                 sizeof a.boneListRowRecord) &&
+                    std::equal(a.boneTimelineRows, a.boneTimelineRows + a.boneCount,
+                               b.boneTimelineRows) &&
+                    std::equal(a.morphTimelineRows, a.morphTimelineRows + a.morphCount,
+                               b.morphTimelineRows),
+                "scrolled and collapsed track mappings");
+        }
+    }
+    port.SelectedModel()->boneListPos = native.SelectedModel()->boneListPos = 0;
+
     // Allocate out of frame order. The two selected keys can move together
     // between the root and the stationary key at frame 8.
     auto seedTrack = [](auto* keys, unsigned first) {
@@ -588,6 +616,31 @@ void ExerciseTimeline(MMDApp& port, NativeEditor& editor) {
     Check(!port.CameraKeys()[1].selected && port.LightKeys()[1].selected,
           "Ctrl subtracts just the covered track while Shift preserves the other");
     modifiers(false);
+
+    for (auto* app : {&port, &native}) {
+        app->CurrentFrame() = 0;
+        app->SelectGlobalTimelineTrack(GlobalTimelineTrack::Camera);
+        app->GlobalTrackSelected(GlobalTimelineTrack::Light) = 1;
+        app->GlobalTrackSelected(GlobalTimelineTrack::SelfShadow) = 1;
+        app->GlobalTrackSelected(GlobalTimelineTrack::Gravity) = 1;
+        app->LightKeys()[1].frame = 4;
+        app->ShadowKeys()[1].frame = 6;
+        app->GravityKeys()[1].frame = 7;
+    }
+    const auto jump = [&](int id) {
+        CommandDispatch(nullptr, id);
+        editor.Dispatch(id);
+        Check(port.CurrentFrame() == native.CurrentFrame() &&
+                  port.state.timelineStartFrame == native.state.timelineStartFrame &&
+                  port.PhysicsResetPending() == native.PhysicsResetPending(),
+              "nearest selected track and frame refresh");
+    };
+    for (int i = 0; i < 7; ++i)
+        jump(panel::kNextKeyframeButton);
+    Check(port.CurrentFrame() == 8, "forward jump stops at the last selected key");
+    for (int i = 0; i < 7; ++i)
+        jump(panel::kPreviousKeyframeButton);
+    Check(port.CurrentFrame() == 0, "backward jump falls back to the root");
 }
 
 struct CurveSurface {
@@ -1096,6 +1149,37 @@ void CompareMenuCommands(MMDApp& app, MMDApp& native, HMENU menu, WNDPROC origin
     }
 }
 
+void CompareBoneReadouts(MMDApp& app, NativeEditor& editor) {
+    using Refresh = void(__thiscall*)(MMDAppState*);
+    const auto refresh = editor.binary.Function<Refresh>(sizeof(void*) == 8 ? 0x20DD0 : 0xD130);
+    const auto read = [&] {
+        std::array<std::array<char, 32>, 6> values{};
+        for (int i = 0; i < 6; ++i)
+            GetDlgItemTextA(app.MainWindow(), panel::kReadoutPosXEdit + i, values[i].data(), 32);
+        return values;
+    };
+    for (int flag : {0, 1, 2, 3}) {
+        for (auto* side : {&app, editor.app.get()}) {
+            side->CameraMode() = 0;
+            side->PlaybackPhysicsMode() = 3;
+            auto& model = *side->SelectedModel();
+            model.selectedBone = 0;
+            auto& bone = model.boneTable[0];
+            bone.hasRigidBody = static_cast<std::uint8_t>(flag);
+            bone.trans[0] = 0.125f;
+            bone.trans[1] = -3.125f;
+            bone.trans[2] = 0.375f;
+            bone.rotQuat[0] = bone.rotQuat[1] = bone.rotQuat[2] = bone.rotQuat[3] = 0.5f;
+            const float backup[] = {-0.125f, 2.5f, 0.875f, 0, 0, 0, 1};
+            std::copy_n(backup, 7, bone.ikBackup);
+        }
+        PostViewRefresh(&app);
+        const auto actual = read();
+        refresh(&editor.app->state);
+        Check(actual == read(), "bone readout rounding and physics backup pose");
+    }
+}
+
 void ComparePanelLayout(MMDApp& app, NativeEditor& editor) {
     auto& native = *editor.app;
     const HWND window = app.MainWindow();
@@ -1393,6 +1477,7 @@ void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
     CompareControlDrawing(fixture, editor, original);
     CompareMenuCommands(app, native, panelState.menu, original);
     ComparePanelLayout(app, editor);
+    CompareBoneReadouts(app, editor);
     CompareWindowSettings(fixture, editor, original);
 }
 

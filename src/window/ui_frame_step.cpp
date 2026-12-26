@@ -10,8 +10,10 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../app/keyframe_time.hpp"
 #include "edit_history.hpp"
 #include "editor_state.hpp"
+#include "panel_input.hpp"
 #include "mikudancestudio/timeline_selection_grid.hpp"
 
 namespace mikudancestudio {
@@ -37,17 +39,12 @@ void SnapshotAndClearPoseEdits(MMDApp* app) {
 }
 
 void SetFrameEditText(MMDApp* app) {
-    const HWND hwnd = static_cast<HWND>(app->Hwnd());
-    const HWND edit = GetDlgItem(hwnd, panel::kCurrentFrameEdit);
-    const LRESULT length = GetWindowTextLengthA(edit);
-    SendMessageA(edit, EM_SETSEL, 0, length);
-    char text[0x100];
-    sprintf_s(text, sizeof(text), "%d", app->state.currentFrame);
-    SendMessageA(edit, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
+    char text[16];
+    sprintf_s(text, "%d", app->CurrentFrame());
+    panel::ReplaceEditText(app->MainWindow(), panel::kCurrentFrameEdit, text);
 }
 
 void ApplyFrameToModels(MMDApp* app) {
-    // x64 twins run the apply walk as v16 < 255 (0x7FF7CB48424B..290).
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         mdl::ModelRecord* model = app->ModelSlot(slot);
         if (model == nullptr)
@@ -59,7 +56,7 @@ void ApplyFrameToModels(MMDApp* app) {
 }
 
 void RefreshFrameContext(MMDApp* app) {
-    const HWND hwnd = static_cast<HWND>(app->Hwnd());
+    const HWND hwnd = app->MainWindow();
     if (app->CameraMode() != 0) {
         RefreshGlobalTracks(app);
         return;
@@ -84,33 +81,31 @@ void RefreshFrameContext(MMDApp* app) {
     editor::EnableUndo(hwnd);
 }
 
+void CenterTimeline(MMDApp* app) {
+    const auto frame = static_cast<std::uint32_t>(app->CurrentFrame());
+    const auto halfPage = static_cast<std::uint32_t>(TimelineColumnCount(app->SidebarWidth()) / 2);
+    app->state.timelineStartFrame = frame <= halfPage ? 0 : static_cast<int>(frame - halfPage);
+    PanelPaint(app);
+    if (app->WaveEnabled()) {
+        TimelineDrawTicks(app->state.timelineStartFrame, app->SidebarWidth());
+        RECT area{kTimelinePanelLeft, 95, app->SidebarWidth() - 3, kTimelinePanelTop + 1};
+        InvalidateRect(app->MainWindow(), &area, FALSE);
+    }
+}
+
 void ApplyTimelineFrame(MMDApp* app) {
     SetFrameEditText(app);
     ApplyFrameToModels(app);
     RefreshFrameContext(app);
-    const std::uint32_t frame = static_cast<std::uint32_t>(app->state.currentFrame);
-    const std::uint32_t visible =
-        static_cast<std::uint32_t>(TimelineColumnCount(app->SidebarWidth()) / 2);
-    app->state.timelineStartFrame =
-        frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible);
-    PanelPaint(app);
+    CenterTimeline(app);
+    if (!app->WaveEnabled() || !app->state.wavPlaysOnFrameMove)
+        return;
 
-    if (app->WaveEnabled() != 0) {
-        TimelineDrawTicks(app->state.timelineStartFrame, app->SidebarWidth());
-        RECT rect{6, 95, app->SidebarWidth() - 3, 146};
-        InvalidateRect(static_cast<HWND>(app->Hwnd()), &rect, FALSE);
-        if (app->state.wavPlaysOnFrameMove != 0) {
-            const bool seek = app->AutomaticFrameAdvanceEnabled() == 0;
-            app->AudioSeekReady() = 1;
-            if (seek) {
-                SetFrameNormalized(app->FrameNormalization());
-                const std::int32_t previous = app->state.currentFrame - 1;
-                double time = static_cast<double>(static_cast<std::uint32_t>(previous)) / 30.0;
-                if (time < 0.0)
-                    time = 0.0;
-                WaveRestartAt(app->Audio(), time);
-            }
-        }
+    app->AudioSeekReady() = 1;
+    if (!app->AutomaticFrameAdvanceEnabled()) {
+        SetFrameNormalized(app->FrameNormalization());
+        const auto previous = static_cast<std::uint32_t>(app->CurrentFrame()) - 1u;
+        WaveRestartAt(app->Audio(), static_cast<timeline::FrameTime>(previous) / 30.0f);
     }
 }
 
@@ -146,28 +141,15 @@ void StepFrame(MMDApp* app, bool forward) {
     }
 }
 
-// VA 0x00432FA0 - re-apply the current frame to every model
-// and accessory track after a frame change / key registration and refresh
-// the timeline, panels and physics-reset flag (the "frame-apply refresh
-// chain" of the original command tails).
+// Registration and key jumps recenter before seeking models. Single-frame steps
+// and ruler clicks seek first, then repaint the timeline.
 void RefreshAfterFrameApply(MMDApp* app) {
     if (app == nullptr)
         return;
     app->CameraAttachmentTransformSuppressed() = 0;
     SnapshotAndClearPoseEdits(app);
 
-    const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t visible =
-        static_cast<std::uint32_t>(TimelineColumnCount(app->SidebarWidth()) / 2);
-    app->state.timelineStartFrame =
-        frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible);
-    PanelPaint(app);
-    if (app->WaveEnabled() != 0) {
-        TimelineDrawTicks(app->state.timelineStartFrame, app->SidebarWidth());
-        RECT rect{6, 95, app->SidebarWidth() - 3, 146};
-        InvalidateRect(static_cast<HWND>(app->Hwnd()), &rect, FALSE);
-    }
-
+    CenterTimeline(app);
     ApplyFrameToModels(app);
     RefreshFrameContext(app);
     if (app->state.aviBackgroundEnabled == 1)

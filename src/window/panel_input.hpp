@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Windows.h>
+#include <initializer_list>
 
 #include "mikudancestudio/panel_controls.hpp"
 
@@ -74,6 +75,13 @@ inline const SliderBinding* FindSlider(int id) {
         if (binding.slider == id || (binding.edit && binding.edit == id))
             return &binding;
     return nullptr;
+}
+
+inline void ClearOtherBoneTools(HWND window, int active) {
+    // Keep the three button notifications in panel order. The select button
+    // takes the active tool's place when clearing box, move or rotate.
+    for (int id : {kBoxSelectRadio, kBoneMoveRadio, kBoneRotateRadio})
+        CheckDlgButton(window, id == active ? kBoneSelectRadio : id, BST_UNCHECKED);
 }
 
 inline void ReplaceEditText(HWND window, int id, const char* text) {

@@ -51,56 +51,13 @@ void SyncAccessoryEditPanel(MMDApp*) {
 void SelectPrevEditTarget(MMDApp*);
 void SelectNextEditTarget(MMDApp*);
 
-// ui_init.cpp also contains the full startup path. This test only refills
-// existing controls; reaching any startup dependency is a test failure.
-void MMDApp::ResetSceneLight() noexcept {
-    std::abort();
-}
-std::uint32_t ColorLerp(std::uint32_t, std::uint32_t, float) {
-    std::abort();
-}
-bool InitAxisMesh(MMDApp*) {
-    std::abort();
-}
-bool MakeLineGeometry(MMDApp*) {
-    std::abort();
-}
-bool SceneConstruct(PhysicsScene*, D3DRenderer*) {
-    std::abort();
-}
-void InstallControlSubclass(MMDApp*, HWND, int) {
-    std::abort();
-}
-void CreateUiFont(MMDApp*, HWND) {
-    std::abort();
-}
-void ApplyUiFontToControl(MMDApp*, HWND, int) {
-    std::abort();
-}
-void SetSelfShadowDistanceControls(HWND, float) {
-    std::abort();
-}
-bool D3DRenderer::LoadPngResource(HMODULE, int, IDirect3DTexture9*&) const {
-    std::abort();
-}
-bool InitToonTextures(MMDApp*) {
-    std::abort();
-}
-bool InitSceneFontTexture(MMDApp*) {
-    std::abort();
-}
-bool InitD3D(MMDApp*, HWND, bool, HINSTANCE) {
-    std::abort();
-}
-}
+} // namespace mikudancestudio
 
 namespace {
 namespace mds = mikudancestudio;
 namespace mdl = mds::mdl;
 
 void TestBoneRegisterCombo(mds::MMDApp& app, HWND combo) {
-    // Original x64 0x7FF7CB479B00: signed count at +0x3110, 624-byte
-    // bones, signed type < 7 or type == 8, JP/EN names at +0/+20.
     auto model = std::make_unique<mdl::ModelRecord>();
     std::array<mdl::BoneRecord, 12> bones{};
     for (int i = 0; i < static_cast<int>(bones.size()); ++i) {

@@ -216,7 +216,7 @@ void HandleMouseMove(WORD x, WORD y);
 void HandleLButtonDown(MMDApp*);                        // VA 0x00446A70
 void HandleLButtonUp(MMDApp*);                          // VA 0x0044A9A0
 void HandleLButtonDblClk(MMDApp*);                      // VA 0x0044AAA0
-void HandleMouseActivate(MMDApp*);                      // VA 0x004632F0
+void HandleRButtonDblClk(MMDApp*);
 void HandleMouseWheel(short wheelDelta);
 void DispatchSeparateWindowCommand(MMDApp*, unsigned short id); // VA 0x004620A0
 void RefreshAfterFrameApply(MMDApp*);                           // VA 0x00432FA0

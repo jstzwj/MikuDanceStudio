@@ -11,22 +11,13 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "../window/edit_history.hpp"
 #include "../window/menu_state.hpp"
+#include "../window/panel_input.hpp"
 #include "../window/window_commands.hpp"
 #include "pump_input.hpp"
 
 namespace mikudancestudio {
 
 namespace {
-
-void ToggleBoneSelection(MMDApp& app) {
-    const HWND window = app.MainWindow();
-    CheckDlgButton(window, panel::kBoxSelectRadio, BST_UNCHECKED);
-    CheckDlgButton(window, panel::kBoneMoveRadio, BST_UNCHECKED);
-    CheckDlgButton(window, panel::kBoneRotateRadio, BST_UNCHECKED);
-    const bool select = IsDlgButtonChecked(window, panel::kBoneSelectRadio) != BST_CHECKED;
-    app.EditMode() = select ? ViewportEditMode::Bone : ViewportEditMode::None;
-    CheckDlgButton(window, panel::kBoneSelectRadio, select ? BST_CHECKED : BST_UNCHECKED);
-}
 
 void HandleBoneToolKey(MMDApp& app, ViewportEditMode mode) {
     const HWND window = app.MainWindow();
@@ -70,8 +61,12 @@ void ConsumeKeyboardInput(MMDApp* app, const KeyboardInputContext& input) {
     if (pressed(LetterKey::C) && enabled() && !app->PlaybackActive()) {
         if (app->CtrlModifierActive())
             command(panel::kCopyFramesButton);
-        else if (!app->CameraMode())
-            ToggleBoneSelection(*app);
+        else if (!app->CameraMode()) {
+            panel::ClearOtherBoneTools(main, panel::kBoneSelectRadio);
+            const bool enable = IsDlgButtonChecked(main, panel::kBoneSelectRadio) != BST_CHECKED;
+            app->EditMode() = enable ? ViewportEditMode::Bone : ViewportEditMode::None;
+            CheckDlgButton(main, panel::kBoneSelectRadio, enable ? BST_CHECKED : BST_UNCHECKED);
+        }
     }
     PumpInterpolationToggle(app, input);
     PumpDeleteRebuild(app, input);

@@ -18,7 +18,10 @@ bool HandleFrameRegisterControl(MMDApp* app, HWND window, std::uint16_t id);
 bool HandleViewportCommand(MMDApp& app, HWND window, std::uint16_t id);
 
 void RefreshFrameSelection(MMDApp& app);
+void SetBoneSelectionMode(MMDApp& app, bool enabled);
 void ToggleCameraTracking(MMDApp& app);
+void JumpNextKeyframe(MMDApp* app);
+void JumpPrevKeyframe(MMDApp* app);
 void JumpToFrame(MMDApp& app, int frame);
 void GoToEnteredFrame(MMDApp& app, HWND window);
 void SetPhysicsFloor(MMDApp& app, bool enabled);

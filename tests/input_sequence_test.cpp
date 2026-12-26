@@ -25,8 +25,20 @@ MMDApp* editor;
 std::vector<Command> commands;
 HWND edit;
 bool changeFocusOnCommand;
+std::vector<int> boneButtons;
+ViewportEditMode modeAtCheck;
 
 LRESULT CALLBACK CommandSink(HWND window, UINT message, WPARAM w, LPARAM l) {
+    if (message == BM_GETCHECK)
+        return GetWindowLongPtrW(window, GWLP_USERDATA);
+    if (message == BM_SETCHECK && editor) {
+        const int id = GetDlgCtrlID(window);
+        boneButtons.push_back(id);
+        if (id == panel::kBoneSelectRadio)
+            modeAtCheck = editor->EditMode();
+        SetWindowLongPtrW(window, GWLP_USERDATA, w);
+        return 0;
+    }
     if (message == WM_COMMAND && HIWORD(w) == 0 && editor) {
         const int id = LOWORD(w);
         commands.push_back({id, editor->EditMode(), editor->PlaybackActive() != 0,
@@ -236,6 +248,21 @@ int main() {
     ok &= expect(dockedEdit && floatingEdit && !PumpPanelFocusChain(app.get(), dockedEdit) &&
                      PumpPanelFocusChain(app.get(), floatingEdit),
                  "only the active viewport owns the position edit");
+
+    reset();
+    const std::vector<int> order = {panel::kBoxSelectRadio, panel::kBoneMoveRadio,
+                                    panel::kBoneRotateRadio, panel::kBoneSelectRadio};
+    for (int id : order)
+        if (!child(id, cls.lpszClassName, 0))
+            return 1;
+    app->EditMode() = ViewportEditMode::Rotate;
+    for (auto mode : {ViewportEditMode::Bone, ViewportEditMode::None}) {
+        boneButtons.clear();
+        app->LetterKeyState(LetterKey::C) = key::Pressed;
+        ConsumeKeyboardInput(app.get(), input);
+        ok &= expect(boneButtons == order && modeAtCheck == mode && app->EditMode() == mode,
+                     "C changes mode before notifying the selection button");
+    }
 
     editor = nullptr;
     DestroyWindow(window);

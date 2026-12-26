@@ -18,8 +18,6 @@
 
 namespace mikudancestudio {
 
-void JumpPrevKeyframe(MMDApp* app);
-void JumpNextKeyframe(MMDApp* app);
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode);
 
 void panel::ShowMorphWeight(HWND window, const MorphRow& row, float weight) {

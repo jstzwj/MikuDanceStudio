@@ -10,6 +10,7 @@
 #include <new>
 #include <utility>
 
+#include "../model/global_key_track.hpp"
 #include "../window/window_timers.hpp"
 
 #include "mikudancestudio/accessory_layout.hpp"
@@ -109,16 +110,54 @@ void AllocateGlobalTimelineTracks(MMDApp& app) {
     app.GravityKeys() = NewZeroedTrack<mdl::GravityKey>();
 }
 
+void AllocateAccessoryTrack(MMDApp& app, int slot) {
+    auto* keys = NewZeroedTrack<mdl::AccessoryKey>();
+    keys[0].visible = 1;
+    keys[0].parentModel = -1;
+    keys[0].scale = 1.0f;
+    keys[0].opacity = 1.0f;
+    app.AccessoryKeys(slot) = keys;
+}
+
 void AllocateAccessoryTracks(MMDApp& app) {
     for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-        auto* keys = NewZeroedTrack<mdl::AccessoryKey>();
-        app.AccessoryKeys(slot) = keys;
-        keys[0].visible = 1;
-        keys[0].parentModel = -1;
-        keys[0].scale = 1.0f;
-        keys[0].opacity = 1.0f;
+        AllocateAccessoryTrack(app, slot);
         app.AccessorySlot(slot) = nullptr;
     }
+}
+
+void InitializeDefaultTracks(MMDApp& app) {
+    auto* camera = app.CameraKeys();
+    camera[0].distance = -45.0f;
+    camera[0].eye[1] = 10.0f;
+    camera[0].perspective = 0;
+    camera[0].fov = 30;
+    camera[0].parentBone = 0;
+    for (std::size_t rec = 0; rec < mdl::kTimelineKeyCapacity; ++rec) {
+        camera[rec].parentModel = -1;
+        mdl::ResetCameraInterpolation(camera[rec]);
+    }
+
+    app.CameraFov() = 30.0f;
+    app.ResetSceneLight();
+    auto* device = app.Renderer()->device;
+    device->SetLight(0, &app.SceneLight());
+    device->LightEnable(0, TRUE);
+    auto& lightKey = app.LightKeys()[0];
+    lightKey.color[0] = 0.602f;
+    lightKey.color[1] = 0.602f;
+    lightKey.color[2] = 0.602f;
+    lightKey.direction[0] = -0.5f;
+    lightKey.direction[1] = -1.0f;
+    lightKey.direction[2] = 0.5f;
+    auto& shadow = app.ShadowKeys()[0];
+    shadow.mode = app.Renderer()->standardEffectAvailable != 0;
+    shadow.distance = 0.01125f;
+    auto& gravity = app.GravityKeys()[0];
+    gravity.noiseEnabled = 0;
+    gravity.noise = 10;
+    gravity.acceleration = 9.8f;
+    gravity.direction[1] = -1.0f;
 }
 
 void ReleaseSceneModels(MMDApp& app) {
@@ -151,22 +190,25 @@ void ReleaseGlobalTimelineTracks(MMDApp& app) {
     }
 }
 
-void ReleaseAccessoriesAndTracks(MMDApp& app) {
-    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-        mdl::AccessoryRecord*& accessory = app.AccessorySlot(slot);
-        if (accessory != nullptr) {
-            DisposeAccessory(accessory);
-            ::operator delete(accessory);
-            accessory = nullptr;
-        }
-        mdl::AccessoryKey*& track = app.AccessoryKeys(slot);
-        if (track != nullptr) {
-            TraceAccessoryRelease(slot, "before-free", track);
-            ::operator delete(track);
-            TraceAccessoryRelease(slot, "after-free", nullptr);
-            track = nullptr;
-        }
+void ReleaseAccessoryAndTrack(MMDApp& app, int slot) {
+    mdl::AccessoryRecord*& accessory = app.AccessorySlot(slot);
+    if (accessory != nullptr) {
+        DisposeAccessory(accessory);
+        ::operator delete(accessory);
+        accessory = nullptr;
     }
+    mdl::AccessoryKey*& track = app.AccessoryKeys(slot);
+    if (track != nullptr) {
+        TraceAccessoryRelease(slot, "before-free", track);
+        ::operator delete(track);
+        TraceAccessoryRelease(slot, "after-free", nullptr);
+        track = nullptr;
+    }
+}
+
+void ReleaseAccessoriesAndTracks(MMDApp& app) {
+    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
+        ReleaseAccessoryAndTrack(app, slot);
 }
 
 } // namespace mikudancestudio

@@ -128,19 +128,15 @@ void SelectAccessoryParent(MMDApp& app, mdl::AccessoryRecord& accessory, int sel
 }
 
 void SelectAccessory(MMDApp& app, int selection) {
-    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-        auto* accessory = app.AccessorySlot(slot);
-        if (!accessory || accessory->order != selection)
-            continue;
-
+    const int slot = app.AccessorySlotForOrder(selection);
+    if (slot >= 0) {
         app.ClearGlobalTimelineTrackSelection();
         for (int i = 0; i < mdl::kAccessorySlotCount; ++i)
             if (auto* other = app.AccessorySlot(i))
                 other->rowSelected = 0;
         app.SelectedAccessorySlot() = static_cast<std::uint8_t>(slot);
-        accessory->rowSelected = 1;
+        app.AccessorySlot(slot)->rowSelected = 1;
         SyncAccessoryEditPanel(&app);
-        break;
     }
     RebuildTimelineTrackPanel(&app);
     InvalidateSelectionReadouts(&app);

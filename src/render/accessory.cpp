@@ -176,15 +176,6 @@ IDirect3DTexture9* AccessoryScreenTexture(MMDApp* app) {
                                                                       : app->CaptureTexture();
 }
 
-mdl::AccessoryRecord* FindAccessoryByOrder(MMDApp* app, int order) {
-    for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
-        mdl::AccessoryRecord* accessory = app->AccessorySlot(slot);
-        if (accessory != nullptr && accessory->order == order)
-            return accessory;
-    }
-    return nullptr;
-}
-
 void SetAccessoryLight(MMDApp* app, IDirect3DDevice9* device, bool accessoryPass) {
     D3DLIGHT9& light = app->SceneLight();
     light.Diffuse.r = accessoryPass ? 10.0f : 0.0f;
@@ -505,12 +496,6 @@ void SetEditFloat(HWND hwnd, int id, const char* format, float value) {
     SetDlgItemTextA(hwnd, id, text);
 }
 
-void DeleteAccessory(mdl::AccessoryRecord* accessory, int releaseObject) {
-    DisposeAccessory(accessory);
-    if ((releaseObject & 1) != 0)
-        ::operator delete(accessory);
-}
-
 void LoadAccessoryFile(const wchar_t* path) {
     MMDApp* app = g_Block;
     if (app == nullptr || path == nullptr)
@@ -661,8 +646,11 @@ void DrawAccessoryRange(MMDApp* app, int firstOrder, int lastOrder, ID3DXEffect*
         device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
 
     for (int order = firstOrder; order < lastOrder; ++order) {
-        auto* accessory = FindAccessoryByOrder(app, order);
-        if (!accessory || !accessory->visible)
+        const int slot = app->AccessorySlotForOrder(order);
+        if (slot < 0)
+            continue;
+        auto* accessory = app->AccessorySlot(slot);
+        if (!accessory->visible)
             continue;
 
         app->ActiveRenderObject() = accessory;

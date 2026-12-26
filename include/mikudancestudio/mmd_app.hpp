@@ -194,6 +194,15 @@ public:
     mdl::AccessoryRecord* AccessorySlot(int index) const { return AccessorySlots()[index]; }
     mdl::AccessoryRecord** AccessorySlots() { return state.accessorySlots; }
     mdl::AccessoryRecord* const* AccessorySlots() const { return state.accessorySlots; }
+    int AccessorySlotForOrder(int order) const {
+        for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot) {
+            const auto* accessory = AccessorySlot(slot);
+            if (accessory && accessory->order == order)
+                return slot;
+        }
+        return -1;
+    }
+
     mdl::ModelRecord*& ModelSlot(int index) { return ModelSlots()[index]; }
     mdl::ModelRecord* ModelSlot(int index) const { return ModelSlots()[index]; }
     mdl::ModelRecord** ModelSlots() { return state.modelSlots; }

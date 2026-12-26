@@ -64,6 +64,26 @@ int ReadFixedString(int fh, char* out, int len) {
     return sprintf_s(out, 0x3E8u, "%s", scratch); // 0x41A267
 }
 
+void RefillBoneRegisterCombo(MMDApp* app, int slot) {
+    const HWND window = app->MainWindow();
+    SendDlgItemMessageA(window, panel::kBoneRegisterCombo, CB_RESETCONTENT, 0, 0);
+    const auto* model = slot >= 0 ? app->ModelSlot(slot) : nullptr;
+    if (model) {
+        const auto count = static_cast<std::int32_t>(model->boneCount);
+        for (int i = 0; i < count; ++i) {
+            const auto& bone = model->boneTable[i];
+            const auto type = static_cast<std::int8_t>(bone.type);
+            if (type < static_cast<std::int8_t>(mdl::BoneType::InertTip) ||
+                bone.type == mdl::BoneType::FixedAxis) {
+                const char* name = app->EnglishUI() ? bone.nameEn : bone.name;
+                SendDlgItemMessageA(window, panel::kBoneRegisterCombo, CB_ADDSTRING, 0,
+                                    reinterpret_cast<LPARAM>(name));
+            }
+        }
+    }
+    InvalidateSelectionReadouts(app);
+}
+
 // Scroll a displayed bone into view (x86 0x41A280, x64 RVA 0x717E0).
 // Count expanded morph rows and display bone entries, then send individual
 // WM_VSCROLL line messages. Collapsed groups and the pinned root do not scroll.

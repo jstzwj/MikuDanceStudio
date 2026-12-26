@@ -14,7 +14,6 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
-#include "../model/global_key_track.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -129,41 +128,6 @@ void ResetEditingControls(MMDApp* app) {
                  BM_SETCHECK, BST_CHECKED, 0);
     app->state.groundShadowEnabled = 1;
     CheckMenuItem(GetMenu(hwnd), MDS_CMD_TOGGLE_GROUND_SHADOW, MF_CHECKED);
-}
-
-void CreateDefaultTracks(MMDApp* app) {
-    AllocateGlobalTimelineTracks(*app);
-    AllocateAccessoryTracks(*app);
-    auto* camera = app->CameraKeys();
-    camera[0].distance = -45.0f;
-    camera[0].eye[1] = 10.0f;
-    camera[0].perspective = 0;
-    camera[0].fov = 30;
-    camera[0].parentBone = 0;
-    for (std::size_t rec = 0; rec < mdl::kTimelineKeyCapacity; ++rec) {
-        camera[rec].parentModel = -1;
-        mdl::ResetCameraInterpolation(camera[rec]);
-    }
-
-    app->CameraFov() = 30.0f;
-    app->ResetSceneLight();
-    auto* device = app->Renderer()->device;
-    device->SetLight(0, &app->SceneLight());
-    device->LightEnable(0, TRUE);
-    auto& lightKey = app->LightKeys()[0];
-    lightKey.color[0] = 0.602f;
-    lightKey.color[1] = 0.602f;
-    lightKey.color[2] = 0.602f;
-    lightKey.direction[0] = -0.5f;
-    lightKey.direction[1] = -1.0f;
-    lightKey.direction[2] = 0.5f;
-    app->ShadowKeys()[0].mode = static_cast<std::uint8_t>(app->Renderer()->standardEffectAvailable != 0);
-    app->ShadowKeys()[0].distance = 0.01125f;
-    auto& gravity = app->GravityKeys()[0];
-    gravity.noiseEnabled = 0;
-    gravity.noise = 10;
-    gravity.acceleration = 9.8f;
-    gravity.direction[1] = -1.0f;
 }
 
 void ResetViewControls(MMDApp* app) {
@@ -338,7 +302,9 @@ void ResetAppState(MMDApp* app) {
     ReleaseAccessoriesAndTracks(*app);
 
     ResetEditingControls(app);
-    CreateDefaultTracks(app);
+    AllocateGlobalTimelineTracks(*app);
+    AllocateAccessoryTracks(*app);
+    InitializeDefaultTracks(*app);
     DrawMenuBar(hwnd);
     ResetViewControls(app);
     ResetProjectMenu(hwnd);

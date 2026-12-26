@@ -17,6 +17,7 @@ namespace mdl = mikudancestudio::mdl;
 namespace {
 int failures;
 std::vector<char> events;
+double audioPosition;
 mdl::ModelRecord* observedModel;
 std::vector<float> poseAtFrameChange;
 struct PhysicsChange {
@@ -387,6 +388,29 @@ void TestFrameStepping() {
           "selection alone creates no undo, and backward stepping stops at frame zero");
 }
 
+void TestFrameStepAudio() {
+    Fixture f;
+    f.app->WaveEnabled() = 1;
+    f.app->state.wavPlaysOnFrameMove = 1;
+    f.app->CurrentFrame() = 10;
+    mds::StepFrame(f.app.get(), true);
+#if defined(_M_IX86)
+    constexpr double expected = 10.0 / 30.0;
+#else
+    constexpr double expected = 10.0f / 30.0f;
+#endif
+    Check(f.app->AudioSeekReady() && events == std::vector<char>{'S', 'P', 'T', 'N', 'W'} &&
+              audioPosition == expected,
+          "manual stepping redraws the waveform before seeking to the previous frame");
+
+    events.clear();
+    f.app->AudioSeekReady() = 0;
+    f.app->AutomaticFrameAdvanceEnabled() = 1;
+    mds::StepFrame(f.app.get(), false);
+    Check(f.app->AudioSeekReady() && events == std::vector<char>{'S', 'P', 'T'},
+          "automatic stepping marks audio ready without restarting it");
+}
+
 void TestEmptyEditAndRingReuse() {
     Fixture f;
     f.edits = {};
@@ -429,8 +453,6 @@ void NotifyBonePhysicsMode(mdl::ModelRecord* model, int bone, unsigned char disa
     physicsChanges.push_back(
         {bone, disabled, model->boneTable[bone].physicsDisabled, model->boneTable[bone].trans[0]});
 }
-// Edit/snapshot/undo code is real. Observe evaluation and painting boundaries;
-// unrelated audio/scene paths must not execute in this fixture.
 int SeekModelFrame(mdl::ModelRecord&, int frame, int) {
     events.push_back('S');
     return frame;
@@ -471,13 +493,14 @@ void AviBgOverlayRefresh(MMDApp*) {
     std::abort();
 }
 void TimelineDrawTicks(int, int) {
-    std::abort();
+    events.push_back('T');
 }
 void SetFrameNormalized(int) {
-    std::abort();
+    events.push_back('N');
 }
-void WaveRestartAt(WaveAudioContext*, double) {
-    std::abort();
+void WaveRestartAt(WaveAudioContext*, double seconds) {
+    audioPosition = seconds;
+    events.push_back('W');
 }
 } // namespace mikudancestudio
 
@@ -501,6 +524,7 @@ int main() {
     TestFrameLineSnapshots();
     TestMergeIntoFrameZero();
     TestFrameStepping();
+    TestFrameStepAudio();
     TestEmptyEditAndRingReuse();
     return failures == 0 ? 0 : 1;
 }

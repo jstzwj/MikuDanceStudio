@@ -88,7 +88,7 @@ LRESULT CALLBACK MicWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         LayoutViewportPanels(app);
         return 0;
     case WM_RBUTTONDBLCLK:
-        HandleMouseActivate(app);
+        HandleRButtonDblClk(app);
         return 0;
     case WM_LBUTTONDOWN:
         SetCapture(app->FloatingWindow());
