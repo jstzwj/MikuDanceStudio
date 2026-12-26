@@ -6,6 +6,47 @@
 namespace {
 using namespace mikudancestudio;
 
+using ApplyMorphs = void(__thiscall*)(mdl::ModelRecord*);
+
+void CheckGroupWeights(const OriginalPhysicsModule& binary) {
+    const auto apply = binary.Function<ApplyMorphs>(sizeof(void*) == 8 ? 0xBD780 : 0x970B0);
+    auto model = std::make_unique<mdl::ModelRecord>();
+    mdl::MorphRecord morphs[3]{};
+    mdl::PmxBoneMorphEntry bone{};
+    bone.translation[0] = 1.76351f;
+    bone.rotation[3] = 1;
+    morphs[0].type = mdl::PmxMorphType::bone;
+    morphs[0].boneCount = 1;
+    morphs[0].boneEntries = &bone;
+    mdl::PmxGroupMorphEntry links[] = {{0, .7937f}, {0, -.223f}, {0, 0}};
+    morphs[1].groupEntries = links;
+    morphs[1].groupCount = 3;
+    mdl::PmxGroupMorphEntry nested{1, 4};
+    morphs[2].groupEntries = &nested;
+    morphs[2].groupCount = 1;
+    morphs[2].value = 1;
+    model->physicsMode = 2;
+    model->morphs = morphs;
+    model->morphCount = 3;
+    model->boneMorphCount = 1;
+    mdl::MaterialMorphPool empty{};
+    model->materialMorphPools.additive = &empty;
+    for (float direct : {0.f, .313f}) {
+        for (float group : {0.f, -.713f, 1.25f}) {
+            morphs[0].value = direct;
+            morphs[1].value = group;
+            mdl::BoneMorphOffsetRecord expected{}, actual{};
+            model->boneMorphTable = &expected;
+            apply(model.get());
+            model->boneMorphTable = &actual;
+            ModelApplyMorphs(model.get());
+            Check(actual.translation[0] == expected.translation[0] &&
+                      actual.rotation[3] == expected.rotation[3],
+                  "one-level groups, repeated links and independent direct weights");
+        }
+    }
+}
+
 struct Animation {
     std::unique_ptr<mdl::ModelRecord> model = std::make_unique<mdl::ModelRecord>();
     mdl::BoneRecord bone{};
@@ -270,6 +311,7 @@ int main(int argc, char** argv) {
             Run(binary, mode, false);
             Run(binary, mode, true);
         }
+        CheckGroupWeights(binary);
         CheckBoneCurves(binary);
         CheckScenePlayback(binary);
         std::puts("Original model and scene playback matched");

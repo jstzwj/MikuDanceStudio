@@ -218,7 +218,7 @@ bool CheckMorphAndPoseSources() {
     model->materials = &material;
     model->materialCount = 1;
     model->materialMorphPools = {&base, &add, &multiply};
-    morph.type = 2;
+    morph.type = mdl::PmxMorphType::bone;
     morph.value = 0.25f;
     morph.boneEntries = &entry;
     morph.boneCount = 1;
@@ -252,7 +252,7 @@ bool CheckBoneMorphComposition() {
     for (int axis = 0; axis < 2; ++axis) {
         entries[axis].rotation[axis] = entries[axis].rotation[3] = .70710678f;
         entries[axis].translation[axis] = 4;
-        morphs[axis].type = 2;
+        morphs[axis].type = mdl::PmxMorphType::bone;
         morphs[axis].value = 1;
         morphs[axis].boneCount = 1;
         morphs[axis].boneEntries = &entries[axis];

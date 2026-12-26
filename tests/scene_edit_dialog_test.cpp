@@ -298,7 +298,8 @@ void ShiftMouthFrames(Fixture& f) {
     app.SetSelectedModelSlot(3);
     app.CameraMode() = 0;
     constexpr int mouth = 0, eye = 3;
-    Check(model.morphs[mouth].type == 1 && model.morphs[eye].type == 3,
+    Check(model.morphs[mouth].type == mdl::PmxMorphType::vertex &&
+              model.morphs[eye].type == mdl::PmxMorphType::uv,
           "PMX vertex and UV morphs for the lip-sync command");
     model.morphs[mouth].panel = mdl::MorphPanel::mouth;
     model.morphs[eye].panel = mdl::MorphPanel::eye;

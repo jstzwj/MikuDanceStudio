@@ -455,7 +455,7 @@ void ReadMorphOffsets(ModelFile& file, const mdl::ModelRecord& model, mdl::Morph
         return;
     morph.offsetCount = 0;
     switch (morph.type) {
-    case 0:
+    case mdl::PmxMorphType::group:
         file.Require(count, model.pmxMorphIndexSize + 4);
         morph.groupCount = count;
         morph.groupEntries = AllocateArray<mdl::PmxGroupMorphEntry>(count);
@@ -466,7 +466,7 @@ void ReadMorphOffsets(ModelFile& file, const mdl::ModelRecord& model, mdl::Morph
             file.Read(entry.weight);
         }
         break;
-    case 1:
+    case mdl::PmxMorphType::vertex:
         file.Require(count, model.pmxVertexIndexSize + 12);
         morph.offsetCount = count;
         morph.vertexEntries = AllocateArray<mdl::PmdVertexMorphEntry>(count);
@@ -477,7 +477,7 @@ void ReadMorphOffsets(ModelFile& file, const mdl::ModelRecord& model, mdl::Morph
             vertices[entry.vertexIndex] = 1;
         }
         break;
-    case 2:
+    case mdl::PmxMorphType::bone:
         file.Require(count, model.pmxBoneIndexSize + 28);
         morph.boneCount = count;
         morph.boneEntries = AllocateArray<mdl::PmxBoneMorphEntry>(count);
@@ -489,13 +489,13 @@ void ReadMorphOffsets(ModelFile& file, const mdl::ModelRecord& model, mdl::Morph
             file.Read(entry.rotation);
         }
         break;
-    case 3:
-    case 4:
-    case 5:
-    case 6:
-    case 7: {
+    case mdl::PmxMorphType::uv:
+    case mdl::PmxMorphType::additionalUv1:
+    case mdl::PmxMorphType::additionalUv2:
+    case mdl::PmxMorphType::additionalUv3:
+    case mdl::PmxMorphType::additionalUv4: {
         file.Require(count, model.pmxVertexIndexSize + 16);
-        const int family = morph.type - 3;
+        const int family = mdl::UvMorphFamily(morph.type);
         morph.uvCounts[family] = count;
         morph.uvEntries[family] = AllocateArray<mdl::PmxUvMorphEntry>(count);
         for (int i = 0; i < count; ++i) {
@@ -505,7 +505,7 @@ void ReadMorphOffsets(ModelFile& file, const mdl::ModelRecord& model, mdl::Morph
         }
         break;
     }
-    case 8:
+    case mdl::PmxMorphType::material:
         file.Require(count, model.pmxMaterialIndexSize + 113);
         morph.materialCount = count;
         morph.materialEntries = AllocateArray<mdl::PmxMaterialMorphEntry>(count);

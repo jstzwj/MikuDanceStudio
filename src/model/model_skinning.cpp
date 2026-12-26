@@ -15,6 +15,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "vertex_layout.hpp"
+#include "morph_weights.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
@@ -56,8 +57,7 @@ void WriteBytes(const char* path, const void* bytes, DWORD size) {
     CloseHandle(file);
 }
 
-void DumpModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model,
-                            const void* mainVertices,
+void DumpModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model, const void* mainVertices,
                             const mdl::EdgeVertex* edgeVertices, std::uint32_t count,
                             std::uint32_t mainStride) {
     char directory[MAX_PATH]{};
@@ -98,8 +98,8 @@ void DumpModelVertexBuffers(MMDApp* app, mdl::ModelRecord* model,
     WriteBytes(path, metadata, static_cast<DWORD>(chars));
 }
 #else
-inline void DumpModelVertexBuffers(MMDApp*, mdl::ModelRecord*, const void*,
-                                   const mdl::EdgeVertex*, std::uint32_t, std::uint32_t) {
+inline void DumpModelVertexBuffers(MMDApp*, mdl::ModelRecord*, const void*, const mdl::EdgeVertex*,
+                                   std::uint32_t, std::uint32_t) {
 }
 #endif
 
@@ -124,7 +124,8 @@ float EdgeComponent(float position, float normal, float amount) {
 float PmxEdgeComponent(float position, float normal, float frameScale, float vertexScale,
                        float materialSize) {
 #if defined(_M_IX86)
-    return mikudancestudio::mmd_math::pmxEdgeComponent(position, normal, frameScale, vertexScale, materialSize);
+    return mikudancestudio::mmd_math::pmxEdgeComponent(position, normal, frameScale, vertexScale,
+                                                       materialSize);
 #else
     float amount = frameScale * normal;
     amount *= vertexScale;
@@ -150,8 +151,8 @@ void SkinPmxBdef1(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, in
 float BlendTransformComponent(const float* input, const float* matrix0, const float* matrix1,
                               int component, float weight0, bool position) {
 #if defined(_M_IX86)
-    return mikudancestudio::mmd_math::blendTransformComponent(input, matrix0, matrix1, component, weight0,
-                                              position);
+    return mikudancestudio::mmd_math::blendTransformComponent(input, matrix0, matrix1, component,
+                                                              weight0, position);
 #else
     const float a = TransformComponent(input, matrix0, component, position);
     const float b = TransformComponent(input, matrix1, component, position);
@@ -160,8 +161,8 @@ float BlendTransformComponent(const float* input, const float* matrix0, const fl
 }
 
 template <typename Vertex>
-void SkinTwoBones(const Vertex& source, const mdl::BoneRecord* bones, int boneCount,
-                  float weight0, mdl::SkinnedVertexBase& destination) {
+void SkinTwoBones(const Vertex& source, const mdl::BoneRecord* bones, int boneCount, float weight0,
+                  mdl::SkinnedVertexBase& destination) {
     const float* matrix0 = SkinMatrix(bones, boneCount, source.bone[0]);
     const float* matrix1 = SkinMatrix(bones, boneCount, source.bone[1]);
     for (int component = 0; component < 3; ++component) {
@@ -247,8 +248,8 @@ void BlendSdefQuaternions(float out[4], const float from[4], const float to[4], 
 // D3DXQuaternionRotationMatrix on both bone matrices, the nlerp above, and
 // D3DXMatrixRotationQuaternion - the very entry points the x64 imports, so
 // even degenerate zero-matrix references produce identical bits.
-void SkinPmxSdef(const mdl::PmxVertex& source, const mdl::BoneRecord* bones,
-                 int boneCount, mdl::SkinnedVertexBase& destination) {
+void SkinPmxSdef(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int boneCount,
+                 mdl::SkinnedVertexBase& destination) {
     const float* matrix0 = SkinMatrix(bones, boneCount, source.bone[0]);
     const float* matrix1 = SkinMatrix(bones, boneCount, source.bone[1]);
     const float weight0 = source.weight[0];
@@ -306,7 +307,7 @@ std::uint32_t PackPmxEdgeColor(const mdl::ModelMaterialRecord& material, bool op
 // Bone (2) and material (8) morphs live in ModelApplyMorphs instead.
 void AccumPmxVertexMorph(mdl::PmxVertex* vertices, const mdl::MorphRecord& morph, float value,
                          float groupWeight) {
-    if (morph.type == 1) {
+    if (morph.type == mdl::PmxMorphType::vertex) {
         const int count = morph.offsetCount;
         for (int k = 0; k < count; ++k) {
             const mdl::PmdVertexMorphEntry& entry = morph.vertexEntries[k];
@@ -317,9 +318,9 @@ void AccumPmxVertexMorph(mdl::PmxVertex* vertices, const mdl::MorphRecord& morph
         }
         return;
     }
-    if (morph.type < 3 || morph.type > 7)
+    if (morph.type < mdl::PmxMorphType::uv || morph.type > mdl::PmxMorphType::additionalUv4)
         return;
-    const int family = morph.type - 3;
+    const int family = mdl::UvMorphFamily(morph.type);
     const int count = morph.uvCounts[family];
     const mdl::PmxUvMorphEntry* entries = morph.uvEntries[family];
     for (int k = 0; k < count; ++k) {
@@ -377,22 +378,9 @@ void ApplyPmxVertexMorphs(mdl::ModelRecord* model) {
         }
     }
 
-    const int morphCount = record.morphCount;
-    for (int i = 0; i < morphCount; ++i) {
-        const mdl::MorphRecord& morph = morphs[i];
-        const float weight = morph.value;
-        if (weight == 0.0f)
-            continue;
-        if (morph.type != 0) {
-            AccumPmxVertexMorph(vertices, morph, weight, 1.0f);
-            continue;
-        }
-        const int groupCount = morph.groupCount;
-        for (int k = 0; k < groupCount; ++k) {
-            const mdl::PmxGroupMorphEntry& ref = morph.groupEntries[k];
-            AccumPmxVertexMorph(vertices, morphs[ref.morphIndex], weight, ref.weight);
-        }
-    }
+    ForEachActiveMorph(record, [&](const mdl::MorphRecord& morph, MorphWeights weights) {
+        AccumPmxVertexMorph(vertices, morph, weights.value, weights.reference);
+    });
 }
 
 // 0x4B0C74..0x4B0CE9 and 0x4B1C9C..0x4B1D8B.  PMD morph zero is
@@ -523,9 +511,8 @@ void SkinPmx(const mdl::ModelRecord* model, float edgeDistance, bool opaqueEdge,
         edge.diffuse = PackPmxEdgeColor(material, opaqueEdge);
         if (source.hasPmxEdgeData == 0) {
             for (int component = 0; component < 3; ++component)
-                edge.position[component] =
-                    EdgeComponent(main.base.position[component], main.base.normal[component],
-                                  -0.005f);
+                edge.position[component] = EdgeComponent(main.base.position[component],
+                                                         main.base.normal[component], -0.005f);
         } else {
             for (int component = 0; component < 3; ++component) {
                 edge.position[component] =

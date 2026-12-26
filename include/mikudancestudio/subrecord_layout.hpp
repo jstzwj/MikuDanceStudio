@@ -267,6 +267,14 @@ enum class MorphPanel : std::uint8_t {
     other = 4,
 };
 
+enum class PmxMorphType : std::uint8_t {
+    group, vertex, bone, uv, additionalUv1, additionalUv2, additionalUv3, additionalUv4, material
+};
+
+constexpr int UvMorphFamily(PmxMorphType type) {
+    return static_cast<int>(type) - static_cast<int>(PmxMorphType::uv);
+}
+
 struct MorphRecord {
     char name[20];                          // 0    SJIS
     char nameEn[20];                        // 20
@@ -279,7 +287,7 @@ struct MorphRecord {
     std::int32_t groupCount;                // 80
     std::int32_t materialCount;             // 84
     MorphPanel panel;                       // 88
-    std::uint8_t type;                      // 89   0 group 1 vertex 2 bone 3-7 uv 8 mat
+    PmxMorphType type;
     PmdVertexMorphEntry* vertexEntries;     // 92   16-byte entries
     PmxBoneMorphEntry* boneEntries;         // 96   32-byte entries
     PmxGroupMorphEntry* groupEntries;       // 100  8-byte entries

@@ -173,8 +173,11 @@ void SeedRenderMorphs(mdl::ModelRecord& model) {
     std::array<bool, 11> seeded{};
     for (unsigned i = 0; i < model.morphCount; ++i) {
         const auto type = model.morphs[i].type;
-        if (type < seeded.size() && !seeded[type] && (type == 0 || type == 1 || type == 4)) {
-            seeded[type] = true;
+        const auto index = static_cast<unsigned>(type);
+        if (index < seeded.size() && !seeded[index] &&
+            (type == mdl::PmxMorphType::group || type == mdl::PmxMorphType::vertex ||
+             type == mdl::PmxMorphType::additionalUv1)) {
+            seeded[index] = true;
             model.morphKeys[i].value = .35f;
         }
     }
