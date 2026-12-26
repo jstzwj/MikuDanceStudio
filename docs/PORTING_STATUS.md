@@ -29,18 +29,23 @@
 
 数值约束见 [兼容性基准](X64_RECONSTRUCTION.md#数值兼容)。历史修复和调查记录通过 Git 历史查阅，本页保留实现状态及已执行验证的摘要。
 
-## 动作文件与增强模型的双向兼容测试
+## 模型、动作文件和工程的双向兼容测试
 
-先在 x64 和 x86 构建目录分别配置对应的 `MDS_ORIGINAL_MMD_EXE`，并编译 `motion_file_reference_test` 和 `enhanced_model_reference_test`。下面的命令复用 CTest 为各架构配置的原版路径和启动器。
+先在 x64 和 x86 构建目录分别配置对应的 `MDS_ORIGINAL_MMD_EXE`，并编译 `motion_file_reference_test`、`enhanced_model_reference_test` 和 `scene_roundtrip_test`。下面的命令复用 CTest 为各架构配置的原版路径和启动器。
 
 ```powershell
 python scripts/compare_motion_files.py --x64 out/build-x64 --x86 out/build-x86
 python scripts/compare_enhanced_models.py --x64 out/build-x64 --x86 out/build-x86
+python scripts/compare_model_projects.py --x64 out/build-x64 --x86 out/build-x86
 ```
 
 第一条命令在临时目录生成合成模型和动作，逐字节比较两端导出的模型 VMD、相机与灯光 VMD、VPD、增强 PMD 以及六组 VSQ 时间报告。随后交换模型、动作和姿势文件，分别用另一架构的原版和移植版加载，检查关键帧、撤销记录和骨骼姿势。原版 VMD 版本字符串末尾有四字节未初始化填充，同架构原版对照只忽略这四字节。两个移植版之间比较完整文件。
 
 第二条命令运行增强模型编辑器对照测试。在两种架构上分别用 MMD 9.32 和移植版修改英文名、Toon 贴图、刚体和关节，连续两次重建物理场景，逐字节比较保存的 PMD。随后交换文件，由原版读取移植版导出的模型，移植版读取原版导出的模型，检查名称、贴图文件名、刚体属性和关节连接。
+
+第三条命令生成包含 PMD、PMX 和附件的混合工程。每个架构分别用 MMD 9.32 和移植版写入 PMM v2，比较时只忽略定长文本首个空字符之后的填充。随后交换两个架构的文件，由移植版加载另一架构的两份 PMM，检查模型来源、稀疏槽位、绘制和计算顺序、关键帧链、相机与附件的父骨骼和固定帧姿态。另存并重新加载后再次检查，最后打开合成的 PMM v1，验证旧槽位释放及骨骼、表情关键帧。这里的 PMX 是合成输入，未验证 PMX 导出。
+
+`enhanced_model_native` 还用原版对照骨骼绑定、IK 链和 Morph 目标表。截断关节记录的用例只在移植版运行，分别检查取消和原槽位重试时的资源释放，验证场景中其他模型的刚体和约束不受影响。
 
 `file_input_native` 另行检查增强模型菜单导出的 PMD、保存失败后的路径与修改标志，以及菜单和拖放打开缺失文件时的差异。损坏文件的保护措施单独验证，避免在原版上触发无效访问。
 

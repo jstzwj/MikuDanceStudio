@@ -580,39 +580,43 @@ void ExerciseMotionAndPose(Fixture& f) {
     CompareVmd(f.directory / L"camera.vmd", f.directory / L"camera-again.vmd");
 }
 
+void CheckCrossLoadedScene(Fixture& f, const std::vector<FrameState>& expected) {
+    CompareFrames(expected, EvaluateFrames(f));
+    auto& app = *f.app;
+    auto* model = app.ModelSlot(0);
+    Check(model && app.ModelSlot(7), "cross-load sparse model slots");
+    if (complexScene)
+        CheckLinkedTracks(app);
+    Check(model->comboSelIndex == 1 && model->comboSelIndex2 == 2 &&
+              app.ModelSlot(7)->comboSelIndex2 == 1,
+          "cross-load independent model orders");
+    const auto key = model->boneKeys[1].next;
+    Check(key && model->boneKeys[key].previous == 1 && model->boneKeys[key].next == 0 &&
+              model->boneKeys[key].frame == 24,
+          "cross-load complete bone key chain");
+    Check(model->boneKeys[key].interpolation[0] == 33 &&
+              model->boneKeys[key].physicsDisabled == 1,
+          "cross-load curve and per-bone physics flag");
+    const int parentSlot = complexScene ? 0 : 7;
+    const int parentBone = complexScene ? 6 : 1;
+    Check(app.CameraKeys()[24].parentModel == parentSlot &&
+              app.CameraKeys()[24].parentBone == parentBone &&
+              app.AccessorySlot(3)->parentModel == parentSlot &&
+              app.AccessorySlot(3)->parentBone == parentBone,
+          "cross-load camera and accessory parents");
+    Check(app.PlaybackPhysicsMode() == (complexScene ? 0 : 2) && app.state.floorVisible == 0 &&
+              app.state.gravityNoise == 17 && app.state.gravityNoiseEnabled == 1,
+          "cross-load physics configuration");
+    Near(app.state.gravityMagnitude, 7.5f, "cross-load gravity");
+}
+
 void ExerciseCrossLoading(Fixture& f) {
     const auto expected = EvaluateFrames(f);
     for (const auto* name : {L"original.pmm", L"original-reloaded.pmm"}) {
         const auto source = referenceDirectory / name;
         Check(std::filesystem::is_regular_file(source), "original oracle PMM exists");
         f.Reload(source.c_str());
-        CompareFrames(expected, EvaluateFrames(f));
-        auto& app = *f.app;
-        auto* model = app.ModelSlot(0);
-        Check(model && app.ModelSlot(7), "cross-load sparse model slots");
-        if (complexScene)
-            CheckLinkedTracks(app);
-        Check(model->comboSelIndex == 1 && model->comboSelIndex2 == 2 &&
-                  app.ModelSlot(7)->comboSelIndex2 == 1,
-              "cross-load independent model orders");
-        const auto key = model->boneKeys[1].next;
-        Check(key && model->boneKeys[key].previous == 1 && model->boneKeys[key].next == 0 &&
-                  model->boneKeys[key].frame == 24,
-              "cross-load complete bone key chain");
-        Check(model->boneKeys[key].interpolation[0] == 33 &&
-                  model->boneKeys[key].physicsDisabled == 1,
-              "cross-load curve and per-bone physics flag");
-        const int parentSlot = complexScene ? 0 : 7;
-        const int parentBone = complexScene ? 6 : 1;
-        Check(app.CameraKeys()[24].parentModel == parentSlot &&
-                  app.CameraKeys()[24].parentBone == parentBone &&
-                  app.AccessorySlot(3)->parentModel == parentSlot &&
-                  app.AccessorySlot(3)->parentBone == parentBone,
-              "cross-load camera and accessory parents");
-        Check(app.PlaybackPhysicsMode() == (complexScene ? 0 : 2) && app.state.floorVisible == 0 &&
-                  app.state.gravityNoise == 17 && app.state.gravityNoiseEnabled == 1,
-              "cross-load physics configuration");
-        Near(app.state.gravityMagnitude, 7.5f, "cross-load gravity");
+        CheckCrossLoadedScene(f, expected);
         const auto output = std::filesystem::path(name).stem().wstring() + L"-port-resaved.pmm";
         SaveProject(f, output.c_str());
     }
@@ -784,21 +788,24 @@ void ExerciseProjectCycles(Fixture& f) {
     }
 }
 
-void ExerciseLegacy(Fixture& f) {
-    const auto modelPath = f.directory / L"legacy.pmd";
-    WriteModel(modelPath);
-    WriteLegacyScene(f.directory / L"legacy.pmm", modelPath);
-    f.Reload(L"legacy.pmm");
-    auto& app = *f.app;
+void CheckLegacyModel(MMDApp& app) {
     auto* model = app.ModelSlot(0);
     Check(model && !app.ModelSlot(7) && !app.ModelSlot(8), "v1 releases old model slots");
     Check(model->boneKeys[1].next == 2 && model->boneKeys[2].frame == 24,
           "v1 bone chain and pool index");
     Near(model->boneKeys[2].position[0], 2.5f, "v1 bone translation");
     Near(model->morphKeys[2].value, .625f, "v1 morph value");
+}
+
+void ExerciseLegacy(Fixture& f) {
+    const auto modelPath = f.directory / L"legacy.pmd";
+    WriteModel(modelPath);
+    WriteLegacyScene(f.directory / L"legacy.pmm", modelPath);
+    f.Reload(L"legacy.pmm");
+    CheckLegacyModel(*f.app);
     SaveProject(f, L"upgraded.pmm");
     f.Reload(L"upgraded.pmm");
-    model = app.ModelSlot(0);
+    auto* model = f.app->ModelSlot(0);
     Check(model && model->boneKeys[1].next == 2, "v1 to v2 preserves bone chain");
     SeekModelFrame(*model, 24, 0);
     Near(model->boneTable[1].trans[0], 2.5f, "v1 to v2 fixed-frame pose");
@@ -895,6 +902,42 @@ void ExerciseLegacyAccessoryParents(Fixture& f) {
         checkPanel(parentSlot);
     }
 }
+
+#ifdef MDS_COMPARE_PROJECTS
+void ExchangeModelProjects(const std::filesystem::path& directory, bool exporting) {
+    complexScene = true;
+    if (exporting) {
+        referenceDirectory = directory;
+        comparisonRoot = directory;
+    }
+    Fixture f(true);
+    Check(f.ready, "initialize model project exchange");
+    SeedAnimatedScene(f);
+    const auto expected = EvaluateFrames(f);
+    if (exporting) {
+        SaveProject(f, L"models.pmm");
+        WriteLegacyScene(directory / L"legacy.pmm", f.directory / L"second.pmd");
+        return;
+    }
+
+    for (const auto* writer : {L"original", L"port"}) {
+        const auto project = directory / L"mixed" / writer / L"models.pmm";
+        f.Reload(project.c_str());
+        CheckCrossLoadedScene(f, expected);
+        const auto* pmx = f.app->ModelSlot(0);
+        const auto* pmd = f.app->ModelSlot(7);
+        Check(pmx->pmxVertices && pmd->rawVertices && pmx->ikChainCount == 1 &&
+                  std::filesystem::equivalent(pmx->path, directory / L"assets/complex.pmx") &&
+                  std::filesystem::equivalent(pmd->path, directory / L"assets/second.pmd"),
+              "load models from the other architecture's project directory");
+        f.Save(L"resaved.pmm");
+        f.Reload(L"resaved.pmm");
+        CheckCrossLoadedScene(f, expected);
+    }
+    f.Reload((directory / L"legacy.pmm").c_str());
+    CheckLegacyModel(*f.app);
+}
+#endif
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -907,6 +950,16 @@ int wmain(int argc, wchar_t** argv) {
     SetWindowsHookExA(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
     try {
 #ifdef MDS_COMPARE_PROJECTS
+        if (argc == 5 && std::wcscmp(argv[1], L"--original") == 0) {
+            const bool exporting = std::wcscmp(argv[3], L"--export-projects") == 0;
+            Check(exporting || std::wcscmp(argv[3], L"--peer-projects") == 0,
+                  "unknown model project exchange mode");
+            if (exporting)
+                original = std::make_unique<OriginalPhysicsModule>(argv[2]);
+            ExchangeModelProjects(std::filesystem::absolute(argv[4]), exporting);
+            Check(dialogs == 0, "no unexpected project exchange dialogs");
+            return 0;
+        }
         if (argc == 4 && std::wcscmp(argv[1], L"--original") == 0) {
             comparisonRoot = std::filesystem::absolute(argv[3]);
             original = std::make_unique<OriginalPhysicsModule>(argv[2]);

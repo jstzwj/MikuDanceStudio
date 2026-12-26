@@ -841,36 +841,28 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     mdl::ModelRecord& model = *modelRecord;
     const bool enData = model.englishUI != 0;
     HWND hwnd = static_cast<HWND>(model.hwnd);
-    char text[256];
     int nullIdx = 0;
-
-    file.ReadBytes(text, 1);
-    float version = 0.0f;
-    file.ReadBytes(&version, 4);
-    if (version != 2.0f) {
-        if (enData)
-            sprintf_s(text, 0x100, "PMX files version is different from 2.0.");
-        else
-            sprintf_s(text, 0x100, kMsgPmxVersionJp);
-        MessageBoxA(hwnd, text, enData ? "open file" : kTitleOpenFailJp, 0);
+    file.Skip(1); // trailing space after the PMX signature
+    if (file.Read<float>() != 2.0f) {
+        MessageBoxA(hwnd, enData ? "PMX files version is different from 2.0." : kMsgPmxVersionJp,
+                    enData ? "open file" : kTitleOpenFailJp, MB_OK);
         return false;
     }
     model.physicsMode = 2;
-    file.ReadBytes(text, 1);
-    file.ReadBytes(&model.pmxTextEncoding, 1);
-    file.ReadBytes(&model.pmxAdditionalUvCount, 1);
-    file.ReadBytes(&model.pmxVertexIndexSize, 1);
-    file.ReadBytes(&model.pmxTextureIndexSize, 1);
-    file.ReadBytes(&model.pmxMaterialIndexSize, 1);
-    file.ReadBytes(&model.pmxBoneIndexSize, 1);
-    file.ReadBytes(&model.pmxMorphIndexSize, 1);
-    file.ReadBytes(&model.pmxRigidIndexSize, 1);
+    file.Skip(1); // global settings size
+    file.Read(model.pmxTextEncoding);
+    file.Read(model.pmxAdditionalUvCount);
+    file.Read(model.pmxVertexIndexSize);
+    file.Read(model.pmxTextureIndexSize);
+    file.Read(model.pmxMaterialIndexSize);
+    file.Read(model.pmxBoneIndexSize);
+    file.Read(model.pmxMorphIndexSize);
+    file.Read(model.pmxRigidIndexSize);
     if (model.pmxTextEncoding != 0) {
-        sprintf_s(text, 0x100,
-                  enData ? "MMD can't read UTF8 encorded PMX.\nPlease exchange it to "
-                           "UTF16."
-                         : kMsgPmxUtf8Jp);
-        MessageBoxA(hwnd, text, enData ? "open file" : kTitleOpenFailJp, 0);
+        MessageBoxA(hwnd,
+                    enData ? "MMD can't read UTF8 encorded PMX.\nPlease exchange it to UTF16."
+                           : kMsgPmxUtf8Jp,
+                    enData ? "open file" : kTitleOpenFailJp, MB_OK);
         return false;
     }
 
@@ -892,13 +884,13 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     readModelText(TextSlot::japaneseComment, model.comment, L"\x60C5\x5831\x306A\x3057");
     readModelText(TextSlot::englishComment, model.commentEn, L"NoInfo");
     if (showLoadMessages) {
-        const int r =
-            MessageBoxW(hwnd,
-                        model.pmxTextBuffers[static_cast<std::size_t>(
-                            enData ? mdl::PmxTextBufferSlot::englishComment
-                                   : mdl::PmxTextBufferSlot::japaneseComment)],
-                        enData ? L"Model Infomation" : L"\x30E2\x30C7\x30EB\x60C5\x5831", 0x40001u);
-        if (r != 1) {
+        const int r = MessageBoxW(hwnd,
+                                  model.pmxTextBuffers[static_cast<std::size_t>(
+                                      enData ? mdl::PmxTextBufferSlot::englishComment
+                                             : mdl::PmxTextBufferSlot::japaneseComment)],
+                                  enData ? L"Model Infomation" : L"\x30E2\x30C7\x30EB\x60C5\x5831",
+                                  MB_TOPMOST | MB_OKCANCEL);
+        if (r != IDOK) {
             return false;
         }
     }

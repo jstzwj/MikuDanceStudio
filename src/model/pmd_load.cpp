@@ -103,6 +103,73 @@ void ReadPmdSkeleton(model_load::ModelFile& file, mdl::ModelRecord& model) {
 
 using model_load::ModelFile;
 
+bool ReadPmdGeometry(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* renderer) {
+    file.Read(model.vertexCount);
+    const auto vertCount = model.vertexCount;
+    if (vertCount) {
+        constexpr auto vertexBytes = offsetof(mdl::PmdVertex, edgeDisabled) + 1;
+        file.Require(vertCount, vertexBytes);
+        if (!model_load::CreateVertexBuffers(model, renderer->device, 0))
+            return false;
+        model.rawVertices = AllocateArray<mdl::PmdVertex>(vertCount);
+        auto* recs = model.rawVertices;
+        for (std::uint32_t i = 0; i < vertCount; ++i)
+            file.ReadBytes(&recs[i], vertexBytes);
+
+        mdl::SkinnedVertexBase* mainVertices = nullptr;
+        if (SUCCEEDED(model.vertexBuffer->Lock(0, sizeof(*mainVertices) * vertCount,
+                                               reinterpret_cast<void**>(&mainVertices), 0))) {
+            for (std::uint32_t i = 0; i < vertCount; ++i)
+                std::memcpy(&mainVertices[i], &recs[i], sizeof(*mainVertices));
+            model.vertexBuffer->Unlock();
+        }
+        mdl::EdgeVertex* edgeVertices = nullptr;
+        if (SUCCEEDED(model.vertexBuffer2->Lock(0, sizeof(*edgeVertices) * vertCount,
+                                                reinterpret_cast<void**>(&edgeVertices), 0))) {
+            for (std::uint32_t i = 0; i < vertCount; ++i) {
+                std::memcpy(edgeVertices[i].position, recs[i].position,
+                            sizeof(edgeVertices[i].position));
+                edgeVertices[i].diffuse = 0xFF000000u;
+            }
+            model.vertexBuffer2->Unlock();
+        }
+    }
+
+    return model_load::ReadIndices(file, model, renderer->device, 2);
+}
+
+void ReadPmdMaterials(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* renderer) {
+    auto remaining = model.indexCount;
+    file.Read(model.materialCount);
+    const std::uint32_t matCount = model.materialCount;
+    file.Require(matCount, 70);
+    if (matCount != 0) {
+        mdl::ModelMaterialRecord*& materials = model.materials;
+        materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
+        for (std::uint32_t i = 0; i < matCount; ++i) {
+            mdl::ModelMaterialRecord& mat = materials[i];
+            model_load::ReadMaterialColors(file, mat, model_load::MaterialFormat::pmd);
+            file.Read(mat.toonReference);
+            std::uint8_t sphereFlag = 0;
+            file.Read(sphereFlag);
+            mat.doubleSided = sphereFlag ? 1 : 0;
+            model_load::ReadMaterialFaces(file, mat, remaining);
+            char texture[21]{};
+            file.ReadBytes(texture, 20);
+            if (!texture[0])
+                continue;
+
+            char* sphere = strchr(texture, '*');
+            if (sphere)
+                *sphere++ = '\0';
+            LoadMaterialTexture(renderer, model.modelDirectory, texture, mat.texturePath);
+            if (sphere &&
+                !LoadMaterialTexture(renderer, model.modelDirectory, sphere, mat.spherePath))
+                mat.spherePath[0] = L'\0';
+        }
+    }
+}
+
 template <std::size_t N> void ReadPmdName(ModelFile& file, char (&name)[N]) {
     file.Read(name);
     name[N - 1] = 0;
@@ -282,133 +349,60 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
                   PhysicsScene* physicsScene, PathResolutionWorkspace& paths) try {
     const bool enData = englishUI != 0;
     mdl::ModelRecord& model = *modelRecord;
-    char text[256];
-
     model.hwnd = hwnd;
     model.scenePtr = physicsScene;
     model.englishUI = englishUI;
-
     ResolveUserFilePath(paths, path);
-    wcscpy_s(model.path, 0x100, paths.resolvedPath);
+    wcscpy_s(model.path, paths.resolvedPath);
 
-    int fh = -1;
-    errno_t err = _wsopen_s(&fh, model.path, _O_BINARY, _SH_DENYNO, _S_IREAD);
-    if (err != 0) {
+    int handle = -1;
+    const auto error = _wsopen_s(&handle, model.path, _O_BINARY, _SH_DENYNO, _S_IREAD);
+    if (error) {
         if (showLoadMessages) {
-            if (enData)
-                sprintf_s(text, 0x100,
-                          "Cannot open file:%d\n"
-                          "\n"
-                          "If Japanese font is included in the filename"
+            char message[256];
+            if (enData) {
+                sprintf_s(message,
+                          "Cannot open file:%d\n\nIf Japanese font is included in the filename"
                           "(*.pmd),please rewrite it in English font.",
-                          err),
-                    MessageBoxA(hwnd, text, "open file", 0);
-            else
-                sprintf_s(text, 0x100, "%s:%d", kMsgOpenFailJp, err),
-                    MessageBoxA(hwnd, text, kTitleOpenFailJp, 0);
+                          error);
+            } else {
+                sprintf_s(message, "%s:%d", kMsgOpenFailJp, error);
+            }
+            MessageBoxA(hwnd, message, enData ? "open file" : kTitleOpenFailJp, MB_OK);
         }
         return false;
     }
-    model_load::ModelFile file(fh);
-    wcscpy_s(model.modelDirectory, 0x100, model.path);
-    {
-        wchar_t* p = model.modelDirectory;
-        while (*p)
-            ++p;
-        if (*p != L'\\')
-            do {
-                --p;
-            } while (p != model.modelDirectory && *p != L'\\');
-        p[1] = L'\0';
-        SetCurrentDirectoryW(model.modelDirectory);
-    }
+    ModelFile file(handle);
+    wcscpy_s(model.modelDirectory, model.path);
+    auto* separator = std::wcsrchr(model.modelDirectory, L'\\');
+    if (separator)
+        separator[1] = L'\0';
+    else
+        model.modelDirectory[0] = L'\0';
+    SetCurrentDirectoryW(model.modelDirectory);
 
-    file.ReadBytes(text, 3);
-    if (text[0] != 'P' || text[1] != 'm' || text[2] != 'd') {
-        if (text[0] == 'P' && text[1] == 'M' && text[2] == 'X')
-            return LoadPMX(modelRecord, renderer, showLoadMessages, file.Release());
+    char signature[3];
+    file.Read(signature);
+    if (!std::memcmp(signature, "PMX", sizeof signature))
+        return LoadPMX(modelRecord, renderer, showLoadMessages, file.Release());
+    if (std::memcmp(signature, "Pmd", sizeof signature)) {
         file.Close();
-        if (enData) {
-            sprintf_s(text, 0x100, "This file is not for Ploygon Movie Maker !!");
-            MessageBoxA(hwnd, text, "open file", 0);
-        } else {
-            sprintf_s(text, 0x100, "%s", kMsgNotPmdJp);
-            MessageBoxA(hwnd, text, kTitleOpenFailJp, 0);
-        }
+        MessageBoxA(hwnd, enData ? "This file is not for Ploygon Movie Maker !!" : kMsgNotPmdJp,
+                    enData ? "open file" : kTitleOpenFailJp, MB_OK);
         return false;
     }
-    file.ReadBytes(text, 4);
+    file.Skip(sizeof(float)); // PMD version
     file.ReadBytes(model.name, mdl::kPmdModelNameBytes);
     file.Read(model.comment);
     model.comment[sizeof model.comment - 1] = 0;
     if (!enData && showLoadMessages &&
-        MessageBoxA(hwnd, model.comment, kTitleModelInfoJp, 0x40001u) != IDOK) {
+        MessageBoxA(hwnd, model.comment, kTitleModelInfoJp, MB_TOPMOST | MB_OKCANCEL) != IDOK) {
         return false;
     }
 
-    file.Read(model.vertexCount);
-    const auto vertCount = model.vertexCount;
-    if (vertCount) {
-        constexpr auto vertexBytes = offsetof(mdl::PmdVertex, edgeDisabled) + 1;
-        file.Require(vertCount, vertexBytes);
-        if (!model_load::CreateVertexBuffers(model, renderer->device, 0))
-            return false;
-        model.rawVertices = AllocateArray<mdl::PmdVertex>(vertCount);
-        auto* recs = model.rawVertices;
-        for (std::uint32_t i = 0; i < vertCount; ++i)
-            file.ReadBytes(&recs[i], vertexBytes);
-
-        mdl::SkinnedVertexBase* mainVertices = nullptr;
-        if (SUCCEEDED(model.vertexBuffer->Lock(0, sizeof(*mainVertices) * vertCount,
-                                               reinterpret_cast<void**>(&mainVertices), 0))) {
-            for (std::uint32_t i = 0; i < vertCount; ++i)
-                std::memcpy(&mainVertices[i], &recs[i], sizeof(*mainVertices));
-            model.vertexBuffer->Unlock();
-        }
-        mdl::EdgeVertex* edgeVertices = nullptr;
-        if (SUCCEEDED(model.vertexBuffer2->Lock(0, sizeof(*edgeVertices) * vertCount,
-                                                reinterpret_cast<void**>(&edgeVertices), 0))) {
-            for (std::uint32_t i = 0; i < vertCount; ++i) {
-                std::memcpy(edgeVertices[i].position, recs[i].position,
-                            sizeof(edgeVertices[i].position));
-                edgeVertices[i].diffuse = 0xFF000000u;
-            }
-            model.vertexBuffer2->Unlock();
-        }
-    }
-
-    if (!model_load::ReadIndices(file, model, renderer->device, 2))
+    if (!ReadPmdGeometry(file, model, renderer))
         return false;
-    auto remaining = model.indexCount;
-    file.Read(model.materialCount);
-    const std::uint32_t matCount = model.materialCount;
-    file.Require(matCount, 70);
-    if (matCount != 0) {
-        mdl::ModelMaterialRecord*& materials = model.materials;
-        materials = AllocateArray<mdl::ModelMaterialRecord>(matCount);
-        for (std::uint32_t i = 0; i < matCount; ++i) {
-            mdl::ModelMaterialRecord& mat = materials[i];
-            model_load::ReadMaterialColors(file, mat, model_load::MaterialFormat::pmd);
-            file.Read(mat.toonReference);
-            std::uint8_t sphereFlag = 0;
-            file.ReadBytes(&sphereFlag, 1);
-            mat.doubleSided = sphereFlag ? 1 : 0;
-            model_load::ReadMaterialFaces(file, mat, remaining);
-            char texture[21]{};
-            file.ReadBytes(texture, 20);
-            if (!texture[0])
-                continue;
-
-            char* sphere = strchr(texture, '*');
-            if (sphere)
-                *sphere++ = '\0';
-            LoadMaterialTexture(renderer, model.modelDirectory, texture, mat.texturePath);
-            if (sphere &&
-                !LoadMaterialTexture(renderer, model.modelDirectory, sphere, mat.spherePath))
-                mat.spherePath[0] = L'\0';
-        }
-    }
-
+    ReadPmdMaterials(file, model, renderer);
     ReadPmdSkeleton(file, model);
     ReadPmdMorphs(file, model);
     ReadPmdDisplay(file, model);

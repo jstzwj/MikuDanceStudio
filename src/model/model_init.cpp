@@ -1,12 +1,3 @@
-// ===========================================================================
-// VA 0x004A8DC0 - ModelInitDefaults  (original: sub_4A8DC0, 1117 bytes)
-// VA 0x004A89B0 - ModelInitMorphSlots (original: sub_4A89B0, 522 bytes)
-// ===========================================================================
-// Default-state initializer of the freshly allocated 0x4CCF4 model block
-// (called from 0x460430 add-model, 0x450000 and 0x458F80 scene load).
-// Initial values recovered from the x64 constructor and tracking reset.
-// Runtime members keep tracking state separate from model-owned resources.
-// =========================================================================//
 #include <cstdint>
 #include <cstring>
 
@@ -15,7 +6,7 @@
 
 namespace mikudancestudio {
 
-void ModelInitDefaults(mdl::ModelRecord* record) { // 0x4A8DC0
+void ModelInitDefaults(mdl::ModelRecord* record) {
     mdl::ModelRecord& model = *record;
     model.physicsMode = 0;
     for (auto& text : model.pmxTextBuffers)
@@ -82,7 +73,7 @@ void ModelInitDefaults(mdl::ModelRecord* record) { // 0x4A8DC0
     model.jointTable = nullptr;
     model.indexBuffer = nullptr;
     model.shadowEnabled = 1;
-    model.currentMaterial = 0xFFFFFFFFu;
+    model.currentMaterial = UINT32_MAX;
     model.displayKeyframesPresent = 0;
     model.boneCount = 0;
     model.morphCount = 0;
@@ -108,7 +99,7 @@ void ModelInitDefaults(mdl::ModelRecord* record) { // 0x4A8DC0
         quaternion[3] = 1.0f;
     }
 
-    ModelInitMorphSlots(record); // 0x4A89B0
+    ModelInitMorphSlots(record);
 
     model.poseTraceRecording = 0;
     model.skeletonCalibration.legLength = -1.0f;
@@ -119,9 +110,7 @@ void ModelInitDefaults(mdl::ModelRecord* record) { // 0x4A8DC0
     model.poseTraceSampleCount = 0;
 }
 
-void ModelInitMorphSlots(mdl::ModelRecord* model) { // 0x4A89B0
-    // Thirty samples for each of the twenty-three sensor joints.
-    // Missing samples use the original y = -999 sentinel.
+void ModelInitMorphSlots(mdl::ModelRecord* model) {
     for (auto& joint : model->skeletonHistory.joints) {
         for (auto& sample : joint.samples) {
             sample[0] = 0.0f;
@@ -136,4 +125,4 @@ void ModelInitMorphSlots(mdl::ModelRecord* model) { // 0x4A89B0
     model->skeletonCalibration.legIkXOffset = 1.0f;
 }
 
-} // namespace mikudancestudio
+}

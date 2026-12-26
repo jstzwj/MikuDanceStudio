@@ -13,8 +13,12 @@ def native_command(build, config, arch, test="motion_file_native"):
         raise RuntimeError(f"{build} needs {test} and its original MMD executable")
     # CTest supplies the fixed-address launcher for the 32-bit reference.
     command = tests[0]["command"]
+    if test == "project_roundtrip_native":
+        if Path(command[1]).name != "compare_project_saves.py":
+            raise RuntimeError("unexpected project comparison command")
+        command = command[2:]
     runner = next(Path(arg) for arg in command[:command.index("--original")]
-                  if Path(arg).stem.endswith("_reference_test"))
+                  if Path(arg).stem.endswith(("_reference_test", "scene_roundtrip_test")))
     with runner.open("rb") as image:
         image.seek(0x3C)
         image.seek(int.from_bytes(image.read(4), "little"))
