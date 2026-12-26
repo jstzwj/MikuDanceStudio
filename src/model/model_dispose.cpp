@@ -56,7 +56,7 @@ template <typename T> inline void ReleaseCom(T*& object) {
 // walked Bullet's private vectors and virtual-table slots; those layouts do
 // not survive the x64 ABI and left freed bodies in the world.
 void ReleasePhysConstraint(PhysicsScene* physics, int constraintId) {
-    if (physics == nullptr || physics->world == nullptr)
+    if (constraintId < 0 || physics == nullptr || physics->world == nullptr)
         return;
     btDiscreteDynamicsWorld* const world = physics->world;
     for (int i = world->getNumConstraints() - 1; i >= 0; --i) {

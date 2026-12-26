@@ -25,7 +25,7 @@
 #include "model_geometry.hpp"
 #include "model_skeleton.hpp"
 #include "model_load_storage.hpp"
-#include "model_physics.hpp"
+#include "model_physics_load.hpp"
 #include "material_texture.hpp"
 
 namespace mikudancestudio {
@@ -101,6 +101,180 @@ void ReadPmdSkeleton(model_load::ModelFile& file, mdl::ModelRecord& model) {
     model_load::FinishSkeleton(model);
 }
 
+using model_load::ModelFile;
+
+template <std::size_t N> void ReadPmdName(ModelFile& file, char (&name)[N]) {
+    file.Read(name);
+    name[N - 1] = 0;
+}
+
+void ReadPmdMorphs(ModelFile& file, mdl::ModelRecord& model) {
+    model.morphCount = file.Read<std::uint16_t>();
+    if (!model.morphCount)
+        return;
+    file.Require(model.morphCount, 25);
+    model_load::AllocateMorphs(model);
+    for (std::uint32_t i = 0; i < model.morphCount; ++i) {
+        auto& morph = model.morphs[i];
+        ReadPmdName(file, morph.name);
+        file.Read(morph.offsetCount);
+        file.Read(morph.panel);
+        file.Require(morph.offsetCount, 16);
+        morph.vertexEntries = AllocateArray<mdl::PmdVertexMorphEntry>(morph.offsetCount);
+        for (int k = 0; k < morph.offsetCount; ++k) {
+            auto& entry = morph.vertexEntries[k];
+            file.Read(entry.vertexIndex);
+            file.Read(entry.offset);
+            if (entry.vertexIndex >= (i == 0 ? model.vertexCount : model.morph0Count))
+                throw model_load::InvalidModel{};
+            if (i)
+                entry.vertexIndex = model.morph0Table[entry.vertexIndex].vertexIndex;
+        }
+        if (i == 0) {
+            model.morph0Count = morph.offsetCount;
+            model.morph0Table = AllocateArray<mdl::PmdVertexMorphEntry>(model.morph0Count);
+            std::copy_n(morph.vertexEntries, model.morph0Count, model.morph0Table);
+        }
+    }
+}
+
+void ReadPmdDisplay(ModelFile& file, mdl::ModelRecord& model) {
+    file.Read(model.facialFrameCount);
+    if (model.facialFrameCount) {
+        model.displayFrames = AllocateArray<mdl::FrameGroup>(model.facialFrameCount);
+        for (unsigned i = 0; i < model.facialFrameCount; ++i) {
+            auto& row = model.displayFrames[i];
+            file.Read(row.targetIndex);
+            if (row.targetIndex >= model.morphCount)
+                throw model_load::InvalidModel{};
+            row.groupIndex = 1;
+            strcpy_s(row.name, model.morphs[row.targetIndex].name);
+        }
+    }
+    const unsigned firstGroup = model.facialFrameCount ? 3 : 2;
+    const unsigned count = firstGroup + file.Read<std::uint8_t>();
+    if (count > UINT8_MAX)
+        throw model_load::InvalidModel{};
+    model.groupCount = static_cast<std::uint8_t>(count);
+    auto* groups = model.displayGroups = AllocateArray<mdl::DisplayGroup>(count);
+    strcpy_s(groups[0].name, model.boneTable[0].name);
+    strcpy_s(groups[1].name, kLblDispIkOpJp);
+    strcpy_s(groups[0].nameEn, model.boneTable[0].nameEn);
+    strcpy_s(groups[1].nameEn, "Disp/IK/OP");
+    if (model.facialFrameCount) {
+        strcpy_s(groups[2].name, kLblFacialJp);
+        strcpy_s(groups[2].nameEn, "Facial");
+    }
+    for (unsigned i = firstGroup; i < count; ++i)
+        ReadPmdName(file, groups[i].name);
+    file.Read(model.displayBoneCount);
+    file.Require(model.displayBoneCount, 3);
+    model.displayBones =
+        AllocateArray<mdl::FrameGroup>(model.displayBoneCount ? model.displayBoneCount : 1);
+    for (std::uint32_t i = 0; i < model.displayBoneCount; ++i) {
+        auto& row = model.displayBones[i];
+        file.Read(row.targetIndex);
+        row.groupIndex = static_cast<std::uint16_t>(file.Read<std::uint8_t>() + firstGroup - 1);
+        if (row.targetIndex >= model.boneCount || row.groupIndex >= count)
+            throw model_load::InvalidModel{};
+        strcpy_s(row.name, model.boneTable[row.targetIndex].name);
+    }
+}
+
+bool ReadPmdEnglish(ModelFile& file, mdl::ModelRecord& model, std::uint8_t showLoadMessages) {
+    const HWND hwnd = static_cast<HWND>(model.hwnd);
+    std::uint8_t hasEnglish = 0;
+    file.ReadOptional(hasEnglish);
+    const unsigned firstGroup = model.facialFrameCount ? 3 : 2;
+    if (!hasEnglish) {
+        if ((showLoadMessages & model.englishUI) != 0)
+            MessageBoxA(hwnd,
+                        "For this model, there is no English data.\n"
+                        "\n"
+                        "The model name is expressed in Japanese.\n"
+                        "If Japanese Font is not installed in your PC, "
+                        "the name display will become abnormal.",
+                        "warning!", 0);
+
+        strcpy_s(model.nameEn, model.name);
+        strcpy_s(model.commentEn, model.comment);
+        for (std::uint32_t i = 0; i < model.boneCount; ++i)
+            strcpy_s(model.boneTable[i].nameEn, model.boneTable[i].name);
+        for (std::uint32_t i = 0; i < model.morphCount; ++i)
+            strcpy_s(model.morphs[i].nameEn, model.morphs[i].name);
+        for (unsigned i = firstGroup; i < model.groupCount; ++i)
+            strcpy_s(model.displayGroups[i].nameEn, model.displayGroups[i].name);
+    } else {
+        file.ReadBytes(model.nameEn, mdl::kPmdModelNameBytes);
+        model.nameEn[mdl::kPmdModelNameBytes - 1] = 0;
+        ReadPmdName(file, model.commentEn);
+        if (model.englishUI && showLoadMessages &&
+            MessageBoxA(hwnd, model.commentEn, "model infomation", MB_TOPMOST | MB_OKCANCEL) !=
+                IDOK)
+            return false;
+        for (std::uint32_t i = 0; i < model.boneCount; ++i)
+            ReadPmdName(file, model.boneTable[i].nameEn);
+        for (std::uint32_t i = 1; i < model.morphCount; ++i)
+            ReadPmdName(file, model.morphs[i].nameEn);
+        for (unsigned i = firstGroup; i < model.groupCount; ++i)
+            ReadPmdName(file, model.displayGroups[i].nameEn);
+    }
+    for (unsigned i = 0; i < model.facialFrameCount; ++i) {
+        auto& row = model.displayFrames[i];
+        strcpy_s(row.nameEn, model.morphs[row.targetIndex].nameEn);
+    }
+    for (std::uint32_t i = 0; i < model.displayBoneCount; ++i) {
+        auto& row = model.displayBones[i];
+        strcpy_s(row.nameEn, model.boneTable[row.targetIndex].nameEn);
+    }
+    return true;
+}
+
+void ReadPmdToon(ModelFile& file, mdl::ModelRecord& model, D3DRenderer* renderer) {
+    for (int i = 0; i < 10; ++i) {
+        auto& name = model.pmdToonFileNames[i];
+        if (file.AtEnd()) {
+            strcpy_s(name, kSharedToonNames[i]);
+            continue;
+        }
+        file.Read(name);
+        name[sizeof(name) - 1] = '\0';
+        if (SharedToonSlot(name))
+            continue;
+        wchar_t converted[256]{};
+        wchar_t path[384];
+        ConvertAnsiToWide(renderer, name, converted, 256);
+        if (!LoadMaterialTexture(renderer, model.modelDirectory, converted, path))
+            strcpy_s(name, "toon10.bmp");
+    }
+}
+
+void ReadPmdPhysics(ModelFile& file, mdl::ModelRecord& model, const wchar_t* path) {
+    file.ReadOptional(model.rigidCount);
+    file.Require(model.rigidCount, 83);
+    model_load::BeginRigidBodies(model);
+    for (std::uint32_t i = 0; i < model.rigidCount; ++i) {
+        auto& rigid = model.rigidTable[i];
+        ReadPmdName(file, rigid.name);
+        rigid.boneIndex = file.Read<std::int16_t>();
+        LogPmdRigid(path, i, rigid.boneIndex, model.boneCount, model.boneTable);
+        model_load::ReadRigidBody(file, model, rigid, model_load::RigidSpace::bone);
+    }
+    if (model.rigidCount)
+        file.Read(model.jointCount);
+    else
+        file.ReadOptional(model.jointCount);
+    file.Require(model.jointCount, 124);
+    model_load::AllocateJoints(model);
+    for (std::uint32_t i = 0; i < model.jointCount; ++i) {
+        auto& joint = model.jointTable[i];
+        ReadPmdName(file, joint.name);
+        file.Read(joint.rigidA);
+        file.Read(joint.rigidB);
+        model_load::ReadJoint(file, model, joint);
+    }
+}
+
 } // namespace
 
 bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
@@ -168,6 +342,7 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     file.ReadBytes(text, 4);
     file.ReadBytes(model.name, mdl::kPmdModelNameBytes);
     file.Read(model.comment);
+    model.comment[sizeof model.comment - 1] = 0;
     if (!enData && showLoadMessages &&
         MessageBoxA(hwnd, model.comment, kTitleModelInfoJp, 0x40001u) != IDOK) {
         return false;
@@ -237,223 +412,12 @@ bool ModelLoadPMD(mdl::ModelRecord* modelRecord, HWND hwnd, const wchar_t* path,
     }
 
     ReadPmdSkeleton(file, model);
-    auto* bones = model.boneTable;
-    const auto boneCount = model.boneCount;
-    file.ReadBytes(&model.morphCount, 2);
-    const std::uint32_t morphCount = model.morphCount;
-    if (morphCount > 0) {
-        model_load::AllocateMorphs(model);
-        auto* morphs = model.morphs;
-        for (std::uint32_t i = 0; i < morphCount; ++i) {
-            mdl::MorphRecord& morph = morphs[i];
-            file.Read(morph.name);
-            file.Read(morph.offsetCount);
-            file.Read(morph.panel);
-            const std::uint32_t n = morph.offsetCount;
-            morph.vertexEntries = AllocateArray<mdl::PmdVertexMorphEntry>(n);
-            for (std::uint32_t k = 0; k < n; ++k) {
-                file.ReadBytes(&morph.vertexEntries[k].vertexIndex, 4);
-                file.ReadBytes(morph.vertexEntries[k].offset, 12);
-            }
-        }
-    }
-    {
-        mdl::MorphRecord* morphs = model.morphs;
-        if (morphs != nullptr) {
-            const std::uint32_t n = morphs[0].offsetCount;
-            model.morph0Count = n;
-            model.morph0Table = AllocateArray<mdl::PmdVertexMorphEntry>(n);
-            std::memcpy(model.morph0Table, morphs[0].vertexEntries,
-                        sizeof(mdl::PmdVertexMorphEntry) * n);
-            for (std::uint32_t i = 1; i < morphCount; ++i) {
-                mdl::MorphRecord& morph = morphs[i];
-                for (std::uint32_t k = 0; k < static_cast<std::uint32_t>(morph.offsetCount); ++k) {
-                    mdl::PmdVertexMorphEntry& entry = morph.vertexEntries[k];
-                    entry.vertexIndex = model.morph0Table[entry.vertexIndex].vertexIndex;
-                }
-            }
-        }
-    }
-
-    file.Read(model.facialFrameCount);
-    if (model.facialFrameCount != 0) {
-        model.displayFrames = AllocateArray<mdl::FrameGroup>(model.facialFrameCount);
-        for (std::uint8_t i = 0; i < model.facialFrameCount; ++i) {
-            mdl::FrameGroup& frame = model.displayFrames[i];
-            file.Read(frame.targetIndex);
-            frame.groupIndex = 1;
-            strcpy_s(frame.name, sizeof(frame.name), model.morphs[frame.targetIndex].name);
-        }
-    }
-    file.Read(model.groupCount);
-    model.groupCount += 2;
-    if (model.facialFrameCount != 0)
-        ++model.groupCount;
-    const std::uint8_t grpCount = model.groupCount;
-    mdl::DisplayGroup*& groups = model.displayGroups;
-    groups = AllocateArray<mdl::DisplayGroup>(grpCount ? grpCount : 1);
-    strcpy_s(groups[0].name, sizeof(groups[0].name), bones[0].name);
-    strcpy_s(groups[1].name, sizeof(groups[1].name), kLblDispIkOpJp);
-    strcpy_s(groups[0].nameEn, sizeof(groups[0].nameEn), bones[0].nameEn);
-    strcpy_s(groups[1].nameEn, sizeof(groups[1].nameEn), "Disp/IK/OP");
-    if (model.facialFrameCount != 0) {
-        strcpy_s(groups[2].name, sizeof(groups[2].name), kLblFacialJp);
-        strcpy_s(groups[2].nameEn, sizeof(groups[2].nameEn), "Facial");
-        for (std::uint8_t i = 3; i < grpCount; ++i)
-            file.Read(groups[i].name);
-    } else {
-        for (std::uint8_t i = 2; i < grpCount; ++i)
-            file.Read(groups[i].name);
-    }
-
-    file.Read(model.displayBoneCount);
-    const std::uint32_t rbGroupCount = model.displayBoneCount;
-    mdl::FrameGroup*& displayBones = model.displayBones;
-    displayBones = AllocateArray<mdl::FrameGroup>(rbGroupCount ? rbGroupCount : 1);
-    for (std::uint32_t i = 0; i < rbGroupCount; ++i) {
-        mdl::FrameGroup& rb = displayBones[i];
-        file.Read(rb.targetIndex);
-        file.ReadBytes(&rb.groupIndex, 1);
-        ++rb.groupIndex;
-        if (model.facialFrameCount != 0)
-            ++rb.groupIndex;
-        strcpy_s(rb.name, sizeof(rb.name), bones[rb.targetIndex].name);
-    }
-
-    std::int8_t hasEn = 0;
-    const bool hasExtension = file.ReadOptional(hasEn);
-    if (hasEn == 0) {
-        if ((showLoadMessages & model.englishUI) != 0)
-            MessageBoxA(hwnd,
-                        "For this model, there is no English data.\n"
-                        "\n"
-                        "The model name is expressed in Japanese.\n"
-                        "If Japanese Font is not installed in your PC, "
-                        "the name display will become abnormal.",
-                        "warning!", 0);
-        strcpy_s(model.nameEn, 0x32, model.name);
-        strcpy_s(model.commentEn, sizeof(model.commentEn), model.comment);
-        for (std::uint32_t i = 0; i < boneCount; ++i)
-            strcpy_s(bones[i].nameEn, 0x14, bones[i].name);
-        mdl::MorphRecord* morphs = model.morphs;
-        for (std::uint32_t i = 0; i < morphCount; ++i)
-            strcpy_s(morphs[i].nameEn, sizeof(morphs[i].nameEn), morphs[i].name);
-        if (model.facialFrameCount != 0)
-            for (std::uint8_t i = 3; i < grpCount; ++i)
-                strcpy_s(groups[i].nameEn, sizeof(groups[i].nameEn), groups[i].name);
-        else
-            for (std::uint8_t i = 2; i < grpCount; ++i)
-                strcpy_s(groups[i].nameEn, sizeof(groups[i].nameEn), groups[i].name);
-    } else {
-        file.ReadBytes(model.nameEn, mdl::kPmdModelNameBytes);
-        model.nameEn[19] = 0;
-        file.Read(model.commentEn);
-        model.commentEn[255] = 0;
-        if (model.englishUI != 0 && showLoadMessages &&
-            MessageBoxA(hwnd, model.commentEn, "model infomation", 0x40001u) != IDOK) {
-            return false;
-        }
-        for (std::uint32_t i = 0; i < boneCount; ++i) {
-            file.ReadBytes(&bones[i].nameEn[0], 0x14);
-            bones[i].nameEn[19] = 0;
-        }
-        mdl::MorphRecord* morphs = model.morphs;
-        for (std::uint32_t i = 1; i < morphCount; ++i) {
-            file.Read(morphs[i].nameEn);
-            morphs[i].nameEn[sizeof(morphs[i].nameEn) - 1] = 0;
-        }
-        if (model.facialFrameCount != 0)
-            for (std::uint8_t i = 3; i < grpCount; ++i) {
-                file.Read(groups[i].nameEn);
-                groups[i].nameEn[sizeof(groups[i].nameEn) - 1] = 0;
-            }
-        else
-            for (std::uint8_t i = 2; i < grpCount; ++i) {
-                file.Read(groups[i].nameEn);
-                groups[i].nameEn[sizeof(groups[i].nameEn) - 1] = 0;
-            }
-    }
-    for (std::uint8_t i = 0; i < model.facialFrameCount; ++i) {
-        mdl::FrameGroup& frame = model.displayFrames[i];
-        strcpy_s(frame.nameEn, sizeof(frame.nameEn), model.morphs[frame.targetIndex].nameEn);
-    }
-    for (std::uint32_t i = 0; i < rbGroupCount; ++i)
-        strcpy_s(displayBones[i].nameEn, sizeof(displayBones[i].nameEn),
-                 bones[displayBones[i].targetIndex].nameEn);
-
-    for (int i = 0; i < 10; ++i) {
-        auto& name = model.pmdToonFileNames[i];
-        if (!hasExtension || file.AtEnd()) {
-            strcpy_s(name, kSharedToonNames[i]);
-            continue;
-        }
-        file.Read(name);
-        name[sizeof(name) - 1] = '\0';
-        if (SharedToonSlot(name))
-            continue;
-        wchar_t converted[256]{};
-        wchar_t path[384];
-        ConvertAnsiToWide(renderer, name, converted, 256);
-        if (!LoadMaterialTexture(renderer, model.modelDirectory, converted, path))
-            strcpy_s(name, "toon10.bmp");
-    }
-
-    file.ReadOptional(model.rigidCount);
-    const std::uint32_t rigidCount = model.rigidCount;
-    {
-        PhysicsScene* physScene = model.scenePtr;
-        SetPhysicsMode(modelRecord, 0, nullptr, 0);
-        SetPhysicsMode(modelRecord, 1, nullptr, 0);
-        model.rigidTable = AllocateArray<mdl::RigidRecord>(rigidCount ? rigidCount : 1);
-        auto* rigids = model.rigidTable;
-        for (std::uint32_t i = 0; i < rigidCount; ++i) {
-            mdl::RigidRecord& rigid = rigids[i];
-            file.Read(rigid.name);
-            std::int16_t boneIndex = -1;
-            file.Read(boneIndex);
-            rigid.boneIndex = boneIndex;
-            file.Read(rigid.group);
-            file.Read(rigid.noCollapse);
-            file.Read(rigid.shape);
-            file.Read(rigid.size);
-            file.Read(rigid.position);
-            file.Read(rigid.rotation);
-            file.Read(rigid.mass);
-            file.Read(rigid.linearDamping);
-            file.Read(rigid.angularDamping);
-            file.Read(rigid.restitution);
-            file.Read(rigid.friction);
-            file.Read(rigid.mode);
-            rigid.kinematicFlag = rigid.mode == 2 ? 1 : 0;
-            rigid.staticFlag = rigid.mode == 0 ? 1 : 0;
-
-            LogPmdRigid(path, i, rigid.boneIndex, boneCount, bones);
-            CreateModelRigidBody(physScene, rigid,
-                                 bones[rigid.boneIndex < 0 ? 0 : rigid.boneIndex]);
-        }
-        if (rigidCount)
-            file.Read(model.jointCount);
-        else
-            file.ReadOptional(model.jointCount);
-        const std::uint32_t jointCount = model.jointCount;
-        model.jointTable = AllocateArray<mdl::JointRecord>(jointCount ? jointCount : 1);
-        auto* joints = model.jointTable;
-        for (std::uint32_t i = 0; i < jointCount; ++i) {
-            mdl::JointRecord& joint = joints[i];
-            file.Read(joint.name);
-            file.Read(joint.rigidA);
-            file.Read(joint.rigidB);
-            file.Read(joint.position);
-            file.Read(joint.rotation);
-            file.ReadBytes(&joint.limits[3], 3 * sizeof(float));
-            file.ReadBytes(&joint.limits[0], 3 * sizeof(float));
-            file.ReadBytes(&joint.limits[9], 3 * sizeof(float));
-            file.ReadBytes(&joint.limits[6], 3 * sizeof(float));
-            file.Read(joint.springs);
-            CreatePhysJoint(physScene, model, joint);
-        }
-    }
-
+    ReadPmdMorphs(file, model);
+    ReadPmdDisplay(file, model);
+    if (!ReadPmdEnglish(file, model, showLoadMessages))
+        return false;
+    ReadPmdToon(file, model, renderer);
+    ReadPmdPhysics(file, model, path);
     file.Close();
     model_load::InitializeAnimation(model);
     model.loadComplete = 1;

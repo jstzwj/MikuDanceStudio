@@ -555,6 +555,51 @@ void TestPhysicsCommit(Editors& editors) {
     invalid.Close(IDCANCEL);
 }
 
+void CompareMorphsAndDisplay(const mdl::ModelRecord& model, const mdl::ModelRecord& native) {
+    Check(model.morphCount == native.morphCount && model.morph0Count == native.morph0Count &&
+              model.boneMorphCount == native.boneMorphCount,
+          "morph table sizes");
+    for (unsigned i = 0; i < model.morph0Count; ++i) {
+        const auto& a = model.morph0Table[i];
+        const auto& b = native.morph0Table[i];
+        Check(a.vertexIndex == b.vertexIndex && !std::memcmp(a.offset, b.offset, sizeof a.offset),
+              "vertex morph base");
+    }
+    for (int i = 0; i < model.boneMorphCount; ++i)
+        Check(model.boneMorphTable[i].boneIndex == native.boneMorphTable[i].boneIndex,
+              "bone morph target order");
+    for (unsigned i = 0; i < model.morphCount; ++i) {
+        const auto& a = model.morphs[i];
+        const auto& b = native.morphs[i];
+        Check(a.offsetCount == b.offsetCount && a.boneCount == b.boneCount &&
+                  a.groupCount == b.groupCount,
+              "morph offsets");
+        for (int j = 0; j < a.boneCount; ++j)
+            Check(a.boneEntries[j].boneIndex == b.boneEntries[j].boneIndex, "bone morph remap");
+        for (int j = 0; j < a.offsetCount; ++j)
+            Check(a.vertexEntries[j].vertexIndex == b.vertexEntries[j].vertexIndex,
+                  "vertex morph remap");
+    }
+    for (int family = 0; family < 5; ++family) {
+        const int count = model.uvMorphCounts.byFamily[family];
+        Check(count == native.uvMorphCounts.byFamily[family], "UV morph count");
+        for (int i = 0; i < count; ++i) {
+            const auto& a = model.uvMorphTables.byFamily[family][i];
+            const auto& b = native.uvMorphTables.byFamily[family][i];
+            Check(a.vertexIndex == b.vertexIndex &&
+                      !std::memcmp(a.offset, b.offset, sizeof a.offset),
+                  "UV morph base");
+        }
+    }
+    Check(model.groupCount == native.groupCount &&
+              model.facialFrameCount == native.facialFrameCount &&
+              model.displayBoneCount == native.displayBoneCount,
+          "display group counts");
+    for (unsigned i = 0; i < model.facialFrameCount; ++i)
+        Check(model.displayFrames[i].targetIndex == native.displayFrames[i].targetIndex,
+              "morph display order");
+}
+
 void CompareSkeleton(const mdl::ModelRecord& model, const mdl::ModelRecord& native) {
     Check(model.boneCount == native.boneCount && model.maxBoneLayer == native.maxBoneLayer &&
               model.boneOrderCount == native.boneOrderCount &&
@@ -585,11 +630,13 @@ void TestPmxOwnership(Editors& editors) {
     const int objects = world->getNumCollisionObjects();
     const int constraints = world->getNumConstraints();
     const auto file = fixture.directory / L"physics.pmx";
-    WriteComplexModel(file, true);
+    WriteComplexModel(file, true, true, 4, true);
     auto& model = fixture.LoadModelFile(file, 2, 3);
     {
         OriginalModelScene native(editors.binary, fixture, file, 1, true);
         CompareSkeleton(model, *native.model);
+        CompareMorphsAndDisplay(model, *native.model);
+        ComparePhysics(model, *native.model);
         editors.ReleaseTextures(*native.renderer);
     }
     app.SetSelectedModelSlot(2);
@@ -718,6 +765,8 @@ int wmain(int argc, wchar_t** argv) {
             WriteBitmap(directory / L"custom.bmp", 0xff112233);
         }
         CompareSkeleton(*editors.App(false).SelectedModel(), *editors.App(true).SelectedModel());
+        CompareMorphsAndDisplay(*editors.App(false).SelectedModel(),
+                                *editors.App(true).SelectedModel());
         TestNames(editors);
         TestToon(editors);
         TestBodies(editors);

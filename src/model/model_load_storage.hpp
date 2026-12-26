@@ -2,6 +2,7 @@
 
 #include "mikudancestudio/model.hpp"
 #include "interpolation_curve.hpp"
+#include "model_file.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -41,6 +42,8 @@ inline void AllocateBones(mdl::ModelRecord& model) {
 }
 
 inline void AllocateMorphs(mdl::ModelRecord& model) {
+    if (model.morphCount > mdl::kMorphKeyCapacity)
+        throw InvalidModel{};
     model.morphs = AllocateArray<mdl::MorphRecord>(model.morphCount);
     model.morphKeyCursors = AllocateArray<std::uint32_t>(model.morphCount);
     model.morphTrackActive = AllocateArray<std::uint8_t>(model.morphCount);
