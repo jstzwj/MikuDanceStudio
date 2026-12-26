@@ -26,6 +26,7 @@
 #include "texture_stages.hpp"
 #include "accessory_render.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/accessory_transform.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
@@ -49,30 +50,6 @@ inline void TraceAccessoryLoadStage(const char*, const void*) {
 }
 #endif
 
-D3DXMATRIX AccessoryPlacement(MMDApp& app, const mdl::AccessoryRecord& accessory) {
-    D3DXMATRIX world, part;
-    const float scale = accessory.scale * 10.0f;
-    D3DXMatrixScaling(&world, scale, scale, scale);
-    D3DXMatrixRotationZ(&part, accessory.rotation[2]);
-    D3DXMatrixMultiply(&world, &world, &part);
-    D3DXMatrixRotationX(&part, accessory.rotation[0]);
-    D3DXMatrixMultiply(&world, &world, &part);
-    D3DXMatrixRotationY(&part, accessory.rotation[1]);
-    D3DXMatrixMultiply(&world, &world, &part);
-    D3DXMatrixTranslation(&part, accessory.position[0], accessory.position[1], accessory.position[2]);
-    D3DXMatrixMultiply(&world, &world, &part);
-
-    if (accessory.parentModel != -1) {
-        const auto* model = app.ModelSlot(accessory.parentModel);
-        const auto& bone = model->boneTable[std::max(accessory.parentBone, 0)];
-        D3DXMatrixTranslation(&part, bone.position[0], bone.position[1], bone.position[2]);
-        D3DXMatrixMultiply(&world, &world, &part);
-        const auto parent = d3dx::LoadMatrix(bone.matInit);
-        D3DXMatrixMultiply(&world, &world, &parent);
-    }
-    return world;
-}
-
 D3DXMATRIX BindAccessoryLight(ID3DXEffect& effect, const D3DXMATRIX& world, const MMDApp& app) {
     const D3DXMATRIX light(app.LightViewProjection());
     D3DXMATRIX projected;
@@ -82,7 +59,7 @@ D3DXMATRIX BindAccessoryLight(ID3DXEffect& effect, const D3DXMATRIX& world, cons
 }
 
 void BindAccessoryTransforms(ID3DXEffect& effect, MMDApp& app, const mdl::AccessoryRecord& accessory) {
-    auto world = AccessoryPlacement(app, accessory);
+    auto world = AccessoryWorldMatrix(app, accessory);
     BindAccessoryLight(effect, world, app);
     const D3DXMATRIX camera(app.WorldViewProjection());
     D3DXMATRIX projected;
@@ -199,7 +176,7 @@ void RenderAccessoryFixedOne(MMDApp* app, mdl::AccessoryRecord* accessory,
 
     D3DXMATRIX base;
     device->GetTransform(D3DTS_WORLD, &base);
-    auto world = AccessoryPlacement(*app, *accessory);
+    auto world = AccessoryWorldMatrix(*app, *accessory);
     D3DXMatrixMultiply(&world, &world, &base);
     device->SetTransform(D3DTS_WORLD, &world);
     device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
@@ -718,7 +695,7 @@ void RenderAccessoriesShadow(MMDApp* app) {
         if (accessory == nullptr || accessory->visible == 0 || accessory->shadowEnabled == 0 ||
             accessory->additiveBlend != 0)
             continue;
-        const auto world = AccessoryPlacement(*app, *accessory);
+        const auto world = AccessoryWorldMatrix(*app, *accessory);
         const auto light = BindAccessoryLight(*effect, world, *app);
         effect->SetMatrix("matWorldViewProj", &light);
         D3DMATERIAL9 material{};

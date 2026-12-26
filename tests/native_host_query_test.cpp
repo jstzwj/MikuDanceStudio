@@ -136,6 +136,7 @@ int Run(const std::filesystem::path& original) {
 #endif
     NativeMmdQueries native(module);
     auto app = std::make_unique<MMDApp>();
+    app->state = {};
     auto renderer = std::make_unique<D3DRenderer>();
     app->Renderer() = renderer.get();
     g_Block = app.get();
@@ -144,7 +145,8 @@ int Run(const std::filesystem::path& original) {
     std::array<mdl::BoneRecord, 2> bones{};
     std::array<mdl::MorphRecord, 2> morphs{};
     std::array<mdl::ModelMaterialRecord, 3> materials{};
-    std::array<D3DMATERIAL9, 3> accessoryMaterials{};
+    // The native signed subset test also accepts -1. Keep that probe inside the fixture.
+    std::array<D3DMATERIAL9, 4> accessoryMaterials{};
     mdl::AccessoryRecord before{}, after{};
     for (auto* model : {first.get(), last.get()}) {
         model->boneTable = bones.data();
@@ -176,7 +178,7 @@ int Run(const std::filesystem::path& original) {
     wcscpy_s(first->path, L"C:\\models\\first.pmx");
     wcscpy_s(last->path, L"C:\\models\\\x65E5\x672C\x8A9E.pmd");
     for (auto* accessory : {&before, &after}) {
-        accessory->materials = accessoryMaterials.data();
+        accessory->materials = accessoryMaterials.data() + 1;
         accessory->materialCount = 2;
         accessory->parentModel = 3;
         accessory->parentBone = 1;
@@ -212,6 +214,12 @@ int Run(const std::filesystem::path& original) {
             CompareQueries(*app, native);
         }
     }
+    before.parentModel = -1;
+    after.parentModel = kModelSlotCount - 1;
+    after.scale = -.125f;
+    after.position[2] = 13.125f;
+    after.rotation[0] = -.03f;
+    CompareQueries(*app, native);
     app->state.playbackActive = 1;
     app->state.playbackCursorSeconds = 1.234567f;
     CompareQueries(*app, native);

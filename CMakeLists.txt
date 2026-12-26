@@ -564,6 +564,8 @@ if(BUILD_TESTING)
             target_link_options(global_key_reference_test PRIVATE /BASE:0x20000000 /DYNAMICBASE:NO)
             list(APPEND original_mmd_launcher ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/run_native_render.py)
         endif()
+        add_test(NAME host_query_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:native_host_query_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME file_input_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:file_dialog_filter_test> $<TARGET_FILE:MikuDanceStudio> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(file_input_native PROPERTIES TIMEOUT 90)

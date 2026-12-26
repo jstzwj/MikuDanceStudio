@@ -22,6 +22,7 @@
 #include <d3dx9.h>
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/accessory_transform.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
 namespace {
@@ -61,34 +62,6 @@ int CountAcs(MMDApp* app) {
             ++count;
     }
     return count;
-}
-
-// Model/accessory fields are reached through the typed records
-// and their members, never through
-// numeric offsets - the layouts differ between the x86 and x64 ABIs.
-
-// ===========================================================================
-// VA 0x004C5D00 - accessory local-to-world matrix (callee of 0x42A720)
-// ===========================================================================
-// dst = Scaling(Si*10) * Rz * Rx * Ry * T(local xyz) * T(parent xyz) * bone
-// (each step is D3DXMatrixMultiply(dst, dst, step); the original builds the
-// result directly into the caller's buffer, zero-filled first).
-void AccWorldMatrix(const mdl::AccessoryRecord& accessory, D3DXMATRIX& result,
-                    float parentX, float parentY, float parentZ, const D3DXMATRIX& bone) {
-    const float scale = static_cast<float>(accessory.scale * 10.0);
-    D3DXMATRIX step;
-    D3DXMatrixScaling(&result, scale, scale, scale);
-    D3DXMatrixRotationZ(&step, accessory.rotation[2]);
-    D3DXMatrixMultiply(&result, &result, &step);
-    D3DXMatrixRotationX(&step, accessory.rotation[0]);
-    D3DXMatrixMultiply(&result, &result, &step);
-    D3DXMatrixRotationY(&step, accessory.rotation[1]);
-    D3DXMatrixMultiply(&result, &result, &step);
-    D3DXMatrixTranslation(&step, accessory.position[0], accessory.position[1], accessory.position[2]);
-    D3DXMatrixMultiply(&result, &result, &step);
-    D3DXMatrixTranslation(&step, parentX, parentY, parentZ);
-    D3DXMatrixMultiply(&result, &result, &step);
-    D3DXMatrixMultiply(&result, &result, &bone);
 }
 
 } // namespace
@@ -279,29 +252,13 @@ __declspec(dllexport) int ExpGetAcsOrder(int index) {
     return order + mikudancestudio::GetPmdNum(app);
 }
 
-// 0x4C37D0 -> 0x42A720 + 0x4C5D00: out zero-filled; a parented accessory
-// uses the parent bone position/matrix, otherwise T(0,0,0) * identity.
 __declspec(dllexport) float* ExpGetAcsWorldMat(float* out, int index) {
-    MMDApp* app = mikudancestudio::g_Block;
-    std::memset(out, 0, 0x40);
-    mikudancestudio::mdl::AccessoryRecord* acc = AcsByIndex(app, index);
-    if (acc != nullptr) {
-        const std::int32_t parentSlot = acc->parentModel;
-        float px = 0.0f, py = 0.0f, pz = 0.0f;
-        D3DXMATRIX bone;
-        if (parentSlot != -1) {
-            mdl::ModelRecord* model = app->ModelSlot(parentSlot);
-            mikudancestudio::mdl::BoneRecord& boneRec = model->boneTable[acc->parentBone];
-            px = boneRec.position[0];
-            py = boneRec.position[1];
-            pz = boneRec.position[2];
-            std::memcpy(&bone, boneRec.matInit, sizeof(bone));
-        } else {
-            D3DXMatrixIdentity(&bone);
-        }
-        D3DXMATRIX world;
-        AccWorldMatrix(*acc, world, px, py, pz, bone);
-        std::memcpy(out, &world, sizeof(world));
+    auto* app = mikudancestudio::g_Block;
+    if (const auto* accessory = AcsByIndex(app, index)) {
+        const auto world = mikudancestudio::AccessoryWorldMatrix(*app, *accessory);
+        mikudancestudio::d3dx::StoreMatrix(out, world);
+    } else {
+        std::memset(out, 0, sizeof(D3DMATRIX));
     }
     return out;
 }

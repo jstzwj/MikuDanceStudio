@@ -21,6 +21,8 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
+#include "../model/accessory_transform.hpp"
+#include "parent_bones.hpp"
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -61,19 +63,6 @@ inline void WriteLightTrace(MMDApp*, const char*) {
 #endif
 
 using panel::ReplaceEditText;
-
-const mdl::ModelRecord* AccessoryParentModel(const MMDApp& app, const mdl::AccessoryRecord& accessory) {
-    const int slot = accessory.parentModel;
-    return slot >= 0 && slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
-}
-
-void AppendAccessoryParentBones(HWND combo, const mdl::ModelRecord& model) {
-    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
-        const auto& bone = model.boneTable[i];
-        if (bone.type < mdl::BoneType::InertTip || bone.type == mdl::BoneType::FixedAxis)
-            SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(bone.name));
-    }
-}
 
 } // namespace
 
@@ -216,7 +205,7 @@ void SyncAccessoryEditPanel(MMDApp* app) {
         HWND boneCombo = GetDlgItem(main, panel::kAttachBoneCombo);
         SendMessageA(boneCombo, CB_RESETCONTENT, 0, 0);
         if (parentModel) {
-            AppendAccessoryParentBones(boneCombo, *parentModel);
+            AppendParentBones(boneCombo, *parentModel, false);
             SendMessageA(modelCombo, CB_SETCURSEL, parentComboIndex, 0);
         } else if (accessory->parentModel < 0) {
             SendMessageA(modelCombo, CB_SETCURSEL, 0, 0);
@@ -282,7 +271,7 @@ void RestoreLoadedAccessorySelection(MMDApp& app) {
     const HWND main = app.MainWindow();
     SendDlgItemMessageA(main, panel::kAccessoryCombo, CB_SETCURSEL, accessory->order, 0);
     if (const auto* parent = AccessoryParentModel(app, *accessory))
-        AppendAccessoryParentBones(GetDlgItem(main, panel::kAttachBoneCombo), *parent);
+        AppendParentBones(GetDlgItem(main, panel::kAttachBoneCombo), *parent, false);
     SyncAccessoryEditPanel(&app);
 }
 

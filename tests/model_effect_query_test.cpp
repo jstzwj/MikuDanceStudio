@@ -145,6 +145,14 @@ int main() {
     Check(world[12] == 4 && world[13] == 14 && world[14] == 5,
           "accessory query resolves its parent by actual model slot before composing matrices");
 
+    after.parentModel = 0;
+    after.parentBone = 8;
+    ExpGetAcsWorldMat(world, 1);
+    Check(world[12] == 1 && world[13] == 0 && world[14] == 0,
+          "an unavailable parent leaves the local accessory pose intact");
+    after.parentModel = kModelSlotCount - 1;
+    after.parentBone = 1;
+
     first->currentMaterial = 4;
     last->currentMaterial = 7;
     after.currentMaterial = 9;

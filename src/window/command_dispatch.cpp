@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "window_commands.hpp"
+#include "parent_bones.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -59,14 +60,7 @@ int SelectedItemByName(HWND combo, const Record* items, std::uint32_t count) {
 }
 
 void PopulateBoneCombo(const MMDApp& app, HWND combo, int slot) {
-    const auto& model = *app.ModelSlot(slot);
-    for (std::uint32_t i = 0; i < model.boneCount; ++i) {
-        const auto& bone = model.boneTable[i];
-        if (bone.type == mdl::BoneType::FixedAxis || bone.type < mdl::BoneType::InertTip) {
-            const auto* name = app.state.englishUI ? bone.nameEn : bone.name;
-            SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
-        }
-    }
+    AppendParentBones(combo, *app.ModelSlot(slot), app.state.englishUI != 0);
     SendMessageA(combo, CB_SETCURSEL, 0, 0);
 }
 

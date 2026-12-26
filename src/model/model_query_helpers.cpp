@@ -12,25 +12,16 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../window/parent_bones.hpp"
 
 namespace mikudancestudio {
 
 void RefillBoneRegisterCombo(MMDApp* app, int slot) {
-    const HWND window = app->MainWindow();
-    SendDlgItemMessageA(window, panel::kBoneRegisterCombo, CB_RESETCONTENT, 0, 0);
-    const auto* model = slot >= 0 ? app->ModelSlot(slot) : nullptr;
-    if (model) {
-        const auto count = static_cast<std::int32_t>(model->boneCount);
-        for (int i = 0; i < count; ++i) {
-            const auto& bone = model->boneTable[i];
-            const auto type = static_cast<std::int8_t>(bone.type);
-            if (type < static_cast<std::int8_t>(mdl::BoneType::InertTip) ||
-                bone.type == mdl::BoneType::FixedAxis) {
-                const char* name = app->EnglishUI() ? bone.nameEn : bone.name;
-                SendDlgItemMessageA(window, panel::kBoneRegisterCombo, CB_ADDSTRING, 0,
-                                    reinterpret_cast<LPARAM>(name));
-            }
-        }
+    const HWND combo = GetDlgItem(app->MainWindow(), panel::kBoneRegisterCombo);
+    SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+    if (slot >= 0 && slot < kModelSlotCount) {
+        if (const auto* model = app->ModelSlot(slot))
+            AppendParentBones(combo, *model, app->EnglishUI() != 0);
     }
     InvalidateSelectionReadouts(app);
 }
