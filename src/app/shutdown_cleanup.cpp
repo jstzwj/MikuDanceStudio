@@ -87,8 +87,7 @@ void ShutdownCleanup(MMDApp* app) {
 
     delete s.RecordingCompletionFlag();
     s.RecordingCompletionFlag() = nullptr;
-    std::free(std::exchange(s.RigidScratchArray(), nullptr));
-    std::free(std::exchange(s.JointScratchArray(), nullptr));
+    s.PhysicsEditor().ReleaseRecords();
     ::operator delete(s.SelectableBoneIndices());
     s.SelectableBoneIndices() = nullptr;
 

@@ -3,6 +3,7 @@
 #include <Windows.h>
 #include <d3d9.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -260,18 +261,14 @@ void DrawPhysicsCollisionDebug(PhysicsScene* scene) {
 
 // Physics-editor scratch-array capacity (must track the dialog's own
 // kMaxEditRecords: x86 original 10,000 slots, x64 recompile 100,000).
-#if defined(_M_X64)
-constexpr int kDebugRecordCapacity = 100000;
-#else
-constexpr int kDebugRecordCapacity = 10000;
-#endif
-
 void DrawAccessoryDebug(MMDApp* app) {
     auto* scene = app->Physics();
-    auto* bodies = static_cast<mdl::RigidRecord*>(app->RigidScratchArray());
-    auto* joints = static_cast<mdl::JointRecord*>(app->JointScratchArray());
+    auto& records = app->PhysicsEditor();
+    auto& bodies = records.bodies;
+    auto& joints = records.joints;
+    const auto count = static_cast<int>(std::min(bodies.size(), joints.size()));
     const bool dialogSelection = app->state.physicsEditorJointPage != 0;
-    for (int index = 0; index < kDebugRecordCapacity; ++index) {
+    for (int index = 0; index < count; ++index) {
         mdl::RigidRecord* record = &bodies[index];
         const int comboSlot = static_cast<int>(record->bodyId);
         if (comboSlot >= 0) {
@@ -281,7 +278,7 @@ void DrawAccessoryDebug(MMDApp* app) {
             bool selected = false;
             if (dialogSelection) {
                 const int linkIndex = app->state.selectedJointIndex;
-                if (linkIndex >= 0) {
+                if (linkIndex >= 0 && linkIndex < count) {
                     const mdl::JointRecord* link = &joints[linkIndex];
                     selected = index == link->rigidA || index == link->rigidB;
                 }

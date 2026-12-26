@@ -15,6 +15,7 @@
 #include "mikudancestudio/clipboard_layout.hpp"
 #include "mikudancestudio/dialog_order_arrays.hpp"
 #include "mikudancestudio/path_workspace.hpp"
+#include "mikudancestudio/subrecord_layout.hpp"
 #include "mikudancestudio/openni_api.hpp"
 
 namespace mikudancestudio {
@@ -27,6 +28,19 @@ struct NumericInputValues {
     float position[3]{};
     float rotation[3]{};
     float distance = 0.0f;
+};
+
+struct PhysicsEditorState {
+    static constexpr int capacity = sizeof(void*) == 8 ? 100000 : 10000;
+    std::vector<mdl::RigidRecord> bodies;
+    std::vector<mdl::JointRecord> joints;
+    mdl::RigidRecord copiedBody{};
+    mdl::JointRecord copiedJoint{};
+
+    void ReleaseRecords() {
+        std::vector<mdl::RigidRecord>().swap(bodies);
+        std::vector<mdl::JointRecord>().swap(joints);
+    }
 };
 
 struct DialogRuntimeState {
@@ -49,8 +63,7 @@ struct DialogRuntimeState {
     std::int32_t frameRangeStartFrame = 0;
     std::int32_t* selectableBoneIndices = nullptr;
     std::uint8_t accessoryApplyGate = 0;
-    void* rigidScratchArray = nullptr;
-    void* jointScratchArray = nullptr;
+    PhysicsEditorState physics;
     mdl::BoneOrderEntry* selectNavRecords = nullptr;
     DialogOrderArrays orders;
     alignas(float) unsigned char cameraFrameScratch[172]{};

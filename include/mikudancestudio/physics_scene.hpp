@@ -37,7 +37,7 @@ class D3DRenderer;
 
 // Runtime creation result: the first value is an integer ID, not a pointer.
 struct RigidBodyCreationResult {
-    std::intptr_t id;
+    std::int32_t id;
     btRigidBody* body;
 };
 

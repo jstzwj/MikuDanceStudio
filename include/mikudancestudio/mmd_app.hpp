@@ -120,8 +120,7 @@ public:
 
     HWND& EdgeThicknessDialog() { return m_runtime.dialogs.edgeThickness; }
     HWND& FrameCopyOrPhysicsDialog() { return m_runtime.dialogs.frameCopyOrPhysics; }
-    void*& RigidScratchArray() { return m_runtime.dialogs.rigidScratchArray; }
-    void*& JointScratchArray() { return m_runtime.dialogs.jointScratchArray; }
+    PhysicsEditorState& PhysicsEditor() { return m_runtime.dialogs.physics; }
     mdl::BoneOrderEntry*& SelectNavRecords() { return m_runtime.dialogs.selectNavRecords; }
 
     // English-name editor dialog HWND (x86 blob slot 0xA0B50).

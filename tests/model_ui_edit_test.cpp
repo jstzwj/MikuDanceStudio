@@ -210,10 +210,7 @@ void TestModelDialogActivity() {
     checkCommand(mds::PhysicsModelDlgProc, edit,
                  "Physics model commands restart rendering and preserve frame time");
 
-    mdl::RigidRecord body{};
-    mdl::JointRecord joint{};
-    app.RigidScratchArray() = &body;
-    app.JointScratchArray() = &joint;
+    auto& body = app.PhysicsEditor().bodies.emplace_back();
     app.FrameCopyOrPhysicsDialog() = f.window;
     SetWindowTextA(edit, "2.5");
     app.FrameCopyEditProc() = reinterpret_cast<WNDPROC>(GetWindowLongPtrA(edit, GWLP_WNDPROC));
@@ -224,8 +221,6 @@ void TestModelDialogActivity() {
     mds::PhysicsEditSubclassProc(edit, WM_KEYDOWN, VK_RETURN, 0);
     checkState(1, "Confirming a physics edit restarts rendering and preserves frame time");
     Check(body.position[0] == 2.5f, "Enter commits the edited rigid body position");
-    app.RigidScratchArray() = nullptr;
-    app.JointScratchArray() = nullptr;
 }
 
 void TestCurves() {
@@ -2118,11 +2113,9 @@ void TestPhysicsAxisDrags() {
     Fixture f;
     auto& app = *f.app;
     using Drag = mds::ViewportDragMode;
-    mdl::RigidRecord body{};
-    mdl::JointRecord joint{};
+    auto& body = app.PhysicsEditor().bodies.emplace_back();
+    auto& joint = app.PhysicsEditor().joints.emplace_back();
     app.FrameCopyOrPhysicsDialog() = f.window;
-    app.RigidScratchArray() = &body;
-    app.JointScratchArray() = &joint;
     for (int id : {709, 713, 717, 746, 754})
         Child(f.window, id);
     app.PreviousMouseY() = 10;
@@ -2146,7 +2139,6 @@ void TestPhysicsAxisDrags() {
               NumberNear(f.window, 754, -5.73f),
           "joint positions keep four decimals even with Shift");
     Check(f.bones[2].trans[0] == 12 && f.edited[2] == 4, "physics drags preserve bone poses");
-    app.RigidScratchArray() = app.JointScratchArray() = nullptr;
     app.FrameCopyOrPhysicsDialog() = nullptr;
 }
 

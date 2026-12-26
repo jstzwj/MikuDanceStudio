@@ -2,6 +2,10 @@
 #include "mikudancestudio/dialog_resources.h"
 #include "mikudancestudio/menu_commands.h"
 
+namespace mikudancestudio {
+INT_PTR CALLBACK PhysicsModelDlgProc(HWND, UINT, WPARAM, LPARAM);
+}
+
 namespace {
 constexpr bool x64 = sizeof(void*) == 8;
 
@@ -236,6 +240,111 @@ void TestToon(Editors& editors) {
         Check(run(false, input, success) == expected, "toon prompts match MMD");
     }
 }
+
+struct PhysicsDialog {
+    MMDApp& app;
+    bool native;
+    HWND dialog;
+    mdl::RigidRecord* bodies;
+    mdl::JointRecord* joints;
+
+    PhysicsDialog(Editors& editors, bool reference)
+        : app(editors.App(reference)), native(reference) {
+        app.EnhancedModelDirty() = 0;
+        dialog = editors.Open(MDS_DLG_PHYSICS_MODEL_EN,
+                              reference ? editors.binary.Function<DLGPROC>(x64 ? 0x8D800 : 0x65020)
+                                        : PhysicsModelDlgProc);
+        if (native) {
+            app.state.reservedFrameCopyDialog = dialog;
+            bodies = static_cast<mdl::RigidRecord*>(app.state.reservedRigidScratchArray);
+            joints = static_cast<mdl::JointRecord*>(app.state.reservedJointScratchArray);
+        } else {
+            app.FrameCopyOrPhysicsDialog() = dialog;
+            bodies = app.PhysicsEditor().bodies.data();
+            joints = app.PhysicsEditor().joints.data();
+        }
+        Check(bodies && joints && !app.state.physicsEditorJointPage, "open body page");
+    }
+    void Click(int id) const { SendMessageA(dialog, WM_COMMAND, id, 0); }
+    void Edit(int id, const char* value, bool enter = false) const {
+        SetDlgItemTextA(dialog, id, value);
+        if (enter)
+            SendDlgItemMessageA(dialog, id, WM_KEYDOWN, VK_RETURN, 0);
+    }
+    int Row(int id) const {
+        return static_cast<int>(SendDlgItemMessageA(dialog, id, CB_GETCURSEL, 0, 0));
+    }
+    void Select(int id, int row) const {
+        Check(SendDlgItemMessageA(dialog, id, CB_SETCURSEL, row, 0) == row,
+              "select physics list row");
+        SendMessageA(dialog, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE),
+                     reinterpret_cast<LPARAM>(GetDlgItem(dialog, id)));
+    }
+    void Close(int action) const {
+        Click(action);
+        Check(!IsWindow(dialog) && app.EnhancedModelDirty() == (action == IDOK),
+              "close physics dialog");
+        if (!native)
+            Check(!app.FrameCopyOrPhysicsDialog() && app.PhysicsEditor().bodies.empty() &&
+                      app.PhysicsEditor().joints.empty(),
+                  "release temporary physics records");
+    }
+};
+
+void TestBodies(Editors& editors) {
+    for (bool reference : {true, false}) {
+        PhysicsDialog d(editors, reference);
+        auto& state = d.app.state;
+        Check(state.selectedRigidIndex == -1 && state.selectedJointIndex == -1 &&
+                  !IsWindowEnabled(GetDlgItem(d.dialog, 705)),
+              "empty physics lists");
+        d.Click(685);
+        auto& a = d.bodies[0];
+        Check(state.selectedRigidIndex == 0 && d.Row(704) == 0 && Text(d.dialog, 705) == "BODY_0" &&
+                  a.mass == 1 && a.size[2] == 2 && a.mode == 0,
+              "add first body");
+        d.Edit(705, "head", true);
+        d.Click(727);
+        d.Edit(709, "-2", true);
+        d.Edit(712, "2.75", true);
+        d.Edit(715, "39.25", true);
+        d.Edit(718, "-3", true);
+        d.Edit(719, "1 3  16 19 0");
+        const float angle = static_cast<float>(39.25 / 180.0 * 3.141592025756836);
+        Check(!std::strcmp(a.name, "head") && a.shape == 1 && a.size[0] == 0.1f && a.mass == 0.1f &&
+                  a.position[0] == 2.75f && a.rotation[0] == angle && a.noCollapse == 0 &&
+                  Text(d.dialog, 709) == "0.1",
+              "body field confirmation");
+        d.Select(707, 2);
+        d.Select(708, 3);
+        d.Click(729);
+        d.Click(731);
+        d.Edit(718, "0.05");
+        d.Edit(721, "0.375");
+        d.Edit(722, "0.25");
+        d.Click(724);
+        Check(a.mode == 2 && a.boneIndex == 1 && a.group == 3 && a.noCollapse == 0x8005 &&
+                  a.mass == 0.05f && a.angularDamping == 0.375f && a.restitution == 0.25f &&
+                  a.rotation[0] == angle,
+              "collect body before copy");
+        d.Click(685);
+        d.Click(725);
+        auto& b = d.bodies[1];
+        Check(state.selectedRigidIndex == 1 && b.boneIndex == 1 && b.mode == 2 && b.group == 0 &&
+                  b.noCollapse == 0 && b.mass == a.mass && b.angularDamping == a.angularDamping &&
+                  b.restitution == 0 && b.position[0] == a.position[0] && b.rotation[0] == angle &&
+                  !std::strcmp(b.name, "BODY_1"),
+              "partial body paste");
+        d.Click(801);
+        Check(state.physicsEditorJointPage == 1 && state.selectedJointIndex == -1,
+              "joint page without joints");
+        d.Click(800);
+        Check(state.physicsEditorJointPage == 0, "return to bodies");
+        d.Close(IDCANCEL);
+        Check(d.app.SelectedModel()->rigidCount == 0 && messages.empty(), "discard body edits");
+    }
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -255,6 +364,7 @@ int wmain(int argc, wchar_t** argv) {
         Editors editors(f, image, resources);
         TestNames(editors);
         TestToon(editors);
+        TestBodies(editors);
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());

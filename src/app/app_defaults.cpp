@@ -115,7 +115,7 @@ void MMDApp::InitDefaults() {
     EnglishNameDialog() = nullptr;
     s.EnhancedModelDirty() = 0;
     FrameCopyOrPhysicsDialog() = nullptr;
-    RigidScratchArray() = nullptr;
+    PhysicsEditor().ReleaseRecords();
     // Frame-config trio 0xA0B00/0xA0B04/0xA0B08 (start frame / end frame /
     // fps).  Original InitDefaults leaves these alone - the ONLY writer in
     // the whole binary is the frame-range dialog OK handler (0x40F3C4:

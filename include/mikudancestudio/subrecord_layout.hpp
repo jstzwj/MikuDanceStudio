@@ -308,7 +308,7 @@ struct RigidRecord {
     std::uint8_t kinematicFlag; // 81   set when mode == 2
     std::uint8_t staticFlag;    // 82   set when mode == 0
     unsigned char padMode;
-    std::intptr_t bodyId; // 84   Bullet debug ID; editor scratch copies reuse this as a combo index
+    std::int32_t bodyId;  // 84   Bullet debug ID; editor scratch copies reuse this as a combo index
     float linearDamping;  // 88
     float angularDamping; // 92
     float restitution;    // 96
@@ -397,6 +397,9 @@ static_assert(offsetof(mikudancestudio::mdl::RigidRecord, bodyId) == 84,
               "RigidRecord.bodyId x86 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, linearDamping) == 88,
               "RigidRecord.linearDamping x86 ABI");
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, angularDamping) == 92);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, restitution) == 96);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, friction) == 100);
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, body) == 104, "RigidRecord.body x86 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, invTransform) == 108,
               "RigidRecord.invTransform x86 ABI");
@@ -442,6 +445,10 @@ static_assert(offsetof(mikudancestudio::mdl::RigidRecord, rotation) == 0x4C,
               "RigidRecord.rotation x64 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, bodyId) == 96,
               "RigidRecord.bodyId x64 ABI");
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, linearDamping) == 100);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, angularDamping) == 104);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, restitution) == 108);
+static_assert(offsetof(mikudancestudio::mdl::RigidRecord, friction) == 112);
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, body) == 120, "RigidRecord.body x64 ABI");
 static_assert(offsetof(mikudancestudio::mdl::RigidRecord, invTransform) == 128,
               "RigidRecord.invTransform x64 ABI");

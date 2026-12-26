@@ -569,14 +569,6 @@ static void DeleteSelectedModel(MMDApp* app, HWND hwnd) {
     }
     if (app->FrameCopyOrPhysicsDialog() != 0) {
         SeekSelectedModelToCurrentFrame(app);
-        if (app->RigidScratchArray() != nullptr) {
-            free(app->RigidScratchArray());
-            app->RigidScratchArray() = nullptr;
-        }
-        if (app->JointScratchArray() != nullptr) {
-            free(app->JointScratchArray());
-            app->JointScratchArray() = nullptr;
-        }
         DestroyWindow(reinterpret_cast<HWND>(app->FrameCopyOrPhysicsDialog()));
         app->FrameCopyOrPhysicsDialog() = nullptr;
         EnableWindow(GetDlgItem(hwnd, panel::kMainComboModel), TRUE);

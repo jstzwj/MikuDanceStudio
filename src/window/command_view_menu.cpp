@@ -35,19 +35,6 @@
 namespace mikudancestudio {
 
 // ---- dialog helpers moved to dedicated TUs (original VAs kept) ----------
-// physics-model editor (menu 262, dialog 0x2AC): physics_model_dialog.cpp
-void AddRigidBody(HWND hDlg);                                         // VA 0x0045F480
-LRESULT CALLBACK PhysicsEditSubclassProc(HWND, UINT, WPARAM, LPARAM); // VA 0x0041EC50
-void InitPhysicsModelDialog(HWND hDlg);                               // VA 0x0045F670
-void CollectBodyEdits(MMDApp* app);                                   // VA 0x0041FF30
-void CollectJointEdits(MMDApp* app);                                  // VA 0x004204F0
-void AddJoint(HWND hDlg);                                             // VA 0x0043CA50
-void ApplyBodyRecordToEdits(HWND hDlg, int idx);                      // VA 0x0043CCD0
-void ApplyJointRecordToEdits(HWND hDlg, int idx);                     // VA 0x004214A0
-void FlipPhysicsDialogPage(HWND hDlg, int flag);                      // VA 0x00421C20
-void UpdateShapeControls(HWND hDlg, int mode, int idx);               // VA 0x00421CE0
-void CommitPhysicsEdits(HWND hDlg);                                   // VA 0x004220F0
-void PickPivotBone(HWND hDlg);                                        // VA 0x00420DC0
 INT_PTR CALLBACK PhysicsModelDlgProc(HWND, UINT, WPARAM, LPARAM);     // VA 0x00465020
 void EditToonTextures(MMDApp& app);
 void RefreshMenuLanguage(MMDApp* app); // VA 0x0040B5A0
@@ -568,17 +555,15 @@ bool CmdViewMenu(MMDApp* app, HWND hwnd, std::uint16_t id) {
         EditToonTextures(*app);
         break;
     case MDS_CMD_PHYSICS_MODEL: {
-        if (app->FrameCopyOrPhysicsDialog() != nullptr) {
+        if (app->FrameCopyOrPhysicsDialog() || app->CameraMode() || !app->SelectedModel())
             break;
-        }
-        if (app->CameraMode() != 0) {
-            break;
-        }
         app->LetterKeyState(LetterKey::B) = 1;
         app->state.enterKeyState = 1;
         HWND dlg = CreateDialogParamA(
             hInst, MAKEINTRESOURCEA(english ? MDS_DLG_PHYSICS_MODEL_EN : MDS_DLG_PHYSICS_MODEL_JP),
             hwnd, PhysicsModelDlgProc, 0);
+        if (!IsWindow(dlg))
+            break;
         app->FrameCopyOrPhysicsDialog() = dlg;
         ShowWindow(dlg, SW_SHOW);
         UpdateWindow(dlg);
