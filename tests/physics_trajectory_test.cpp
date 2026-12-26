@@ -959,7 +959,13 @@ struct ReferenceScene : OriginalModel {
     ReferenceScene(OriginalPhysicsModule& binary, Fixture& port, const std::filesystem::path& path)
         : OriginalModel(binary, port, path, 1, true) {}
 
-    void Seek(int frame, int mode) { Calls().Seek(frame, mode); }
+    std::unique_ptr<OriginalModel> parent;
+
+    void Seek(int frame, int mode) {
+        if (parent)
+            parent->Calls().Seek(frame, mode);
+        Calls().Seek(frame, mode);
+    }
     void Mode(int mode) {
         using SetMode = void(__thiscall*)(mdl::ModelRecord*, int);
         module.Function<SetMode>(x64 ? 0xC2EE0 : 0xB2210)(model.get(), mode);
@@ -1054,7 +1060,13 @@ struct ReferenceScene : OriginalModel {
                const std::function<void(const char*)>& observe = {}) {
         mdl::ModelRecord* models[kModelSlotCount]{};
         models[0] = model.get();
+        if (parent)
+            models[7] = parent->model.get();
         auto pose = [&](int after, int source) {
+            if (parent) {
+                parent->Calls().Morph();
+                parent->Calls().Pose(after, models, source);
+            }
             Calls().Morph();
             Calls().Pose(after, models, source);
             if (observe)
@@ -1127,15 +1139,63 @@ float CompareDeformedBuffer(const std::vector<unsigned char>& actual,
     return maximum;
 }
 
-void CheckDeformationPipeline(OriginalPhysicsModule& binary) {
+void SeedParentMotion(mdl::ModelRecord& child, mdl::ModelRecord& parent) {
+    Check(child.boneOrderCount > 1 && child.ikChainCount == 1 && parent.boneCount == 2 &&
+              !parent.rigidCount,
+          "external parent fixture layout");
+    auto& base = parent.boneKeys[1];
+    auto& end = parent.boneKeys[parent.boneCount];
+    end = base;
+    end.allocated = 1;
+    end.previous = 1;
+    end.frame = parent.maxFrame = 48;
+    end.position[0] = .5f;
+    base.next = parent.boneCount;
+
+    auto* keys = child.displayKeys;
+    keys[0].next = 1;
+    keys[1].frame = 12;
+    keys[1].allocated = keys[1].visible = 1;
+    keys[1].next = 2;
+    mdl::SelectorStates(keys[1])[0] = {7, 1};
+    mdl::IkStates(keys[1])[0] = 1;
+    keys[2].previous = 1;
+    keys[2].frame = 49;
+    keys[2].allocated = keys[2].visible = 1;
+    mdl::SelectorStates(keys[2])[0] = {-1, 0};
+    mdl::IkStates(keys[2])[0] = 0;
+}
+
+void CheckDeformationPipeline(OriginalPhysicsModule& binary, bool parented) {
     Fixture fixture(true);
     Check(fixture.ready, "D3D9 fixture unavailable");
     const auto path = fixture.directory / L"deformation.pmx";
     WriteComplexModel(path, true, true);
-    auto& port = fixture.LoadModelFile(path, 0, 0);
+    auto& app = *fixture.app;
+    auto& child = fixture.LoadModelFile(path, 0, parented ? 1 : 0);
     ReferenceScene ref(binary, fixture, path);
     auto& native = *ref.model;
-    auto& app = *fixture.app;
+    SeedMotion(child);
+    SeedMotion(native);
+    if (parented) {
+        const auto parentPath = fixture.directory / L"parent.pmd";
+        WriteModel(parentPath);
+        auto& parent = fixture.LoadModelFile(parentPath, 7, 2);
+        child.comboSelIndex2 = 2;
+        parent.comboSelIndex2 = 1;
+        SeedParentMotion(child, parent);
+        ref.parent = std::make_unique<OriginalModel>(binary, fixture, parentPath, 1, true);
+        SeedParentMotion(native, *ref.parent->model);
+        fixture.Pick(panel::kMainComboModel, 1);
+        ApplyModelComboSelection(&app);
+        fixture.Save(L"parented.pmm");
+        fixture.Reload(L"parented.pmm");
+        Check(app.ModelSlot(0) && app.ModelSlot(7) && app.ModelSlot(0)->comboSelIndex == 1 &&
+                  app.ModelSlot(7)->comboSelIndex == 2 && app.ModelSlot(0)->comboSelIndex2 == 2 &&
+                  app.ModelSlot(7)->comboSelIndex2 == 1,
+              "PMM restores separate draw and calculation orders");
+    }
+    auto& port = *app.ModelSlot(0);
     ConfigurePlayback(app);
     app.CameraFov() = 30;
     app.CameraDistance() = -45;
@@ -1147,7 +1207,6 @@ void CheckDeformationPipeline(OriginalPhysicsModule& binary) {
         Check(model->vertexCount == 3 && model->boneCount == 7 && model->morphCount == 4 &&
                   model->pmxAdditionalUvCount == 1,
               "deformation fixture layout");
-        SeedMotion(*model);
         // Keep the leg IK on two vertices and skin the morphed vertex to both dynamic bones.
         auto& vertex = model->pmxVertices[1];
         vertex.bone[0] = 5;
@@ -1174,8 +1233,23 @@ void CheckDeformationPipeline(OriginalPhysicsModule& binary) {
             ref.Mode(frame.mode);
             previousMode = frame.mode;
         }
+        if (parented)
+            SeekModelFrame(*app.ModelSlot(7), frame.cursor, frame.mode);
         SeekModelFrame(port, frame.cursor, frame.mode);
         ref.Seek(frame.cursor, frame.mode);
+        if (parented) {
+            const auto& link = port.boneOrderTable[0];
+            const auto& expected = native.boneOrderTable[0];
+            const bool attached = frame.cursor >= 12 && frame.cursor < 49;
+            Check(link.linkedModel == (attached ? 7 : -1) &&
+                      link.linkedModel == expected.linkedModel &&
+                      link.linkedBone == expected.linkedBone &&
+                      link.windowStart == expected.windowStart &&
+                      link.windowEnd == expected.windowEnd &&
+                      port.ikChains[0].enabled == native.ikChains[0].enabled &&
+                      port.ikChains[0].enabled == (frame.cursor < 49),
+                  "PMM parent interval and IK after seek");
+        }
         for (auto* model : {&port, &native}) {
             model->morphs[2].value = frame.group;
             model->morphs[3].value = frame.uv;
@@ -1185,6 +1259,13 @@ void CheckDeformationPipeline(OriginalPhysicsModule& binary) {
         g_CatchupDtBudget = kStep;
         PhysicsFrame(&app, 0);
         ref.Frame(frame.mode, frame.settle, false);
+        if (parented) {
+            SameRenderModel(*app.ModelSlot(7), *ref.parent->model);
+            if (frame.cursor == 48) {
+                const auto& root = port.boneTable[0];
+                Near(root.matInit[12], root.matLocal[12] + .5f, "parent motion reaches child root");
+            }
+        }
 
         UpdateModelVertexBuffers(&app, &port, &world._11);
         ref.Skin(app, world);
@@ -1208,14 +1289,15 @@ void CheckDeformationPipeline(OriginalPhysicsModule& binary) {
             Check(main == Buffer(port.vertexBuffer) && edges == Buffer(port.vertexBuffer2),
                   "skinning the same simulated pose");
         }
-        std::printf("deformation frame=%d mode=%d reset=%d max vertex=%g outline=%g\n",
-                    frame.cursor, frame.mode, frame.settle, vertexDelta, edgeDelta);
+        std::printf("deformation parented=%d frame=%d mode=%d reset=%d max vertex=%g outline=%g\n",
+                    parented, frame.cursor, frame.mode, frame.settle, vertexDelta, edgeDelta);
     }
 }
 
 void CheckSynchronization(const std::filesystem::path& original) {
     OriginalPhysicsModule binary(original);
-    CheckDeformationPipeline(binary);
+    CheckDeformationPipeline(binary, false);
+    CheckDeformationPipeline(binary, true);
     Fixture fixture(true);
     Check(fixture.ready, "D3D9 fixture unavailable");
     const auto path = fixture.directory / L"sync.pmx";
