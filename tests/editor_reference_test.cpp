@@ -543,6 +543,12 @@ void ExerciseTimeline(MMDApp& port, NativeEditor& editor) {
             seedTrack(app->AccessoryKeys(slot), 1);
     }
     paint();
+    click(96, 165);
+    Check(port.CameraKeys()[0].selected, "the first four pixels before the ruler hit frame zero");
+    modifiers(true);
+    click(99, 165);
+    Check(!port.CameraKeys()[0].selected, "Shift toggles the same key at the ruler edge");
+    modifiers(false);
     down(110, 165);
     move(170, 243);
     Check(port.AccessoryKeys(17)[1].selected && port.AccessoryKeys(2)[1].selected,

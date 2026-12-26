@@ -9,6 +9,7 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "timeline_selection.hpp"
+#include "mikudancestudio/timeline_selection_grid.hpp"
 
 namespace mikudancestudio {
 
@@ -53,8 +54,8 @@ void HandleMouseMove(WORD mouseX, WORD mouseY) {
         }
         RECT rc{};
         GetClientRect(static_cast<HWND>(app->Hwnd()), &rc);
-        if (!app->FloatingWindow() && app->MouseY() <= rc.bottom - 158 &&
-            app->MouseX() >= app->SidebarWidth() && app->MouseX() <= app->SidebarWidth() + 6)
+        if (!app->FloatingWindow() &&
+            OnSidebarGrip(app->MouseX(), app->MouseY(), app->SidebarWidth(), rc.bottom))
             SetCursor(LoadCursor(nullptr, IDC_SIZEWE));
 
         if (app->SidebarResizeDragging()) {

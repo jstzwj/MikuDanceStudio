@@ -1,4 +1,7 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include "timeline_selection.hpp"
+#include "window_commands.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -89,22 +92,8 @@ CellRange SelectionBounds(int lo, int hi, int origin, int pitch) {
     return {std::max(0, first), std::min(kTimelineHitGridStride, last)};
 }
 
-void SelectGlobalBox(MMDApp& app, CellRange columns, int top, int bottom) {
-    if (!app.ShiftModifierActive()) {
-        // A shrinking box clears only the keys represented in the hit maps.
-        for (int column = 0; column < kTimelineHitGridStride; ++column)
-            for (int row = 0; row < kTimelineFixedTracks; ++row)
-                if (auto* selected = GlobalSelection(app, column, row))
-                    *selected = 0;
-        VisitTimelineSelectionCells(0, kTimelineHitGridStride, 0, kTimelineHitGridStride,
-                                    [&](std::size_t cell, int row) {
-                                        if (auto* selected = AccessorySelection(app, cell, row))
-                                            *selected = 0;
-                                    });
-    }
-
-    const auto mark = static_cast<std::uint8_t>(!app.CtrlModifierActive());
-    // The boundary between two fixed tracks belongs to both during box selection.
+void MarkGlobalRows(MMDApp& app, CellRange columns, int top, int bottom, CellRange accessories,
+                    std::uint8_t mark) {
     for (int row = 0; row < kTimelineFixedTracks; ++row) {
         const int y = kTimelineFirstTrackY + row * kTimelineTrackRowHeight;
         if (bottom < y || top > y + kTimelineTrackRowHeight)
@@ -113,13 +102,21 @@ void SelectGlobalBox(MMDApp& app, CellRange columns, int top, int bottom) {
             if (auto* selected = GlobalSelection(app, column, row))
                 *selected = mark;
     }
-    const auto rows =
-        SelectionBounds(top, bottom, kTimelineFirstAccessoryY, kTimelineTrackRowHeight);
-    VisitTimelineSelectionCells(columns.first, columns.last, rows.first, rows.last,
+    VisitTimelineSelectionCells(columns.first, columns.last, accessories.first, accessories.last,
                                 [&](std::size_t cell, int row) {
                                     if (auto* selected = AccessorySelection(app, cell, row))
                                         *selected = mark;
                                 });
+}
+
+void SelectGlobalBox(MMDApp& app, CellRange columns, int top, int bottom) {
+    if (!app.ShiftModifierActive()) {
+        constexpr CellRange all{0, kTimelineHitGridStride};
+        MarkGlobalRows(app, all, kTimelineFirstTrackY, kTimelineFirstAccessoryY, all, 0);
+    }
+    const auto rows =
+        SelectionBounds(top, bottom, kTimelineFirstAccessoryY, kTimelineTrackRowHeight);
+    MarkGlobalRows(app, columns, top, bottom, rows, !app.CtrlModifierActive());
 }
 
 void SelectModelBox(MMDApp& app, mdl::ModelRecord& model, CellRange columns, CellRange rows) {
@@ -162,7 +159,8 @@ void UpdateSelectionBox(MMDApp& app) {
     const int bottom = std::max(y, app.MouseY());
     auto columns = SelectionBounds(std::min(x, app.MouseX()), std::max(x, app.MouseX()),
                                    kTimelineFirstFrameX, kTimelineFrameColumnWidth);
-    columns.last = std::min(columns.last, app.SidebarWidth() - 22);
+    // MMD uses the pixel limit here even though the range is already in columns.
+    columns.last = std::min(columns.last, app.SidebarWidth() - kTimelineBoxRightInset);
     if (app.CameraMode())
         SelectGlobalBox(app, columns, top, bottom);
     else if (auto* model = app.SelectedModel())
@@ -193,12 +191,25 @@ void MoveKey(Key* keys, int index, int originalFrame, int delta, std::uint32_t& 
     }
 }
 
+void CaptureDragSelection(MMDApp& app) {
+    app.ReleaseTimelineSelectionRecords();
+    if (app.CameraMode()) {
+        CollectGlobalTimelineSelection(app);
+        return;
+    }
+    auto& model = *app.SelectedModel();
+    const mdl::ModelKeySelection selection(model);
+    SnapshotBoneKeys(model, app.CurrentFrame(), selection.bones, static_cast<HWND>(app.Hwnd()));
+    CollectModelTimelineSelection(app, selection);
+}
+
 void MoveSelectedKeys(MMDApp& app) {
     const int delta =
         (app.MouseX() - app.SelectionBoxAnchorX() - kTimelinePanelLeft) / kTimelineFrameColumnWidth;
     app.SceneModified() = 1;
 
     // Move the leading key first so the following key sees its updated neighbour.
+    // Move the leading key first so its neighbours see the space it just vacated.
     const auto moveBand = [&](Band band, auto move) {
         const auto& records = app.TimelineSelectionRecords(band);
         if (delta > 0)
@@ -241,8 +252,8 @@ void MoveSelectedKeys(MMDApp& app) {
 void BeginTimelineDrag(MMDApp& app) {
     if (app.PlaybackActive())
         return;
-    const int column = (app.MouseX() - kTimelineFirstFrameX) / kTimelineFrameColumnWidth;
-    const int row = (app.MouseY() - kTimelineFirstTrackY) / kTimelineTrackRowHeight;
+    const int column = TimelineColumnAt(app.MouseX());
+    const int row = TimelineRowAt(app.MouseY());
     if (column < 0 || column >= kTimelineHitGridStride || row < 0 ||
         row >= kTimelineHitGridStride + (app.CameraMode() ? kTimelineFixedTracks : 0))
         return;
@@ -262,18 +273,8 @@ void BeginTimelineDrag(MMDApp& app) {
     app.TimelineDragActive() = 1;
     app.SelectionBoxAnchorX() = app.MouseX() - kTimelinePanelLeft;
     app.SelectionBoxAnchorY() = app.MouseY() - kTimelinePanelTop;
-    if (app.DraggingTimelineKeys()) {
-        app.ReleaseTimelineSelectionRecords();
-        if (app.CameraMode()) {
-            CollectGlobalTimelineSelection(app);
-        } else {
-            auto& model = *app.SelectedModel();
-            const mdl::ModelKeySelection selection(model);
-            SnapshotBoneKeys(model, app.CurrentFrame(), selection.bones,
-                             static_cast<HWND>(app.Hwnd()));
-            CollectModelTimelineSelection(app, selection);
-        }
-    }
+    if (app.DraggingTimelineKeys())
+        CaptureDragSelection(app);
     PanelPaint(&app);
     app.ClearTimelineRange();
     SelectionReeval(&app);
@@ -292,8 +293,7 @@ void EndTimelineDrag(MMDApp& app) {
     app.ReleaseTimelineSelectionRecords();
     app.TimelineDragActive() = 0;
     app.DraggingTimelineKeys() = 0;
-    PanelPaint(&app);
-    SelectionReeval(&app);
+    RefreshFrameSelection(app);
 }
 
 } // namespace mikudancestudio

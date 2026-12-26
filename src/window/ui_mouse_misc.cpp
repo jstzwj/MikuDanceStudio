@@ -7,22 +7,16 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "mikudancestudio/timeline_selection_grid.hpp"
 
 namespace mikudancestudio {
 
 void HandleLButtonDblClk(MMDApp* app) {
-    if (app->FullscreenMode() != 0) // 655988 (0xA0274)
+    if (app->FullscreenMode())
         return;
-
-    const HWND hwnd = static_cast<HWND>(app->state.hwnd); // 657080
     app->CameraAttachmentTransformSuppressed() = 0;
-    RECT rect;
-    GetClientRect(hwnd, &rect); // output never read in the original
-
-    // compact-panel geometry gate (asm order: width < sidebar-18, height
-    // < 160, height > 144, width > 100, then byte 0x330 clear)
-    if (app->MouseY() > 144 && app->MouseY() < 160 && app->MouseX() < app->SidebarWidth() - 18 &&
-        app->MouseX() > 100 && app->PlaybackActive() == 0) {
+    if (OnTimelineRuler(app->MouseX(), app->MouseY(), app->SidebarWidth()) &&
+        !app->PlaybackActive()) {
         SeekTimelineAtX(app, app->MouseX());
     }
 }

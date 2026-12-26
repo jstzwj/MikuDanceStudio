@@ -63,7 +63,7 @@ struct TimelinePanel {
 
     void DrawMarker(int column, int row, int image, bool physics = false) const {
         const int x = kTimelineFrameColumnWidth * column + kIconLeft;
-        const int y = kTimelineTrackRowHeight * row + 17;
+        const int y = kTimelineTrackRowHeight * row + kGridTopY + 1;
         const int sheetY = physics ? kIcon : 0;
         BitBlt(panel, x, y, kIcon, kIcon, icons, kSheetMaskX, sheetY, SRCAND);
         BitBlt(panel, x, y, kIcon, kIcon, icons, image, sheetY, SRCPAINT);
@@ -161,15 +161,10 @@ struct TimelinePanel {
     }
 };
 
-} // namespace
-
-void PanelPaint(MMDApp* app) {
-    const std::int32_t sidebar = app->SidebarWidth();
+void DrawTrackBackground(MMDApp* app, HDC panel) {
+    const int sidebar = app->SidebarWidth();
     const int listW = app->Renderer()->screenWidth;
     const int listH = app->Renderer()->screenHeight;
-    HDC panel = app->PanelDC();
-    const int scroll = app->state.timelineStartFrame;
-
     // Restore the clean background before drawing the ruler and keys.
     HDC dc = CreateCompatibleDC(nullptr);
     SelectObject(dc, reinterpret_cast<HGDIOBJ>(app->state.bmpPanelSpare));
@@ -195,11 +190,10 @@ void PanelPaint(MMDApp* app) {
     };
     drawRows(1, UiThemeColor::PanelHeader);
     drawRows(0, UiThemeColor::PanelBody);
+}
 
-    const int columns =
-        std::min(kTimelineHitGridStride, (sidebar - 84) / kTimelineFrameColumnWidth);
-    if (columns < 0)
-        return;
+void DrawTimelineRuler(MMDApp* app, HDC panel, int scroll, int columns) {
+    const int listH = app->Renderer()->screenHeight;
     for (int column = 0; column < columns; ++column) {
         const int x = kTimelineFirstFrameX + column * kTimelineFrameColumnWidth;
         const int frame = scroll + column;
@@ -223,20 +217,9 @@ void PanelPaint(MMDApp* app) {
         SelectObject(panel, oldPen);
         DeleteObject(line);
     }
+}
 
-    ClearHitMaps(app->state, columns);
-    HDC icons = CreateCompatibleDC(nullptr);
-    SelectObject(icons, reinterpret_cast<HGDIOBJ>(app->state.bmpRes101));
-
-    const TimelinePanel timeline{*app, panel, icons, scroll, columns};
-    auto lastFrame = app->LastRegisteredFrame();
-    if (app->CameraMode()) {
-        timeline.DrawGlobalKeys();
-    } else if (auto* model = app->SelectedModel()) {
-        timeline.DrawModelKeys(*model);
-        lastFrame = std::max(lastFrame, model->maxFrame);
-    }
-
+void UpdateTimelineScroll(MMDApp* app, int scroll, int columns, std::uint32_t lastFrame) {
     const auto pos = static_cast<std::uint32_t>(scroll);
     SCROLLINFO scrollInfo{};
     scrollInfo.cbSize = sizeof(scrollInfo);
@@ -252,38 +235,62 @@ void PanelPaint(MMDApp* app) {
     app->state.timelineScrollNPos = scrollInfo.nPos;
     SetScrollInfo(GetDlgItem(static_cast<HWND>(app->Hwnd()), panel::kTimelineHScroll), SB_CTL,
                   &scrollInfo, TRUE);
+}
+
+void DrawSelectionBox(MMDApp* app, HDC panel, int height) {
+    HPEN box = CreatePen(PS_SOLID, 1, 0x969696);
+    const auto oldPen = SelectObject(panel, box);
+    const int x = std::max(kListLeft, app->MouseX() - kTimelinePanelLeft);
+    const int y = std::max(kGridTopY + 1, app->MouseY() - kTimelinePanelTop);
+    const int x2 = std::min(x, app->SidebarWidth() - kTimelineBoxRightInset - kTimelinePanelLeft);
+    const int y2 = std::min(y, height - kTimelineTrackBottomInset - kTimelinePanelTop - 3);
+    const int ax = app->SelectionBoxAnchorX();
+    const int ay = app->SelectionBoxAnchorY();
+    MoveToEx(panel, ax, ay, nullptr);
+    LineTo(panel, ax, y2);
+    LineTo(panel, x2, y2);
+    LineTo(panel, x2, ay);
+    LineTo(panel, ax, ay);
+    SelectObject(panel, oldPen);
+    DeleteObject(box);
+}
+
+} // namespace
+
+void PanelPaint(MMDApp* app) {
+    HDC panel = app->PanelDC();
+    DrawTrackBackground(app, panel);
+    const int sidebar = app->SidebarWidth();
+    const int scroll = app->state.timelineStartFrame;
+    const int columns = std::min(kTimelineHitGridStride, TimelineColumnCount(sidebar));
+    if (columns < 0)
+        return;
+    DrawTimelineRuler(app, panel, scroll, columns);
+    ClearHitMaps(app->state, columns);
+    HDC icons = CreateCompatibleDC(nullptr);
+    SelectObject(icons, reinterpret_cast<HGDIOBJ>(app->state.bmpRes101));
+
+    const TimelinePanel timeline{*app, panel, icons, scroll, columns};
+    auto lastFrame = app->LastRegisteredFrame();
+    if (app->CameraMode()) {
+        timeline.DrawGlobalKeys();
+    } else if (auto* model = app->SelectedModel()) {
+        timeline.DrawModelKeys(*model);
+        lastFrame = std::max(lastFrame, model->maxFrame);
+    }
+
+    DeleteDC(icons);
+    UpdateTimelineScroll(app, scroll, columns, lastFrame);
 
     RECT rc{};
     GetClientRect(static_cast<HWND>(app->Hwnd()), &rc);
-    if (app->TimelineDragActive() != 0 && app->DraggingTimelineKeys() == 0) {
-        HPEN box = CreatePen(PS_SOLID, 1, 0x969696);
-        const auto oldPen = SelectObject(panel, box);
-        int x2 = app->MouseX() - kTimelinePanelLeft;
-        int y2 = app->MouseY() - kTimelinePanelTop;
-        if (x2 < kListLeft)
-            x2 = kListLeft;
-        if (y2 < 17)
-            y2 = 17;
-        if (x2 > sidebar - 28)
-            x2 = sidebar - 28;
-        if (y2 > rc.bottom - 396)
-            y2 = rc.bottom - 396;
-        const int ax = app->SelectionBoxAnchorX();
-        const int ay = app->SelectionBoxAnchorY();
-        MoveToEx(panel, ax, ay, nullptr);
-        LineTo(panel, ax, y2);
-        LineTo(panel, x2, y2);
-        LineTo(panel, x2, ay);
-        LineTo(panel, ax, ay);
-        SelectObject(panel, oldPen);
-        DeleteObject(box);
-    }
-    DeleteDC(icons);
+    if (app->TimelineDragActive() && !app->DraggingTimelineKeys())
+        DrawSelectionBox(app, panel, rc.bottom);
     PostViewRefresh(app);
-    rc.bottom -= 248;
+    rc.bottom -= kTimelineTrackBottomInset;
     rc.left = kTimelinePanelLeft;
     rc.top = kTimelinePanelTop;
-    rc.right = sidebar - 19;
+    rc.right = sidebar - kTimelineRightInset - 1;
     InvalidateRect(static_cast<HWND>(app->Hwnd()), &rc, FALSE);
 }
 

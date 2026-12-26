@@ -89,7 +89,8 @@ void ApplyTimelineFrame(MMDApp* app) {
     ApplyFrameToModels(app);
     RefreshFrameContext(app);
     const std::uint32_t frame = static_cast<std::uint32_t>(app->state.currentFrame);
-    const std::uint32_t visible = static_cast<std::uint32_t>((app->SidebarWidth() - 0x54) / 0x1A);
+    const std::uint32_t visible =
+        static_cast<std::uint32_t>(TimelineColumnCount(app->SidebarWidth()) / 2);
     app->state.timelineStartFrame =
         frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible);
     PanelPaint(app);
@@ -117,8 +118,7 @@ void ApplyTimelineFrame(MMDApp* app) {
 
 void SeekTimelineAtX(MMDApp* app, int x) {
     SnapshotAndClearPoseEdits(app);
-    app->state.currentFrame =
-        app->state.timelineStartFrame + (x - kTimelineFirstFrameX) / kTimelineFrameColumnWidth;
+    app->state.currentFrame = app->state.timelineStartFrame + TimelineColumnAt(x);
     ApplyTimelineFrame(app);
     if (app->state.aviBackgroundEnabled == 1)
         AviBgOverlayRefresh(app);
@@ -157,7 +157,8 @@ void RefreshAfterFrameApply(MMDApp* app) {
     SnapshotAndClearPoseEdits(app);
 
     const std::uint32_t frame = app->state.currentFrame;
-    const std::uint32_t visible = static_cast<std::uint32_t>((app->SidebarWidth() - 84) / 26);
+    const std::uint32_t visible =
+        static_cast<std::uint32_t>(TimelineColumnCount(app->SidebarWidth()) / 2);
     app->state.timelineStartFrame =
         frame <= visible ? 0 : static_cast<std::int32_t>(frame - visible);
     PanelPaint(app);

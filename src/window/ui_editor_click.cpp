@@ -153,31 +153,30 @@ void HandleLButtonDown(MMDApp* app) {
     const int x = app->MouseX();
     const int y = app->MouseY();
     const int sidebar = app->SidebarWidth();
-    if (!app->FloatingWindow() && y <= rc.bottom - 158 && x >= sidebar && x <= sidebar + 6) {
+    if (!app->FloatingWindow() && OnSidebarGrip(x, y, sidebar, rc.bottom)) {
         app->SidebarResizeDragging() = 1;
         app->WindowLayoutReady() = 0;
         return;
     }
-    if (y > kTimelineFirstTrackY && y < rc.bottom - 248) {
-        const int row = (y - kTimelineFirstTrackY) / kTimelineTrackRowHeight;
+    if (y > kTimelineFirstTrackY && y < rc.bottom - kTimelineTrackBottomInset) {
+        const int row = TimelineRowAt(y);
         if (x > 4 && x < 20) {
             ToggleTimelineGroup(*app, row);
             return;
         }
-        if (x > 20 && x <= 95) {
+        if (x > 20 && x <= kTimelineTrackNameRight) {
             if (app->CameraMode())
                 ClickGlobalTrackName(*app, row);
             else if (auto* model = app->SelectedModel())
                 ClickModelTrackName(*app, *model, row);
             return;
         }
-        if (x > 95 && x < sidebar - 18) {
+        if (x > kTimelineTrackNameRight && x < sidebar - kTimelineRightInset) {
             BeginTimelineDrag(*app);
             return;
         }
     }
-    if (x > kTimelineFirstFrameX && x < sidebar - 18 && y >= kTimelinePanelTop &&
-        y < kTimelineFirstTrackY) {
+    if (OnTimelineRuler(x, y, sidebar)) {
         if (!app->PlaybackActive()) {
             app->CameraAttachmentTransformSuppressed() = 0;
             SeekTimelineAtX(app, x);
