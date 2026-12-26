@@ -2,6 +2,76 @@
 #include "scene_render_fixture.hpp"
 
 namespace {
+void CheckSkinWeights(Fixture& fixture, OriginalPhysicsModule& binary, int threads) {
+    const auto path = fixture.directory / L"weights.pmx";
+    WriteComplexModel(path, false, true);
+    auto& app = *fixture.app;
+    auto& port = app.ModelSlot(1);
+    PendingModel pending(port);
+    Check(pending.Load(app, path.c_str()), "skin weight fixture");
+    OriginalModel original(binary, fixture, path, threads);
+    auto* native = original.model.get();
+    D3DXMATRIX world;
+    D3DXMatrixIdentity(&world);
+    using Weight = mdl::PmxWeightType;
+    for (auto* model : {port, native}) {
+        for (int i = 0; i < 4; ++i) {
+            D3DXMATRIX matrix, step;
+            D3DXMatrixRotationY(&matrix, .37f * (i + 1));
+            D3DXMatrixRotationX(&step, i == 0 ? -2.1f : 2.1f);
+            D3DXMatrixMultiply(&matrix, &matrix, &step);
+            D3DXMatrixRotationZ(&step, -.42f * i);
+            D3DXMatrixMultiply(&matrix, &matrix, &step);
+            matrix._41 = .357f * i;
+            matrix._42 = 1.41f - i;
+            matrix._43 = .137f * (i + 1);
+            d3dx::StoreMatrix(model->boneTable[i].matInit, matrix);
+        }
+    }
+    constexpr float weights[] = {0.0f, .37f, 1.0f};
+    Check(port->vertexCount == 3 && native->vertexCount == 3, "skin weight vertex count");
+    for (auto type : {Weight::bdef1, Weight::bdef2, Weight::bdef4, Weight::sdef}) {
+        for (auto* model : {port, native}) {
+            for (unsigned i = 0; i < model->vertexCount; ++i) {
+                auto& vertex = model->pmxVertices[i];
+                vertex.weightType = type;
+                vertex.bone[0] = 0;
+                vertex.bone[1] = 1;
+                vertex.bone[2] = 2;
+                vertex.bone[3] = i == 2 ? -1 : 3;
+                vertex.weight[0] = type == Weight::bdef4 ? .13f : weights[i];
+                vertex.weight[1] = .32f;
+                vertex.weight[2] = .28f;
+                vertex.weight[3] = .27f;
+                vertex.normal[0] = .361f;
+                vertex.normal[1] = -.427f;
+                vertex.normal[2] = .829f;
+                vertex.sdef.center[0] = .56f;
+                vertex.sdef.center[1] = -.156f;
+                vertex.sdef.r0Offset[0] = -.33f;
+                vertex.sdef.r1Offset[2] = .518f;
+                vertex.sdef.r0Offset[2] = .142f;
+                vertex.sdef.r1Offset[1] = -.72f;
+            }
+        }
+        UpdateModelVertexBuffers(&app, port, &world._11);
+        original.Skin(app, world);
+        for (auto member : {&mdl::ModelRecord::vertexBuffer, &mdl::ModelRecord::vertexBuffer2}) {
+            const auto actual = Buffer(port->*member);
+            const auto expected = Buffer(native->*member);
+            if (actual != expected) {
+                const auto mismatch = std::mismatch(actual.begin(), actual.end(),
+                                                    expected.begin(), expected.end());
+                std::fprintf(stderr, "weight type=%u buffer=%s first differing byte=%zu\n",
+                             static_cast<unsigned>(type),
+                             member == &mdl::ModelRecord::vertexBuffer ? "main" : "edge",
+                             static_cast<std::size_t>(mismatch.first - actual.begin()));
+                throw std::runtime_error("skinning differs from MMD");
+            }
+        }
+    }
+}
+
 void CheckVertexMorphs(Fixture& fixture, OriginalPhysicsModule& binary, int threads) {
     auto& app = *fixture.app;
     D3DXMATRIX world;
@@ -251,8 +321,10 @@ int Run(const std::filesystem::path& modelPath, const std::filesystem::path& ori
         report << "\n],\"failures\":" << failures << "}\n";
     for (int i = 0; i < 11; ++i)
         app.ToonTexture(i) = nullptr;
-    if (numericOnly && renderFeatures && binary)
+    if (numericOnly && renderFeatures && binary) {
         CheckVertexMorphs(f, *binary, threads);
+        CheckSkinWeights(f, *binary, threads);
+    }
     Check(dialogs == 0, "unexpected model/render dialog");
     return failures ? 1 : 0;
 }

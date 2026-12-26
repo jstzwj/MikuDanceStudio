@@ -104,11 +104,19 @@ inline void DumpModelVertexBuffers(MMDApp*, mdl::ModelRecord*, const void*, cons
 }
 #endif
 
-float TransformComponent(const float input[3], const float matrix[16], int component,
-                         bool position) {
-    float value = input[0] * matrix[component];
-    value += input[1] * matrix[component + 4];
-    value += input[2] * matrix[component + 8];
+// The x86 workers accumulate on the x87 stack at the calling thread's precision.
+// Round only when the transformed vector or a completed blend is stored.
+#if defined(_M_IX86)
+using SkinAccumulator = double;
+#else
+using SkinAccumulator = float;
+#endif
+
+SkinAccumulator TransformComponent(const float input[3], const float matrix[16], int component,
+                                   bool position) {
+    SkinAccumulator value = SkinAccumulator(input[0]) * matrix[component];
+    value += SkinAccumulator(input[1]) * matrix[component + 4];
+    value += SkinAccumulator(input[2]) * matrix[component + 8];
     if (position)
         value += matrix[component + 12];
     return value;
@@ -177,78 +185,56 @@ void SkinTwoBones(const Vertex& source, const mdl::BoneRecord* bones, int boneCo
 // Keep the original accumulation order for positions and normals.
 void SkinPmxBdef4(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int boneCount,
                   mdl::SkinnedVertexBase& destination) {
-    const float* matrix0 = SkinMatrix(bones, boneCount, source.bone[0]);
-    const float* matrix1 = SkinMatrix(bones, boneCount, source.bone[1]);
-    const float* matrix2 = SkinMatrix(bones, boneCount, source.bone[2]);
-    const float* matrix3 = SkinMatrix(bones, boneCount, source.bone[3]);
+    const float* matrices[4];
+    for (int i = 0; i < 4; ++i)
+        matrices[i] = SkinMatrix(bones, boneCount, source.bone[i]);
     for (int component = 0; component < 3; ++component) {
-        float position =
-            TransformComponent(source.position, matrix1, component, true) * source.weight[1];
-        position +=
-            TransformComponent(source.position, matrix0, component, true) * source.weight[0];
-        position +=
-            TransformComponent(source.position, matrix2, component, true) * source.weight[2];
-        position +=
-            TransformComponent(source.position, matrix3, component, true) * source.weight[3];
+        const auto weighted = [&](int index, bool position) {
+            const auto* vector = position ? source.position : source.normal;
+            return TransformComponent(vector, matrices[index], component, position) *
+                   source.weight[index];
+        };
+        auto position = weighted(1, true) + weighted(0, true);
+        auto normal = weighted(0, false) + weighted(1, false);
+        for (int i = 2; i < 4; ++i) {
+            position += weighted(i, true);
+            normal += weighted(i, false);
+        }
         destination.position[component] = position;
-
-        float normal =
-            TransformComponent(source.normal, matrix0, component, false) * source.weight[0];
-        normal += TransformComponent(source.normal, matrix1, component, false) * source.weight[1];
-        normal += TransformComponent(source.normal, matrix2, component, false) * source.weight[2];
-        normal += TransformComponent(source.normal, matrix3, component, false) * source.weight[3];
         destination.normal[component] = normal;
     }
 }
 
-// x64 helper RVA 0xC2D20: SDEF rotates through a blended quaternion that
-// the original builds with a dot-sign-corrected normalized lerp (not a
-// true slerp). `t` reaches 1 - weight0, so weight0 = 1 keeps q0.
-void BlendSdefQuaternions(float out[4], const float from[4], const float to[4], float t) {
-    const float dot = ((to[0] * from[0] + to[3] * from[3]) + to[1] * from[1]) + to[2] * from[2];
-    float delta[4];
-    if (dot >= 0.0f) {
-        delta[0] = to[0] - from[0];
-        delta[1] = to[1] - from[1];
-        delta[2] = to[2] - from[2];
-        delta[3] = to[3] - from[3];
-    } else {
-        t = -t;
-        delta[0] = to[0] + from[0];
-        delta[1] = to[1] + from[1];
-        delta[2] = to[2] + from[2];
-        delta[3] = to[3] + from[3];
-    }
-    out[0] = delta[0] * t + from[0];
-    out[1] = delta[1] * t + from[1];
-    out[2] = delta[2] * t + from[2];
-    out[3] = delta[3] * t + from[3];
-    const float length =
-        std::sqrt(((out[0] * out[0] + out[1] * out[1]) + out[2] * out[2]) + out[3] * out[3]);
-    if (length <= 0.0f) {
-        out[0] = 0.0f;
-        out[1] = 0.0f;
-        out[2] = 0.0f;
-        out[3] = 1.0f;
-        return;
-    }
+D3DXQUATERNION BlendSdefRotations(const D3DXQUATERNION& from, const D3DXQUATERNION& to,
+                                  float weight) {
+    const float dot = static_cast<float>(
+        ((SkinAccumulator(to.x) * from.x + SkinAccumulator(to.w) * from.w) +
+         SkinAccumulator(to.y) * from.y) + SkinAccumulator(to.z) * from.z);
+    const bool flip = dot < 0.0f;
+    if (flip)
+        weight = -weight;
+    const auto blend = [&](SkinAccumulator a, SkinAccumulator b) {
+        const auto delta = flip ? b + a : b - a;
+        return static_cast<float>(delta * weight + a);
+    };
+    const float x = blend(from.x, to.x), y = blend(from.y, to.y);
+    const float z = blend(from.z, to.z), w = blend(from.w, to.w);
+    const auto square = [](SkinAccumulator v) { return v * v; };
+    const float squared = static_cast<float>(square(x) + square(y) + square(z) + square(w));
+    const float length = std::sqrt(squared);
+    if (!(length > 0.0f))
+        return {0, 0, 0, 1};
     const float inverse = 1.0f / length;
-    out[0] *= inverse;
-    out[1] *= inverse;
-    out[2] *= inverse;
-    out[3] *= inverse;
+    return {x * inverse, y * inverse, z * inverse, w * inverse};
 }
 
-// x64 PMX worker 0x140120285. The loader has already rebased R0/R1 onto the
-// weighted SDEF midpoint, which makes the blend stable at the bind pose.
-// For every component the original computes
-//   Pc = M0(C)*w0 + M1(C)*(1-w0)            (full affine transforms)
-//   U  = M0linear(R0)*w0 + M1linear(R1)*(1-w0)  (no translation)
-//   center = ((U + Pc) + Pc) * 0.5          (exact x64 folding)
-// and places the vertex at R * (position - C) + center, where R comes from
-// D3DXQuaternionRotationMatrix on both bone matrices, the nlerp above, and
-// D3DXMatrixRotationQuaternion - the very entry points the x64 imports, so
-// even degenerate zero-matrix references produce identical bits.
+D3DXQUATERNION SkinRotation(const float matrix[16]) {
+    const auto transform = d3dx::LoadMatrix(matrix);
+    D3DXQUATERNION rotation;
+    D3DXQuaternionRotationMatrix(&rotation, &transform);
+    return rotation;
+}
+
 void SkinPmxSdef(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int boneCount,
                  mdl::SkinnedVertexBase& destination) {
     const float* matrix0 = SkinMatrix(bones, boneCount, source.bone[0]);
@@ -261,23 +247,20 @@ void SkinPmxSdef(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int
 
     float pivot[3];
     for (int component = 0; component < 3; ++component) {
-        const float blendedCenter = TransformComponent(center, matrix0, component, true) * weight0 +
-                                    TransformComponent(center, matrix1, component, true) * weight1;
-        const float blendedArms = TransformComponent(r0, matrix0, component, false) * weight0 +
-                                  TransformComponent(r1, matrix1, component, false) * weight1;
+        const float blendedCenter = BlendTransformComponent(center, matrix0, matrix1, component,
+                                                            weight0, true);
+        const float arm0 = static_cast<float>(TransformComponent(r0, matrix0, component, false));
+        const float arm1 = static_cast<float>(TransformComponent(r1, matrix1, component, false));
+        const float blendedArms = arm0 * weight0 + arm1 * weight1;
+        // Adding the center twice preserves the original rounding before halving.
         pivot[component] = ((blendedArms + blendedCenter) + blendedCenter) * 0.5f;
     }
 
-    float quaternion0[4];
-    float quaternion1[4];
-    float quaternion[4];
-    d3dx::Api::quatFromMatrix(quaternion0, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix0));
-    d3dx::Api::quatFromMatrix(quaternion1, reinterpret_cast<const d3dx::D3DXMATRIXF*>(matrix1));
-    BlendSdefQuaternions(quaternion, quaternion0, quaternion1, weight1);
-    d3dx::D3DXMATRIXF blended;
-    d3dx::Api::matrixRotationQuaternion(&blended, quaternion);
-    const float* rotation = &blended.m[0][0];
-
+    const auto quaternion =
+        BlendSdefRotations(SkinRotation(matrix0), SkinRotation(matrix1), weight1);
+    D3DXMATRIX blended;
+    D3DXMatrixRotationQuaternion(&blended, &quaternion);
+    const float* rotation = &blended._11;
     const float delta[3] = {source.position[0] - center[0], source.position[1] - center[1],
                             source.position[2] - center[2]};
     for (int component = 0; component < 3; ++component) {
@@ -288,9 +271,6 @@ void SkinPmxSdef(const mdl::PmxVertex& source, const mdl::BoneRecord* bones, int
     }
 }
 
-// x64 PMX common tail 0x140120A01/0x140120A9C: both branches truncate the
-// material's edge channels to 8 bits. The self-shadow render pass forces an
-// opaque alpha word; the regular pass keeps the material's own edge alpha.
 std::uint32_t PackPmxEdgeColor(const mdl::ModelMaterialRecord& material, bool opaqueAlpha) {
     const auto channel = [](float value) -> std::uint32_t {
         return static_cast<std::uint8_t>(static_cast<std::int32_t>(value * 255.0f));
@@ -382,7 +362,8 @@ float ModelEdgeDistance(MMDApp* app, const mdl::ModelRecord& model, const float 
     }
 
     const auto worldCoordinate = [&](int c) {
-        return TransformComponent(point, world, c, false) + point[3] * world[c + 12];
+        return static_cast<float>(TransformComponent(point, world, c, false) +
+                                  SkinAccumulator(point[3]) * world[c + 12]);
     };
     const float dx = worldCoordinate(0) - app->ViewOffsetX();
     const float dy = worldCoordinate(1) - app->ViewOffsetY();
