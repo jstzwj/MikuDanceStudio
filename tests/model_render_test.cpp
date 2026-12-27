@@ -479,6 +479,19 @@ void TestSkinningBuffers() {
           "world translation is scaled by the anchor's homogeneous coordinate");
 }
 
+void TestShadowPassSelection() {
+    Fixture f;
+    f.app->SelfShadowMode() = 1;
+    f.app->EditMode() = ViewportEditMode::Bone;
+    f.app->PlaybackActive() = 2;
+    f.app->state.selfShadowEnabled = 1;
+    Check(!UseEffectModelRenderer(f.app.get()), "playback flag uses bit zero");
+    f.app->EditMode() = ViewportEditMode::None;
+    Check(UseEffectModelRenderer(f.app.get()), "viewport enables shadow rendering");
+    f.app->state.selfShadowEnabled = 2;
+    Check(!UseEffectModelRenderer(f.app.get()), "self-shadow flag uses bit zero");
+}
+
 void TestColorAndOrder() {
     Fixture f;
     f.buffer.vertices[1].position[0] = 7;
@@ -624,6 +637,7 @@ int main() {
     TestTextureStages();
     TestCustomToon();
     TestEffectAndShadows();
+    TestShadowPassSelection();
     TestSkinningBuffers();
     TestColorAndOrder();
     TestAccessoryEffectInputs();

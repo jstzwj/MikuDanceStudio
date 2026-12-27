@@ -68,6 +68,18 @@ D3DXMATRIX CameraBasis(MMDApp& app, const mdl::BoneRecord* parent) {
     return basis;
 }
 
+void SetViewLight(MMDApp& app, IDirect3DDevice9& device, const D3DXMATRIX& rotation) {
+    // Ground shadows and LightDir still need the unrotated key direction.
+    const float* light = app.LightDirection();
+    const auto component = [&](int column) {
+        return (rotation.m[1][column] * light[1] + rotation.m[0][column] * light[0]) +
+               rotation.m[2][column] * light[2];
+    };
+    auto& viewLight = app.SceneLight();
+    viewLight.Direction = {component(0), component(1), component(2)};
+    device.SetLight(0, &viewLight);
+}
+
 void SetOrthographicProjection(D3DRenderer& renderer, float distance) {
     D3DMATRIX projection{};
     projection._11 = -2.0f / distance;
@@ -78,6 +90,10 @@ void SetOrthographicProjection(D3DRenderer& renderer, float distance) {
 }
 
 } // namespace
+
+D3DXVECTOR3 CameraEye(MMDApp& app) {
+    return {app.ViewOffsetX(), app.ViewOffsetY(), app.CameraDistance()};
+}
 
 void ApplyCameraProjection(MMDApp& app) {
     auto* renderer = app.Renderer();
@@ -105,15 +121,9 @@ FrameTransforms SetupFrameWorldTransform(MMDApp* app) {
     D3DXMatrixMultiply(&rotation, &attachment, &rotation);
     app->ViewRotationTransform() = rotation;
 
-    const float* light = app->LightDirection();
-    const auto component = [&](int column) {
-        return (rotation.m[1][column] * light[1] + rotation.m[0][column] * light[0]) +
-               rotation.m[2][column] * light[2];
-    };
-    app->SceneLight().Direction = {component(0), component(1), component(2)};
     auto* renderer = app->Renderer();
     auto* device = renderer->device;
-    device->SetLight(0, &app->SceneLight());
+    SetViewLight(*app, *device, rotation);
 
     D3DXMATRIX world;
     D3DXMatrixMultiply(&world, &translation, &rotation);
@@ -123,7 +133,7 @@ FrameTransforms SetupFrameWorldTransform(MMDApp* app) {
     if (app->CameraPerspective())
         SetOrthographicProjection(*renderer, app->CameraDistance());
 
-    const D3DXVECTOR3 eye(app->ViewOffsetX(), app->ViewOffsetY(), app->CameraDistance());
+    const auto eye = CameraEye(*app);
     const D3DXVECTOR3 target(eye.x, eye.y, eye.z + 80.0f);
     const D3DXVECTOR3 up(0.0f, 1.0f, 0.0f);
     D3DXMATRIX view;

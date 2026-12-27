@@ -1,5 +1,6 @@
 #include <omp.h>
 #include "native_host_fixture.hpp"
+#include "original_camera.hpp"
 #include <commctrl.h>
 #include "mme_dlg.h"
 
@@ -295,6 +296,85 @@ std::vector<std::string> MappingRows(const std::filesystem::path& path) {
     return rows;
 }
 
+std::filesystem::path WriteLightingEffect(Fixture& f) {
+    const auto path = f.directory / "lighting.fx";
+    std::ofstream file(path);
+    file << R"FX(
+float4x4 WVP : WORLDVIEWPROJECTION;
+float4x4 LightView : VIEW < string Object = "Light"; >;
+float4x4 LightProjection : PROJECTION < string Object = "Light"; >;
+float4x4 LightVP : VIEWPROJECTION < string Object = "Light"; >;
+float4x4 LightWVP : WORLDVIEWPROJECTION < string Object = "Light"; >;
+float4 Direction : DIRECTION < string Object = "Light"; >;
+float4 LightPosition : POSITION < string Object = "Light"; >;
+float4 Ambient : AMBIENT < string Object = "Light"; >;
+bool parthf;
+struct Output { float4 position : POSITION; float3 color : TEXCOORD0; };
+Output VS(float4 p : POSITION) {
+    Output o;
+    o.position = mul(p, WVP);
+    float3 projected = mul(mul(p, LightView), LightProjection).xyz;
+    float3 light = mul(p, LightVP).xyz + mul(p, LightWVP).xyz;
+    o.color = abs(Direction.xyz) * 0.35 + LightPosition.xyz * 0.1 + Ambient.rgb * 0.4
+              + (projected + light) * 0.05 + (parthf ? 0.2 : 0.0);
+    return o;
+}
+float4 PS(float3 color : TEXCOORD0) : COLOR { return float4(color, 1); }
+technique Main < string MMDPass="object"; > {
+ pass P { CullMode=None; VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS(); }
+}
+technique Shadowed < string MMDPass="object_ss"; > {
+ pass P { CullMode=None; VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 PS(); }
+}
+)FX";
+    file.close();
+    Check(file.good(), "write lighting effect");
+    return path;
+}
+
+void StartLightingTracks(MMDApp& app) {
+    auto* lights = app.LightKeys();
+    lights[0] = {0, 0, 1, {-.5f, -1, .5f}, {.4f, .7f, .6f}};
+    lights[1] = {5, 0, 2, {-.375f, -.875f, .75f}, {.75f, .25f, .5f}};
+    lights[2] = {8, 1, 3, {-.375f, -.875f, .75f}, {.75f, .25f, .5f}};
+    lights[3] = {12, 2, 0, {-.125f, -.25f, 1}, {.25f, .5f, .875f}};
+    auto* shadows = app.ShadowKeys();
+    shadows[0] = {0, 0, 1, 1, {}, .01125f};
+    shadows[1] = {6, 0, 2, 2, {}, .01875f};
+    shadows[2] = {9, 1, 3, 0, {}, .01875f};
+    shadows[3] = {12, 2, 0, 1, {}, .015625f};
+    app.LightTrackCursor() = app.ShadowTrackCursor() = 0;
+    app.LightTrackActive() = app.ShadowTrackActive() = 1;
+    app.CameraYaw() = .175f;
+    app.CameraPitch() = -.105f;
+    app.CameraRoll() = .046f;
+    app.ViewOffsetX() = app.ViewOffsetY() = 0;
+}
+
+void AdvanceOriginalLighting(OriginalPhysicsModule& image, MMDApp& app) {
+    // The original keeps its D3DLIGHT9 inside the serialized application layout.
+    auto* light = reinterpret_cast<unsigned char*>(&app.state) + offsetof(MMDAppState, pad118);
+    std::memcpy(light, &app.SceneLight(), sizeof(D3DLIGHT9));
+    using Advance = void(__thiscall*)(MMDAppState*, int);
+    image.Function<Advance>(sizeof(void*) == 8 ? 0x69A20 : 0x175A0)(&app.state, 0);
+    std::memcpy(&app.SceneLight(), light, sizeof(D3DLIGHT9));
+    std::memcpy(app.LightDirection(), app.state.reservedLightDirection, 3 * sizeof(float));
+    ApplyOriginalCamera(image, app);
+}
+
+void CheckStandardLight(ID3DXEffect& effect, MMDApp& app) {
+    BOOL perspective = FALSE;
+    Hr(effect.GetBool("parthf", &perspective), "read shadow mode");
+    Check(perspective == (app.SelfShadowMode() != 1), "standard shadow mode");
+    const float* key = app.LightDirection();
+    D3DXVECTOR3 direction(key[0], key[1], key[2]);
+    D3DXVec3Normalize(&direction, &direction);
+    float value[4];
+    Hr(effect.GetFloatArray("LightDir", value, 4), "read standard direction");
+    Check(!std::memcmp(value, &direction, sizeof direction) && value[3] == 1.0f,
+          "standard light uses the world direction");
+}
+
 int RunScene(const std::filesystem::path& executable, const std::filesystem::path& hack,
              const std::filesystem::path& enginePath, const std::filesystem::path& output,
              const std::filesystem::path& modelPath, const std::filesystem::path& modelEffect,
@@ -583,6 +663,66 @@ technique Shadowed < string MMDPass="object_ss"; > {
         } else
             Check(::mme::MmeEmmSave(path.string().c_str()), "scene EMM save");
     };
+    auto lightingStages = [&] {
+        if (!modelPath.empty() || !modelEffect.empty() || !crossMapping.empty())
+            return;
+        const auto skin = [&] {
+            if (native)
+                original.Skin(app, world);
+            else
+                UpdateModelVertexBuffers(&app, activePortModel, &world._11);
+        };
+        StartLightingTracks(app);
+        auto& standard = native ? nativeEffect : portEffect;
+        const std::string prefix = native ? "native_light_" : "port_light_";
+        for (int tick : {0, 7, 11, 12, 17, 18, 24}) {
+            // Freeze the model pose while the two scene tracks advance at half frames.
+            app.ModelSlot(0) = nullptr;
+            app.PlaybackCursorSeconds() = tick / 60.0f;
+            if (native)
+                AdvanceOriginalLighting(image, app);
+            else {
+                PlaybackPoseAdvance(&app, 0);
+                SetupFrameWorldTransform(&app);
+            }
+            select();
+            Hr(f.device->GetTransform(D3DTS_WORLD, &world), "animated world");
+            Hr(f.device->GetTransform(D3DTS_VIEW, &view), "animated view");
+            skin();
+            if (tick == 0) {
+                sample("light_standard");
+                mapping(WriteLightingEffect(f));
+            }
+            sample("light_" + std::to_string(tick));
+            if (app.SelfShadowMode() > 0)
+                CheckStandardLight(*standard.effect.p, app);
+        }
+        Check(images.at(prefix + "standard").color != images.at(prefix + "0").color,
+              "lighting effect must change the frame");
+        Check(images.at(prefix + "0").color != images.at(prefix + "7").color,
+              "interpolated light must reach the shader");
+        Check(images.at(prefix + "11").shadow != images.at(prefix + "12").shadow,
+              "mode change must update the depth map");
+        const auto& before = images.at(prefix + "17");
+        const auto& disabled = images.at(prefix + "18");
+        Check(before.shadow == disabled.shadow &&
+                  !std::memcmp(&before.light, &disabled.light, sizeof before.light) &&
+                  disabled.shadow != images.at(prefix + "24").shadow,
+              "disabled shadows skip the depth pass until the next enabled key");
+        mapping({});
+        app.ResetSceneLight();
+        app.PlaybackCursorSeconds() = 0;
+        app.LightTrackActive() = app.ShadowTrackActive() = 0;
+        app.SelfShadowMode() = 2;
+        app.ShadowDistance() = .01125f;
+        app.CameraYaw() = app.CameraPitch() = app.CameraRoll() = 0;
+        app.ViewOffsetX() = eye.x;
+        app.ViewOffsetY() = eye.y;
+        D3DXMatrixIdentity(&world);
+        app.ViewRotationTransform() = world;
+        D3DXMatrixLookAtLH(&view, &eye, &center, &up);
+        skin();
+    };
     auto stages = [&] {
         secondVisible = true;
         for (int i = 0; i < 2; ++i) {
@@ -696,6 +836,8 @@ technique Shadowed < string MMDPass="object_ss"; > {
         sample("resized", 384);
         mapping({});
         sample("detached");
+        // End both runs with the same device reset, independent of the last animated draw.
+        lightingStages();
         nativeEffect.ReleaseTargets();
         portEffect.ReleaseTargets();
         Hr(nativeEffect.effect->OnLostDevice(), "native standard FX lost");

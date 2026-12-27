@@ -47,6 +47,8 @@ D3DXMATRIX ParameterMatrix(const SasRuntimeParameter& param, const RenderSnapsho
     // transpose and inverse transpose.
     const int transform = param.semantic & 3;
     const int base = param.semantic - transform;
+    // VIEWPROJECTION is shared by the scene. Light WORLDVIEWPROJECTION is the
+    // matrix captured for this draw, including the current accessory placement.
     const auto& space = param.light ? g_sceneTransforms.light : g_sceneTransforms.camera;
     D3DXMATRIX value;
     switch (base) {
@@ -65,7 +67,6 @@ D3DXMATRIX ParameterMatrix(const SasRuntimeParameter& param, const RenderSnapsho
         break;
     case kSasWorldViewProjection:
         if (param.light) {
-            // The Z pass has already applied the accessory placement.
             value = snap.light_view_projection;
         } else {
             value = snap.model_world;
@@ -84,20 +85,23 @@ D3DXMATRIX ParameterMatrix(const SasRuntimeParameter& param, const RenderSnapsho
     return value;
 }
 
-D3DXVECTOR4 SceneVector(bool light, bool position)
+D3DXVECTOR4 LightVector(SasSemanticId semantic)
 {
-    if (light) {
-        const auto& source = g_sceneTransforms.deviceLight.Direction;
-        D3DXVECTOR3 direction(source.x, source.y, source.z);
-        D3DXVec3TransformNormal(&direction, &direction, &g_sceneTransforms.world.inverse);
-        if (position)
-            return D3DXVECTOR4(-direction.x, -direction.y, -direction.z, 0.0f);
-        D3DXVec3Normalize(&direction, &direction);
-        return D3DXVECTOR4(direction.x, direction.y, direction.z, 0.0f);
-    }
+    // Undo the camera rotation from BeginScene. POSITION retains the key's magnitude.
+    const auto& source = g_sceneTransforms.deviceLight.Direction;
+    D3DXVECTOR3 direction(source.x, source.y, source.z);
+    D3DXVec3TransformNormal(&direction, &direction, &g_sceneTransforms.world.inverse);
+    if (semantic == kSasPosition)
+        return {-direction.x, -direction.y, -direction.z, 0.0f};
+    D3DXVec3Normalize(&direction, &direction);
+    return {direction.x, direction.y, direction.z, 0.0f};
+}
+
+D3DXVECTOR4 CameraVector(SasSemanticId semantic)
+{
     D3DXMATRIX camera(g_sceneTransforms.camera.view);
     D3DXMatrixInverse(&camera, nullptr, &camera);
-    if (position)
+    if (semantic == kSasPosition)
         return D3DXVECTOR4(camera._41, camera._42, camera._43, 1.0f);
     D3DXVECTOR3 direction(camera._31, camera._32, camera._33);
     D3DXVec3Normalize(&direction, &direction);
@@ -373,7 +377,7 @@ void MmeBindFrameParameters(ModelData* model, MaterialBinding* binding, ModelDat
             break;
         case kSasPosition:
         case kSasDirection:
-            SetVector(effect, param, SceneVector(param.light, id == kSasPosition));
+            SetVector(effect, param, param.light ? LightVector(id) : CameraVector(id));
             break;
         case kSasDiffuse:
         case kSasAmbient:

@@ -105,6 +105,10 @@ public:
 #endif
     }
     MMDAppState* State() { return state.get(); }
+    bool UsesSelfShadow() const {
+        const bool active = (state->playbackActive & 1) || static_cast<int>(state->editMode) >= 2;
+        return active && state->selfShadowMode > 0 && (state->selfShadowEnabled & 1);
+    }
     void Shadow(OriginalModel& model, const D3DXMATRIX& view, const D3DXMATRIX& world) {
 #if defined(_M_X64)
         using Call = void (*)(MMDAppState*, const D3DXMATRIX*, const D3DXMATRIX*);
@@ -116,11 +120,11 @@ public:
     }
     void Frame(OriginalModel& model, const D3DXMATRIX& world) {
 #if defined(_M_X64)
-        model.module.Function<void (*)(MMDAppState*, const D3DXMATRIX*)>(0xA1E60)(state.get(),
-                                                                                  &world);
+        const auto draw = UsesSelfShadow() ? 0xA1E60 : 0x9FB20;
+        model.module.Function<void (*)(MMDAppState*, const D3DXMATRIX*)>(draw)(state.get(), &world);
 #else
-        model.module.Function<void(__thiscall*)(MMDAppState*, D3DMATRIX)>(0x277E0)(state.get(),
-                                                                                   world);
+        const auto draw = UsesSelfShadow() ? 0x277E0 : 0x25D20;
+        model.module.Function<void(__thiscall*)(MMDAppState*, D3DMATRIX)>(draw)(state.get(), world);
 #endif
     }
     D3DMATRIX LightMatrix() const {
@@ -227,8 +231,11 @@ Image Draw(Fixture& f, StandardEffect& effect, const D3DXMATRIX& camera,
     if (original) {
         if (!originalState)
             originalState = std::make_unique<OriginalRenderApp>(app, *original);
-        originalState->Shadow(*original, camera, world);
-        image.light = originalState->LightMatrix();
+        if (originalState->UsesSelfShadow())
+            originalState->Shadow(*original, camera, world);
+        // Each native frame gets a fresh ABI copy. Carry the last light matrix over
+        // when a later key disables the depth pass.
+        image.light = app.LightViewProjection() = originalState->LightMatrix();
         // The native entry draws one turn; the original frame driver owns
         // the repeat loop and decrements the host counter before each call.
         auto* repeat =
@@ -242,13 +249,17 @@ Image Draw(Fixture& f, StandardEffect& effect, const D3DXMATRIX& camera,
         }
         Check(turns > 0, "native frame driver must execute at least one turn");
     } else {
-        RenderShadowMap(&app, {world, camera});
+        if (UseEffectModelRenderer(&app))
+            RenderShadowMap(&app, {world, camera});
         image.light = app.LightViewProjection();
         unsigned passes = 0;
         while (app.state.renderPassCount > 0) {
             Check(++passes < 32, "MME render pass convergence");
             --app.state.renderPassCount;
-            RenderModelsEffect(&app, world);
+            if (UseEffectModelRenderer(&app))
+                RenderModelsEffect(&app, world);
+            else
+                RenderModelsFixed(&app, world);
         }
     }
     Hr(mikudancestudio::mme::EndScene(&app, f.device), "effect end scene");
