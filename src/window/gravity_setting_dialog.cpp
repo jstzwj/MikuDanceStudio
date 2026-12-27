@@ -7,138 +7,85 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../physics/gravity.hpp"
 #include "mikudancestudio/physics_scene.hpp"
 #include "btBulletDynamicsCommon.h"
 #include "dialog_scaffold.hpp"
 #include "frame_key_selection.hpp"
 #include "slider_position.hpp"
+#include "panel_input.hpp"
+#include "panel_number.hpp"
 
 namespace mikudancestudio {
-namespace {
+void RefreshGravityControls(MMDApp& app, HWND dialog, bool initialize) {
+    char text[64];
+    const auto writeValue = [&](int id, float value) {
+        sprintf_s(text, "%3.2f", PanelDecimal(value));
+        SetDlgItemTextA(dialog, id, text);
+    };
+    writeValue(panel::kGravityAccelEdit, app.GravityMagnitude());
+    for (int axis = 0; axis < 3; ++axis)
+        writeValue(panel::kGravityDirXEdit + axis, app.GravityDirection()[axis]);
 
-// ===========================================================================
-// 0x00423160 - gravity-setting dialog init (x64 sub_7FF7CB4B5F00)
-// ===========================================================================
-// Echoes the gravity cluster into the dialog controls: "%3.2f" of the
-// magnitude (0x9EDC8) into edit 709 and of the direction X/Y/Z (0x9EDBC /
-// 0x9EDC0 / 0x9EDC4) into edits 710..712; trackbars 637..639 get range
-// -100..100, tick frequency 0x3E8 and pos = value * 100; "%d" of the noise
-// dword (0x9EDCC) into edit 713; checkbox 731 mirrors the noise-mode byte
-// 0xA0CD4 and gates edit 713 through EnableWindow.
-// =========================================================================//
-void InitGravityDialog(HWND hDlg) { // VA 0x00423160
-    MMDApp* app = g_Block;
-    char buf[0x100];
-    sprintf_s(buf, 0x100, "%3.2f", static_cast<double>(app->state.gravityMagnitude));
-    SetWindowTextA(GetDlgItem(hDlg, panel::kGravityAccelEdit), buf);
-    const float* const direction[3] = {&app->state.gravityX, &app->state.gravityY,
-                                       &app->state.gravityZ};
-    static const int kDirectionEdits[3] = {panel::kGravityDirXEdit, panel::kGravityDirYEdit,
-                                           panel::kGravityDirZEdit};
-    static const int kDirectionTracks[3] = {panel::kGravityDirXSlider, panel::kGravityDirYSlider,
-                                            panel::kGravityDirZSlider};
     for (int axis = 0; axis < 3; ++axis) {
-        sprintf_s(buf, 0x100, "%3.2f", static_cast<double>(*direction[axis]));
-        SetWindowTextA(GetDlgItem(hDlg, kDirectionEdits[axis]), buf);
+        const HWND slider = GetDlgItem(dialog, panel::kGravityDirXSlider + axis);
+        if (initialize) {
+            SendMessageA(slider, TBM_SETRANGEMIN, FALSE, -100);
+            SendMessageA(slider, TBM_SETRANGEMAX, FALSE, 100);
+            SendMessageA(slider, TBM_SETTICFREQ, 1000, 0);
+        }
+        SendMessageA(slider, TBM_SETPOS, TRUE,
+                     SliderPositionInHundredths(app.GravityDirection()[axis]));
     }
-    for (int axis = 0; axis < 3; ++axis) {
-        HWND slider = GetDlgItem(hDlg, kDirectionTracks[axis]);
-        SendMessageA(slider, TBM_SETRANGEMIN, 0, -100);
-        SendMessageA(slider, TBM_SETRANGEMAX, 0, 100);
-        SendMessageA(slider, TBM_SETTICFREQ, 1000, 0);
-        SendMessageA(slider, TBM_SETPOS, TRUE, SliderPositionInHundredths(*direction[axis]));
-    }
-    sprintf_s(buf, 0x100, "%d", app->state.gravityNoise);
-    SetWindowTextA(GetDlgItem(hDlg, panel::kGravityNoiseEdit), buf);
-    if (app->state.gravityNoiseEnabled != 0) {
-        SendMessageA(GetDlgItem(hDlg, panel::kGravityNoiseCheckbox), BM_SETCHECK, 1, 0);
-        EnableWindow(GetDlgItem(hDlg, panel::kGravityNoiseEdit), TRUE);
-    } else {
-        SendMessageA(GetDlgItem(hDlg, panel::kGravityNoiseCheckbox), BM_SETCHECK, 0, 0);
-        EnableWindow(GetDlgItem(hDlg, panel::kGravityNoiseEdit), FALSE);
-    }
+
+    sprintf_s(text, "%d", app.GravityNoise());
+    SetDlgItemTextA(dialog, panel::kGravityNoiseEdit, text);
+    const bool enabled = app.GravityNoiseEnabled() != 0;
+    CheckDlgButton(dialog, panel::kGravityNoiseCheckbox, enabled ? BST_CHECKED : BST_UNCHECKED);
+    EnableWindow(GetDlgItem(dialog, panel::kGravityNoiseEdit), enabled);
 }
 
-// VA 0x0045FD80 - gravity-setting dialog channel setter.  Channels 0..3
-// write the gravity cluster (magnitude / direction X / Y / Z, app+0x9EDC4 /
-// 0x9EDB8 / 0x9EDBC / 0x9EDC0), normalise the direction (D3DXVec3Normalize,
-// in place), scale it by magnitude * dbl 0x52C170 (10.0) and push it into
-// the physics world setGravity (world = *(app+0x9EDB0)->world, vtable
-// slot 0x34/4 = 13).  An all-zero direction gets Y nudged to
-// flt 0x529624 = 0.1f first.  Channel 4 stores (int)value into app+0x9EDC8.
-// Ends with SelectTimelineTrack(GlobalTimelineTrack::Gravity) on every path.
-void SetGravityChannel(MMDApp* app, int channel, float value) { // VA 0x0045FD80
-    switch (channel) {
-    case 0:
-        app->state.gravityMagnitude = value;
-        if (app->state.gravityX == 0.0f && app->state.gravityY == 0.0f &&
-            app->state.gravityZ == 0.0f)
-            app->state.gravityY = 0.1f; // flt 0x529624
-        break;
-    case 1:
-        app->state.gravityX = value;
-        if (value == 0.0f && app->state.gravityY == 0.0f && app->state.gravityZ == 0.0f)
-            app->state.gravityY = 0.1f;
-        break;
-    case 2:
-        app->state.gravityY = value;
-        if (app->state.gravityX == 0.0f && app->state.gravityZ == 0.0f && value == 0.0f)
-            app->state.gravityY = 0.1f;
-        break;
-    case 3:
-        app->state.gravityZ = value;
-        if (app->state.gravityX == 0.0f && app->state.gravityY == 0.0f && value == 0.0f)
-            app->state.gravityY = 0.1f;
-        break;
-    default:
-        if (channel == 4)
-            app->state.gravityNoise = static_cast<std::int32_t>(value);
-        SelectTimelineTrack(GlobalTimelineTrack::Gravity); // 0x440AC0
-        return;
-    }
+namespace {
 
-    // common tail: normalise, scale by magnitude * 10, setGravity
-    float dir[3] = {app->state.gravityX, app->state.gravityY, app->state.gravityZ};
-    d3dx::Api::vec3Normalize(dir, dir);
-    const float mag = app->state.gravityMagnitude;
-    float vec[4] = {static_cast<float>(dir[0] * mag * 10.0),
-                    static_cast<float>(dir[1] * mag * 10.0),
-                    static_cast<float>(dir[2] * mag * 10.0), 0.0f};
-    if (PhysicsScene* physicsScene = app->Physics()) {
-        if (btDiscreteDynamicsWorld* world = physicsScene->world)
-            world->setGravity(btVector3(vec[0], vec[1], vec[2]));
+void SetGravityChannel(MMDApp& app, int channel, float value) {
+    if (channel == panel::kGravityNoiseEdit) {
+        app.GravityNoise() = static_cast<int>(value);
+    } else {
+        if (channel == panel::kGravityAccelEdit)
+            app.GravityMagnitude() = value;
+        else
+            app.GravityDirection()[channel - panel::kGravityDirXEdit] = value;
+        EnsureGravityDirection(app);
+        if (auto* physics = app.Physics(); physics && physics->world)
+            physics->world->setGravity(GravityVector(app.state));
     }
-    SelectTimelineTrack(GlobalTimelineTrack::Gravity); // 0x440AC0
+    SelectTimelineTrack(GlobalTimelineTrack::Gravity);
 }
 
 void ApplyGravityEdit(MMDApp* app, HWND edit) {
-    const HWND dlg = app->GravitySettingDialog();
-    for (int id = panel::kGravityAccelEdit; id <= panel::kGravityNoiseEdit; ++id) {
-        if (edit != GetDlgItem(dlg, id))
-            continue;
-
-        char text[256];
-        GetWindowTextA(edit, text, sizeof text);
-        const float value = static_cast<float>(atof(text));
-        if (id >= panel::kGravityDirXEdit && id <= panel::kGravityDirZEdit) {
-            const int axis = id - panel::kGravityDirXEdit;
-            HWND slider = GetDlgItem(dlg, panel::kGravityDirXSlider + axis);
-            SendMessageA(slider, TBM_SETPOS, TRUE, SliderPositionInHundredths(value));
-        }
-        SetGravityChannel(app, id - panel::kGravityAccelEdit, value);
+    const HWND dialog = app->GravitySettingDialog();
+    const int id = GetDlgCtrlID(edit);
+    if (id < panel::kGravityAccelEdit || id > panel::kGravityNoiseEdit ||
+        edit != GetDlgItem(dialog, id))
         return;
+
+    char text[256];
+    GetWindowTextA(edit, text, sizeof text);
+    const float value = static_cast<float>(std::atof(text));
+    if (id >= panel::kGravityDirXEdit && id <= panel::kGravityDirZEdit) {
+        const int axis = id - panel::kGravityDirXEdit;
+        SendDlgItemMessageA(dialog, panel::kGravityDirXSlider + axis, TBM_SETPOS, TRUE,
+                            SliderPositionInHundredths(value));
     }
+    SetGravityChannel(*app, id, value);
 }
 
-LRESULT CALLBACK GravitySettingEditSubclassProc( // VA 0x00466370
-    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+LRESULT CALLBACK GravitySettingEditSubclassProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     MMDApp* app = g_Block;
     if (msg == WM_KEYDOWN && wParam == VK_RETURN) {
         ApplyGravityEdit(app, hwnd);
@@ -156,77 +103,50 @@ void ApplyGravitySettingDialog(MMDApp* app) {
 
 } // namespace
 
-// ===========================================================================
-// 0x479E90 - case 266 gravity-setting dialog (template caption "gravity
-// setting" / gravity settings; 0x323 EN / 0x322 JP), modeless
-// at app+0xA0CCC.  WM_INITDIALOG: top-most gate; subclass edits 709..713
-// with sub_466370 (old proc of 709 saved at app+0xA0C50); sub_423160 init.
-// WM_COMMAND: checkbox 731 mirrors app+0xA0CD4 and enables edit 713;
-// EN_UPDATE on 709..713 -> atof + sub_45FD80(idx, f) (710..712 also sync
-// their trackbars 637..639); id 1 -> sub_460080; id 2 -> DestroyWindow,
-// app+0xA0CCC = 0, sub_412330, return 1.  WM_HSCROLL on trackbars
-// 637/638/639 -> TBM_GETPOS/100 -> "%3.2f" into 710/711/712 + sub_45FD80.
-// Reference: MikuMikuDance.exe sub_479E90.
-// ===========================================================================
-INT_PTR CALLBACK GravitySettingDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
-                                       LPARAM lParam) { // VA 0x00479E90
+INT_PTR CALLBACK GravitySettingDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
     MMDApp* app = g_Block;
     const HWND hCtrl = reinterpret_cast<HWND>(lParam);
     if (msg == WM_INITDIALOG) {
         MakeDialogTopmostIfRequested(app, hDlg);
-        // Original x64 0x7FF7CB4B5682 / 0x7FF7CB4B5AFF use the same saved proc.
         app->GravitySettingEditProc() = reinterpret_cast<WNDPROC>(
             GetWindowLongPtrA(GetDlgItem(hDlg, panel::kGravityAccelEdit), GWLP_WNDPROC));
         for (int i = panel::kGravityAccelEdit; i <= panel::kGravityNoiseEdit; ++i) {
             SetWindowLongPtrA(GetDlgItem(hDlg, i), GWLP_WNDPROC,
                               reinterpret_cast<LONG_PTR>(GravitySettingEditSubclassProc));
         }
-        InitGravityDialog(hDlg); // 0x423160
+        RefreshGravityControls(*app, hDlg, true);
         return 0;
     }
     if (msg == WM_COMMAND) {
         const WORD id = LOWORD(wParam);
         if (id == panel::kGravityNoiseCheckbox) {
-            if (IsDlgButtonChecked(hDlg, panel::kGravityNoiseCheckbox) == 1) {
-                app->state.gravityNoiseEnabled = 1;
-                EnableWindow(GetDlgItem(hDlg, panel::kGravityNoiseEdit), TRUE);
-            } else {
-                app->state.gravityNoiseEnabled = 0;
-                EnableWindow(GetDlgItem(hDlg, panel::kGravityNoiseEdit), FALSE);
-            }
+            const bool enabled = IsDlgButtonChecked(hDlg, id) == BST_CHECKED;
+            app->GravityNoiseEnabled() = enabled;
+            EnableWindow(GetDlgItem(hDlg, panel::kGravityNoiseEdit), enabled);
         } else if (HIWORD(wParam) == EN_UPDATE) {
             ApplyGravityEdit(app, hCtrl);
         } else if (id == IDOK) {
-            ApplyGravitySettingDialog(app); // 0x460080
+            ApplyGravitySettingDialog(app);
         } else if (id == IDCANCEL) {
             DestroyWindow(hDlg);
-            app->GravitySettingDialog() = 0;
-            ApplyGravityTrack(app); // 0x412330
+            app->GravitySettingDialog() = nullptr;
+            ApplyGravityTrack(app);
             return 1;
         }
         return 0;
     }
-    if (msg != WM_HSCROLL) {
+    if (msg != WM_HSCROLL)
         return 0;
-    }
-    if (hCtrl == GetDlgItem(hDlg, panel::kGravityDirXSlider)) {
-        const double v = static_cast<double>(SendMessageA(hCtrl, TBM_GETPOS, 0, 0)) / 100.0;
-        char buf[0x100];
-        sprintf_s(buf, 0x100, "%3.2f", v);
-        SetWindowTextA(GetDlgItem(hDlg, panel::kGravityDirXEdit), buf);
-        SetGravityChannel(app, 1, static_cast<float>(v)); // 0x45FD80
-    } else if (hCtrl == GetDlgItem(hDlg, panel::kGravityDirYSlider)) {
-        const double v = static_cast<double>(SendMessageA(hCtrl, TBM_GETPOS, 0, 0)) / 100.0;
-        char buf[0x100];
-        sprintf_s(buf, 0x100, "%3.2f", v);
-        SetWindowTextA(GetDlgItem(hDlg, panel::kGravityDirYEdit), buf);
-        SetGravityChannel(app, 2, static_cast<float>(v)); // 0x45FD80
-    } else if (hCtrl == GetDlgItem(hDlg, panel::kGravityDirZSlider)) {
-        const double v = static_cast<double>(SendMessageA(hCtrl, TBM_GETPOS, 0, 0)) / 100.0;
-        char buf[0x100];
-        sprintf_s(buf, 0x100, "%3.2f", v);
-        SetWindowTextA(GetDlgItem(hDlg, panel::kGravityDirZEdit), buf);
-        SetGravityChannel(app, 3, static_cast<float>(v)); // 0x45FD80
+    for (int axis = 0; axis < 3; ++axis) {
+        if (hCtrl != GetDlgItem(hDlg, panel::kGravityDirXSlider + axis))
+            continue;
+        const double value = SendMessageA(hCtrl, TBM_GETPOS, 0, 0) / 100.0;
+        char text[32];
+        sprintf_s(text, "%3.2f", value);
+        const int edit = panel::kGravityDirXEdit + axis;
+        SetDlgItemTextA(hDlg, edit, text);
+        SetGravityChannel(*app, edit, static_cast<float>(value));
+        break;
     }
     return 1;
 }

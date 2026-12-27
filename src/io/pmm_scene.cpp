@@ -9,7 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../physics/gravity.hpp"
 #include "../window/menu_state.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/panel_controls.hpp"
@@ -438,16 +438,8 @@ void RestoreSceneEnvironment(MMDApp& app) {
         if (m != nullptr && app.CameraMode() == 0 && m->shadowEnabled != 0)
             SendMessageA(GetDlgItem(main, panel::kShadowCheckbox), BM_SETCHECK, 1, 0);
     }
-    {
-        float dir[3] = {app.state.gravityX, app.state.gravityY, app.state.gravityZ};
-        d3dx::Api::vec3Normalize(dir, dir);
-        const float mag = app.state.gravityMagnitude;
-        const float v[4] = {dir[0] * mag * 10.0f, dir[1] * mag * 10.0f, dir[2] * mag * 10.0f, 0.0f};
-        PhysicsScene* const physics = app.Physics();
-        if (physics && physics->world) {
-            physics->world->setGravity(btVector3(v[0], v[1], v[2]));
-        }
-    }
+    if (auto* physics = app.Physics(); physics && physics->world)
+        physics->world->setGravity(GravityVector(app.state));
     SetProjectTitle(app);
 }
 

@@ -7,8 +7,10 @@
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
+#include "btBulletDynamicsCommon.h"
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #if defined(_M_IX86)
@@ -206,6 +208,34 @@ void TestGravity() {
 #if defined(_M_IX86)
     _controlfp(saved, _MCW_PC);
 #endif
+
+    btDefaultCollisionConfiguration config;
+    btCollisionDispatcher dispatcher(&config);
+    btDbvtBroadphase broadphase;
+    btSequentialImpulseConstraintSolver solver;
+    btDiscreteDynamicsWorld world(&dispatcher, &broadphase, &solver, &config);
+    mds::PhysicsScene physics{};
+    physics.world = &world;
+    app->Physics() = &physics;
+    const auto change = [&](int channel, const char* text) {
+        SetWindowTextA(edits[channel], text);
+        SendMessageA(edits[channel], WM_KEYDOWN, VK_RETURN, 0);
+    };
+    app->GravityX() = app->GravityY() = app->GravityZ() = 0;
+    change(0, "2.5");
+    // D3DX normalization can move the scaled components by one float ULP.
+    Check(app->GravityY() == .1f && std::abs(world.getGravity().y() - 25.f) < 2e-6f,
+          "zero direction correction reaches Bullet");
+    change(1, "3");
+    change(2, "4");
+    const auto direction = world.getGravity();
+    Check(app->GravityX() == 3 && app->GravityY() == 4 &&
+              std::abs(direction.x() - 15.f) < 2e-6f && std::abs(direction.y() - 20.f) < 2e-6f,
+          "only the Bullet vector is normalized");
+    change(4, "17.9");
+    Check(app->GravityNoise() == 17 && world.getGravity() == direction,
+          "noise edits preserve gravity");
+    app->Physics() = nullptr;
 }
 }
 

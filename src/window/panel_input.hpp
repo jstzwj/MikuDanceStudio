@@ -93,5 +93,6 @@ inline void ReplaceEditText(HWND window, int id, const char* text) {
 } // namespace panel
 
 void ApplyPanelFov(MMDApp& app);
+void RefreshGravityControls(MMDApp& app, HWND dialog, bool initialize = false);
 
 } // namespace mikudancestudio

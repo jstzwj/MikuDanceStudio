@@ -120,7 +120,6 @@ add_library(mikudancestudio_core STATIC
     src/model/model_key_reduction.cpp
     src/model/bone_edit_undo.cpp
     src/model/model_frame_seek.cpp
-    src/model/track_apply.cpp
     src/model/key_registrars.cpp
     src/model/morph_apply.cpp
     src/model/model_skinning.cpp

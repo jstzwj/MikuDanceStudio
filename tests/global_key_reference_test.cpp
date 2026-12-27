@@ -648,6 +648,105 @@ void CompareShadowPanel(const OriginalPhysicsModule& image, MMDApp& app) {
     app.ShadowKeys() = nullptr;
 }
 
+void CompareEnvironmentTracks(const OriginalPhysicsModule& image, HWND window) {
+    auto port = std::make_unique<MMDApp>();
+    auto& app = *port;
+    app.state = {};
+    app.MainWindow() = window;
+    app.CameraMode() = 1;
+    app.ResetSceneLight();
+    app.SceneLight().Ambient.a = .375f;
+    app.GravitySettingDialog() = window;
+    auto renderer = std::make_unique<D3DRenderer>();
+    app.Renderer() = renderer.get();
+    PanelDevice actualDevice, expectedDevice;
+
+    mdl::LightKey lights[2]{};
+    mdl::GravityKey gravity[2]{};
+    mdl::SelfShadowKey shadows[2]{};
+    app.LightKeys() = lights;
+    app.GravityKeys() = gravity;
+    app.ShadowKeys() = shadows;
+    lights[0].next = gravity[0].next = shadows[0].next = 1;
+    lights[1].frame = gravity[1].frame = shadows[1].frame = 6;
+    lights[0].direction[0] = .29f;
+    lights[0].direction[1] = -.25f;
+    lights[1].direction[1] = .75f;
+    lights[1].color[0] = .8125f;
+    lights[1].color[2] = .1f;
+    gravity[0].direction[0] = .125f;
+    gravity[1].direction[0] = -.875f;
+    gravity[0].acceleration = 9.8f;
+    gravity[1].acceleration = 1.5f;
+    gravity[0].noise = 9;
+    gravity[1].noise = 3;
+    gravity[1].noiseEnabled = 1;
+    shadows[0].mode = 1;
+    shadows[1].mode = 2;
+    shadows[0].distance = .01125f;
+    shadows[1].distance = .05375f;
+    app.LightTrackActive() = app.GravityTrackActive() = app.ShadowTrackActive() = 1;
+    auto native = std::make_unique<MMDAppState>(app.state);
+    auto* bytes = reinterpret_cast<unsigned char*>(native.get());
+    std::memcpy(bytes + offsetof(MMDAppState, pad118), &app.SceneLight(), sizeof(D3DLIGHT9));
+    std::memcpy(bytes + Rva(0xA0CCC, 0xA1D58), &window, sizeof window);
+
+    using Seek = void(__thiscall*)(MMDAppState*);
+    const auto light = image.Function<Seek>(Rva(0x11070, 0x5BA90));
+    const auto gravityAt = image.Function<Seek>(Rva(0x12330, 0x5D320));
+    using Advance = void(__thiscall*)(MMDAppState*, int);
+    const auto advance = image.Function<Advance>(Rva(0x175A0, 0x69A20));
+    const auto compare = [&] {
+        Check(actualDevice.lights == expectedDevice.lights &&
+                  !std::memcmp(&actualDevice.light, &expectedDevice.light, sizeof(D3DLIGHT9)),
+              "timeline device light differs from MMD");
+        Check(!std::memcmp(app.LightDirection(), native->reservedLightDirection, 3 * sizeof(float)),
+              "timeline light direction differs from MMD");
+        Check(app.GravityNoiseEnabled() == native->gravityNoiseEnabled &&
+                  app.state.gravityNoise == native->gravityNoise,
+              "gravity noise differs from MMD");
+        Check(app.GravityMagnitude() == native->gravityMagnitude &&
+                  app.GravityX() == native->gravityX && app.GravityY() == native->gravityY &&
+                  app.GravityZ() == native->gravityZ,
+              "gravity vector differs from MMD");
+    };
+    const auto controls = [&] {
+        std::array<std::array<char, 32>, 11> text{};
+        for (int i = 0; i < 11; ++i) {
+            const int id = i < 6 ? panel::kLightColorEditR + i : panel::kGravityAccelEdit + i - 6;
+            GetDlgItemTextA(window, id, text[i].data(), 32);
+        }
+        return text;
+    };
+    for (int frame : {0, 5, 6, 7, 1, 0}) {
+        app.CurrentFrame() = native->currentFrame = frame;
+        renderer->device = &expectedDevice;
+        light(native.get());
+        gravityAt(native.get());
+        const auto expectedText = controls();
+        const auto expectedX =
+            SendDlgItemMessageA(window, panel::kLightDirSliderX, TBM_GETPOS, 0, 0);
+        renderer->device = &actualDevice;
+        RefreshLightPanel(&app);
+        ApplyGravityTrack(&app);
+        compare();
+        Check(controls() == expectedText, "timeline light or gravity text differs from MMD");
+        Check(SendDlgItemMessageA(window, panel::kLightDirSliderX, TBM_GETPOS, 0, 0) == expectedX,
+              "timeline light slider differs from MMD");
+    }
+    for (int tick = 0; tick <= 28; ++tick) {
+        app.PlaybackCursorSeconds() = native->playbackCursorSeconds = tick / 120.0f;
+        renderer->device = &expectedDevice;
+        advance(native.get(), 0);
+        renderer->device = &actualDevice;
+        PlaybackPoseAdvance(&app, 0);
+        compare();
+        Check(app.SelfShadowMode() == native->selfShadowMode &&
+                  app.ShadowDistance() == native->selfShadowDistance,
+              "shadow playback differs from MMD");
+    }
+}
+
 void CompareAccessorySeek(const OriginalPhysicsModule& image, MMDApp& app) {
     constexpr int slot = 3;
     mdl::AccessoryKey keys[2]{};
@@ -715,7 +814,13 @@ int wmain(int argc, wchar_t** argv) {
         for (int id :
              {panel::kEditOffCheckbox, panel::kEditMode1Checkbox, panel::kEditMode2Checkbox})
             AddControl(app->MainWindow(), id, "BUTTON", BS_RADIOBUTTON);
+        for (int id = panel::kGravityAccelEdit; id <= panel::kGravityNoiseEdit; ++id)
+            AddControl(app->MainWindow(), id, "EDIT");
+        for (int id = panel::kGravityDirXSlider; id <= panel::kGravityDirZSlider; ++id)
+            AddControl(app->MainWindow(), id, TRACKBAR_CLASSA);
+        AddControl(app->MainWindow(), panel::kGravityNoiseCheckbox, "BUTTON", BS_AUTOCHECKBOX);
         const auto compare = [&] {
+            CompareEnvironmentTracks(image, app->MainWindow());
             CompareShadowPanel(image, *app);
             CompareAccessorySeek(image, *app);
             CompareSceneControls(image, *app);

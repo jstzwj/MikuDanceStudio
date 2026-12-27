@@ -11,12 +11,8 @@
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "timeline_interpolation.hpp"
-#include "keyframe_time.hpp"
+#include "scene_tracks.hpp"
 #include "../model/global_key_track.hpp"
-#if defined(_M_IX86)
-#include "mikudancestudio/mmd_math.hpp"
-#endif
 
 namespace mikudancestudio {
 namespace {
@@ -112,51 +108,6 @@ void ApplyCamera(MMDApp& app, const mdl::CameraKey& key, FrameTime frame, bool s
     ApplyCameraProjection(app);
 }
 
-void ApplyLight(MMDApp& app, const mdl::LightKey& key, FrameTime frame) {
-    if (frame < static_cast<FrameTime>(key.frame)) {
-        const auto& left = app.LightKeys()[key.previous];
-        InterpolateLightKeys(left, key, timeline::Fraction(frame, left.frame, key.frame),
-                             app.LightDirection(), app.LightColor());
-    } else {
-        std::memcpy(app.LightDirection(), key.direction, sizeof(key.direction));
-        std::memcpy(app.LightColor(), key.color, sizeof(key.color));
-    }
-    app.ApplyTimelineLightState();
-    if (auto* renderer = app.Renderer(); renderer && renderer->device)
-        renderer->device->SetLight(0, &app.SceneLight());
-}
-
-void ApplyGravity(MMDApp& app, const mdl::GravityKey& key, FrameTime frame) {
-    if (frame >= static_cast<FrameTime>(key.frame)) {
-        app.GravityNoiseEnabled() = key.noiseEnabled;
-        app.GravityNoise() = key.noise;
-        app.GravityMagnitude() = key.acceleration;
-        std::memcpy(app.GravityDirection(), key.direction, sizeof(key.direction));
-        return;
-    }
-    const auto& left = app.GravityKeys()[key.previous];
-    const float t = timeline::Fraction(frame, left.frame, key.frame);
-    app.GravityNoiseEnabled() = left.noiseEnabled;
-    app.GravityNoise() =
-        left.noise + static_cast<int>(static_cast<float>(key.noise - left.noise) * t);
-    app.GravityMagnitude() = InterpolateKeyValue(left.acceleration, key.acceleration, t);
-    for (int axis = 0; axis < 3; ++axis)
-        app.GravityDirection()[axis] =
-            InterpolateKeyValue(left.direction[axis], key.direction[axis], t);
-}
-
-float AccessoryFraction(std::uint32_t frame, std::uint32_t first, std::uint32_t last) {
-#if defined(_M_IX86)
-    return mmd_math::keyframeFraction(frame - first, last - first);
-#else
-    return static_cast<float>(frame - first) / static_cast<float>(last - first);
-#endif
-}
-
-float AccessoryFraction(FrameTime frame, std::uint32_t first, std::uint32_t last) {
-    return timeline::Fraction(frame, first, last);
-}
-
 template <class Time>
 void ApplyAccessory(mdl::AccessoryRecord& accessory, const mdl::AccessoryKey* keys,
                     std::uint32_t index, Time frame) {
@@ -172,7 +123,7 @@ void ApplyAccessory(mdl::AccessoryRecord& accessory, const mdl::AccessoryKey* ke
     std::memcpy(accessory.rotation, left.rotation, sizeof(left.rotation));
     std::memcpy(accessory.position, left.position, sizeof(left.position));
     if (between) {
-        const float t = AccessoryFraction(frame, left.frame, right.frame);
+        const float t = timeline::SceneFraction(frame, left.frame, right.frame);
         accessory.scale = InterpolateKeyValue(left.scale, right.scale, t);
         accessory.opacity = InterpolateKeyValue(left.opacity, right.opacity, t);
     } else {
@@ -202,18 +153,13 @@ void UpdateSceneTracks(MMDApp& app, FrameTime frame, bool start) {
             ApplyCamera(app, app.CameraKeys()[app.CameraTrackCursor()], frame, false);
         if (SampleTrack(app.LightKeys(), app.LightTrackCursor(), app.LightTrackActive(), frame,
                         start))
-            ApplyLight(app, app.LightKeys()[app.LightTrackCursor()], frame);
+            timeline::ApplyLight(app, app.LightKeys()[app.LightTrackCursor()], frame);
         if (SampleTrack(app.ShadowKeys(), app.ShadowTrackCursor(), app.ShadowTrackActive(), frame,
-                        start)) {
-            const auto& key = app.ShadowKeys()[app.ShadowTrackCursor()];
-            const auto& held =
-                frame < static_cast<FrameTime>(key.frame) ? app.ShadowKeys()[key.previous] : key;
-            app.SelfShadowMode() = static_cast<std::int8_t>(held.mode);
-            app.ShadowDistance() = held.distance;
-        }
+                        start))
+            timeline::ApplySelfShadow(app, app.ShadowKeys()[app.ShadowTrackCursor()], frame);
         if (SampleTrack(app.GravityKeys(), app.GravityTrackCursor(), app.GravityTrackActive(),
                         frame, start))
-            ApplyGravity(app, app.GravityKeys()[app.GravityTrackCursor()], frame);
+            timeline::ApplyGravity(app, app.GravityKeys()[app.GravityTrackCursor()], frame);
     }
 
     for (int i = 0; i < mdl::kAccessorySlotCount; ++i) {

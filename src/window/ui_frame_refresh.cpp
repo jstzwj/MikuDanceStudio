@@ -1,12 +1,3 @@
-// ===========================================================================
-// Timeline-driven Light / Self Shadow panel refresh.
-//   0x00411070  RefreshLightPanel: evaluate the light key
-//               list and synchronize controls 455..466
-//   0x00411B90  RefreshSelfShadowPanel: evaluate the shadow
-//               key list and synchronize controls 560..564
-//   0x004134E0  SyncAccessoryEditPanel: reload the accessory
-//               edit controls 474..486 from the selected accessory
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <Windows.h>
@@ -26,7 +17,8 @@
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "../app/timeline_interpolation.hpp"
+#include "../app/scene_tracks.hpp"
+#include "slider_position.hpp"
 #include "../model/global_key_track.hpp"
 #include "panel_number.hpp"
 #include "panel_input.hpp"
@@ -73,58 +65,31 @@ void TraceSceneLightState(MMDApp* app, const char* stage) {
 
 // VA 0x00411070
 void RefreshLightPanel(MMDApp* app) {
-    if (app == nullptr)
+    if (!app || !app->LightKeys())
         return;
-    const mdl::LightKey* keys = app->LightKeys();
-    if (keys == nullptr)
-        return;
-
-    const std::uint32_t frame = app->state.currentFrame;
-    const mdl::LightKey& right = keys[mdl::FindKeyAtOrAfter(keys, frame)];
-
-    float direction[3];
-    float color[3];
-    if (right.frame <= frame) {
-        std::memcpy(direction, right.direction, sizeof direction);
-        std::memcpy(color, right.color, sizeof color);
-    } else {
-        const mdl::LightKey& left = keys[right.previous];
-#if defined(_M_X64)
-        const float amount = static_cast<float>(frame - left.frame) /
-                             static_cast<float>(right.frame - left.frame);
-#else
-        const float amount = static_cast<float>(static_cast<double>(frame - left.frame) /
-                                                (right.frame - left.frame));
-#endif
-        InterpolateLightKeys(left, right, amount, direction, color);
-    }
-
-    std::memcpy(app->LightDirection(), direction, sizeof(direction));
-    std::memcpy(app->LightColor(), color, sizeof(color));
-    app->ApplyTimelineLightState();
-
-    // Original 0x411201..0x41121F: IDirect3DDevice9::SetLight(0,
-    // reinterpret_cast<D3DLIGHT9*>(app+0x9E180)).
-    D3DRenderer* wrapper = app->Renderer();
-    if (wrapper != nullptr) {
-        IDirect3DDevice9* device = wrapper->device;
-        if (device != nullptr)
-            device->SetLight(0, &app->SceneLight());
-    }
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto* keys = app->LightKeys();
+    timeline::ApplyLight(*app, keys[mdl::FindKeyAtOrAfter(keys, frame)], frame);
     TraceSceneLightState(app, "timeline-light-refresh");
 
-    const HWND main = app->state.hwnd;
-    char text[0x34];
-    for (int lane = 0; lane < 3; ++lane) {
-        SendMessageA(GetDlgItem(main, panel::kLightColorSliderR + lane), TBM_SETPOS, TRUE,
-                     static_cast<LPARAM>(static_cast<int>(color[lane] * 256.0f)));
-        SendMessageA(GetDlgItem(main, panel::kLightDirSliderX + lane), TBM_SETPOS, TRUE,
-                     static_cast<LPARAM>(static_cast<int>(direction[lane] * 100.0f)));
+    const HWND main = app->MainWindow();
+    const float* color = app->LightColor();
+    const float* direction = app->LightDirection();
+    for (int i = 0; i < 3; ++i)
+        SendDlgItemMessageA(main, panel::kLightColorSliderR + i, TBM_SETPOS, TRUE,
+                            static_cast<int>(color[i] * 256.0f));
+    for (int i = 0; i < 3; ++i)
+        SendDlgItemMessageA(main, panel::kLightDirSliderX + i, TBM_SETPOS, TRUE,
+                            SliderPositionInHundredths(direction[i]));
 
-        sprintf_s(text, sizeof(text), "%3d", static_cast<int>(color[lane] * 256.0f));
-        ReplaceEditText(main, panel::kLightColorEditR + lane, text);
-        sprintf_s(text, sizeof(text), "%+3.1f", PanelDecimal(direction[lane]));
-        ReplaceEditText(main, panel::kLightDirEditX + lane, text);
+    char text[32];
+    for (int i = 0; i < 3; ++i) {
+        sprintf_s(text, "%3d", static_cast<int>(color[i] * 256.0f));
+        ReplaceEditText(main, panel::kLightColorEditR + i, text);
+    }
+    for (int i = 0; i < 3; ++i) {
+        sprintf_s(text, "%+3.1f", PanelDecimal(direction[i]));
+        ReplaceEditText(main, panel::kLightDirEditX + i, text);
     }
 }
 
@@ -155,26 +120,15 @@ void CommitSelfShadowRange(MMDApp& app, HWND window) {
                  static_cast<int>(range));
 }
 
-// VA 0x00411B90
 void RefreshSelfShadowPanel(MMDApp* app) {
-    if (app == nullptr)
+    if (!app || !app->ShadowKeys())
         return;
-    const mdl::SelfShadowKey* keys = app->ShadowKeys();
-    if (keys == nullptr)
-        return;
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto* keys = app->ShadowKeys();
+    timeline::ApplySelfShadow(*app, keys[mdl::FindKeyAtOrAfter(keys, frame)], frame);
 
-    const std::uint32_t frame = app->state.currentFrame;
-    std::uint32_t index = mdl::FindKeyAtOrAfter(keys, frame);
-    if (keys[index].frame > frame)
-        index = keys[index].previous;
-
-    const mdl::SelfShadowKey& key = keys[index];
-    app->SelfShadowMode() = static_cast<std::int8_t>(key.mode);
-    app->ShadowDistance() = key.distance;
-
-    const HWND main = app->state.hwnd;
-    SetSelfShadowDistanceControls(main, key.distance);
-
+    const HWND main = app->MainWindow();
+    SetSelfShadowDistanceControls(main, app->ShadowDistance());
     const int mode = app->SelfShadowMode();
     SendMessageA(GetDlgItem(main, panel::kEditOffCheckbox), BM_SETCHECK,
                  mode == 0 ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -184,9 +138,16 @@ void RefreshSelfShadowPanel(MMDApp* app) {
                  mode != 0 && mode != 1 ? BST_CHECKED : BST_UNCHECKED, 0);
 }
 
-// VA 0x004134E0 - reload the accessory edit panel
-// (combos 474/475 + checkboxes 476/477/486 + pos/rot/scale/opacity edits)
-// from the selected accessory slot.
+void ApplyGravityTrack(MMDApp* app) {
+    if (!app || !app->GravityKeys())
+        return;
+    const std::uint32_t frame = app->CurrentFrame();
+    const auto* keys = app->GravityKeys();
+    timeline::ApplyGravity(*app, keys[mdl::FindKeyAtOrAfter(keys, frame)], frame);
+    if (HWND dialog = app->GravitySettingDialog())
+        RefreshGravityControls(*app, dialog);
+}
+
 void SyncAccessoryEditPanel(MMDApp* app) {
     if (app == nullptr)
         return;

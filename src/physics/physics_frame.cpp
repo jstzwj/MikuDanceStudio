@@ -5,7 +5,7 @@
 #endif
 #include <Windows.h>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "gravity.hpp"
 #include "mikudancestudio/physics_world.hpp"
 
 #include <cmath>
@@ -241,14 +241,8 @@ struct FrameTrace {
 void UpdateGravity(MMDApp& app, btDiscreteDynamicsWorld& world) {
     auto& state = app.state;
     if (!state.gravityNoiseEnabled) {
-        float direction[3] = {state.gravityX, state.gravityY, state.gravityZ};
-        if (direction[0] == 0.0f && direction[1] == 0.0f && direction[2] == 0.0f)
-            state.gravityY = direction[1] = 0.1f;
-        d3dx::Api::vec3Normalize(direction, direction);
-        const float magnitude = state.gravityMagnitude;
-        world.setGravity(btVector3(direction[0] * magnitude * 10.0f,
-                                   direction[1] * magnitude * 10.0f,
-                                   direction[2] * magnitude * 10.0f));
+        EnsureGravityDirection(app);
+        world.setGravity(GravityVector(state));
         return;
     }
 

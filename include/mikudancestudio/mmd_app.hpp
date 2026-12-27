@@ -329,15 +329,8 @@ public:
     void ApplyTimelineLightState() {
         D3DLIGHT9& light = SceneLight();
         light.Type = D3DLIGHT_DIRECTIONAL;
-        light.Direction.x = LightDirection()[0];
-        light.Direction.y = LightDirection()[1];
-        light.Direction.z = LightDirection()[2];
-        light.Specular.r = LightColor()[0];
-        light.Specular.g = LightColor()[1];
-        light.Specular.b = LightColor()[2];
-        light.Ambient.r = LightColor()[0];
-        light.Ambient.g = LightColor()[1];
-        light.Ambient.b = LightColor()[2];
+        light.Direction = {LightDirection()[0], LightDirection()[1], LightDirection()[2]};
+        light.Specular = light.Ambient;
     }
     std::uint8_t& GroundShadowEnabled() { return state.groundShadowEnabled; }
     IDirect3DVertexBuffer9*& GroundGridVertices() {

@@ -228,9 +228,6 @@ void ApplyMorphScaleAdd(MMDApp* app, HWND hDlg) { // VA 0x0043E680
     app->SceneModified() = 1;
 }
 
-// 0x00412330 ApplyGravityTrack (gravity-track apply + physics dialog refresh) is
-// ported in src/model/track_apply.cpp.
-
 void ApplyPhysicsOnOff(int on) {
     auto* app = g_Block;
     auto* model = app ? app->SelectedModel() : nullptr;
