@@ -193,9 +193,8 @@ bool HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
 
     case panel::kRegisterSelfShadowButton: {
         CommitSelfShadowRange(*app, hwnd);
-        app->SceneModified() = 1;
-        editor::ClearGlobalKeySelection(*app);
-        RegisterSelfShadowState(app, app->state.currentFrame);
+        editor::BeginGlobalKeyEdit(*app);
+        RegisterSelfShadowState(app, app->CurrentFrame());
         SelectTimelineTrack(GlobalTimelineTrack::SelfShadow);
         PanelPaint(app);
         break;

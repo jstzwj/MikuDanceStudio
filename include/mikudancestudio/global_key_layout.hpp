@@ -11,8 +11,8 @@
 
 namespace mikudancestudio::mdl {
 
-// The original allocates every global and accessory timeline table for this
-// fixed frame domain.  PMM stores sparse records indexed directly by frame.
+// Slot zero is the permanent frame-zero key. PMM preserves the storage slot
+// of each additional key, independently of its frame number and track links.
 inline constexpr std::size_t kTimelineKeyCapacity = 10000;
 
 struct CameraKey {

@@ -34,11 +34,6 @@ namespace mikudancestudio {
 // Editor dependencies not declared by the shared interface.
 void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode); // VA 0x0041ACD0
 
-void RefreshFrameSelection(MMDApp& app) {
-    PanelPaint(&app);
-    SelectionReeval(&app);
-}
-
 template <typename Key, typename Reset> static void DeleteSelectedKeys(Key* keys, Reset reset) {
     if (!keys)
         return;

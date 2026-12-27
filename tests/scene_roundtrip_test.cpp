@@ -11,14 +11,14 @@ std::unique_ptr<OriginalPhysicsModule> original;
 std::filesystem::path comparisonRoot;
 #endif
 
-void SaveProject(Fixture& f, const wchar_t* name) {
+void SaveProject(Fixture& f, const wchar_t* name, const char* group = nullptr) {
 #ifdef MDS_COMPARE_PROJECTS
     if (original) {
         // Both writers see the same scene. The original only borrows the model and track arrays.
         auto state = std::make_unique<MMDAppState>(f.app->state);
         std::memcpy(state->reservedLightColor, f.app->LightColor(), sizeof state->reservedLightColor);
         std::memcpy(state->reservedLightDirection, f.app->LightDirection(), sizeof state->reservedLightDirection);
-        const auto directory = comparisonRoot / (complexScene ? "mixed" : "pmd");
+        const auto directory = comparisonRoot / (group ? group : complexScene ? "mixed" : "pmd");
         std::filesystem::create_directories(directory / "original");
         std::filesystem::create_directories(directory / "port");
         const auto native = directory / "original" / name;
@@ -314,6 +314,37 @@ void DumpReference(Fixture& f) {
     metadata << '}';
 }
 
+void RoundTripGlobalEdits(Fixture& f, const wchar_t* name) {
+    auto& app = *f.app;
+    const auto snapshot = [](const auto* keys) {
+        return std::array{keys[0], keys[1], keys[2]};
+    };
+    const auto cameras = snapshot(app.CameraKeys());
+    const auto lights = snapshot(app.LightKeys());
+    const auto shadows = snapshot(app.ShadowKeys());
+    const auto gravity = snapshot(app.GravityKeys());
+    const auto frame = app.CurrentFrame();
+    SaveProject(f, name, "global");
+    f.Reload(name);
+    Check(app.CameraMode() && app.CurrentFrame() == frame && !app.SceneModified(),
+          "reopen edited camera timeline at saved frame");
+    const auto compare = [](const auto& before, const auto* keys, const char* track) {
+        for (std::size_t i = 0; i < before.size(); ++i) {
+            Check(keys[i].frame == before[i].frame, track);
+            if (!i || before[i].frame)
+                Check(!std::memcmp(&keys[i], &before[i], sizeof keys[i]), track);
+        }
+    };
+    compare(cameras, app.CameraKeys(), "camera records after reload");
+    compare(lights, app.LightKeys(), "light records after reload");
+    compare(shadows, app.ShadowKeys(), "self-shadow records after reload");
+    compare(gravity, app.GravityKeys(), "gravity records after reload");
+    if (!referenceDirectory.empty()) {
+        const auto resaved = std::filesystem::path(name).stem().wstring() + L"-reloaded.pmm";
+        f.Save(resaved.c_str());
+    }
+}
+
 void ExerciseGlobalClipboard() {
     Fixture f(true);
     Check(f.ready, "global clipboard fixture");
@@ -328,6 +359,10 @@ void ExerciseGlobalClipboard() {
     accessory.visible = 1;
     accessory.shadowEnabled = 1;
     app.CameraDistance() = -33.0f;
+    app.CameraPositionY() = 12.5f;
+    app.CameraFov() = 47;
+    app.CameraPerspective() = 1;
+    app.LightColor()[0] = 0.375f;
     app.LightDirection()[1] = -0.75f;
     app.SelfShadowMode() = 2;
     app.ShadowDistance() = 0.03125f;
@@ -385,15 +420,48 @@ void ExerciseGlobalClipboard() {
     checkPaste(app.AccessoryKeys(slot), 58);
     app.ReleaseClipboardBuffers();
 
+    // In camera mode the loader keeps the saved view and physics settings,
+    // but refreshes the light and self-shadow from the current frame.
+    app.CurrentFrame() = 58;
+    RefreshGlobalTracks(&app);
+    app.CameraDistance() = -90.0f;
+    app.LightColor()[0] = 0.75f;
+    app.ShadowDistance() = 0.02f;
+    app.state.selfShadowEnabled = 0;
+    app.GravityX() = -0.5f;
+    app.GravityNoise() = 31;
+    app.GravityNoiseEnabled() = 0;
+    RoundTripGlobalEdits(f, L"pasted.pmm");
+    Check(app.CameraDistance() == -90.0f && app.CameraPositionY() == 12.5f &&
+              app.CameraFov() == 47 && app.CameraPerspective(), "restore unregistered camera edit");
+    Check(app.LightColor()[0] == 0.375f && app.LightDirection()[1] == -0.75f,
+          "reload light from track");
+    Check(!app.state.selfShadowEnabled && app.SelfShadowMode() == 2 &&
+              app.ShadowDistance() == 0.03125f, "shadow enable is independent of the key mode");
+    Check(app.GravityX() == -0.5f && app.GravityNoise() == 31 && !app.GravityNoiseEnabled(),
+          "restore live gravity independently of registered gravity");
+    RefreshGlobalTracks(&app);
+    Check(app.CameraDistance() == -33.0f && app.GravityX() == 0.25f &&
+              app.GravityNoise() == 17 && app.GravityNoiseEnabled(),
+          "subsequent seek restores camera and gravity from their keys");
+
     app.CameraKeys()[0].selected = app.ShadowKeys()[0].selected = 1;
+    app.LightKeys()[0].selected = 1;
     app.AccessoryKeys(slot)[0].selected = app.GravityKeys()[0].selected = 1;
     CommandDispatch(nullptr, panel::kDeleteFramesButton);
     Check(app.CameraKeys()[0].next == 1 && app.AccessoryKeys(slot)[0].next == 1 &&
-              !app.ShadowKeys()[0].next && !app.GravityKeys()[0].next,
+              !app.LightKeys()[0].next && !app.ShadowKeys()[0].next && !app.GravityKeys()[0].next,
           "deleting frame zero keeps the camera and accessory links only");
     Check(app.CameraKeys()[0].eye[1] == 10.0f && app.CameraKeys()[0].distance == -45.0f &&
               app.GravityKeys()[0].acceleration == 9.8f && app.GravityKeys()[0].direction[1] == -1,
           "camera and gravity restore their frame-zero defaults");
+    RoundTripGlobalEdits(f, L"deleted.pmm");
+    Check(app.LightKeys()[1].frame == 6 && app.GravityKeys()[1].frame == 8 &&
+              app.ShadowKeys()[1].frame == 12, "PMM retains occupied slots detached from the head");
+    RefreshGlobalTracks(&app);
+    Check(app.CameraDistance() == -33.0f && app.LightColor()[0] == 0.602f &&
+              app.ShadowDistance() == 0.01125f && app.GravityNoise() == 10,
+          "seeking follows the saved links, ignoring detached slots");
 }
 
 void CheckLinkedTracks(MMDApp& app) {
@@ -993,8 +1061,9 @@ int wmain(int argc, wchar_t** argv) {
                     ExerciseHighAccessorySlot(fixture);
             }
         }
-        if (referenceDirectory.empty())
-            ExerciseGlobalClipboard();
+        if (!rootReference.empty())
+            referenceDirectory = rootReference / "global";
+        ExerciseGlobalClipboard();
         Check(dialogs == 0, "no unexpected dialogs");
         std::puts("scene roundtrip passed");
         return 0;

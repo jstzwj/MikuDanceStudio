@@ -54,6 +54,13 @@ struct NativeEditor {
         *global = &app->state;
         RebuildTimelineTrackPanel(app.get());
     }
+    void RegisterGravity() {
+#if defined(_M_X64)
+        binary.Function<BOOL (*)()>(0x95DD0)();
+#else
+        binary.Function<int(__thiscall*)(MMDAppState*, int)>(0x60080)(&app->state, 0);
+#endif
+    }
     void Paint() {
 #if defined(_M_X64)
         binary.Function<void (*)(MMDAppState*)>(0x60EA0)(&app->state);
@@ -1919,6 +1926,129 @@ void ExerciseOutsideParent(Fixture& fixture, NativeEditor& editor) {
     DestroyWindow(dialog);
 }
 
+void CompareGlobalEdits(MMDApp& app, MMDApp& native) {
+    Compare(app, native);
+    const auto compareKeys = [](const auto* keys, const auto* reference, const char* track) {
+        for (int i = 0; i < mdl::kTimelineKeyCapacity; ++i) {
+            if (std::memcmp(&keys[i], &reference[i], sizeof keys[i])) {
+                std::fprintf(stderr, "%s slot %d frame %u\n", track, i, keys[i].frame);
+                Check(false, "global key contents");
+            }
+        }
+    };
+    compareKeys(app.CameraKeys(), native.CameraKeys(), "camera");
+    compareKeys(app.LightKeys(), native.LightKeys(), "light");
+    compareKeys(app.ShadowKeys(), native.ShadowKeys(), "self-shadow");
+    compareKeys(app.GravityKeys(), native.GravityKeys(), "gravity");
+    Check(!std::memcmp(app.state.globalTrackSelected, native.state.globalTrackSelected,
+                       sizeof app.state.globalTrackSelected), "active global tracks");
+    const auto equalVector = [](const float* a, const float* b) {
+        return !std::memcmp(a, b, 3 * sizeof(float));
+    };
+    Check(equalVector(app.CameraPosition(), native.CameraPosition()) &&
+              equalVector(app.CameraRotation(), native.CameraRotation()) &&
+              app.CameraDistance() == native.CameraDistance() &&
+              app.CameraParentModel() == native.CameraParentModel() &&
+              app.CameraParentBone() == native.CameraParentBone() &&
+              app.CameraFov() == native.CameraFov() &&
+              app.CameraPerspective() == native.CameraPerspective(), "live camera");
+    Check(equalVector(app.LightDirection(), native.state.reservedLightDirection) &&
+              equalVector(app.LightColor(), native.state.reservedLightColor), "live light");
+    Check(app.SelfShadowMode() == native.SelfShadowMode() &&
+              app.ShadowDistance() == native.ShadowDistance(), "live self-shadow");
+    Check(equalVector(app.GravityDirection(), native.GravityDirection()) &&
+              app.GravityMagnitude() == native.GravityMagnitude() &&
+              app.GravityNoise() == native.GravityNoise() &&
+              app.GravityNoiseEnabled() == native.GravityNoiseEnabled(), "live gravity");
+}
+
+void ExerciseGlobalEdits(Fixture& fixture, NativeEditor& editor) {
+    auto& app = *fixture.app;
+    auto& native = *editor.app;
+    auto command = [&](int id) {
+        std::fprintf(stderr, "global command %d frame %d\n", id, app.CurrentFrame());
+        CommandDispatch(nullptr, id);
+        editor.Dispatch(id);
+        if (app.CameraMode())
+            CompareGlobalEdits(app, native);
+        else
+            Compare(app, native);
+    };
+    // Leave a real model edit in the history while editing the camera timeline.
+    Seed(*app.SelectedModel());
+    Seed(*native.SelectedModel());
+    command(panel::kCopyFramesButton);
+    app.CurrentFrame() = native.CurrentFrame() = 10;
+    command(panel::kPasteButton);
+    for (auto* side : {&app, &native}) {
+        side->CameraMode() = 1;
+        side->Renderer()->standardEffectAvailable = 1;
+    }
+    auto registerAll = [&](int frame, int value) {
+        for (auto* side : {&app, &native}) {
+            side->CurrentFrame() = frame;
+            side->CameraDistance() = -31.0f - value;
+            side->CameraPositionX() = 2.5f * value;
+            side->CameraRotation()[2] = 0.125f * value;
+            side->CameraFov() = 30.75f + value;
+            side->CameraPerspective() = value % 2;
+            side->CameraParentModel() = -1;
+            side->CameraParentBone() = value;
+            side->SelfShadowMode() = 1 + value % 2;
+            side->GravityMagnitude() = 9.0f + value;
+            side->GravityX() = 0.125f * value;
+            side->GravityNoise() = 13 + value;
+            side->GravityNoiseEnabled() = value % 2;
+        }
+        app.LightColor()[0] = value * 0.125f;
+        app.LightDirection()[2] = -value * 0.125f;
+        std::memcpy(native.state.reservedLightColor, app.LightColor(), 3 * sizeof(float));
+        std::memcpy(native.state.reservedLightDirection, app.LightDirection(), 3 * sizeof(float));
+        command(panel::kRegisterCameraButton);
+        command(panel::kRegisterLightButton);
+        SetDlgItemTextA(fixture.window, panel::kSelfShadowRangeEdit, value % 2 ? "0.4" : "4210");
+        command(panel::kRegisterSelfShadowButton);
+        GravitySettingDlgProc(fixture.window, WM_COMMAND, IDOK, 0);
+        editor.RegisterGravity();
+        CompareGlobalEdits(app, native);
+    };
+    registerAll(0, 1);
+    registerAll(24, 2);
+    registerAll(12, 3);
+    app.CameraKeys()[2].interpolation[3][5] = native.CameraKeys()[2].interpolation[3][5] = 77;
+    CheckDlgButton(fixture.window, panel::kAutoInterpolationCheckbox, BST_UNCHECKED);
+    registerAll(12, 4);
+    Check(app.CameraKeys()[2].interpolation[3][5] == 77, "overwrite preserves camera curves");
+    CheckDlgButton(fixture.window, panel::kAutoInterpolationCheckbox, BST_CHECKED);
+    registerAll(12, 5);
+    Check(app.CameraKeys()[2].interpolation[3][5] != 77, "auto interpolation resets curves");
+    for (auto* side : {&app, &native}) {
+        side->CameraKeys()[2].interpolation[3][5] = 79;
+        side->CameraKeys()[1].selected = side->CameraKeys()[2].selected = 1;
+        side->LightKeys()[2].selected = side->ShadowKeys()[1].selected = 1;
+        side->GravityKeys()[2].selected = 1;
+    }
+    command(panel::kCopyFramesButton);
+    app.CurrentFrame() = native.CurrentFrame() = 24;
+    command(panel::kPasteButton);
+    app.SceneModified() = native.SceneModified() = 0;
+    command(panel::kUndoButton);
+    command(panel::kRedoButton);
+    command(panel::kDeleteFramesButton);
+    command(panel::kPasteButton);
+    for (auto* side : {&app, &native}) {
+        side->CurrentFrame() = 0;
+        side->CameraKeys()[0].selected = side->LightKeys()[0].selected = 1;
+        side->ShadowKeys()[0].selected = side->GravityKeys()[0].selected = 1;
+    }
+    command(panel::kDeleteFramesButton);
+    command(panel::kPasteButton);
+    app.CameraMode() = native.CameraMode() = 0;
+    command(panel::kUndoButton);
+    command(panel::kRedoButton);
+    app.ReleaseClipboardBuffers();
+}
+
 void Exercise(Fixture& fixture, NativeEditor& editor) {
     auto& app = *fixture.app;
     auto& native = *editor.app;
@@ -2096,7 +2226,8 @@ int main(int argc, char** argv) {
         const bool curves = argc == 4 && std::string(argv[3]) == "--curves";
         const bool transitions = argc == 4 && std::string(argv[3]) == "--transitions";
         const bool messages = argc == 4 && std::string(argv[3]) == "--messages";
-        Check((argc == 3 || timeline || viewport || curves || transitions || messages) &&
+        const bool global = argc == 4 && std::string(argv[3]) == "--global";
+        Check((argc == 3 || timeline || viewport || curves || transitions || messages || global) &&
                   std::string(argv[1]) == "--original",
               "original MMD path");
         OriginalPhysicsModule binary(std::filesystem::absolute(argv[2]));
@@ -2121,6 +2252,8 @@ int main(int argc, char** argv) {
             ExerciseTransitions(fixture, editor, path);
         else if (messages)
             ExerciseMessages(fixture, editor);
+        else if (global)
+            ExerciseGlobalEdits(fixture, editor);
         else
             Exercise(fixture, editor);
         Check(!dialogs, "unexpected dialogs");

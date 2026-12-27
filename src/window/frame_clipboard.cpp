@@ -21,6 +21,8 @@
 #include "edit_history.hpp"
 #include "frame_key_selection.hpp"
 #include "model_frame_records.hpp"
+#include "window_commands.hpp"
+#include "../model/global_key_values.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -86,9 +88,9 @@ bool CopyModelFrames(MMDApp& app, const mdl::ModelRecord& model) {
     return true;
 }
 
-template <class Key, class Record, class Copy>
+template <class Key, class Record>
 void CopyTrack(const Key* keys, ClipboardBuffer<Record>& records, const mdl::KeySlots& slots,
-               std::uint32_t start, Copy copy) {
+               std::uint32_t start, void (*copy)(Record&, const Key&)) {
     for (std::size_t i = 0; i < slots.size(); ++i) {
         const auto& key = keys[slots[i]];
         records[i].frame = key.frame - start;
@@ -105,47 +107,16 @@ void CopyGlobalFrames(MMDApp& app) {
     ClipboardBuffer<mdl::GravityClipboardRecord> gravity(gravitySlots.size());
     ClipboardBuffer<mdl::AccessoryClipboardKey> accessories(selected.size());
 
-    CopyTrack(app.CameraKeys(), cameras, cameraSlots, start,
-              [](mdl::CameraClipboardRecord& rec, const mdl::CameraKey& key) {
-                  std::memcpy(rec.eye, key.eye, sizeof rec.eye);
-                  std::memcpy(rec.target, key.target, sizeof rec.target);
-                  rec.fov = key.fov;
-                  rec.perspective = key.perspective;
-                  std::memcpy(rec.interpolation, key.interpolation, sizeof rec.interpolation);
-                  rec.distance = key.distance;
-                  rec.parentModel = key.parentModel;
-                  rec.parentBone = key.parentBone;
-              });
-    CopyTrack(app.LightKeys(), lights, lightSlots, start,
-              [](mdl::LightClipboardRecord& rec, const mdl::LightKey& key) {
-                  std::memcpy(rec.direction, key.direction, sizeof rec.direction);
-                  std::memcpy(rec.color, key.color, sizeof rec.color);
-              });
-    CopyTrack(app.ShadowKeys(), shadows, shadowSlots, start,
-              [](mdl::ShadowClipboardRecord& rec, const mdl::SelfShadowKey& key) {
-                  rec.mode = key.mode;
-                  rec.distance = key.distance;
-              });
-    CopyTrack(app.GravityKeys(), gravity, gravitySlots, start,
-              [](mdl::GravityClipboardRecord& rec, const mdl::GravityKey& key) {
-                  rec.acceleration = key.acceleration;
-                  std::memcpy(rec.direction, key.direction, sizeof rec.direction);
-                  rec.noise = key.noise;
-                  rec.noiseEnabled = key.noiseEnabled;
-              });
+    CopyTrack(app.CameraKeys(), cameras, cameraSlots, start, mdl::CopyCameraValues);
+    CopyTrack(app.LightKeys(), lights, lightSlots, start, mdl::CopyLightValues);
+    CopyTrack(app.ShadowKeys(), shadows, shadowSlots, start, mdl::CopyShadowValues);
+    CopyTrack(app.GravityKeys(), gravity, gravitySlots, start, mdl::CopyGravityValues);
     for (std::size_t i = 0; i < selected.size(); ++i) {
         const auto& key = app.AccessoryKeys(selected[i].accessory)[selected[i].index];
         auto& rec = accessories[i];
         rec.frameOffset = key.frame - start;
         rec.slot = static_cast<std::uint8_t>(selected[i].accessory);
-        rec.visible = key.visible;
-        rec.shadowEnabled = key.shadowEnabled;
-        rec.parentModel = key.parentModel;
-        rec.parentBone = key.parentBone;
-        std::memcpy(rec.position, key.position, sizeof rec.position);
-        std::memcpy(rec.rotation, key.rotation, sizeof rec.rotation);
-        rec.scale = key.scale;
-        rec.opacity = key.opacity;
+        mdl::CopyAccessoryValues(rec, key);
     }
     auto& counts = app.ClipboardCounts();
     cameras.Replace(app.CameraClipboard(), counts.cameras);
@@ -240,8 +211,7 @@ void PasteGlobalFrames(MMDApp& app, bool selectedAccessory) {
     const auto counts = app.ClipboardCounts();
     if (selectedAccessory ? !counts.accessories : !HasGlobalFrames(counts))
         return;
-    app.SceneModified() = 1;
-    editor::ClearGlobalKeySelection(app);
+    editor::BeginGlobalKeyEdit(app);
     if (!selectedAccessory) {
         PasteTrack(&app, app.CameraClipboard(), counts.cameras, RegisterCameraKey);
         PasteTrack(&app, app.LightClipboard(), counts.lights, RegisterLightKey);
@@ -251,8 +221,7 @@ void PasteGlobalFrames(MMDApp& app, bool selectedAccessory) {
     for (std::uint32_t i = 0; i < counts.accessories; ++i)
         if (!PasteAccessoryKeyRecord(&app, app.AccessoryClipboard()[i], selectedAccessory))
             break;
-    PanelPaint(&app);
-    SelectionReeval(&app);
+    RefreshFrameSelection(app);
     if (!selectedAccessory && app.SelectedModel())
         SeekModelFrame(*app.SelectedModel(), app.CurrentFrame(), app.PlaybackPhysicsMode());
     RefreshGlobalTracks(&app);

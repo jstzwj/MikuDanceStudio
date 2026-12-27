@@ -570,8 +570,11 @@ if(BUILD_TESTING)
             $<TARGET_FILE:file_dialog_filter_test> $<TARGET_FILE:MikuDanceStudio> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(file_input_native PROPERTIES TIMEOUT 90)
         add_test(NAME draw_glyph_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:draw_glyph_test> --original ${MDS_ORIGINAL_MMD_EXE})
-        add_test(NAME global_key_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
-        set_tests_properties(global_key_native PROPERTIES TIMEOUT 60)
+        add_test(NAME global_key_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --tracks)
+        add_test(NAME keyboard_poll_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:global_key_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --keyboard)
+        set_tests_properties(global_key_native keyboard_poll_native PROPERTIES TIMEOUT 60)
         add_test(NAME model_playback_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:model_playback_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(model_playback_native PROPERTIES TIMEOUT 60)
@@ -583,6 +586,8 @@ if(BUILD_TESTING)
         set_tests_properties(motion_file_native PROPERTIES TIMEOUT 60)
         add_test(NAME editor_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
+        add_test(NAME global_edit_native COMMAND ${original_mmd_launcher}
+            $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --global)
         add_test(NAME timeline_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --timeline)
         add_test(NAME viewport_history_native COMMAND ${original_mmd_launcher}
@@ -593,7 +598,7 @@ if(BUILD_TESTING)
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --transitions)
         add_test(NAME messages_native COMMAND ${original_mmd_launcher}
             $<TARGET_FILE:editor_reference_test> --original ${MDS_ORIGINAL_MMD_EXE} --messages)
-        set_tests_properties(editor_native timeline_native viewport_history_native curve_native transition_native messages_native PROPERTIES TIMEOUT 90)
+        set_tests_properties(editor_native global_edit_native timeline_native viewport_history_native curve_native transition_native messages_native PROPERTIES TIMEOUT 90)
         add_test(NAME bone_transform_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:bone_transform_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME viewport_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:viewport_reference_test> --original ${MDS_ORIGINAL_MMD_EXE})
         add_test(NAME background_picture_native COMMAND ${original_mmd_launcher} $<TARGET_FILE:background_picture_test> --original ${MDS_ORIGINAL_MMD_EXE})

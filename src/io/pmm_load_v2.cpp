@@ -1068,10 +1068,10 @@ static void RestoreSceneConfiguration(PmmV2LoadContext& ctx, int fd) {
 
 static bool ReadPhysicsTracks(PmmV2LoadContext& ctx, int fd, unsigned char modelCount) {
     auto& app = *ctx.s;
-    if (!ReadGlobalTrack(fd, app.GravityKeys(), ReadPmmGravityKey))
+    if (!ReadGlobalTrack(fd, app.GravityKeys(), PmmStream::V2))
         return false;
     ReadSelfShadowSettings(app, fd);
-    if (!ReadGlobalTrack(fd, app.ShadowKeys(), ReadPmmSelfShadowKey))
+    if (!ReadGlobalTrack(fd, app.ShadowKeys(), PmmStream::V2))
         return false;
     ReadOutlineColor(app, fd);
     ReadBlackBackground(app, fd);

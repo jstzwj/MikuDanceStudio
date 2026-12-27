@@ -198,8 +198,7 @@ void PumpGlobalEnterRegister(MMDApp* app, const KeyboardInputContext& input) {
     if (app->state.enterKeyState != key::Pressed || app->state.menuKeyState == key::Held ||
         !app->CameraMode() || app->PlaybackActive() || !input.AllowsShortcuts(*app))
         return;
-    app->SceneModified() = 1;
-    editor::ClearGlobalKeySelection(*app);
+    editor::BeginGlobalKeyEdit(*app);
 
     const std::int32_t frame = app->CurrentFrame();
     if (app->GlobalTrackSelected(GlobalTimelineTrack::Camera) != 0)

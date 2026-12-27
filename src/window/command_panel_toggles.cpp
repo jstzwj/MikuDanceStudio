@@ -128,12 +128,10 @@ bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     }
 
     case panel::kRegisterCameraButton: {
-        app->SceneModified() = 1;
-        editor::ClearGlobalKeySelection(*app);
+        editor::BeginGlobalKeyEdit(*app);
         SelectTimelineTrack(GlobalTimelineTrack::Camera);
         RegisterCameraState(app, app->CurrentFrame());
-        PanelPaint(app);
-        SelectionReeval(app);
+        RefreshFrameSelection(*app);
         break;
     }
 
@@ -168,8 +166,7 @@ bool HandlePanelControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
     }
 
     case panel::kRegisterLightButton: {
-        app->SceneModified() = 1;
-        editor::ClearGlobalKeySelection(*app);
+        editor::BeginGlobalKeyEdit(*app);
         SelectTimelineTrack(GlobalTimelineTrack::Light);
         RegisterLightState(app, app->CurrentFrame());
         PanelPaint(app);

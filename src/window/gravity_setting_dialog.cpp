@@ -94,8 +94,7 @@ LRESULT CALLBACK GravitySettingEditSubclassProc(HWND hwnd, UINT msg, WPARAM wPar
 }
 
 void ApplyGravitySettingDialog(MMDApp* app) {
-    app->SceneModified() = 1;
-    editor::ClearGlobalKeySelection(*app);
+    editor::BeginGlobalKeyEdit(*app);
     RegisterGravityKeyCurrent(app, app->CurrentFrame());
     SelectTimelineTrack(GlobalTimelineTrack::Gravity);
     PanelPaint(app);

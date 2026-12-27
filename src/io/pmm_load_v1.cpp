@@ -609,7 +609,7 @@ void ReadLegacyExtensions(MMDApp& app, int fd) {
         if (auto* model = app.ModelSlot(i))
             model->shadowEnabled = ReadLegacyFlag(fd);
     }
-    if (!ReadLegacyFlag(fd) || !ReadGlobalTrack(fd, app.ShadowKeys(), ReadPmmSelfShadowKey))
+    if (!ReadLegacyFlag(fd) || !ReadGlobalTrack(fd, app.ShadowKeys(), PmmStream::V1))
         return;
     if (!ReadLegacyFlag(fd))
         return;

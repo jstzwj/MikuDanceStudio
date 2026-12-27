@@ -61,4 +61,9 @@ inline void ClearGlobalKeySelection(MMDApp& app) {
     }
 }
 
+inline void BeginGlobalKeyEdit(MMDApp& app) {
+    app.SceneModified() = 1;
+    ClearGlobalKeySelection(app);
+}
+
 } // namespace mikudancestudio::editor

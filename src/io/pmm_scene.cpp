@@ -175,7 +175,8 @@ SceneReadResult ReadAccessories(MMDApp& app, int fd, PmmStream version) {
         }
         Rd(fd, &object->order, 1);
         strncpy_s(object->name, name, _TRUNCATE);
-        if (!ReadGlobalTrack(fd, app.AccessoryKeys(slot), ReadPmmAccessoryKey))
+        if (!ReadKeyTrack(fd, app.AccessoryKeys(slot), 1, mdl::kTimelineKeyCapacity,
+                          ReadPmmAccessoryKey))
             return SceneReadResult::Cancelled;
         ReadAccessoryState(fd, *object, version);
     }
@@ -256,12 +257,10 @@ bool ReadSceneHeader(MMDApp& app, int fd, PmmStream version, unsigned char& mode
 
 SceneReadResult ReadSceneTracks(MMDApp& app, int fd, PmmStream version) {
     AllocateTracks(app);
-    const auto readCamera = version == PmmStream::V1 ? ReadPmmCameraKey<PmmStream::V1>
-                                                     : ReadPmmCameraKey<PmmStream::V2>;
-    if (!ReadGlobalTrack(fd, app.CameraKeys(), readCamera))
+    if (!ReadGlobalTrack(fd, app.CameraKeys(), version))
         return SceneReadResult::Cancelled;
     ReadCameraState(app, fd);
-    if (!ReadGlobalTrack(fd, app.LightKeys(), ReadPmmLightKey))
+    if (!ReadGlobalTrack(fd, app.LightKeys(), version))
         return SceneReadResult::Cancelled;
     ReadLightState(app, fd);
     return ReadAccessories(app, fd, version);

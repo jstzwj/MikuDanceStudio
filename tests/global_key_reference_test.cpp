@@ -779,8 +779,11 @@ void CompareAccessorySeek(const OriginalPhysicsModule& image, MMDApp& app) {
 
 int wmain(int argc, wchar_t** argv) {
     using namespace mikudancestudio;
-    if (argc != 3 || std::wcscmp(argv[1], L"--original") != 0) {
-        std::fprintf(stderr, "usage: global_key_reference_test --original <MikuMikuDance.exe>\n");
+    const bool tracks = argc == 4 && std::wcscmp(argv[3], L"--tracks") == 0;
+    const bool keyboard = argc == 4 && std::wcscmp(argv[3], L"--keyboard") == 0;
+    if ((argc != 3 && !tracks && !keyboard) || std::wcscmp(argv[1], L"--original") != 0) {
+        std::fprintf(stderr, "usage: global_key_reference_test --original <MikuMikuDance.exe> "
+                             "[--tracks|--keyboard]\n");
         return 1;
     }
     try {
@@ -790,7 +793,12 @@ int wmain(int argc, wchar_t** argv) {
             CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, nullptr, nullptr);
         Check(app->MainWindow() != nullptr, "create panel");
         InitCommonControls();
-        CompareKeyboardPolling(image);
+        if (!tracks)
+            CompareKeyboardPolling(image);
+        if (keyboard) {
+            DestroyWindow(app->MainWindow());
+            return 0;
+        }
         AddControl(app->MainWindow(), panel::kAutoInterpolationCheckbox, "BUTTON", BS_CHECKBOX);
         CompareRegistrations(image, *app);
         for (int lane = 0; lane < 6; ++lane) {

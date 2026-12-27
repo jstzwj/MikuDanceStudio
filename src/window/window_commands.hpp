@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 #include <cstdint>
+#include "mikudancestudio/ported_funcs.hpp"
 
 namespace mikudancestudio {
 
@@ -17,7 +18,11 @@ bool HandlePanelVisibilityCommand(MMDApp& app, std::uint16_t id);
 bool HandleFrameRegisterControl(MMDApp* app, HWND window, std::uint16_t id);
 bool HandleViewportCommand(MMDApp& app, HWND window, std::uint16_t id);
 
-void RefreshFrameSelection(MMDApp& app);
+inline void RefreshFrameSelection(MMDApp& app) {
+    PanelPaint(&app);
+    SelectionReeval(&app);
+}
+
 void SetBoneSelectionMode(MMDApp& app, bool enabled);
 void ToggleCameraTracking(MMDApp& app);
 void JumpNextKeyframe(MMDApp* app);

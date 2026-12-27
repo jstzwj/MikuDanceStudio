@@ -170,7 +170,7 @@ def cross_load_scene(context):
                 buffers[resource] = allocate(b)
                 integer(read_int(uc.reg_read(UC_X86_REG_RSP) + 48), resource)
                 return finish()
-            if index == 44:
+            if index in (44, 51):  # SetTransform, SetLight
                 return finish()
             raise ValueError(f'unexpected D3D device method {index}')
         if 0xC000 <= address - stub < 0xC100:
@@ -508,10 +508,24 @@ def cross_load_scene(context):
                 mismatches.append({'reopened': path.name, **final_diff})
             port_resaves.append({'file': path.name, 'bytes_read': size,
                                  'matches': not diff and not final_diff})
+    global_edits = []
+    edit_assets = native_directory / 'global' / 'assets'
+    if edit_assets.is_dir():
+        # The light and shadow panels also evaluate keys. Execute both when
+        # comparing registered values against the live settings saved in PMM.
+        del skipped[0x5BA90], skipped[0x5CAF0]
+        for case in ('pasted', 'deleted'):
+            size = load_project(edit_assets / (case + '.pmm'))
+            reopened = edit_assets / (case + '-original.pmm')
+            save_project(reopened)
+            diff = difference(reopened, edit_assets / (case + '-reloaded.pmm'))
+            if diff:
+                mismatches.append({'global_edit': case, **diff})
+            global_edits.append({'name': case, 'bytes_read': size, 'matches': not diff})
     if mismatches:
         print('first PMM reload difference:', mismatches[0])
     print(f'original PMM reload: read {bytes_read}, wrote {len(original)}, differences {len(mismatches)}')
     return {'bytes_read': bytes_read, 'legacy': legacy, 'asset_opens': model_opens, 'fixed_frames': frames,
-            'ui_commands': ui_results, 'port_resaves': port_resaves,
+            'ui_commands': ui_results, 'port_resaves': port_resaves, 'global_edits': global_edits,
             'native_resave_directory': str(native_directory),
             'services': counts, 'mismatches': mismatches}

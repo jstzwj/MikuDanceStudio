@@ -124,63 +124,17 @@ void WritePmmAccessoryKey(int fd, const mdl::AccessoryKey& key) {
     WriteBytes(fd, &selected, 1);
 }
 
-void WritePmmCameraKey(int fd, const mdl::CameraKey& key) {
-    WriteBytes(fd, &key.frame, 4);
-    WriteBytes(fd, &key.previous, 4);
-    WriteBytes(fd, &key.next, 4);
-    WriteBytes(fd, &key.distance, 4);
-    WriteBytes(fd, &key.eye[0], 4);
-    WriteBytes(fd, &key.eye[1], 4);
-    WriteBytes(fd, &key.eye[2], 4);
-    WriteBytes(fd, &key.target[0], 4);
-    WriteBytes(fd, &key.target[1], 4);
-    WriteBytes(fd, &key.target[2], 4);
-    WriteBytes(fd, &key.parentModel, 4);
-    WriteBytes(fd, &key.parentBone, 4);
-    for (int j = 0; j < 6; ++j) {
-        WriteBytes(fd, &key.interpolation[0][j], 1);
-        WriteBytes(fd, &key.interpolation[1][j], 1);
-        WriteBytes(fd, &key.interpolation[2][j], 1);
-        WriteBytes(fd, &key.interpolation[3][j], 1);
-    }
-    WriteFlag(fd, key.perspective != 0);
-    WriteBytes(fd, &key.fov, 4);
-    WriteFlag(fd, key.selected != 0);
-}
+struct GlobalKeyWriter {
+    int fd;
 
-void WritePmmLightKey(int fd, const mdl::LightKey& key) {
-    WriteBytes(fd, &key.frame, 4);
-    WriteBytes(fd, &key.previous, 4);
-    WriteBytes(fd, &key.next, 4);
-    WriteBytes(fd, &key.color[0], 4);
-    WriteBytes(fd, &key.color[1], 4);
-    WriteBytes(fd, &key.color[2], 4);
-    WriteBytes(fd, &key.direction[0], 4);
-    WriteBytes(fd, &key.direction[1], 4);
-    WriteBytes(fd, &key.direction[2], 4);
-    WriteFlag(fd, key.selected != 0);
-}
+    template <class T> void Field(const T& value) { WriteBytes(fd, &value, sizeof value); }
+    void Flag(std::uint8_t value) { WriteFlag(fd, value != 0); }
+};
 
-void WritePmmGravityKey(int fd, const mdl::GravityKey& key) {
-    WriteBytes(fd, &key.frame, 4);
-    WriteBytes(fd, &key.previous, 4);
-    WriteBytes(fd, &key.next, 4);
-    WriteFlag(fd, key.noiseEnabled != 0);
-    WriteBytes(fd, &key.noise, 4);
-    WriteBytes(fd, &key.acceleration, 4);
-    WriteBytes(fd, &key.direction[0], 4);
-    WriteBytes(fd, &key.direction[1], 4);
-    WriteBytes(fd, &key.direction[2], 4);
-    WriteFlag(fd, key.selected != 0);
-}
-
-void WritePmmSelfShadowKey(int fd, const mdl::SelfShadowKey& key) {
-    WriteBytes(fd, &key.frame, 4);
-    WriteBytes(fd, &key.previous, 4);
-    WriteBytes(fd, &key.next, 4);
-    WriteBytes(fd, &key.mode, 1);
-    WriteBytes(fd, &key.distance, 4);
-    WriteFlag(fd, key.selected != 0);
+template <class Key> void WriteGlobalTrack(int fd, const Key* keys) {
+    WriteKeyTrack(fd, keys, 1, mdl::kTimelineKeyCapacity, [](int file, const Key& key) {
+        pmm_io::GlobalKeyFields(GlobalKeyWriter{file}, key, pmm_io::PmmStream::V2);
+    });
 }
 
 void WritePmmFileHeader(int fd, MMDApp& app) {
@@ -298,7 +252,7 @@ void pmm_io::WritePmmModelBlocks(int fd, const D3DRenderer* renderer,
 namespace {
 
 void WritePmmCameraSection(int fd, MMDApp* s) {
-    WriteKeyTrack(fd, s->CameraKeys(), 1, mdl::kTimelineKeyCapacity, WritePmmCameraKey);
+    WriteGlobalTrack(fd, s->CameraKeys());
     WriteBytes(fd, &s->state.cameraPosition[0], 4);
     WriteBytes(fd, &s->state.cameraPosition[1], 4);
     WriteBytes(fd, &s->state.cameraPosition[2], 4);
@@ -312,7 +266,7 @@ void WritePmmCameraSection(int fd, MMDApp* s) {
 }
 
 void WritePmmLightSection(int fd, MMDApp* s) {
-    WriteKeyTrack(fd, s->LightKeys(), 1, mdl::kTimelineKeyCapacity, WritePmmLightKey);
+    WriteGlobalTrack(fd, s->LightKeys());
     WriteBytes(fd, s->LightColor() + 0, sizeof(float));
     WriteBytes(fd, s->LightColor() + 1, sizeof(float));
     WriteBytes(fd, s->LightColor() + 2, sizeof(float));
@@ -426,10 +380,10 @@ void WritePmmConfigBlock(int fd, MMDApp* s, HWND main, char* text) {
 }
 
 void WritePmmPhysicsAndShadowTracks(int fd, MMDApp& app) {
-    WriteKeyTrack(fd, app.GravityKeys(), 1, mdl::kTimelineKeyCapacity, WritePmmGravityKey);
+    WriteGlobalTrack(fd, app.GravityKeys());
     WriteFlag(fd, app.state.selfShadowEnabled != 0);
     WriteBytes(fd, &app.state.selfShadowDistance, 4);
-    WriteKeyTrack(fd, app.ShadowKeys(), 1, mdl::kTimelineKeyCapacity, WritePmmSelfShadowKey);
+    WriteGlobalTrack(fd, app.ShadowKeys());
 }
 
 void WritePmmViewSettings(int fd, MMDApp* s, HWND main, char* text) {

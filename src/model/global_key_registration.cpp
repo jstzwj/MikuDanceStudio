@@ -13,6 +13,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "global_key_track.hpp"
+#include "global_key_values.hpp"
 
 namespace mikudancestudio {
 
@@ -66,17 +67,6 @@ int RegisterFrame(MMDApp& app, Key* keys, std::uint32_t frame, Write write,
     return 1;
 }
 
-template <typename Source> void SetAccessoryKey(mdl::AccessoryKey& key, const Source& source) {
-    key.visible = source.visible;
-    key.shadowEnabled = source.shadowEnabled;
-    key.parentModel = source.parentModel;
-    key.parentBone = source.parentBone;
-    std::memcpy(key.position, source.position, sizeof key.position);
-    std::memcpy(key.rotation, source.rotation, sizeof key.rotation);
-    key.scale = source.scale;
-    key.opacity = source.opacity;
-}
-
 } // namespace
 
 void RegisterCameraState(MMDApp* app, int frame) {
@@ -125,30 +115,23 @@ void RegisterAccessoryKey(MMDApp* app, int frame, int slot) {
         return;
     const auto* accessory = app->AccessorySlot(slot);
     if (accessory) {
-        RegisterFrame(*app, app->AccessoryKeys(slot), frame,
-                      [&](mdl::AccessoryKey& key, KeyEdit) { SetAccessoryKey(key, *accessory); });
+        RegisterFrame(*app, app->AccessoryKeys(slot), frame, [&](mdl::AccessoryKey& key, KeyEdit) {
+            mdl::CopyAccessoryValues(key, *accessory);
+        });
     }
 }
 
 int RegisterCameraKey(MMDApp* app, const mdl::CameraClipboardRecord& source) {
     const auto frame = app->CurrentFrame() + source.frame;
     return RegisterFrame(*app, app->CameraKeys(), frame, [&](mdl::CameraKey& key, KeyEdit) {
-        key.distance = source.distance;
-        std::memcpy(key.eye, source.eye, sizeof key.eye);
-        std::memcpy(key.target, source.target, sizeof key.target);
-        std::memcpy(key.interpolation, source.interpolation, sizeof key.interpolation);
-        key.perspective = source.perspective;
-        key.fov = source.fov;
-        key.parentModel = source.parentModel;
-        key.parentBone = source.parentBone;
+        mdl::CopyCameraValues(key, source);
     });
 }
 
 int RegisterLightKey(MMDApp* app, const mdl::LightClipboardRecord& source) {
     const auto frame = app->CurrentFrame() + source.frame;
     return RegisterFrame(*app, app->LightKeys(), frame, [&](mdl::LightKey& key, KeyEdit) {
-        std::memcpy(key.direction, source.direction, sizeof key.direction);
-        std::memcpy(key.color, source.color, sizeof key.color);
+        mdl::CopyLightValues(key, source);
     });
 }
 
@@ -158,8 +141,7 @@ int RegisterSelfShadowKey(MMDApp* app, const mdl::ShadowClipboardRecord& source)
                          [&](mdl::SelfShadowKey& key, KeyEdit edit) {
                              if (edit == KeyEdit::Append)
                                  key.next = 0;
-                             key.mode = source.mode;
-                             key.distance = source.distance;
+                             mdl::CopyShadowValues(key, source);
                          });
 }
 
@@ -168,10 +150,7 @@ int RegisterGravityKey(MMDApp* app, const mdl::GravityClipboardRecord& source) {
     return RegisterFrame(*app, app->GravityKeys(), frame, [&](mdl::GravityKey& key, KeyEdit edit) {
         if (edit == KeyEdit::Append)
             key.next = 0;
-        key.acceleration = source.acceleration;
-        std::memcpy(key.direction, source.direction, sizeof key.direction);
-        key.noise = source.noise;
-        key.noiseEnabled = source.noiseEnabled;
+        mdl::CopyGravityValues(key, source);
     });
 }
 
@@ -182,8 +161,9 @@ int PasteAccessoryKeyRecord(MMDApp* app, const mdl::AccessoryClipboardKey& sourc
         return 1;
 
     const auto frame = app->CurrentFrame() + source.frameOffset;
-    return RegisterFrame(*app, app->AccessoryKeys(slot), frame,
-                         [&](mdl::AccessoryKey& key, KeyEdit) { SetAccessoryKey(key, source); });
+    return RegisterFrame(*app, app->AccessoryKeys(slot), frame, [&](mdl::AccessoryKey& key, KeyEdit) {
+        mdl::CopyAccessoryValues(key, source);
+    });
 }
 
 } // namespace mikudancestudio

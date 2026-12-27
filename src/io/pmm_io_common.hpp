@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <io.h>
+#include <iterator>
+#include <type_traits>
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "mikudancestudio/global_key_layout.hpp"
@@ -94,11 +96,6 @@ bool ReadKeyTrack(int fd, Key* keys, std::size_t roots, std::size_t capacity, Re
     });
 }
 
-template <class Key>
-bool ReadGlobalTrack(int fd, Key* keys, void (*readKey)(int, Key&)) {
-    return ReadKeyTrack(fd, keys, 1, mdl::kTimelineKeyCapacity, readKey);
-}
-
 // ---- record readers (stream byte order is the original's) -----------------
 
 // v1 body: ReadV1BoneKey (0x459DF4 dense / 0x459F18 sparse helper shape);
@@ -131,76 +128,58 @@ inline void ReadPmmMorphKey(int fd, mdl::MorphKey& key) {
     Rd(fd, &key.allocated, 1);
 }
 
-// Camera track record.  The 0x28-byte head covers frame..target[2] (the
-// first ten dwords of the 84-byte record ABI, pinned in
-// global_key_layout.hpp; v1 reads it as &key.frame, v2 as &key - same
-// address).  v1 (0x45AC10) stops after head + interpolation + perspective +
-// fov + selected; v2 (0x454E07) reads the parent-model/bone dwords between
-// the head and the interpolation table.
-template <PmmStream S> inline void ReadPmmCameraKey(int fd, mdl::CameraKey& key) {
-    Rd(fd, &key, 0x28);
-    if constexpr (S == PmmStream::V2) {
-        Rd(fd, &key.parentModel, 4);
-        Rd(fd, &key.parentBone, 4);
+// PMM stores each track in slot order. The parent fields, curve order and
+// one-byte flags below belong to the file format, independent of the key ABI.
+template <class Stream, class Key>
+void GlobalKeyFields(Stream stream, Key& key, PmmStream version) {
+    using Record = std::remove_const_t<Key>;
+    stream.Field(key.frame);
+    stream.Field(key.previous);
+    stream.Field(key.next);
+    if constexpr (std::is_same_v<Record, mdl::CameraKey>) {
+        stream.Field(key.distance);
+        stream.Field(key.eye);
+        stream.Field(key.target);
+        if (version == PmmStream::V2) {
+            stream.Field(key.parentModel);
+            stream.Field(key.parentBone);
+        }
+        for (std::size_t channel = 0; channel < std::size(key.interpolation[0]); ++channel)
+            for (auto& point : key.interpolation)
+                stream.Field(point[channel]);
+        stream.Flag(key.perspective);
+        stream.Field(key.fov);
+    } else if constexpr (std::is_same_v<Record, mdl::LightKey>) {
+        stream.Field(key.color);
+        stream.Field(key.direction);
+    } else if constexpr (std::is_same_v<Record, mdl::SelfShadowKey>) {
+        stream.Field(key.mode);
+        stream.Field(key.distance);
+    } else {
+        static_assert(std::is_same_v<Record, mdl::GravityKey>);
+        stream.Flag(key.noiseEnabled);
+        stream.Field(key.noise);
+        stream.Field(key.acceleration);
+        stream.Field(key.direction);
     }
-    for (int k = 0; k < 6; ++k) {
-        Rd(fd, &key.interpolation[0][k], 1);
-        Rd(fd, &key.interpolation[1][k], 1);
-        Rd(fd, &key.interpolation[2][k], 1);
-        Rd(fd, &key.interpolation[3][k], 1);
+    stream.Flag(key.selected);
+}
+
+struct GlobalKeyReader {
+    int fd;
+    unsigned char flag = 0;
+
+    template <class T> void Field(T& value) { Rd(fd, &value, sizeof value); }
+    void Flag(std::uint8_t& value) {
+        Field(flag);
+        value = flag == 1;
     }
-    unsigned char b = 0;
-    Rd(fd, &b, 1);
-    key.perspective = (b == 1) ? 1 : 0;
-    Rd(fd, &key.fov, 4);
-    Rd(fd, &b, 1);
-    key.selected = (b == 1) ? 1 : 0;
-}
+};
 
-// Light track record, 37 stream bytes (v1 0x45B090 / v2 0x455286; identical).
-inline void ReadPmmLightKey(int fd, mdl::LightKey& key) {
-    Rd(fd, &key.frame, 4);
-    Rd(fd, &key.previous, 4);
-    Rd(fd, &key.next, 4);
-    Rd(fd, &key.color[0], 4);
-    Rd(fd, &key.color[1], 4);
-    Rd(fd, &key.color[2], 4);
-    Rd(fd, &key.direction[0], 4);
-    Rd(fd, &key.direction[1], 4);
-    Rd(fd, &key.direction[2], 4);
-    unsigned char b = 0;
-    Rd(fd, &b, 1);
-    key.selected = (b == 1) ? 1 : 0;
-}
-
-// Self-shadow track record, 18 stream bytes (v1 readSelRecord 0x45D82D / v2
-// readShadowRecord 0x457A4F; identical).  mode is consumed raw.
-inline void ReadPmmSelfShadowKey(int fd, mdl::SelfShadowKey& key) {
-    Rd(fd, &key.frame, 4);
-    Rd(fd, &key.previous, 4);
-    Rd(fd, &key.next, 4);
-    Rd(fd, &key.mode, 1);
-    Rd(fd, &key.distance, 4);
-    unsigned char b = 0;
-    Rd(fd, &b, 1);
-    key.selected = (b == 1) ? 1 : 0;
-}
-
-// Gravity/selection track record, 34 stream bytes (v2 only, 0x45777C region).
-inline void ReadPmmGravityKey(int fd, mdl::GravityKey& key) {
-    Rd(fd, &key.frame, 4);
-    Rd(fd, &key.previous, 4);
-    Rd(fd, &key.next, 4);
-    unsigned char b = 0;
-    Rd(fd, &b, 1);
-    key.noiseEnabled = (b == 1) ? 1 : 0;
-    Rd(fd, &key.noise, 4);
-    Rd(fd, &key.acceleration, 4);
-    Rd(fd, &key.direction[0], 4);
-    Rd(fd, &key.direction[1], 4);
-    Rd(fd, &key.direction[2], 4);
-    Rd(fd, &b, 1);
-    key.selected = (b == 1) ? 1 : 0;
+template <class Key> bool ReadGlobalTrack(int fd, Key* keys, PmmStream version) {
+    return ReadKeyTrack(fd, keys, 1, mdl::kTimelineKeyCapacity, [version](int file, Key& key) {
+        GlobalKeyFields(GlobalKeyReader{file}, key, version);
+    });
 }
 
 // Accessory track record, 55 stream bytes (v1 0x45BBF3 / v2 0x455DCA;
