@@ -46,7 +46,7 @@ void MMDApp::InitDefaults() {
     s.PlaybackActive() = 0;
     s.CameraReferenceMode() = CameraAttachmentReference::None;
     s.PlaybackLoopEnabled() = 0;
-    state.playbackReturnsToStartFrame = 0;
+    state.moveToPlaybackCursorOnStop = 0;
     state.viewportToolHovered = 0;
     state.viewToolDragOperation = ViewportToolAction::None;
     state.interactionDragMode = ViewportDragMode::None;

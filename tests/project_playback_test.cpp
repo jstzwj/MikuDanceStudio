@@ -25,6 +25,7 @@ void PrepareProject(Fixture& f) {
     attached.eye[2] = -32;
     attached.perspective = 0;
     app.state.playbackAlwaysOnOffMode = 0;
+    app.LastRegisteredFrame() = 48;
     app.CurrentFrame() = 12;
     RefreshAfterFrameApply(&app);
     // A PMM stores pending pose edits independently of its animation keys.
@@ -43,22 +44,29 @@ struct Reference {
     }
 
     void Seek(int frame) {
-        using SeekAccessory = void(__thiscall*)(MMDAppState*, int);
         app.CurrentFrame() = frame;
-        for (auto* model : app.state.modelSlots)
-            if (model)
-                OriginalModelCalls{image, model, app.Renderer()}.Seek(frame);
-        SeekCamera();
-        image.Function<Scene>(x64 ? 0x5BA90 : 0x11070)(&app.state);
-        image.Function<Scene>(x64 ? 0x5CAF0 : 0x11B90)(&app.state);
-        image.Function<Scene>(x64 ? 0x5D320 : 0x12330)(&app.state);
-        image.Function<SeekAccessory>(x64 ? 0x5E150 : 0x13120)(&app.state, kAccessory);
+        image.Function<Scene>(x64 ? 0x667E0 : 0x32FA0)(&app.state);
     }
 
-    void Start(float seconds) {
-        app.PlaybackActive() = 1;
-        app.PlaybackCursorSeconds() = seconds;
+    void Loop(float seconds) {
+        app.PlaybackStartSeconds() = app.PlaybackCursorSeconds() = seconds;
+        app.PlaybackPhysicsMode() = app.SavedPlaybackPhysicsMode();
         image.Function<Scene>(x64 ? 0x69210 : 0x33A40)(&app.state);
+        app.PlaybackClockAnchorLow() = app.TimeNowLow();
+        app.PlaybackClockAnchorHigh() = app.TimeNowHigh();
+        Advance(seconds);
+    }
+
+    void Stop(float seconds) {
+        app.PlaybackCursorSeconds() = seconds;
+        app.PlaybackActive() = 0;
+        image.Function<Scene>(x64 ? 0x6A980 : 0x341E0)(&app.state);
+        CheckDlgButton(app.MainWindow(), panel::kPlayButton, BST_UNCHECKED);
+    }
+
+    void LoadLight() {
+        std::memcpy(app.state.reservedLightDirection, app.LightDirection(), sizeof(float) * 3);
+        std::memcpy(app.state.reservedLightColor, app.LightColor(), sizeof(float) * 3);
     }
 
     void Advance(float seconds) {
@@ -80,6 +88,8 @@ struct Reference {
 };
 
 void CompareTracks(MMDApp& a, MMDApp& b) {
+    Check(a.PlaybackActive() == b.PlaybackActive() && a.CurrentFrame() == b.CurrentFrame() &&
+              a.PlaybackPhysicsMode() == b.PlaybackPhysicsMode(), "playback and edit frame");
     Check(a.CameraParentModel() == b.CameraParentModel() &&
               a.CameraParentBone() == b.CameraParentBone() &&
               a.CameraPerspective() == b.CameraPerspective(),
@@ -108,6 +118,12 @@ void CompareTracks(MMDApp& a, MMDApp& b) {
         Near(a.GravityDirection()[axis], b.GravityDirection()[axis], "gravity direction");
     }
     if (a.PlaybackActive()) {
+        Check(a.CameraTrackActive() == b.CameraTrackActive() &&
+                  a.LightTrackActive() == b.LightTrackActive() &&
+                  a.GravityTrackActive() == b.GravityTrackActive() &&
+                  a.ShadowTrackActive() == b.ShadowTrackActive() &&
+                  a.AccessoryTrackActive(kAccessory) == b.state.reservedAccessoryTrackActive[kAccessory],
+              "active playback tracks");
         Check(a.CameraTrackCursor() == b.CameraTrackCursor() &&
                   a.LightTrackCursor() == b.LightTrackCursor() &&
                   a.GravityTrackCursor() == b.GravityTrackCursor() &&
@@ -419,6 +435,153 @@ void CheckCameraCommands(Fixture& port, Fixture& original, Reference& reference)
           "last matching parent row");
 }
 
+void ComparePlayback(MMDApp& app, MMDApp& native) {
+    Check(app.PlaybackActive() == native.PlaybackActive() &&
+              app.PlaybackStartsAtCurrentFrame() == native.PlaybackStartsAtCurrentFrame() &&
+              app.PlaybackLoopEnabled() == native.PlaybackLoopEnabled() &&
+              app.state.moveToPlaybackCursorOnStop == native.state.moveToPlaybackCursorOnStop,
+          "playback options");
+    Check(app.PlaybackCursorSeconds() == native.PlaybackCursorSeconds() &&
+              app.PlaybackStartSeconds() == native.PlaybackStartSeconds() &&
+              app.PlaybackEndSeconds() == native.PlaybackEndSeconds(), "playback times");
+    Check(app.PlaybackClockAnchorLow() == native.PlaybackClockAnchorLow() &&
+              app.PlaybackClockAnchorHigh() == native.PlaybackClockAnchorHigh(), "playback clock");
+    Check(app.CurrentFrame() == native.CurrentFrame() &&
+              app.state.timelineStartFrame == native.state.timelineStartFrame, "stop frame");
+    for (int id : {panel::kPlayButton, panel::kPlaybackLoopCheckbox, panel::kPlaybackReturnCheckbox,
+                   panel::kPlaybackFromCurrentCheckbox})
+        Check(IsDlgButtonChecked(app.MainWindow(), id) == IsDlgButtonChecked(native.MainWindow(), id),
+              "playback check state");
+    for (int id : {panel::kPlayStartFrameEdit, panel::kPlayStopFrameEdit, panel::kUndoButton,
+                   panel::kRedoButton, panel::kPasteButton, panel::kReversePasteButton})
+        Check(IsWindowEnabled(GetDlgItem(app.MainWindow(), id)) ==
+                  IsWindowEnabled(GetDlgItem(native.MainWindow(), id)), "playback controls");
+}
+
+template <class Evaluate>
+void CheckPlayback(Fixture& port, Fixture& original, Reference& reference, Evaluate evaluate) {
+    auto& app = *port.app;
+    auto& native = *original.app;
+    OriginalCommands commands(reference.image, native);
+    const auto click = [&](int id) {
+        for (HWND window : {port.window, original.window})
+            CheckDlgButton(window, id, IsDlgButtonChecked(window, id) ? BST_UNCHECKED : BST_CHECKED);
+        const auto message = MAKEWPARAM(id, BN_CLICKED);
+        CommandDispatch(nullptr, message);
+        commands.Dispatch(message);
+        ComparePlayback(app, native);
+    };
+    const auto range = [&](unsigned first, unsigned last) {
+        for (HWND window : {port.window, original.window}) {
+            SetDlgItemInt(window, panel::kPlayStartFrameEdit, first, FALSE);
+            SetDlgItemInt(window, panel::kPlayStopFrameEdit, last, FALSE);
+        }
+    };
+    // Cross the low 32-bit counter wrap during playback.
+    const auto clock = [&](unsigned tick) {
+        const auto now = 0x1FFFFFF80ULL + tick;
+        for (auto* scene : {&app, &native}) {
+            scene->TimeNowLow() = static_cast<std::uint32_t>(now);
+            scene->TimeNowHigh() = static_cast<std::uint32_t>(now >> 32);
+            scene->MilliToSec() = .001f;
+        }
+    };
+    const auto advance = [&](unsigned tick, float seconds) {
+        clock(tick);
+        PlaybackCatchup(&app, 0);
+        reference.Advance(seconds);
+        ComparePlayback(app, native);
+        evaluate();
+    };
+    const auto loop = [&](unsigned tick) {
+        clock(tick);
+        PlaybackCatchup(&app, 0);
+        reference.Loop(6.0f / 30);
+        ComparePlayback(app, native);
+        evaluate();
+    };
+    const auto finish = [&](unsigned tick) {
+        clock(tick);
+        PlaybackCatchup(&app, 0);
+        reference.Stop(2.2f);
+        ComparePlayback(app, native);
+        Check(!app.PlaybackActive() && !IsDlgButtonChecked(port.window, panel::kPlayButton),
+              "automatic stop releases the play button");
+        evaluate();
+    };
+
+    range(6, 48);
+    click(panel::kPlaybackFromCurrentCheckbox);
+    click(panel::kPlaybackLoopCheckbox);
+    click(panel::kPlaybackReturnCheckbox);
+    clock(0);
+    click(panel::kPlayButton);
+    Check(app.PlaybackActive() && app.PlaybackStartSeconds() == 0, "play from edit frame");
+    for (unsigned sample = 0; sample <= 192; ++sample) {
+        const unsigned ms = sample * 1000 / 120;
+        advance(ms, ms * .001f);
+    }
+    loop(1601);
+    advance(2101, .7f);
+    click(panel::kPlayButton);
+    Check(!app.PlaybackActive() && app.CurrentFrame() > 0, "stop at the cursor");
+    evaluate();
+
+    const auto stopped = app.CurrentFrame();
+    port.Save(L"stopped.pmm");
+    const auto saved = port.directory / L"original.pmm";
+    wcscpy_s(native.state.envFileName, saved.c_str());
+    reference.image.Function<Reference::Scene>(x64 ? 0x750A0 : 0x1B080)(&native.state);
+    Check(std::filesystem::file_size(saved) > 1000, "save stopped scene in MMD");
+
+    // Discard the live options, then read each writer's output on the opposite side.
+    range(1, 2);
+    click(panel::kPlaybackFromCurrentCheckbox);
+    click(panel::kPlaybackLoopCheckbox);
+    click(panel::kPlaybackReturnCheckbox);
+    port.Reload(L"original.pmm");
+    g_Block = &native;
+    original.Reload((port.directory / L"stopped.pmm").c_str());
+    g_Block = &app;
+    reference.LoadLight();
+    Check(app.CurrentFrame() == stopped && !app.PlaybackActive() &&
+              app.PlaybackStartsAtCurrentFrame() && app.PlaybackLoopEnabled() &&
+              app.state.moveToPlaybackCursorOnStop, "reload stopped frame and options");
+    for (HWND window : {port.window, original.window}) {
+        Check(GetDlgItemInt(window, panel::kPlayStartFrameEdit, nullptr, FALSE) == 6 &&
+                  GetDlgItemInt(window, panel::kPlayStopFrameEdit, nullptr, FALSE) == 48,
+              "reload playback range");
+        for (int id : {panel::kPlaybackLoopCheckbox, panel::kPlaybackReturnCheckbox,
+                       panel::kPlaybackFromCurrentCheckbox})
+            Check(IsDlgButtonChecked(window, id) == BST_CHECKED, "reload playback checkboxes");
+    }
+    evaluate();
+    clock(3000);
+    click(panel::kPlayButton);
+    const float start = static_cast<float>(stopped) / 30;
+    advance(3000, start);
+    advance(3500, start + .5f);
+    loop(4000);
+    advance(5000, 1.2f);
+    click(panel::kPlaybackLoopCheckbox);
+    click(panel::kPlaybackReturnCheckbox);
+    finish(6000);
+    Check(app.CurrentFrame() == stopped, "restore edit frame at end");
+
+    click(panel::kPlaybackFromCurrentCheckbox);
+    click(panel::kPlaybackReturnCheckbox);
+    range(6, 0);
+    clock(7000);
+    click(panel::kPlayButton);
+    Check(app.PlaybackStartSeconds() == .2f && app.PlaybackEndSeconds() == 1.6f,
+          "explicit start and implicit last registered frame");
+    advance(7000, .2f);
+    advance(8000, 1.2f);
+    finish(9000);
+    Check(app.CurrentFrame() == 66 && app.state.timelineStartFrame == 60,
+          "stop follows the elapsed time beyond the last key");
+}
+
 int Run(OriginalPhysicsModule& image, bool numericOnly) {
     InitCommonControls();
     Fixture port(numericOnly);
@@ -465,9 +628,7 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
           "evaluate the parent PMD before the child PMX");
     Near(app.ModelSlot(0)->boneTable[1].trans[0], 1.875f, "live translation before first seek");
     Near(app.ModelSlot(0)->morphs[1].value, .3125f, "live morph before first seek");
-    std::memcpy(expected.state.reservedLightDirection, expected.LightDirection(),
-                sizeof(float) * 3);
-    std::memcpy(expected.state.reservedLightColor, expected.LightColor(), sizeof(float) * 3);
+    reference.LoadLight();
     std::unique_ptr<RenderTarget> portTarget, nativeTarget;
     if (!numericOnly) {
         portTarget = std::make_unique<RenderTarget>(port.device, 256);
@@ -543,32 +704,12 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
         evaluate();
     }
 
-    app.PlaybackActive() = 1;
-    app.PlaybackStartSeconds() = app.PlaybackCursorSeconds() = 0;
-    app.PlaybackClockAnchorLow() = app.PlaybackClockAnchorHigh() = app.TimeNowHigh() = 0;
-    app.MilliToSec() = 1.0f / 120;
-    app.PlaybackEndSeconds() = 192 * app.MilliToSec();
-    UpdateBoneFrames(&app);
-    reference.Start(0);
-    for (int tick = 0; tick <= 192; ++tick) {
-        app.TimeNowLow() = tick;
-        PlaybackCatchup(&app, 0);
-        reference.Advance(tick * app.MilliToSec());
-        evaluate();
-    }
-    app.PlaybackLoopEnabled() = 1;
-    SetDlgItemInt(port.window, panel::kPlayStartFrameEdit, 6, FALSE);
-    app.TimeNowLow() = 193;
-    PlaybackCatchup(&app, 0);
-    reference.Start(6.0f / 30);
-    reference.Advance(6.0f / 30);
-    Check(app.PlaybackActive() && app.PlaybackClockAnchorLow() == 193, "loop clock restart");
-    evaluate();
+    CheckPlayback(port, native, reference, evaluate);
+    Check(samples == 215, "load, seeks, playback, loop, stop, reload and replay");
+    Check(accessoryDraws == 104, "accessory visibility across playback and reload");
     CheckCameraTracking(port, native, image);
     CheckCameraCommands(port, native, reference);
     Check(!dialogs, "no unexpected project dialogs");
-    Check(samples == 204, "load, pose, seeks, continuous playback and loop");
-    Check(accessoryDraws == 100, "accessory visibility across seeks and playback");
     std::printf("%d pose and skinning comparisons, %d accessory draws\n", samples, accessoryDraws);
     if (numericOnly)
         return 0;

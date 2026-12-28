@@ -17,6 +17,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 
+#include "../app/playback_state.hpp"
 #include "pmm_io_common.hpp"
 #include "pmm_model_save.hpp"
 
@@ -327,16 +328,12 @@ void WritePmmConfigBlock(int fd, MMDApp* s, HWND main, char* text) {
     WriteBytes(fd, &savedEditMode, 4);
     WriteBytes(fd, &s->state.cameraReferenceMode, 1);
     WriteFlag(fd, s->state.playbackLoopEnabled != 0);
-    WriteFlag(fd, s->state.playbackReturnsToStartFrame != 0);
+    WriteFlag(fd, s->state.moveToPlaybackCursorOnStop != 0);
     WriteFlag(fd, s->state.playbackStartsAtCurrentFrame != 0);
-    {
-        GetWindowTextA(GetDlgItem(main, panel::kPlayStartFrameEdit), text, 8);
-        const std::int32_t playStartFrame = atol(text);
-        GetWindowTextA(GetDlgItem(main, panel::kPlayStopFrameEdit), text, 8);
-        const std::int32_t playStopFrame = atol(text);
-        WriteBytes(fd, &playStartFrame, 4);
-        WriteBytes(fd, &playStopFrame, 4);
-    }
+    const std::int32_t first = ReadPlaybackFrame(main, panel::kPlayStartFrameEdit);
+    const std::int32_t last = ReadPlaybackFrame(main, panel::kPlayStopFrameEdit);
+    WriteBytes(fd, &first, sizeof first);
+    WriteBytes(fd, &last, sizeof last);
     WriteFlag(fd, s->state.waveEnabled != 0);
     std::memset(text, 0, 0x100);
     WideToSjis(s->Renderer(), text, s->WavePath(), 0x100);

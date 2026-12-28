@@ -725,6 +725,10 @@ struct Fixture {
             const bool button = id == panel::kRegisterFrameButton || id == panel::kUndoButton ||
                                 id == panel::kRedoButton || id == panel::kDeleteFramesButton;
             const bool checkbox = id == panel::kPerspectiveCheckbox ||
+                                  id == panel::kPlayButton ||
+                                  id == panel::kPlaybackLoopCheckbox ||
+                                  id == panel::kPlaybackReturnCheckbox ||
+                                  id == panel::kPlaybackFromCurrentCheckbox ||
                                   id == panel::kAutoInterpolationCheckbox ||
                                   id == panel::kCameraRefModelCheckbox ||
                                   id == panel::kCameraRefBoneCheckbox ||

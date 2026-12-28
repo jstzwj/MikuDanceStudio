@@ -1586,7 +1586,7 @@ void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,
     for (bool followCursor : {false, true}) {
         for (auto* side : {&app, &native}) {
             side->state.playbackAlwaysOnOffMode = followCursor;
-            side->state.playbackReturnsToStartFrame = followCursor;
+            side->state.moveToPlaybackCursorOnStop = followCursor;
             side->PlaybackStartsAtCurrentFrame() = followCursor;
             for (int slot : {0, 1}) {
                 auto& model = *side->ModelSlot(slot);

@@ -20,6 +20,8 @@
 #include "../model/model_pose.hpp"
 #include "../window/edit_history.hpp"
 #include "../window/editor_state.hpp"
+#include "keyframe_time.hpp"
+#include "playback_state.hpp"
 
 namespace mikudancestudio {
 
@@ -140,14 +142,18 @@ constexpr struct {
     {panel::kReversePasteButton, 3}, {panel::kUndoButton, 5}, {panel::kRedoButton, 6},
 };
 
-int ReadPlaybackFrame(HWND window, int control) {
-    char text[8]{};
-    GetDlgItemTextA(window, control, text, sizeof text);
-    return std::atoi(text);
+float FrameToSeconds(std::int32_t frame) {
+    const auto value = static_cast<timeline::FrameTime>(static_cast<std::uint32_t>(frame));
+    return static_cast<float>(value / 30);
 }
 
-float FrameToSeconds(std::int32_t frame) {
-    return static_cast<float>(static_cast<std::uint32_t>(frame) / 30.0);
+void StartPlaybackClock(MMDApp& app) {
+    if (app.WaveEnabled() && !app.AutomaticFrameAdvanceEnabled()) {
+        SetFrameNormalized(app.FrameNormalization());
+        WaveSeekAndFeed(app.Audio(), app.PlaybackStartSeconds());
+    }
+    app.PlaybackClockAnchorLow() = app.TimeNowLow();
+    app.PlaybackClockAnchorHigh() = app.TimeNowHigh();
 }
 
 void StartPlayback(MMDApp& app, int first, int last) {
@@ -164,6 +170,12 @@ void StartPlayback(MMDApp& app, int first, int last) {
 }
 
 } // namespace
+
+int ReadPlaybackFrame(HWND window, int control) {
+    char text[8]{};
+    GetWindowTextA(GetDlgItem(window, control), text, sizeof text);
+    return std::atoi(text);
+}
 
 // The first Present displays the starting pose. Submission begins on the next frame.
 void BeginAviPlayback(MMDApp& app) {
@@ -191,19 +203,32 @@ void editor::TogglePlayback(MMDApp& app) {
     const int end = ReadPlaybackFrame(hwnd, panel::kPlayStopFrameEdit);
     const int first = app.PlaybackStartsAtCurrentFrame() ? app.CurrentFrame() : start;
     StartPlayback(app, first, end ? end : app.state.lastRegisteredFrame);
-    if (app.WaveEnabled() != 0) {
-        if (app.AudioSeekReady() != 0) {
-            app.AudioSeekReady() = 0;
-            KillTimer(hwnd, timer::kAudioSeek);
-            WaveStartPlayback(app.Audio());
-        }
-        if (app.AutomaticFrameAdvanceEnabled() == 0) {
-            SetFrameNormalized(app.FrameNormalization());
-            WaveSeekAndFeed(app.Audio(), static_cast<double>(app.PlaybackStartSeconds()));
-        }
+    if (app.WaveEnabled() && app.AudioSeekReady()) {
+        app.AudioSeekReady() = 0;
+        KillTimer(hwnd, timer::kAudioSeek);
+        WaveStartPlayback(app.Audio());
     }
-    app.PlaybackClockAnchorLow() = app.TimeNowLow();
-    app.PlaybackClockAnchorHigh() = app.TimeNowHigh();
+    StartPlaybackClock(app);
+}
+
+void FinishPlaybackRange(MMDApp& app) {
+    if (app.WaveEnabled())
+        WaveStartPlayback(app.Audio());
+    if (!app.PlaybackLoopEnabled()) {
+        app.PlaybackActive() = 0;
+        StopPlayback(&app);
+        CheckDlgButton(app.MainWindow(), panel::kPlayButton, BST_UNCHECKED);
+        return;
+    }
+
+    // Only the first pass can start at the edit frame. Keep the original control snapshot.
+    const int first = ReadPlaybackFrame(app.MainWindow(), panel::kPlayStartFrameEdit);
+    app.PlaybackStartSeconds() = FrameToSeconds(first);
+    app.PlaybackPhysicsMode() = app.SavedPlaybackPhysicsMode();
+    app.PlaybackCursorSeconds() = app.PlaybackStartSeconds();
+    UpdateBoneFrames(&app);
+    StartPlaybackClock(app);
+    PlaybackPoseAdvance(&app, 0);
 }
 
 void UpdateBoneFrames(MMDApp* app) {
@@ -247,7 +272,7 @@ void StopPlayback(MMDApp* app) {
     app->PlaybackPhysicsMode() = app->SavedPlaybackPhysicsMode();
 
     mdl::ModelRecord* activeModel = app->SelectedModel();
-    if (app->state.playbackReturnsToStartFrame != 0) {
+    if (app->state.moveToPlaybackCursorOnStop != 0) {
         if (activeModel && editor::SavePendingPose(*activeModel, app->CurrentFrame()))
             editor::EnableUndo(hwnd);
 #if defined(_M_X64)

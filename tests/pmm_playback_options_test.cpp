@@ -111,7 +111,7 @@ int main() {
         restore(mode, playbackByte);
         check(_tell(fd) == sizeof(input), "consume exactly the playback configuration");
         check(app->state.playbackLoopEnabled == 1 &&
-                  app->state.playbackReturnsToStartFrame == 0 &&
+                  app->state.moveToPlaybackCursorOnStop == 0 &&
                   app->state.playbackStartsAtCurrentFrame == 1 && playbackByte == 1,
               "subsequent options keep their stream positions");
         char value[16]{};

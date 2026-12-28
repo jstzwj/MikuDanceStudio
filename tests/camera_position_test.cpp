@@ -18,7 +18,7 @@ int main() {
     app->CameraPositionZ() = -99.0f;
     app->state.cameraReferenceMode = 1;
     app->state.playbackLoopEnabled = 1;
-    app->state.playbackReturnsToStartFrame = 1;
+    app->state.moveToPlaybackCursorOnStop = 1;
     app->state.viewportToolHovered = 17;
     std::memcpy(app->CameraPosition(), keyEye, sizeof(keyEye));
     check(app->CameraPositionX() == keyEye[0], "key replay X");
@@ -26,7 +26,7 @@ int main() {
     check(app->CameraPositionZ() == keyEye[2], "key replay Z");
     check(app->state.cameraReferenceMode == 1 &&
           app->state.playbackLoopEnabled == 1 &&
-          app->state.playbackReturnsToStartFrame == 1 &&
+          app->state.moveToPlaybackCursorOnStop == 1 &&
           app->state.viewportToolHovered == 17, "key replay preserves neighboring flags");
     // UI edits and PMM component reads must reach frame registration's bulk copy.
     app->CameraPositionX() = -11.0f;

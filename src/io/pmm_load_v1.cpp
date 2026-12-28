@@ -23,6 +23,7 @@
 #include "mikudancestudio/panel_controls.hpp"
 
 #include "pmm_io_common.hpp"
+#include "pmm_playback_options.hpp"
 
 #pragma comment(lib, "avifil32.lib")
 
@@ -390,37 +391,7 @@ static void ReadLegacyConfiguration(PmmV1LoadContext& ctx, int fd) {
     }
     {
         unsigned char b = 0;
-        Rd(fd, &b, 1); // 0x45C779
-        s->state.cameraReferenceMode = b;
-        SendMessageA(GetDlgItem(main, panel::kCameraRefModelCheckbox), BM_SETCHECK, b == 1 ? 1 : 0,
-                     0);
-        SendMessageA(GetDlgItem(main, panel::kCameraRefBoneCheckbox), BM_SETCHECK, b == 2 ? 1 : 0,
-                     0);
-        Rd(fd, &b, 1); // 0x45C821
-        s->state.playbackLoopEnabled = b ? 1 : 0;
-        SendMessageA(GetDlgItem(main, panel::kPlaybackLoopCheckbox), BM_SETCHECK, b ? 1 : 0, 0);
-        Rd(fd, &b, 1); // 0x45C879
-        s->state.playbackReturnsToStartFrame = b ? 1 : 0;
-        SendMessageA(GetDlgItem(main, panel::kPlaybackReturnCheckbox), BM_SETCHECK, b ? 1 : 0, 0);
-        Rd(fd, &b, 1); // 0x45C8D1
-        s->state.playbackStartsAtCurrentFrame = b ? 1 : 0;
-        SendMessageA(GetDlgItem(main, panel::kPlaybackFromCurrentCheckbox), BM_SETCHECK, b ? 1 : 0,
-                     0);
-        std::int32_t playStartFrame = 0, playStopFrame = 0;
-        Rd(fd, &playStartFrame, 4); // 0x45C929
-        {
-            HWND item = GetDlgItem(main, panel::kPlayStartFrameEdit);
-            SendMessageA(item, EM_SETSEL, 0, GetWindowTextLengthA(item));
-            sprintf_s(text, 0x100, "%d", playStartFrame); // 0x45C97A
-            SendMessageA(item, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
-        }
-        Rd(fd, &playStopFrame, 4); // 0x45C9B1
-        {
-            HWND item = GetDlgItem(main, panel::kPlayStopFrameEdit);
-            SendMessageA(item, EM_SETSEL, 0, GetWindowTextLengthA(item));
-            sprintf_s(text, 0x100, "%d", playStopFrame); // 0x45CA05
-            SendMessageA(item, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
-        }
+        RestorePmmPlaybackOptions(s, main, fd, text, b);
         ClearTimelineAndCurveDCs(s); // 0x45CA2F
         Rd(fd, &b, 1);               // 0x45CA40
         s->state.waveEnabled = b ? 1 : 0;

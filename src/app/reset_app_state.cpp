@@ -157,7 +157,7 @@ void ResetViewControls(MMDApp* app) {
     SendDlgItemMessageA(hwnd, panel::kCameraRefBoneCheckbox, BM_SETCHECK, BST_UNCHECKED, 0);
     app->PlaybackLoopEnabled() = 0;
     SendDlgItemMessageA(hwnd, panel::kPlaybackLoopCheckbox, BM_SETCHECK, BST_UNCHECKED, 0);
-    app->state.playbackReturnsToStartFrame = 0;
+    app->state.moveToPlaybackCursorOnStop = 0;
     SendDlgItemMessageA(hwnd, panel::kPlaybackReturnCheckbox, BM_SETCHECK, BST_UNCHECKED, 0);
     app->state.viewportToolHovered = 0;
     app->CameraFov() = 45.0f;

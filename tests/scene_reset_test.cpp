@@ -102,7 +102,7 @@ void CheckDefaults(Fixture& fixture, HWND owner) {
     Check(app.CameraMode() == 1 && app.EditMode() == ViewportEditMode::None &&
               app.CameraPerspective() == 0 &&
               app.CameraReferenceMode() == CameraAttachmentReference::None &&
-              app.PlaybackLoopEnabled() == 0 && app.state.playbackReturnsToStartFrame == 0,
+              app.PlaybackLoopEnabled() == 0 && app.state.moveToPlaybackCursorOnStop == 0,
           "reset does not run edit, perspective or playback toggle handlers");
     Check(app.SceneModified() == 0, "new scene remains unmodified");
 }

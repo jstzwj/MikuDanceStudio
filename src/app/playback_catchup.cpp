@@ -8,12 +8,12 @@
 #include <cstring>
 
 #include "../physics/physics_step.hpp"
+#include "playback_state.hpp"
 
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
-#include "mikudancestudio/panel_controls.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -97,37 +97,6 @@ void FrameStepBeyondEnd(MMDApp* app) {
         return;
     Sleep(500);
     FinishAviRecord(app);
-}
-
-void PlayingBeyondEnd(MMDApp* app) {
-    auto& s = *app;
-    WaveAudioContext* audio = s.Audio();
-    if (s.WaveEnabled())
-        WaveStartPlayback(audio);
-
-    if (s.PlaybackLoopEnabled() != 0) {
-        char text[8];
-        GetWindowTextA(GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPlayStartFrameEdit), text,
-                       8);
-        const std::int32_t frame = std::atol(text);
-
-        s.PlaybackStartSeconds() = UnsignedFrame(frame) / 30.0f;
-        s.PlaybackPhysicsMode() = s.SavedPlaybackPhysicsMode();
-        s.PlaybackCursorSeconds() = s.PlaybackStartSeconds();
-        UpdateBoneFrames(app);
-        if (s.WaveEnabled() != 0 && s.AutomaticFrameAdvanceEnabled() == 0) {
-            SetFrameNormalized(s.FrameNormalization());
-            WaveSeekAndFeed(audio, static_cast<double>(s.PlaybackStartSeconds()));
-        }
-        s.PlaybackClockAnchorLow() = s.TimeNowLow();
-        s.PlaybackClockAnchorHigh() = s.TimeNowHigh();
-        PlaybackPoseAdvance(app, 0);
-        return;
-    }
-
-    s.PlaybackActive() = 0;
-    StopPlayback(app);
-    SendMessageA(GetDlgItem(static_cast<HWND>(s.Hwnd()), panel::kPlayButton), BM_SETCHECK, 0, 0);
 }
 
 } // namespace
@@ -229,7 +198,7 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
 
     if (end < target) {
         s.PlaybackCursorSeconds() = target;
-        PlayingBeyondEnd(app);
+        FinishPlaybackRange(s);
         return;
     }
     AdvanceToTime(s, target, mode, selSkip);

@@ -92,9 +92,9 @@ void ApplyCamera(MMDApp& app, const mdl::CameraKey& key, FrameTime frame, bool s
         app.CameraDistance() = left.distance;
         app.CameraFov() = static_cast<float>(left.fov);
     } else if (seek) {
-        const float t = static_cast<float>(static_cast<double>(app.CurrentFrame() - left.frame) /
-                                           (key.frame - left.frame));
-        InterpolateCamera<double>(app, left, key, t);
+        const auto current = static_cast<std::uint32_t>(app.CurrentFrame());
+        const float t = timeline::SceneFraction(current, left.frame, key.frame);
+        InterpolateCamera<FrameTime>(app, left, key, t);
     } else {
         const float t = (static_cast<float>(frame) - static_cast<float>(left.frame)) /
                         static_cast<float>(key.frame - left.frame);

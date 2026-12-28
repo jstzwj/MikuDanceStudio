@@ -118,7 +118,7 @@ struct MMDAppState {
     float cameraPosition[3];
     unsigned char cameraReferenceMode;
     unsigned char playbackLoopEnabled;
-    unsigned char playbackReturnsToStartFrame;
+    unsigned char moveToPlaybackCursorOnStop;
     RawPad<1> pad42;
     std::uint32_t viewportToolHovered;   // +0x344
     ViewportToolAction viewToolDragOperation;

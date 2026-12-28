@@ -562,8 +562,8 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         app->PlaybackLoopEnabled() = app->PlaybackLoopEnabled() == 0 ? 1 : 0;
         break;
     case panel::kPlaybackReturnCheckbox:
-        app->state.playbackReturnsToStartFrame =
-            app->state.playbackReturnsToStartFrame == 0 ? 1 : 0;
+        app->state.moveToPlaybackCursorOnStop =
+            app->state.moveToPlaybackCursorOnStop == 0 ? 1 : 0;
         break;
     case panel::kPlaybackFromCurrentCheckbox:
         app->PlaybackStartsAtCurrentFrame() = app->PlaybackStartsAtCurrentFrame() == 0 ? 1 : 0;

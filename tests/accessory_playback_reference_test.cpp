@@ -126,8 +126,8 @@ void Run(const OriginalPhysicsModule& binary, bool dense, bool returnToCursor) {
     }
     for (float start : {0.0f, 0.1f, 0.23333333f, 0.500016689f, 2.0f}) {
         port.app->CurrentFrame() = original.app->CurrentFrame() = 0;
-        port.app->state.playbackReturnsToStartFrame =
-            original.app->state.playbackReturnsToStartFrame = returnToCursor;
+        port.app->state.moveToPlaybackCursorOnStop =
+            original.app->state.moveToPlaybackCursorOnStop = returnToCursor;
         port.app->PlaybackCursorSeconds() = original.app->PlaybackCursorSeconds() = start;
         UpdateBoneFrames(port.app.get());
         initialize(&original.app->state);
