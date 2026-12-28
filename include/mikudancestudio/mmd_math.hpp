@@ -44,6 +44,7 @@ void quaternionRootParts(float diagonalI, float diagonalJ, float diagonalK, bool
                          float* rootOut, float* halfRootOut);
 void integrateRotation(const float* angularVelocity, float timeStep, float* axis, float* cosineOut);
 float keyframeFraction(unsigned elapsed, unsigned duration);
+double recordingFrame(double ticks, float fps, unsigned first);
 int gravityNoiseOffset(int delta, float fraction);
 void gravityNoise(int rStrength, int rX, int rY, int rZ, int noise, float magnitude,
                   const float* direction, float* gravity);

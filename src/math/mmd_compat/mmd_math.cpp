@@ -358,6 +358,11 @@ float keyframeFraction(unsigned elapsed, unsigned duration) {
     return static_cast<float>(static_cast<double>(elapsed) / duration);
 }
 
+double recordingFrame(double ticks, float fps, unsigned first) {
+    // Keep the fractional frame in x87 precision until both the end check and time conversion.
+    return ticks / fps + first;
+}
+
 int gravityNoiseOffset(int delta, float fraction) {
     return static_cast<int>(static_cast<double>(delta) * fraction);
 }

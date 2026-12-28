@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <float.h>
 #include <memory>
 #include <vector>
 
@@ -313,6 +314,37 @@ bool CheckRecordingCounter() {
                  "recording shows the current frame and increments before message processing");
 }
 
+bool CheckFractionalRecording() {
+    auto app = std::make_unique<MMDApp>();
+    app->state = {};
+    app->PlaybackActive() = 1;
+    app->FrameStepPlayback() = 1;
+    app->AviStereoOutput() = 1;
+    app->AviRecordFps() = 29.97f;
+    app->AviRecordStartFrame() = 3;
+    app->AviRecordEndFrame() = 60;
+    app->state.messageSeen = 1;
+#if defined(_M_IX86)
+    unsigned original = 0;
+    _controlfp_s(&original, 0, 0);
+    unsigned current;
+    _controlfp_s(&current, _PC_53, _MCW_PC);
+    PlaybackCatchup(app.get(), 0);
+    const float extended = app->PlaybackCursorSeconds();
+    app->state.recordedFrameCount = 0;
+    _controlfp_s(&current, _PC_24, _MCW_PC);
+    PlaybackCatchup(app.get(), 0);
+    _controlfp_s(&current, original, _MCW_PC);
+    if (!Check(extended == 0.13336670398712158f, "x87 cursor before device precision change"))
+        return false;
+#else
+    PlaybackCatchup(app.get(), 0);
+#endif
+    return Check(app->PlaybackCursorSeconds() == 0.1333666890859604f &&
+                     app->state.recordedFrameCount == 1 && g_CatchupDtBudget == 1.0f / 29.97f,
+                 "29.97 fps cursor at device precision with a nonzero start");
+}
+
 bool CheckPhysicsTiming() {
     struct RecordingWorld : PhysicsWorld {
         using PhysicsWorld::PhysicsWorld;
@@ -352,6 +384,25 @@ bool CheckPhysicsTiming() {
     if (!Check(world.steps == std::vector<float>(5, step) && !app->PhysicsResetPending(),
                "reset consumes the main interval and three settling steps"))
         return false;
+
+    struct Rate {
+        float fps;
+        int substeps;
+    };
+    for (const auto rate : {Rate{24, 2}, Rate{29.97f, 2}, Rate{60, 0}, Rate{120, 0}}) {
+        world.steps.clear();
+        app->state.recordedFrameCount = 0;
+        app->PlaybackCursorSeconds() = 0;
+        app->AviRecordFps() = rate.fps;
+        PlaybackCatchup(app.get(), 0);
+        float remaining = 1.0f / rate.fps;
+        for (int i = 0; i < rate.substeps; ++i)
+            remaining -= step;
+        if (!Check(world.steps == std::vector<float>(rate.substeps, step) &&
+                       g_CatchupDtBudget == remaining,
+                   "only full intervals before the target run during recording catch-up"))
+            return false;
+    }
 
     world.steps.clear();
     app->FrameStepPlayback() = 0;
@@ -599,7 +650,8 @@ bool CheckPhysicsMenuModes() {
 int main() {
     return CheckPlayback() && CheckGravityPlayback() && CheckCursorRounding() &&
                    CheckMorphAndPoseSources() && CheckBoneMorphComposition() &&
-                   CheckRecordingCounter() && CheckPhysicsTiming() && CheckPoseOrder() &&
+                   CheckRecordingCounter() && CheckFractionalRecording() && CheckPhysicsTiming() &&
+                   CheckPoseOrder() &&
                    CheckRigidSynchronization() && CheckStretchCorrection() && CheckRigidCreation() &&
                    CheckPhysicsMenuModes()
                ? 0

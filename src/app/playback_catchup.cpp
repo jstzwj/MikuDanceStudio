@@ -8,7 +8,11 @@
 #include <cstring>
 
 #include "../physics/physics_step.hpp"
+#include "keyframe_time.hpp"
 #include "playback_state.hpp"
+#if defined(_M_IX86)
+#include "mikudancestudio/mmd_math.hpp"
+#endif
 
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -18,8 +22,13 @@
 namespace mikudancestudio {
 namespace {
 
-float UnsignedFrame(std::int32_t v) {
-    return static_cast<float>(static_cast<std::uint32_t>(v));
+timeline::FrameTime RecordingFrame(MMDApp& app, timeline::FrameTime ticks) {
+    const auto first = static_cast<std::uint32_t>(app.AviRecordStartFrame());
+#if defined(_M_IX86)
+    return mmd_math::recordingFrame(ticks, app.AviRecordFps(), first);
+#else
+    return ticks / app.AviRecordFps() + static_cast<float>(first);
+#endif
 }
 
 #ifdef MIKUDANCESTUDIO_DIAG
@@ -79,8 +88,10 @@ void AdvanceToTime(MMDApp& app, float target, int mode, bool skipSelected) {
 void AdvanceRecordingCounter(MMDApp& app) {
     auto& count = app.state.recordedFrameCount;
     if (!app.AviStereoOutput()) {
-        const auto shown = static_cast<int>(static_cast<float>(count * 30) / app.AviRecordFps() +
-                                            UnsignedFrame(app.AviRecordStartFrame()));
+        // The caption scales the current sample as a 32-bit integer before conversion.
+        const auto ticks = static_cast<std::int32_t>(static_cast<std::uint32_t>(count) * 30u);
+        const auto shown =
+            static_cast<int>(RecordingFrame(app, static_cast<timeline::FrameTime>(ticks)));
         wchar_t caption[256];
         if (app.EnglishUI())
             swprintf_s(caption, L" %dframe recording(until %dframe)", shown,
@@ -89,14 +100,23 @@ void AdvanceRecordingCounter(MMDApp& app) {
             swprintf_s(caption, L" %d", shown);
         SetWindowTextW(app.RecordingWindow(), caption);
     }
-    ++count;
+    count = static_cast<std::int32_t>(static_cast<std::uint32_t>(count) + 1u);
 }
 
-void FrameStepBeyondEnd(MMDApp* app) {
-    if (!WaitForRecordedFrame(*app))
+void AdvanceRecording(MMDApp& app) {
+    g_CatchupDtBudget = 1.0f / app.AviRecordFps();
+    const auto sample = static_cast<timeline::FrameTime>(app.state.recordedFrameCount);
+    const auto frame = RecordingFrame(app, sample * 30);
+    const auto whole = static_cast<std::uint32_t>(static_cast<std::int64_t>(frame));
+    const auto limit = static_cast<std::uint32_t>(app.AviRecordEndFrame()) + 1u;
+    if (whole < limit) {
+        AdvanceToTime(app, static_cast<float>(frame / 30), app.PlaybackPhysicsMode(), false);
         return;
-    Sleep(500);
-    FinishAviRecord(app);
+    }
+    if (WaitForRecordedFrame(app)) {
+        Sleep(500);
+        FinishAviRecord(&app);
+    }
 }
 
 } // namespace
@@ -115,27 +135,12 @@ void PlaybackCatchup(MMDApp* app, unsigned char selActive) {
     if (s.PlaybackActive() == 0)
         return;
 
-    const int mode = s.PlaybackPhysicsMode();
-
-    if (s.FrameStepPlayback() != 0) {
-
-        const std::int32_t n = s.state.recordedFrameCount;
-        const std::int32_t frameA = s.AviRecordStartFrame();
-        const float fps = s.AviRecordFps();
-        g_CatchupDtBudget = 1.0f / fps;
-        // Keep the cursor's float multiplication separate from the integer display calculation.
-        const float term = static_cast<float>(n) * 30.0f / fps + UnsignedFrame(frameA);
-        const float target = term / 30.0f;
-        const std::uint32_t gate = static_cast<std::uint32_t>(static_cast<std::int64_t>(term));
-        const std::uint32_t limit = static_cast<std::uint32_t>(s.AviRecordEndFrame() + 1);
-        if (gate < limit) {
-            AdvanceToTime(s, target, mode, false);
-            return;
-        }
-        FrameStepBeyondEnd(app);
+    if (s.FrameStepPlayback()) {
+        AdvanceRecording(s);
         return;
     }
 
+    const int mode = s.PlaybackPhysicsMode();
 #ifdef MIKUDANCESTUDIO_DIAG
     static int tracePassLeft = -1;
     if (const char* tp = getenv("MIKUDANCESTUDIO_TRACE_PLAY")) {
