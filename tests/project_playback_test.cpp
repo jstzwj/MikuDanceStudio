@@ -1,6 +1,8 @@
 #include <omp.h>
 #include "original_camera.hpp"
+#include "original_commands.hpp"
 #include "animated_scene_fixture.hpp"
+#include "mikudancestudio/menu_commands.h"
 
 namespace {
 constexpr bool x64 = sizeof(void*) == 8;
@@ -36,13 +38,17 @@ struct Reference {
     MMDApp& app;
     using Scene = void(__thiscall*)(MMDAppState*);
 
+    void SeekCamera() {
+        image.Function<Scene>(x64 ? 0x59C30 : 0x2E640)(&app.state);
+    }
+
     void Seek(int frame) {
         using SeekAccessory = void(__thiscall*)(MMDAppState*, int);
         app.CurrentFrame() = frame;
         for (auto* model : app.state.modelSlots)
             if (model)
                 OriginalModelCalls{image, model, app.Renderer()}.Seek(frame);
-        image.Function<Scene>(x64 ? 0x59C30 : 0x2E640)(&app.state);
+        SeekCamera();
         image.Function<Scene>(x64 ? 0x5BA90 : 0x11070)(&app.state);
         image.Function<Scene>(x64 ? 0x5CAF0 : 0x11B90)(&app.state);
         image.Function<Scene>(x64 ? 0x5D320 : 0x12330)(&app.state);
@@ -282,7 +288,139 @@ void CheckCameraTracking(Fixture& port, Fixture& original, OriginalPhysicsModule
     check(-1, false, false, Center::None, false);
 }
 
+void CompareCameraPanel(HWND port, HWND original) {
+    for (int id : {panel::kCameraRefModelCheckbox, panel::kCameraRefBoneCheckbox,
+                   panel::kFollowCameraCheckbox, panel::kPerspectiveCheckbox})
+        Check(IsDlgButtonChecked(port, id) == IsDlgButtonChecked(original, id),
+              "camera option checkbox");
+    for (int id : {panel::kMainComboNormal, panel::kBoneRegisterCombo}) {
+        for (auto message : {CB_GETCOUNT, CB_GETCURSEL})
+            Check(SendDlgItemMessageA(port, id, message, 0, 0) ==
+                      SendDlgItemMessageA(original, id, message, 0, 0), "parent combo");
+    }
+    char actual[32]{}, expected[32]{};
+    GetDlgItemTextA(port, panel::kFovEdit, actual, sizeof actual);
+    GetDlgItemTextA(original, panel::kFovEdit, expected, sizeof expected);
+    Check(!std::strcmp(actual, expected), "camera FOV text");
+    Check(SendDlgItemMessageA(port, panel::kFovSlider, TBM_GETPOS, 0, 0) ==
+              SendDlgItemMessageA(original, panel::kFovSlider, TBM_GETPOS, 0, 0), "camera FOV slider");
+}
+
+void CheckCameraCommands(Fixture& port, Fixture& original, Reference& reference) {
+    auto& app = *port.app;
+    auto& native = *original.app;
+    ViewportQuads portQuads(app), nativeQuads(native);
+    OriginalCommands commands(reference.image, native);
+    const auto compare = [&] {
+        Check(app.CameraMode() == native.CameraMode() &&
+                  app.SelectedModelSlot() == native.SelectedModelSlot() &&
+                  app.state.coordinateSystem == native.state.coordinateSystem &&
+                  app.CameraReferenceMode() == native.CameraReferenceMode() &&
+                  app.state.followCameraEnabled == native.state.followCameraEnabled &&
+                  app.CameraAttachmentTransformSuppressed() == native.CameraAttachmentTransformSuppressed(),
+              "camera tracking mode");
+        Check(app.CameraParentModel() == native.CameraParentModel() &&
+                  app.CameraParentBone() == native.CameraParentBone(), "camera parent");
+        Check(!std::memcmp(app.CameraPosition(), native.CameraPosition(), 3 * sizeof(float)),
+              "camera focus position");
+        Check(!std::memcmp(app.CameraRotation(), native.CameraRotation(), 3 * sizeof(float)),
+              "camera rotation angles");
+        Check(app.ViewOffsetX() == native.ViewOffsetX() && app.ViewOffsetY() == native.ViewOffsetY() &&
+                  app.CameraDistance() == native.CameraDistance(), "camera eye before drawing");
+        Check(!std::memcmp(&app.CameraAttachmentBasis(), &native.CameraAttachmentBasis(),
+                           sizeof(D3DMATRIX)), "camera basis before drawing");
+        CompareCameraPanel(port.window, original.window);
+        SetupFrameWorldTransform(&app);
+        ApplyOriginalCamera(reference.image, native);
+        CompareCamera(port, original);
+    };
+    const auto command = [&](int id, int row = -1) {
+        if (row >= 0) {
+            port.Pick(id, row);
+            original.Pick(id, row);
+            Check(SendDlgItemMessageA(port.window, id, CB_GETCURSEL, 0, 0) == row,
+                  "camera command row");
+        }
+        const auto message = MAKEWPARAM(id, row < 0 ? BN_CLICKED : CBN_SELCHANGE);
+        CommandDispatch(row < 0 ? nullptr : GetDlgItem(port.window, id), message);
+        commands.Dispatch(message, row < 0 ? nullptr : GetDlgItem(original.window, id));
+        compare();
+    };
+    const auto toggle = [&](int id, bool checked) {
+        for (auto window : {port.window, original.window})
+            CheckDlgButton(window, id, checked ? BST_CHECKED : BST_UNCHECKED);
+        command(id);
+    };
+    for (auto* side : {&app, &native}) {
+        side->CurrentFrame() = 24;
+        side->PlaybackActive() = 0;
+        side->state.followCameraEnabled = 0;
+        side->state.coordinateSystem = ViewportCoordinates::Accessory;
+        side->ModelSlot(0)->selectedBone = 1;
+        side->CameraDistance() = -45.0f;
+    }
+    const int pmx = app.ModelSlot(0)->comboSelIndex;
+    const int pmd = app.ModelSlot(7)->comboSelIndex;
+    command(panel::kMainComboNormal, pmx);
+    command(panel::kBoneRegisterCombo, 1);
+    command(panel::kMainComboNormal, pmd);
+    command(panel::kBoneRegisterCombo, 1);
+    for (auto* side : {&app, &native}) {
+        auto& bone = side->ModelSlot(7)->boneTable[side->CameraParentBone()];
+        D3DXMATRIX transform;
+        D3DXMatrixRotationY(&transform, 0.735f);
+        transform._41 = 3.71f;
+        transform._42 = -0.03f;
+        transform._43 = 1.69f;
+        std::memcpy(bone.matInit, &transform, sizeof transform);
+        bone.position[0] = 2.72f;
+        bone.position[1] = 0.175f;
+        bone.position[2] = 0.83f;
+    }
+    command(panel::kMainComboNormal, 0);
+    command(panel::kResetCameraButton);
+    for (int id = panel::kViewFrontButton; id <= panel::kViewBottomButton; ++id)
+        command(id);
+    command(panel::kMainComboModel, pmx);
+    toggle(panel::kCameraRefModelCheckbox, true);
+    toggle(panel::kCameraRefBoneCheckbox, true);
+    toggle(panel::kCameraRefBoneCheckbox, false);
+    toggle(panel::kFollowCameraCheckbox, true);
+    command(panel::kViewRightButton);
+    command(panel::kMainComboModel, pmd);
+    toggle(panel::kCameraRefBoneCheckbox, true);
+    for (int id = panel::kViewFrontButton; id <= panel::kViewBottomButton; ++id)
+        command(id);
+    command(MDS_CMD_TOGGLE_CAMERA_TRACKING);
+    command(MDS_CMD_TOGGLE_CAMERA_TRACKING);
+    command(panel::kMainComboModel, pmx);
+    toggle(panel::kFollowCameraCheckbox, false);
+    app.SelectedModel()->selectedBone = native.SelectedModel()->selectedBone = -1;
+    toggle(panel::kCameraRefModelCheckbox, true);
+    toggle(panel::kCameraRefBoneCheckbox, true);
+    command(panel::kMainComboModel, 0);
+
+    // A seek matches the last row with either name, even if hidden bones
+    // and duplicate display names make the row differ from the bone index.
+    for (auto* side : {&app, &native}) {
+        side->CurrentFrame() = 24;
+        Check(side->CameraParentModel() == 0, "camera returned to its PMX parent");
+        auto& bone = side->ModelSlot(0)->boneTable[side->CameraKeys()[24].parentBone];
+        strcpy_s(bone.nameEn, "Tracked bone");
+        const HWND combo = GetDlgItem(side->MainWindow(), panel::kBoneRegisterCombo);
+        SendMessageA(combo, CB_RESETCONTENT, 0, 0);
+        for (const char* name : {bone.name, bone.nameEn, bone.nameEn})
+            SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
+    }
+    ReloadModels(&app);
+    reference.SeekCamera();
+    compare();
+    Check(SendDlgItemMessageA(port.window, panel::kBoneRegisterCombo, CB_GETCURSEL, 0, 0) == 2,
+          "last matching parent row");
+}
+
 int Run(OriginalPhysicsModule& image, bool numericOnly) {
+    InitCommonControls();
     Fixture port(numericOnly);
     Fixture native(numericOnly);
     if (!port.ready || !native.ready)
@@ -294,6 +432,12 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
             return 77;
         f->renderer->maxAnisotropy = caps.MaxAnisotropy;
         f->renderer->standardEffectAvailable = 0;
+        DestroyWindow(GetDlgItem(f->window, panel::kFovSlider));
+        const auto slider = CreateWindowA(TRACKBAR_CLASSA, "", WS_CHILD, 0, 0, 80, 20, f->window,
+                                          reinterpret_cast<HMENU>(static_cast<INT_PTR>(panel::kFovSlider)),
+                                          GetModuleHandleW(nullptr), nullptr);
+        Check(slider != nullptr, "camera FOV control");
+        SendMessageA(slider, TBM_SETRANGE, FALSE, MAKELPARAM(1, 125));
     }
     image.RenderWorkers(1);
     auto& app = *port.app;
@@ -333,6 +477,7 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
     int samples = 0;
     int accessoryDraws = 0;
     const auto compareFrame = [&] {
+        CompareCameraPanel(port.window, native.window);
         for (int slot : {0, 7}) {
             auto& model = *app.ModelSlot(slot);
             auto& originalModel = *expected.ModelSlot(slot);
@@ -420,6 +565,7 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
     Check(app.PlaybackActive() && app.PlaybackClockAnchorLow() == 193, "loop clock restart");
     evaluate();
     CheckCameraTracking(port, native, image);
+    CheckCameraCommands(port, native, reference);
     Check(!dialogs, "no unexpected project dialogs");
     Check(samples == 204, "load, pose, seeks, continuous playback and loop");
     Check(accessoryDraws == 100, "accessory visibility across seeks and playback");

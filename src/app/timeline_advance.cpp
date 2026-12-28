@@ -8,6 +8,7 @@
 
 #include "mikudancestudio/accessory_layout.hpp"
 #include "../render/camera.hpp"
+#include "../window/panel_input.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -199,6 +200,7 @@ void ReloadModels(MMDApp* app) {
     const auto frame = static_cast<std::uint32_t>(app->CurrentFrame());
     timeline::AdvanceTrack(app->CameraKeys(), index, frame);
     ApplyCamera(*app, app->CameraKeys()[index], static_cast<FrameTime>(frame), true);
+    RefreshCameraPanel(*app);
 }
 
 void InitializeSceneTracks(MMDApp& app) {

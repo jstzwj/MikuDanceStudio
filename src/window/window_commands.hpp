@@ -25,6 +25,7 @@ inline void RefreshFrameSelection(MMDApp& app) {
 
 void SetBoneSelectionMode(MMDApp& app, bool enabled);
 void ToggleCameraTracking(MMDApp& app);
+void ChangeCameraReference(MMDApp& app, int id);
 void JumpNextKeyframe(MMDApp* app);
 void JumpPrevKeyframe(MMDApp* app);
 void JumpToFrame(MMDApp& app, int frame);

@@ -11,6 +11,8 @@
 
 #include "../physics/gravity.hpp"
 #include "../window/menu_state.hpp"
+#include "../window/panel_input.hpp"
+#include "../window/parent_bones.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/panel_controls.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -58,15 +60,8 @@ void ReadCameraState(MMDApp& app, int fd) {
     Rd(fd, &perspective, 1);
     camera.cameraPerspective = perspective == 1;
 
-    const HWND main = app.MainWindow();
-    const int fov = static_cast<int>(camera.cameraFov);
-    SendDlgItemMessageA(main, panel::kFovSlider, TBM_SETPOS, TRUE, fov);
-    HWND edit = GetDlgItem(main, panel::kFovEdit);
-    SendMessageA(edit, EM_SETSEL, 0, GetWindowTextLengthA(edit));
-    char text[32];
-    sprintf_s(text, "%3d", fov);
-    SendMessageA(edit, EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(text));
-    CheckDlgButton(main, panel::kPerspectiveCheckbox,
+    ShowCameraFov(app);
+    CheckDlgButton(app.MainWindow(), panel::kPerspectiveCheckbox,
                    camera.cameraPerspective == 0 ? BST_CHECKED : BST_UNCHECKED);
 }
 
@@ -275,14 +270,8 @@ void SelectCameraParentBone(MMDApp& app) {
     if (!model || bone < 0 || static_cast<std::uint32_t>(bone) >= model->boneCount)
         return;
 
-    const HWND combo = GetDlgItem(app.MainWindow(), panel::kBoneRegisterCombo);
-    const auto rows = SendMessageA(combo, CB_GETCOUNT, 0, 0);
-    for (LRESULT row = 0; row < rows; ++row) {
-        char name[256]{};
-        SendMessageA(combo, CB_GETLBTEXT, row, reinterpret_cast<LPARAM>(name));
-        if (!std::strcmp(name, model->boneTable[bone].name))
-            SendMessageA(combo, CB_SETCURSEL, row, 0);
-    }
+    SelectParentBoneByName(GetDlgItem(app.MainWindow(), panel::kBoneRegisterCombo),
+                           model->boneTable[bone], false);
 }
 
 void ResetPhysicsSettings(MMDApp& app, PmmStream version) {

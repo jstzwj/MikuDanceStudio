@@ -1,19 +1,23 @@
 #include "camera.hpp"
+#include "../model/bone_position.hpp"
 
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/model.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 
+#ifdef MIKUDANCESTUDIO_DIAG
+#include <cstdio>
+#include <cstdlib>
+#endif
+
 namespace mikudancestudio {
 namespace {
 
-D3DXVECTOR3 BoneWorldPosition(const mdl::BoneRecord& bone) {
-    const auto component = [&](int i) {
-        return bone.matInit[i] * bone.position[0] + bone.matInit[4 + i] * bone.position[1] +
-               bone.matInit[8 + i] * bone.position[2] + bone.matInit[12 + i];
-    };
-    return {component(0), component(1), component(2)};
+D3DXVECTOR3 BonePoint(const mdl::BoneRecord& bone) {
+    float point[3];
+    BoneWorldPosition(point, bone);
+    return {point[0], point[1], point[2]};
 }
 
 const mdl::BoneRecord* CameraParent(MMDApp& app) {
@@ -22,9 +26,74 @@ const mdl::BoneRecord* CameraParent(MMDApp& app) {
         return nullptr;
     const auto* model = app.ModelSlot(slot);
     const int index = app.CameraParentBone();
-    if (!model || index < 0 || static_cast<unsigned>(index) >= model->boneCount)
+    if (!model || !model->boneTable || index < 0 || static_cast<unsigned>(index) >= model->boneCount)
         return nullptr;
     return &model->boneTable[index];
+}
+
+enum class MissingSelection { Origin, FirstBone };
+
+D3DXVECTOR3 ReferencePoint(const MMDApp& app, CameraAttachmentReference mode,
+                           MissingSelection fallback) {
+    const auto* model = app.SelectedModelSlot() < kModelSlotCount ? app.SelectedModel() : nullptr;
+    if (!model || !model->boneTable)
+        return {0, 0, 0};
+    if (mode == CameraAttachmentReference::ModelRoot &&
+        static_cast<unsigned>(model->centerBone) < model->boneCount) {
+        const auto& matrix = model->boneTable[model->centerBone].matInit;
+        return {matrix[12], matrix[13], matrix[14]};
+    }
+    if (mode == CameraAttachmentReference::SelectedBone) {
+        int index = model->selectedBone;
+        if (index < 0 && fallback == MissingSelection::FirstBone)
+            index = 0;
+        if (index >= 0 && static_cast<unsigned>(index) < model->boneCount)
+            return BonePoint(model->boneTable[index]);
+    }
+    return {0, 0, 0};
+}
+
+D3DXMATRIX CameraRotation(MMDApp& app) {
+    D3DXMATRIX rotation, axis;
+    D3DXMatrixRotationY(&rotation, app.CameraYaw());
+    D3DXMatrixRotationX(&axis, app.CameraPitch());
+    D3DXMatrixMultiply(&rotation, &rotation, &axis);
+    D3DXMatrixRotationZ(&axis, app.CameraRoll());
+    D3DXMatrixMultiply(&rotation, &rotation, &axis);
+    return rotation;
+}
+
+D3DXMATRIX ParentBasis(const mdl::BoneRecord& bone) {
+    D3DXMATRIX basis;
+    D3DXMatrixIdentity(&basis);
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col)
+            basis.m[row][col] = bone.matInit[col * 4 + row];
+    return basis;
+}
+
+// MMD rotates both translations before subtracting. Rounding the difference
+// in world space first changes the view after repeated reference switches.
+D3DXVECTOR3 ViewDifference(const D3DXMATRIX& rotation, D3DXVECTOR3 from, D3DXVECTOR3 to) {
+    const auto translate = [&](D3DXVECTOR3 point) {
+        D3DXMATRIX translated;
+        D3DXMatrixTranslation(&translated, point.x, point.y, point.z);
+        D3DXMatrixMultiply(&translated, &translated, &rotation);
+        return D3DXVECTOR3(translated._41, translated._42, translated._43);
+    };
+    const auto first = translate(from);
+    const auto second = translate(to);
+    return {first.x - second.x, first.y - second.y, first.z - second.z};
+}
+
+D3DXVECTOR3 Negated(D3DXVECTOR3 point) {
+    return {-point.x, -point.y, -point.z};
+}
+
+void SubtractViewOffset(MMDApp& app, const D3DXVECTOR3& delta) {
+    app.ViewOffsetX() -= delta.x;
+    app.ViewOffsetY() -= delta.y;
+    app.CameraDistance() -= delta.z;
 }
 
 D3DXVECTOR3 CameraFocus(MMDApp& app, const mdl::BoneRecord* parent) {
@@ -37,35 +106,20 @@ D3DXVECTOR3 CameraFocus(MMDApp& app, const mdl::BoneRecord* parent) {
         app.ViewOffsetX() = app.CameraPositionX();
         app.ViewOffsetY() = app.CameraPositionY();
         app.CameraDistance() = app.CameraPositionZ();
-        return BoneWorldPosition(*parent);
+        return BonePoint(*parent);
     }
 
-    const auto* model = app.SelectedModel();
-    if (model && app.CameraReferenceMode() == CameraAttachmentReference::ModelRoot) {
-        const auto& matrix = model->boneTable[model->centerBone].matInit;
-        return {matrix[12], matrix[13], matrix[14]};
-    }
-    if (model && app.CameraReferenceMode() == CameraAttachmentReference::SelectedBone &&
-        model->selectedBone >= 0)
-        return BoneWorldPosition(model->boneTable[model->selectedBone]);
-    return {0.0f, 0.0f, 0.0f};
+    return ReferencePoint(app, app.CameraReferenceMode(), MissingSelection::Origin);
 }
 
 // Track can rotate the view even when the editing pivot belongs to another model.
 D3DXMATRIX CameraBasis(MMDApp& app, const mdl::BoneRecord* parent) {
-    if (!app.state.followCameraEnabled && !app.CameraMode())
-        return D3DXMATRIX(app.CameraAttachmentBasis());
-
-    D3DXMATRIX basis;
-    D3DXMatrixIdentity(&basis);
-    if (!parent || app.CameraAttachmentTransformSuppressed()) {
-        app.CameraAttachmentBasis() = basis;
-        return basis;
+    if (app.state.followCameraEnabled || app.CameraMode()) {
+        if (parent && !app.CameraAttachmentTransformSuppressed())
+            return ParentBasis(*parent);
+        ResetCameraBasis(app);
     }
-    for (int row = 0; row < 3; ++row)
-        for (int col = 0; col < 3; ++col)
-            basis.m[row][col] = parent->matInit[col * 4 + row];
-    return basis;
+    return D3DXMATRIX(app.CameraAttachmentBasis());
 }
 
 void SetViewLight(MMDApp& app, IDirect3DDevice9& device, const D3DXMATRIX& rotation) {
@@ -91,6 +145,61 @@ void SetOrthographicProjection(D3DRenderer& renderer, float distance) {
 
 } // namespace
 
+void ResetCameraBasis(MMDApp& app) {
+    D3DXMATRIX identity;
+    D3DXMatrixIdentity(&identity);
+    app.CameraAttachmentBasis() = identity;
+}
+
+void DetachCameraParent(MMDApp& app) {
+    if (const auto* parent = CameraParent(app)) {
+        BoneWorldPosition(app.CameraPosition(), *parent);
+        app.CameraDistance() = -20.0f;
+        app.CameraPitch() = app.CameraYaw() = app.CameraRoll() = 0.0f;
+    }
+    app.CameraParentModel() = -1;
+}
+
+void AdjustCameraReference(MMDApp& app, CameraAttachmentReference previous) {
+    auto rotation = CameraRotation(app);
+    if (app.CameraParentModel() >= 0) {
+        const D3DXMATRIX saved(app.CameraAttachmentBasis());
+        D3DXMatrixMultiply(&rotation, &saved, &rotation);
+    }
+    const auto origin = [&](CameraAttachmentReference mode) {
+        return Negated(ReferencePoint(app, mode, MissingSelection::FirstBone));
+    };
+    const auto delta = ViewDifference(rotation, origin(previous), origin(app.CameraReferenceMode()));
+    SubtractViewOffset(app, delta);
+}
+
+void PostModelReload(MMDApp* app) {
+#ifdef MIKUDANCESTUDIO_DIAG
+    if (const auto* path = std::getenv("MIKUDANCESTUDIO_TRACE_REC")) {
+        if (auto* file = std::fopen(path, "a")) {
+            std::fprintf(file, "PostModelReload targetSlot=%d\n", app->CameraParentModel());
+            std::fclose(file);
+        }
+    }
+#endif
+    const auto* parent = CameraParent(*app);
+    auto rotation = CameraRotation(*app);
+    const auto fallback = parent ? MissingSelection::FirstBone : MissingSelection::Origin;
+    const auto reference = ReferencePoint(*app, app->CameraReferenceMode(), fallback);
+    if (parent) {
+        const auto basis = ParentBasis(*parent);
+        app->CameraAttachmentBasis() = basis;
+        D3DXMatrixMultiply(&rotation, &basis, &rotation);
+        const auto delta = ViewDifference(rotation, BonePoint(*parent), reference);
+        app->ViewOffsetX() = delta.x + app->CameraPositionX();
+        app->ViewOffsetY() = delta.y + app->CameraPositionY();
+        app->CameraDistance() = delta.z + app->CameraPositionZ();
+    } else {
+        const D3DXVECTOR3 focus(app->CameraPositionX(), app->CameraPositionY(), app->CameraPositionZ());
+        SubtractViewOffset(*app, ViewDifference(rotation, Negated(focus), Negated(reference)));
+    }
+}
+
 D3DXVECTOR3 CameraEye(MMDApp& app) {
     return {app.ViewOffsetX(), app.ViewOffsetY(), app.CameraDistance()};
 }
@@ -109,14 +218,9 @@ void ApplyCameraProjection(MMDApp& app) {
 FrameTransforms SetupFrameWorldTransform(MMDApp* app) {
     const auto* parent = CameraParent(*app);
     const auto focus = CameraFocus(*app, parent);
-    D3DXMATRIX translation, rotation, axis;
+    D3DXMATRIX translation;
     D3DXMatrixTranslation(&translation, -focus.x, -focus.y, -focus.z);
-    D3DXMatrixRotationY(&rotation, app->CameraYaw());
-    D3DXMatrixRotationX(&axis, app->CameraPitch());
-    D3DXMatrixMultiply(&rotation, &rotation, &axis);
-    D3DXMatrixRotationZ(&axis, app->CameraRoll());
-    D3DXMatrixMultiply(&rotation, &rotation, &axis);
-
+    auto rotation = CameraRotation(*app);
     const auto attachment = CameraBasis(*app, parent);
     D3DXMatrixMultiply(&rotation, &attachment, &rotation);
     app->ViewRotationTransform() = rotation;

@@ -2022,6 +2022,40 @@ void TestCameraAndAccessoryDrag() {
     }
     ExchangeCursorDisplayCount(previous);
     app.AccessorySlot(3) = nullptr;
+
+    // A free camera's local axes follow the view. With a parent the same
+    // gesture edits the stored offset along the parent's axes.
+    app.CameraPitch() = 0.5f;
+    app.CameraYaw() = 1.0f;
+    app.CameraRoll() = -0.8f;
+    D3DXMATRIX view, pitch, roll;
+    D3DXMatrixRotationY(&view, app.CameraYaw());
+    D3DXMatrixRotationX(&pitch, app.CameraPitch());
+    D3DXMatrixRotationZ(&roll, app.CameraRoll());
+    D3DXMatrixMultiply(&view, &view, &pitch);
+    D3DXMatrixMultiply(&view, &view, &roll);
+    app.PreviousMouseY() = 300;
+    app.MouseY() = 320;
+    for (int parent : {-1, 7}) {
+        app.CameraParentModel() = parent;
+        for (auto space : {Space::Local, Space::World}) {
+            app.state.coordinateSystem = space;
+            for (int axis = 0; axis < 3; ++axis) {
+                app.CameraPositionX() = 2;
+                app.CameraPositionY() = -5;
+                app.CameraPositionZ() = 3;
+                mds::ModeCameraAdjust(&app, axis);
+                D3DXVECTOR3 step(app.CameraPositionX() - 2, app.CameraPositionY() + 5,
+                                 app.CameraPositionZ() - 3);
+                if (parent < 0 && space == Space::Local)
+                    D3DXVec3TransformNormal(&step, &step, &view);
+                float unit[3]{};
+                unit[axis] = 1;
+                Check(PositionNear(unit, step.x, step.y, step.z),
+                      "rotated camera translation in local, world and parent coordinates");
+            }
+        }
+    }
 }
 
 void TestViewportBoneDrag() {

@@ -1,6 +1,3 @@
-// ===========================================================================
-// VA 0x0040D940 / 0x0044D610 - model/camera panel refresh helpers
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikudancestudio/menu_commands.h"
@@ -10,10 +7,8 @@
 
 #include <cstdio>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
 
-#include "mikudancestudio/d3dx_api.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
@@ -26,10 +21,6 @@
 #include "window_commands.hpp"
 
 namespace mikudancestudio {
-
-void SelectionReeval(MMDApp* app);          // 0x430510
-void ApplyGravityTrack(MMDApp* app);        // 0x412330
-void ApplyAccessoryTrack(MMDApp* app, int); // 0x413120
 
 void SetBoneSelectionMode(MMDApp& app, bool enabled) {
     const HWND window = app.MainWindow();
@@ -106,126 +97,7 @@ void SetPhysicsMenuState(HWND hwnd, UINT state) {
     DrawMenuBar(hwnd);
 }
 
-mikudancestudio::mdl::BoneRecord* BoneAt(const mdl::ModelRecord* model, int boneIndex) {
-    return model->boneTable + boneIndex;
-}
-
-void BonePoint(mikudancestudio::mdl::BoneRecord* bone, float out[3]) {
-    const float* matrix = bone->matInit;
-    const float* point = bone->position;
-    out[0] = matrix[0] * point[0] + matrix[4] * point[1] + matrix[8] * point[2] + matrix[12];
-    out[1] = matrix[1] * point[0] + matrix[5] * point[1] + matrix[9] * point[2] + matrix[13];
-    out[2] = matrix[2] * point[0] + matrix[6] * point[1] + matrix[10] * point[2] + matrix[14];
-}
-
 } // namespace
-
-void PostModelReload(MMDApp* app) { // 0x41A650
-#ifdef MIKUDANCESTUDIO_DIAG
-    if (getenv("MIKUDANCESTUDIO_TRACE_REC")) {
-        FILE* tf = fopen(getenv("MIKUDANCESTUDIO_TRACE_REC"), "a");
-        if (tf) {
-            fprintf(tf, "PostModelReload targetSlot=%d\n", app->CameraParentModel());
-            fclose(tf);
-        }
-    }
-#endif
-
-    d3dx::D3DXMATRIXF rotationY{};
-    d3dx::D3DXMATRIXF rotation{};
-    d3dx::D3DXMATRIXF scratch{};
-    d3dx::Api::rotY(&rotationY, app->CameraYaw());
-    d3dx::Api::rotX(&rotation, app->CameraPitch());
-    d3dx::Api::multiply(&rotation, &rotationY, &rotation);
-    d3dx::Api::rotZ(&scratch, app->CameraRoll());
-    d3dx::Api::multiply(&rotation, &rotation, &scratch);
-
-    const int targetSlot = app->CameraParentModel();
-    if (targetSlot >= 0) {
-        mdl::ModelRecord* targetModel = app->ModelSlot(targetSlot);
-        mikudancestudio::mdl::BoneRecord* targetBone = BoneAt(targetModel, app->CameraParentBone());
-        auto& targetBasis = reinterpret_cast<d3dx::D3DXMATRIXF&>(app->CameraAttachmentBasis());
-        const float* boneMatrix = reinterpret_cast<const float*>(&targetBone->matInit[0]);
-        targetBasis = {};
-        targetBasis.m[0][0] = boneMatrix[0];
-        targetBasis.m[0][1] = boneMatrix[4];
-        targetBasis.m[0][2] = boneMatrix[8];
-        targetBasis.m[1][0] = boneMatrix[1];
-        targetBasis.m[1][1] = boneMatrix[5];
-        targetBasis.m[1][2] = boneMatrix[9];
-        targetBasis.m[2][0] = boneMatrix[2];
-        targetBasis.m[2][1] = boneMatrix[6];
-        targetBasis.m[2][2] = boneMatrix[10];
-        targetBasis.m[3][3] = 1.0f;
-        d3dx::Api::multiply(&rotation, &targetBasis, &rotation);
-
-        float targetPoint[3]{};
-        BonePoint(targetBone, targetPoint);
-        d3dx::D3DXMATRIXF targetTranslation{};
-        d3dx::Api::translation(&targetTranslation, targetPoint[0], targetPoint[1], targetPoint[2]);
-
-        float referencePoint[3]{};
-        const auto referenceMode = app->CameraReferenceMode();
-        if (referenceMode == CameraAttachmentReference::ModelRoot) {
-            mdl::ModelRecord* model = app->SelectedModel();
-            mikudancestudio::mdl::BoneRecord* bone = BoneAt(model, model->centerBone);
-            const float* matrix = reinterpret_cast<const float*>(bone->matInit);
-            referencePoint[0] = matrix[12];
-            referencePoint[1] = matrix[13];
-            referencePoint[2] = matrix[14];
-        } else if (referenceMode == CameraAttachmentReference::SelectedBone) {
-            mdl::ModelRecord* model = app->SelectedModel();
-            int selected = model->selectedBone;
-            if (selected < 0)
-                selected = 0;
-            BonePoint(BoneAt(model, selected), referencePoint);
-        }
-
-        d3dx::D3DXMATRIXF referenceTranslation{};
-        d3dx::Api::translation(&referenceTranslation, referencePoint[0], referencePoint[1],
-                        referencePoint[2]);
-        d3dx::Api::multiply(&targetTranslation, &targetTranslation, &rotation);
-        d3dx::Api::multiply(&referenceTranslation, &referenceTranslation, &rotation);
-        app->ViewOffsetX() =
-            targetTranslation.m[3][0] - referenceTranslation.m[3][0] + app->CameraPositionX();
-        app->ViewOffsetY() =
-            targetTranslation.m[3][1] - referenceTranslation.m[3][1] + app->CameraPositionY();
-        app->CameraDistance() =
-            targetTranslation.m[3][2] - referenceTranslation.m[3][2] + app->CameraPositionZ();
-        return;
-    }
-
-    d3dx::D3DXMATRIXF targetTranslation{};
-    d3dx::Api::translation(&targetTranslation, -app->CameraPositionX(), -app->CameraPositionY(),
-                    -app->CameraPositionZ());
-    float referencePoint[3]{};
-    const auto referenceMode = app->CameraReferenceMode();
-    if (referenceMode == CameraAttachmentReference::ModelRoot) {
-        mdl::ModelRecord* model = app->SelectedModel();
-        mikudancestudio::mdl::BoneRecord* bone = BoneAt(model, model->centerBone);
-        const float* matrix = reinterpret_cast<const float*>(bone->matInit);
-        referencePoint[0] = -matrix[12];
-        referencePoint[1] = -matrix[13];
-        referencePoint[2] = -matrix[14];
-    } else if (referenceMode == CameraAttachmentReference::SelectedBone) {
-        mdl::ModelRecord* model = app->SelectedModel();
-        const int selected = model->selectedBone;
-        if (selected >= 0) {
-            BonePoint(BoneAt(model, selected), referencePoint);
-            referencePoint[0] = -referencePoint[0];
-            referencePoint[1] = -referencePoint[1];
-            referencePoint[2] = -referencePoint[2];
-        }
-    }
-
-    d3dx::D3DXMATRIXF referenceTranslation{};
-    d3dx::Api::translation(&referenceTranslation, referencePoint[0], referencePoint[1], referencePoint[2]);
-    d3dx::Api::multiply(&targetTranslation, &targetTranslation, &rotation);
-    d3dx::Api::multiply(&referenceTranslation, &referenceTranslation, &rotation);
-    app->ViewOffsetX() -= targetTranslation.m[3][0] - referenceTranslation.m[3][0];
-    app->ViewOffsetY() -= targetTranslation.m[3][1] - referenceTranslation.m[3][1];
-    app->CameraDistance() -= targetTranslation.m[3][2] - referenceTranslation.m[3][2];
-}
 
 bool HandlePanelVisibilityCommand(MMDApp& app, std::uint16_t id) {
     const auto apply = [&](const auto& groups) {
@@ -374,14 +246,7 @@ void RebuildCameraModePanel(MMDApp* app) { // 0x44D780
     SelectionReeval(app);
     RefreshGlobalTracks(app);
 
-    // 0xA0438 is the four-by-four selection/reference basis.  The original
-    // writes all sixteen floats individually; the resulting value is identity.
-    float* basis = &app->CameraAttachmentBasis().m[0][0];
-    std::memset(basis, 0, 16 * sizeof(float));
-    basis[0] = 1.0f;
-    basis[5] = 1.0f;
-    basis[10] = 1.0f;
-    basis[15] = 1.0f;
+    ResetCameraBasis(*app);
 }
 
 void ApplyModelComboSelection(MMDApp* app) { // 0x44D940

@@ -1,10 +1,9 @@
-#include "original_model.hpp"
+#include "original_commands.hpp"
 #include "../src/model/global_key_track.hpp"
 #include "../src/app/pump_input.hpp"
 #include "../src/window/panel_layout.hpp"
 #include "../src/window/outside_parent.hpp"
 #include "mikudancestudio/menu_commands.h"
-#include "mikudancestudio/screen_vertex.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -33,9 +32,8 @@ LRESULT CALLBACK ConfirmPaste(int code, WPARAM window, LPARAM data) {
 // stores these buffers outside the image, so the two sides never share storage.
 struct NativeEditor {
     OriginalPhysicsModule& binary;
-    MMDAppState** global = binary.Function<MMDAppState**>(sizeof(void*) == 8 ? 0x1445F8 : 0x14593C);
-    MMDAppState* previous = *global;
     std::unique_ptr<MMDApp> app = std::make_unique<MMDApp>();
+    OriginalCommands commands{binary, *app};
     NativeEditor(OriginalModelScene& original, MMDApp& port) : binary(original.module) {
         app->state = port.state;
         app->ModelSlot(0) = original.model.get();
@@ -51,7 +49,6 @@ struct NativeEditor {
         app->LightKeys()[0] = port.LightKeys()[0];
         app->ShadowKeys()[0] = port.ShadowKeys()[0];
         app->GravityKeys()[0] = port.GravityKeys()[0];
-        *global = &app->state;
         RebuildTimelineTrackPanel(app.get());
     }
     void RegisterGravity() {
@@ -103,12 +100,7 @@ struct NativeEditor {
         }
     }
     void Dispatch(WPARAM message, HWND control = nullptr) {
-#if defined(_M_X64)
-        binary.Function<void (*)(HWND, WPARAM)>(0x3F550)(control, message);
-#else
-        using Command = void(__thiscall*)(MMDAppState*, HWND, WPARAM);
-        binary.Function<Command>(0x7E8A0)(&app->state, control, message);
-#endif
+        commands.Dispatch(message, control);
     }
     void SetEnglishNameDialog(HWND window) {
         app->state.reservedEnglishNameDialog = window;
@@ -128,7 +120,6 @@ struct NativeEditor {
 #endif
     }
     ~NativeEditor() {
-        *global = previous;
         ReleaseGlobalTimelineTracks(*app);
         for (int slot = 0; slot < mdl::kAccessorySlotCount; ++slot)
             ::operator delete(app->AccessoryKeys(slot));
@@ -966,30 +957,18 @@ void ExerciseCurves(Fixture& fixture, NativeEditor& editor) {
 
 struct PlaybackPanel {
     MMDApp& app;
-    MMDApp& native;
+    ViewportQuads portQuads;
+    ViewportQuads nativeQuads;
     HMENU menu = CreateMenu();
 
-    void Initialize(IDirect3DDevice9* device) {
+    PlaybackPanel(MMDApp& port, MMDApp& native)
+        : app(port), portQuads(port), nativeQuads(native) {
         Check(AppendMenuA(menu, MF_STRING, MDS_CMD_PASTE_AT_DIFFERENT_FRAME, "Paste") &&
                   SetMenu(app.MainWindow(), menu),
               "editor menu");
-        for (auto* side : {&app, &native}) {
-            for (auto* buffer : {&side->LeftViewportVertices(), &side->RightViewportVertices()})
-                Check(SUCCEEDED(device->CreateVertexBuffer(kBackgroundQuadBytes, D3DUSAGE_WRITEONLY,
-                                                           kTexturedScreenVertexFvf,
-                                                           D3DPOOL_MANAGED, buffer, nullptr)),
-                      "viewport quad");
-        }
     }
 
     ~PlaybackPanel() {
-        for (auto* side : {&app, &native}) {
-            for (auto* buffer : {&side->LeftViewportVertices(), &side->RightViewportVertices()}) {
-                if (*buffer)
-                    (*buffer)->Release();
-                *buffer = nullptr;
-            }
-        }
         SetMenu(app.MainWindow(), nullptr);
         DestroyMenu(menu);
     }
@@ -1264,7 +1243,6 @@ void ExerciseMessages(Fixture& fixture, NativeEditor& editor) {
     TimelineSurface timeline(app), originalTimeline(native);
     CurveSurface curves(app), originalCurves(native);
     PlaybackPanel panelState{app, native};
-    panelState.Initialize(fixture.device);
     const auto original = editor.binary.Function<WNDPROC>(sizeof(void*) == 8 ? 0xDBBF0 : 0xC3A10);
     const auto send = [&](UINT msg, WPARAM w, LPARAM l = 0) {
         const HWND sender = msg == WM_COMMAND ? reinterpret_cast<HWND>(l) : nullptr;
@@ -1493,7 +1471,6 @@ void ExerciseTransitions(Fixture& fixture, NativeEditor& editor,
     TimelineSurface timeline(app), originalTimeline(native);
     CurveSurface curves(app), originalCurves(native);
     PlaybackPanel panelState{app, native};
-    panelState.Initialize(fixture.device);
     const auto menu = panelState.menu;
     const auto originalWindow =
         editor.binary.Function<WNDPROC>(sizeof(void*) == 8 ? 0xDBBF0 : 0xC3A10);

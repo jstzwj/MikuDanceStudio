@@ -12,6 +12,7 @@
 #include "mikudancestudio/view_preset_angles.hpp"
 
 #include "pump_input.hpp"
+#include "../render/camera.hpp"
 #include "../window/window_commands.hpp"
 
 namespace mikudancestudio {
@@ -235,9 +236,7 @@ void ApplyViewPreset(MMDApp& app, ViewPreset preset) {
             app.CameraAttachmentTransformSuppressed() = 1;
         const bool center = app.CameraReferenceMode() == CameraAttachmentReference::SelectedBone;
         app.ViewOffsetY() = pitch == 0.0f && !center ? 10.0f : 0.0f;
-        auto& basis = app.CameraAttachmentBasis();
-        basis = {};
-        basis._11 = basis._22 = basis._33 = basis._44 = 1.0f;
+        ResetCameraBasis(app);
     }
     app.CameraDistance() = !app.CameraMode() && preset == ViewPreset::CloseUp ? -30.0f : -45.0f;
     app.CameraPitch() = pitch;

@@ -63,7 +63,29 @@ void TraceSceneLightState(MMDApp* app, const char* stage) {
         WriteLightTrace(app, stage);
 }
 
-// VA 0x00411070
+void ShowCameraFov(MMDApp& app) {
+    const int fov = static_cast<int>(app.CameraFov());
+    SendDlgItemMessageA(app.MainWindow(), panel::kFovSlider, TBM_SETPOS, TRUE, fov);
+    char text[20];
+    sprintf_s(text, "%3d", fov);
+    ReplaceEditText(app.MainWindow(), panel::kFovEdit, text);
+}
+
+void RefreshCameraPanel(MMDApp& app) {
+    ShowCameraFov(app);
+    const HWND main = app.MainWindow();
+    const int slot = app.CameraParentModel();
+    const auto* model = slot >= 0 && slot < kModelSlotCount ? app.ModelSlot(slot) : nullptr;
+    SendDlgItemMessageA(main, panel::kMainComboNormal, CB_SETCURSEL,
+                        model ? model->comboSelIndex : 0, 0);
+    const int bone = app.CameraParentBone();
+    if (model && model->boneTable && bone >= 0 && static_cast<unsigned>(bone) < model->boneCount)
+        SelectParentBoneByName(GetDlgItem(main, panel::kBoneRegisterCombo),
+                               model->boneTable[bone], true);
+    CheckDlgButton(main, panel::kPerspectiveCheckbox,
+                   app.CameraPerspective() ? BST_UNCHECKED : BST_CHECKED);
+}
+
 void RefreshLightPanel(MMDApp* app) {
     if (!app || !app->LightKeys())
         return;

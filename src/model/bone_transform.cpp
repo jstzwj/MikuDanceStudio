@@ -15,6 +15,7 @@
 #include "mikudancestudio/d3dx_api.hpp"
 #include "mikudancestudio/model.hpp"
 #include "bone_rotation.hpp"
+#include "bone_position.hpp"
 #include "external_parent.hpp"
 
 namespace mikudancestudio {
@@ -272,18 +273,6 @@ void ResolveParent(mdl::BoneRecord& bone, const mdl::ModelRecord& model,
     ApplyParent(bone, parent);
 }
 
-void WorldPos(float dst[3], const mdl::BoneRecord& bone) {
-    const float* mw = bone.matInit;
-    const float* rest = bone.position;
-#if defined(_M_IX86)
-    mikudancestudio::mmd_math::transformPoint(dst, rest, mw);
-#else
-    dst[0] = mw[0] * rest[0] + mw[4] * rest[1] + mw[8] * rest[2] + mw[12];
-    dst[1] = mw[1] * rest[0] + mw[5] * rest[1] + mw[9] * rest[2] + mw[13];
-    dst[2] = mw[2] * rest[0] + mw[6] * rest[1] + mw[10] * rest[2] + mw[14];
-#endif
-}
-
 float Dot3(const float a[3], const float b[3]) {
 #if defined(_M_IX86)
     return mikudancestudio::mmd_math::dot3(a, b);
@@ -467,7 +456,7 @@ void SolveIkChain(mdl::ModelRecord& model, int chainIndex, int physicsMode) {
         return;
 
     float goal[3];
-    WorldPos(goal, target);
+    BoneWorldPosition(goal, target);
     SetLocalTransform(effector, RotationMatrix(LoadRotation(effector.physicsQuat)));
     const bool pmx = model.physicsMode == 2;
     for (int iteration = 0; iteration < chain.iterations; ++iteration) {
@@ -475,8 +464,8 @@ void SolveIkChain(mdl::ModelRecord& model, int chainIndex, int physicsMode) {
         for (int index = 0; index < chain.linkCount; ++index) {
             auto& link = bones[chain.links[index]];
             float end[3], pivot[3], from[3], to[3];
-            WorldPos(end, effector);
-            WorldPos(pivot, link);
+            BoneWorldPosition(end, effector);
+            BoneWorldPosition(pivot, link);
             for (int c = 0; c < 3; ++c) {
                 from[c] = pivot[c] - end[c];
                 to[c] = pivot[c] - goal[c];

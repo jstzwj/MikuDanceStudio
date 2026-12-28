@@ -31,9 +31,6 @@
 
 namespace mikudancestudio {
 
-// Editor dependencies not declared by the shared interface.
-void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode); // VA 0x0041ACD0
-
 template <typename Key, typename Reset> static void DeleteSelectedKeys(Key* keys, Reset reset) {
     if (!keys)
         return;
@@ -572,32 +569,9 @@ bool HandleFrameEditControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         app->PlaybackStartsAtCurrentFrame() = app->PlaybackStartsAtCurrentFrame() == 0 ? 1 : 0;
         break;
 
-    // ------------------------------------------------------------------
-    // 412 (0x0047F9FE): checkbox 0x19C - view-mode byte 0x340 := 1 when
-    // checked (BM_GETCHECK) / 0 when not; 0x213 is unchecked (BM_SETCHECK
-    // 0) in the checked branch; ApplyCameraReferenceModeChange(app, old value) runs only when
-    // byte 0x2F8 == 0.
-    // ------------------------------------------------------------------
-    case panel::kCameraRefModelCheckbox: {
-        const LRESULT checked =
-            SendMessageA(GetDlgItem(hwnd, panel::kCameraRefModelCheckbox), BM_GETCHECK, 0, 0);
-        const int prev = static_cast<int>(app->CameraReferenceMode());
-        if (checked == 1) {
-            app->CameraReferenceMode() = CameraAttachmentReference::ModelRoot;
-            SendMessageA(GetDlgItem(hwnd, panel::kCameraRefBoneCheckbox), BM_SETCHECK, 0, 0);
-            if (app->CameraMode() != 0) {
-                break;
-            }
-            ApplyCameraReferenceModeChange(app, prev);
-        } else {
-            app->CameraReferenceMode() = CameraAttachmentReference::None;
-            if (app->CameraMode() != 0) {
-                break;
-            }
-            ApplyCameraReferenceModeChange(app, prev);
-        }
+    case panel::kCameraRefModelCheckbox:
+        ChangeCameraReference(*app, id);
         break;
-    }
 
     // ------------------------------------------------------------------
     // 418/419 (0x00480734 / 0x0048072A): single refresh helpers.

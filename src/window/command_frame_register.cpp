@@ -9,6 +9,7 @@
 
 #include "window_commands.hpp"
 #include "panel_input.hpp"
+#include "../render/camera.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/model.hpp"
@@ -18,7 +19,21 @@
 
 namespace mikudancestudio {
 
-void ApplyCameraReferenceModeChange(MMDApp* app, int oldMode);
+void ChangeCameraReference(MMDApp& app, int id) {
+    const HWND window = app.MainWindow();
+    const auto previous = app.CameraReferenceMode();
+    const bool model = id == panel::kCameraRefModelCheckbox;
+    if (IsDlgButtonChecked(window, id) == BST_CHECKED) {
+        app.CameraReferenceMode() =
+            model ? CameraAttachmentReference::ModelRoot : CameraAttachmentReference::SelectedBone;
+        const int other = model ? panel::kCameraRefBoneCheckbox : panel::kCameraRefModelCheckbox;
+        CheckDlgButton(window, other, BST_UNCHECKED);
+    } else {
+        app.CameraReferenceMode() = CameraAttachmentReference::None;
+    }
+    if (!app.CameraMode())
+        AdjustCameraReference(app, previous);
+}
 
 void panel::ShowMorphWeight(HWND window, const MorphRow& row, float weight) {
     SendDlgItemMessageA(window, row.weight.slider, TBM_SETPOS, TRUE,
@@ -146,22 +161,9 @@ bool HandleFrameRegisterControl(MMDApp* app, HWND hwnd, std::uint16_t id) {
         break;
     }
 
-    case panel::kCameraRefBoneCheckbox: {
-        if (SendMessageA(GetDlgItem(hwnd, panel::kCameraRefBoneCheckbox), BM_GETCHECK, 0, 0) == 1) {
-            const int oldMode = static_cast<int>(app->CameraReferenceMode());
-            app->CameraReferenceMode() = CameraAttachmentReference::SelectedBone;
-            SendMessageA(GetDlgItem(hwnd, panel::kCameraRefModelCheckbox), BM_SETCHECK, 0, 0);
-            if (app->CameraMode() == 0)
-                ApplyCameraReferenceModeChange(app, oldMode);
-        } else {
-
-            const int oldMode = static_cast<int>(app->CameraReferenceMode());
-            app->CameraReferenceMode() = CameraAttachmentReference::None;
-            if (app->CameraMode() == 0)
-                ApplyCameraReferenceModeChange(app, oldMode);
-        }
+    case panel::kCameraRefBoneCheckbox:
+        ChangeCameraReference(*app, id);
         break;
-    }
 
     case panel::kNextKeyframeButton:
         JumpNextKeyframe(app);

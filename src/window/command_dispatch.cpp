@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "window_commands.hpp"
 #include "parent_bones.hpp"
+#include "../render/camera.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -86,20 +87,8 @@ void SelectCameraParent(MMDApp& app, int selection) {
             app.CameraParentBone() = 0;
         }
     } else {
-        const int parent = app.CameraParentModel();
-        if (parent >= 0) {
-            const auto& bone = app.ModelSlot(parent)->boneTable[app.CameraParentBone()];
-            const double x = bone.position[0], y = bone.position[1], z = bone.position[2];
-            for (int i = 0; i < 3; ++i) {
-                app.CameraPosition()[i] =
-                    static_cast<float>(y * bone.matInit[4 + i] + x * bone.matInit[i] +
-                                       z * bone.matInit[8 + i] + bone.matInit[12 + i]);
-            }
-            app.CameraDistance() = -20.0f;
-            std::fill_n(app.CameraRotation(), 3, 0.0f);
-        }
+        DetachCameraParent(app);
         SendMessageA(bones, CB_RESETCONTENT, 0, 0);
-        app.CameraParentModel() = -1;
     }
     SelectTimelineTrack(GlobalTimelineTrack::Camera);
     PostViewRefresh(&app);
