@@ -408,10 +408,17 @@ void SetEffectColor(ID3DXEffect* effect, const char* name, const float source[4]
 
 void SelectPmxTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEffect* effect,
                         const mdl::ModelMaterialRecord& material) {
-    auto* diffuse = renderer->FindTexture(material.texturePath);
-    device->SetTexture(1, diffuse);
-    device->SetTexture(2, nullptr);
-
+    // A failed reload keeps the diffuse path. Only a material authored
+    // without that path can use the sphere map alone on stage 1.
+    const bool diffuse = material.texturePath[0] != L'\0';
+    if (diffuse) {
+        auto* texture = renderer->FindTexture(material.texturePath);
+        device->SetTexture(1, texture);
+        if (!texture) {
+            effect->SetTechnique("BufferShadowTec");
+            return;
+        }
+    }
     const auto mode = material.sphereMode;
     auto* sphere = mode == NoSphere ? nullptr : renderer->FindTexture(material.spherePath);
     if (sphere) {
@@ -433,14 +440,16 @@ void SelectPmdTechnique(D3DRenderer* renderer, IDirect3DDevice9* device, ID3DXEf
                         const mdl::ModelMaterialRecord& material) {
     const auto* path = material.texturePath;
     auto* texture = renderer->FindTexture(path);
-    device->SetTexture(1, texture);
-    device->SetTexture(2, nullptr);
+    const bool multiply = ContainsTextureMarker(path, L".sph", L".SPH");
+    const bool sphereOnly = multiply || ContainsTextureMarker(path, L".spa", L".SPA");
     if (!texture) {
+        if (*path && !sphereOnly && *material.spherePath)
+            device->SetTexture(1, nullptr);
         effect->SetTechnique("BufferShadowTec");
         return;
     }
-    const bool multiply = ContainsTextureMarker(path, L".sph", L".SPH");
-    if (multiply || ContainsTextureMarker(path, L".spa", L".SPA")) {
+    device->SetTexture(1, texture);
+    if (sphereOnly) {
         effect->SetTechnique("BShadowSphiaTec");
         effect->SetBool("spadd", !multiply);
     } else if (auto* sphere = renderer->FindTexture(material.spherePath)) {
@@ -466,6 +475,8 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice
                            ambient[1] * lightAmbient.g + emissive[1],
                            ambient[2] * lightAmbient.b + emissive[2], alpha};
     SetEffectColor(effect, "EgColor", edge);
+    const bool pmx = model->physicsMode == 2;
+    device->SetRenderState(D3DRS_CULLMODE, alpha >= 1.0f || pmx ? D3DCULL_CCW : D3DCULL_NONE);
     SetEffectColor(effect, "MatDifColor", diffuse);
     SetEffectColor(effect, "MatAmbColor", ambient);
     SetEffectColor(effect, "MatEmsColor", emissive);
@@ -473,7 +484,6 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice
 
     float toon[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     ToonTexture(app, renderer, model, record, toon);
-    const bool pmx = model->physicsMode == 2;
     const auto& pools = model->materialMorphPools;
     const auto* add = pmx ? &pools.additive[materialIndex].channels : nullptr;
     const auto* mul = pmx ? &pools.multiplicative[materialIndex].channels : nullptr;
@@ -490,6 +500,11 @@ void ConfigureEffectMaterial(MMDApp* app, D3DRenderer* renderer, IDirect3DDevice
     if (litSpecular[3] == 0.0f)
         litSpecular[3] = 0.1f;
     effect->SetFloatArray("SpcColor", litSpecular, 4);
+
+    device->SetRenderState(D3DRS_DESTBLEND,
+                           model->additiveBlend ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
+    if (pmx && (record.flags & 1))
+        device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
 
     constexpr float one[4] = {1.0f, 1.0f, 1.0f, 1.0f};
     constexpr float zero[4] = {};
@@ -609,14 +624,6 @@ void DrawModelEffectMaterials(MMDApp* app, mdl::ModelRecord* model) {
     const bool pmx = model->physicsMode == 2;
     ForEachMaterial(
         *model, [&](const mdl::ModelMaterialRecord& record, UINT firstIndex, UINT primitiveCount) {
-            const bool doubleSided = pmx && (record.flags & 1) != 0;
-            device->SetRenderState(D3DRS_CULLMODE,
-                                   record.diffuse[3] >= 1.0f || pmx ? D3DCULL_CCW : D3DCULL_NONE);
-            device->SetRenderState(D3DRS_DESTBLEND,
-                                   model->additiveBlend ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
-            if (doubleSided)
-                device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-
             // MME reads the last fixed-function material while the effect supplies its own colors.
             ConfigureEffectMaterial(app, renderer, device, effect, model, record,
                                     model->currentMaterial);
@@ -629,7 +636,7 @@ void DrawModelEffectMaterials(MMDApp* app, mdl::ModelRecord* model) {
             DrawSurface(device, *model, firstIndex, primitiveCount);
             effect->EndPass();
             effect->End();
-            if (doubleSided)
+            if (pmx && (record.flags & 1))
                 device->SetRenderState(D3DRS_CULLMODE, D3DCULL_CCW);
         });
 }

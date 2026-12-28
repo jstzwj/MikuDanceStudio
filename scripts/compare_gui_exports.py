@@ -73,6 +73,7 @@ def difference(a, b):
     count = rgb = alpha = 0
     maximum = [0] * 4
     bounds = [a.width, a.height, -1, -1]
+    first = None
     for offset in range(0, len(a.rgba), 4):
         left, right = a.rgba[offset:offset + 4], b.rgba[offset:offset + 4]
         if left == right:
@@ -83,8 +84,11 @@ def difference(a, b):
         for channel in range(4):
             maximum[channel] = max(maximum[channel], abs(left[channel] - right[channel]))
         y, x = divmod(offset // 4, a.width)
+        if first is None:
+            first = dict(x=x, y=y, left=list(left), right=list(right))
         bounds = [min(bounds[0], x), min(bounds[1], y), max(bounds[2], x), max(bounds[3], y)]
-    return dict(left=a.name, right=b.name, pixels=count, rgb_pixels=rgb, alpha_pixels=alpha,
+    return dict(left=a.name, right=b.name, first_difference=first,
+                pixels=count, rgb_pixels=rgb, alpha_pixels=alpha,
                 max_rgba=maximum, bounds=bounds if count else None)
 
 
@@ -102,6 +106,7 @@ def compare(original, port):
     pairs = [difference(a, b) for a in original for b in port]
     changing = [0, 0]
     stable = disjoint = separated = 0
+    first_stable = None
     examples = []
     for offset in range(0, len(first.rgba), 4):
         values = [{sample.rgba[offset:offset + 4] for sample in group}
@@ -111,6 +116,9 @@ def compare(original, port):
             changing[group] += len(values[group]) > 1
         stable_here = len(a) == len(b) == 1 and a != b
         stable += stable_here
+        if stable_here and first_stable is None:
+            y, x = divmod(offset // 4, first.width)
+            first_stable = dict(x=x, y=y, original=list(next(iter(a))), port=list(next(iter(b))))
         if a & b:
             continue
         disjoint += 1
@@ -132,7 +140,8 @@ def compare(original, port):
                 original_repeats=[difference(a, b) for a, b in combinations(original, 2)],
                 port_repeats=[difference(a, b) for a, b in combinations(port, 2)],
                 cross_pairs=pairs, changing_pixels=dict(original=changing[0], port=changing[1]),
-                stable_mismatch_pixels=stable, disjoint_observed_rgba_pixels=disjoint,
+                stable_mismatch_pixels=stable, first_stable_difference=first_stable,
+                disjoint_observed_rgba_pixels=disjoint,
                 disjoint_channel_range_pixels=separated, disjoint_examples=examples)
 
 
@@ -143,7 +152,9 @@ def compare_frames(original, port):
     reports = [compare([v[i] for v in original], [v[i] for v in port])
                for i in range(len(original[0]))]
     first = next((i for i, frame in enumerate(reports) if not frame["exact_equal"]), None)
-    return dict(exact_equal=first is None, first_different_frame=first, frames=reports)
+    stable = next((i for i, frame in enumerate(reports) if frame["stable_mismatch_pixels"]), None)
+    return dict(exact_equal=first is None, first_different_frame=first,
+                first_stable_difference_frame=stable, frames=reports)
 
 
 def first_difference(left, right, path=""):

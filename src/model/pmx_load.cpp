@@ -888,7 +888,8 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
                                   model.pmxTextBuffers[static_cast<std::size_t>(
                                       enData ? mdl::PmxTextBufferSlot::englishComment
                                              : mdl::PmxTextBufferSlot::japaneseComment)],
-                                  enData ? L"Model Infomation" : L"\x30E2\x30C7\x30EB\x60C5\x5831",
+                                  enData ? L"model infomation\u60c5\u5831"
+                                         : L"\u30e2\u30c7\u30eb\u60c5\u5831",
                                   MB_TOPMOST | MB_OKCANCEL);
         if (r != IDOK) {
             return false;

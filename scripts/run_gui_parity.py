@@ -14,6 +14,7 @@ from compare_gui_exports import (compare, compare_frames, difference, first_diff
                                  load_video, peak_errors)
 from compare_project_saves import difference as project_difference
 from freeze_scene_compare import inspect_pmm, sha256
+from gui_model_scene import check_models, describe_models, prepare_models, reload_project
 from mmd_gui import Application, choose, combo_labels, item, prepare, read, send, write
 
 
@@ -64,24 +65,46 @@ def snapshot(app):
                 options={name: app.menu(cmd) for name, cmd in OPTIONS.items()})
 
 
-def options(aa):
-    return dict(physics_disabled=True, grid=False, ground_shadow=False,
-                antialiasing=aa, self_shadow=True)
+def load_models(app, models, trace):
+    selector = item(app.main, 436)
+    for index, (path, motion) in enumerate(models):
+        app.file(435, path, button=True)
+        dialog = app.wait("model information", lambda: app.window("#32770"))
+        title = gui.GetWindowText(dialog)
+        if "infomation" not in title.lower() or not gui.GetDlgItem(dialog, 2):
+            raise RuntimeError(f"unexpected model dialog for {path}: {app.describe()}")
+        gui.PostMessage(item(dialog, 1), win.BM_CLICK, 0, 0)
+        app.wait("model selected", lambda: send(selector, win.CB_GETCURSEL) == index + 1)
+        trace[f"model_{index}"] = dict(title=title, choices=combo_labels(selector),
+                                       shadow=send(item(app.main, 440), win.BM_GETCHECK))
+        app.file(209, motion)
+        # Step through the timeline via posted button clicks. A synchronous
+        # seek can overtake the end of the common dialog's import handler.
+        for frame in range(1, STILL + 1):
+            app.click(419)
+            app.wait(f"advance to {frame}", lambda: read(item(app.main, FRAME)) == str(frame))
+        trace[f"pose_{index}"] = dict(frame=read(item(app.main, FRAME)),
+                                      morphs=[read(item(app.main, i)) for i in (506, 511, 516, 521)])
+        app.edit(FRAME, 0)
+    choose(selector, 0)
 
 
-def edit_scene(app, mesh, scene, aa, trace):
+def edit_scene(app, models, scene, desired, trace):
     for width, height in [(1200, 760), (1280, 800)]:
         gui.SetWindowPos(app.main, 0, 32, 32, width, height, win.SWP_NOZORDER | win.SWP_NOACTIVATE)
         app.wait("resize", lambda: gui.GetWindowRect(app.main) == (32, 32, 32 + width, 32 + height))
         send(app.main, win.WM_NULL)
-    app.file(472, mesh, button=True)
-    app.wait("accessory", lambda: read(item(app.main, 471)) == mesh.name)
+    if not models:
+        mesh = scene.parent.parent / "color.x"
+        app.file(472, mesh, button=True)
+        app.wait("accessory", lambda: read(item(app.main, 471)) == mesh.name)
     trace["loaded"] = snapshot(app)
-    desired = options(aa)
     for name, command in OPTIONS.items():
         if app.menu(command) != desired[name]:
             app.command(command)
             app.wait(name, lambda: app.menu(command) == desired[name])
+    if models:
+        load_models(app, models, trace)
     app.edit(FRAME, LAST)
     app.edit(YAW, 28)
     app.edit(FOV, 22)
@@ -132,17 +155,84 @@ def export_video(app, path, switch_codec):
     return settings
 
 
-def capture(exe, folder, mesh, shared, repeats, aa):
+def open_project(app, path):
+    app.file(205, path)
+    app.wait("reopen project", lambda: path.name in gui.GetWindowText(app.main))
+    send(app.main, win.WM_NULL)
+
+
+def export_png(app, path):
+    app.file(276, path)
+    app.wait("save PNG", lambda: path.is_file() and path.stat().st_size
+             and not app.window("RecWindow") and gui.IsWindowEnabled(app.main))
+
+
+def capture_draw_order(app, folder, trace):
+    # Look along the line between the two models so the translucent surfaces
+    # overlap. Move a row in the draw-order dialog without reloading either model.
+    selector = item(app.main, 436)
+
+    def capture_view(order):
+        app.edit(FRAME, STILL)
+        app.edit(YAW, 75)
+        state = snapshot(app)
+        if not app.menu(214) or state["frame"] != STILL or float(state["camera"][4]) != 75:
+            raise RuntimeError("expected a translucent view at 75 degrees")
+        trace[order] = dict(state=state, labels=combo_labels(selector))
+        export_png(app, folder / f"{order}.png")
+        if snapshot(app) != state:
+            raise RuntimeError("view changed during draw-order capture")
+
+    app.command(214)
+    app.wait("model transparency", lambda: app.menu(214))
+    capture_view("forward")
+    app.command(288)
+    dialog = app.wait("model draw order", lambda: app.window("#32770"))
+    rows = app.wait("model list", lambda: gui.GetDlgItem(dialog, 628))
+    if send(rows, win.LB_GETCOUNT) != 2 or send(rows, win.LB_SETCURSEL, 0) != 0:
+        raise RuntimeError("expected two models in the draw-order dialog")
+    send(item(dialog, 631), win.BM_CLICK)
+    if send(rows, win.LB_GETCURSEL) != 1:
+        raise RuntimeError("could not move the first model down")
+    gui.PostMessage(item(dialog, 632), win.BM_CLICK, 0, 0)
+    app.wait("apply draw order", lambda: not gui.IsWindow(dialog) and gui.IsWindowEnabled(app.main))
+    capture_view("reverse")
+    labels = trace["forward"]["labels"]
+    if trace["reverse"]["labels"] != [labels[0], labels[2], labels[1]]:
+        raise RuntimeError("model selection list did not follow draw order")
+    if trace["forward"]["state"] != trace["reverse"]["state"]:
+        raise RuntimeError("draw-order views differ")
+
+
+RELOAD_PHASES = ("before", "missing", "recovered")
+
+
+def capture_reload(app, folder, models, shared, relative, trace):
+    with tempfile.TemporaryDirectory(dir=folder) as temp:
+        project, texture = reload_project(shared, models, relative, Path(temp) / "private")
+        open_project(app, project)
+        backup = Path(temp) / "backup"
+        for phase in RELOAD_PHASES:
+            if phase == "missing":
+                texture.rename(backup)
+            elif phase == "recovered":
+                backup.rename(texture)
+            if phase != "before":
+                send(app.main, win.WM_COMMAND, 278, 0)
+            app.edit(FRAME, STILL)
+            trace[phase] = snapshot(app)
+            export_png(app, folder / f"{phase}.png")
+
+
+def capture(exe, folder, models, shared, repeats, desired, reload_texture):
     trace = {}
     folder.mkdir()
     with Application(exe) as app:
         scene = folder / "scene.pmm"
-        edit_scene(app, mesh, scene, aa, trace)
+        edit_scene(app, models, scene, desired, trace)
         if not shared.exists():
             shutil.copyfile(scene, shared)
-        app.file(205, shared)
-        app.wait("reopen project", lambda: shared.name in gui.GetWindowText(app.main))
-        send(app.main, win.WM_NULL)
+        open_project(app, shared)
         trace["reopened"] = snapshot(app)
         for button, name in [(419, "next"), (418, "previous")]:
             send(item(app.main, button), win.BM_CLICK)
@@ -151,30 +241,46 @@ def capture(exe, folder, mesh, shared, repeats, aa):
             print(f"{folder.name}: export {index + 1}/{repeats}", flush=True)
             app.edit(FRAME, STILL)
             trace[f"png_{index}"] = snapshot(app)
-            png = folder / f"{index}.png"
-            app.file(276, png)
-            app.wait("save PNG", lambda: png.is_file() and png.stat().st_size
-                     and not app.window("RecWindow") and gui.IsWindowEnabled(app.main))
+            export_png(app, folder / f"{index}.png")
             trace[f"avi_{index}"] = export_video(app, folder / f"{index}.avi", index >= 2)
             trace[f"restored_{index}"] = snapshot(app)
+        if reload_texture:
+            capture_reload(app, folder, models, shared, reload_texture, trace)
+        if len(models) == 2:
+            capture_draw_order(app, folder, trace)
     return trace
 
 
-def scene_valid(trace, aa):
+def scene_valid(trace, desired, models):
     still = trace["interpolated"]
     scene = trace["saved"]
     return (trace["registered"]["frame"] == LAST and trace["next"]["frame"] == STILL + 1
             and still["frame"] == scene["current_frame"] == STILL
             and still["fov"] == scene["camera_fov"] == 26 and float(still["camera"][4]) == 14
-            and still["options"] == options(aa)
+            and still["options"] == desired
             and scene["render_size"] == [WIDTH, HEIGHT] and scene["physics_mode"] == 0
-            and scene["ground_shadow"] == scene["ground_grid"] == 0
-            and scene["self_shadow"]["enabled"] and scene["last_registered_frame"] == LAST
+            and scene["ground_shadow"] == desired["ground_shadow"] and not scene["ground_grid"]
+            and scene["self_shadow"]["enabled"] == desired["self_shadow"]
+            and scene["last_registered_frame"] == LAST
             and scene["camera_keys"]["additional_records"] == 1
-            and scene["accessory_list"] == ["color.x"]
+            and scene["accessory_list"] == ([] if models else ["color.x"])
+            and check_models(scene, models)
             and trace["reopened"] == trace["previous"] == still
             and all(state == still for key, state in trace.items()
-                    if key.startswith(("png_", "restored_"))))
+                    if key in RELOAD_PHASES or key.startswith(("png_", "restored_"))))
+
+
+def compare_states(root, phases):
+    images = {phase: [load(root / name / f"{phase}.png", require_alpha=True)
+                      for name in ("original", "port")] for phase in phases}
+    pairs = {phase: difference(*values) for phase, values in images.items()}
+    first = next((phase for phase in phases if pairs[phase]["pixels"]), None)
+    baseline = images[phases[0]]
+    changed = [difference(a, b) for a, b in zip(baseline, images[phases[1]])]
+    result = dict(first_difference=first, pairs=pairs, changed=changed)
+    if "recovered" in images:
+        result["restored"] = [difference(a, b) for a, b in zip(baseline, images["recovered"])]
+    return result
 
 
 def analyze(root, repeats):
@@ -210,9 +316,19 @@ def main():
     parser.add_argument("--repeats", type=int, default=3,
                         help="exports per app, with codec switching from the third export onward")
     parser.add_argument("--no-aa", action="store_true")
+    parser.add_argument("--models", type=Path, nargs="+", default=[],
+                        help="one or two local PMD/PMX models with standard bone and blink names")
+    parser.add_argument("--no-self-shadow", action="store_true")
+    parser.add_argument("--no-ground-shadow", action="store_true")
+    parser.add_argument("--reload-texture", type=Path, metavar="RELATIVE_PATH",
+                        help="temporarily remove and restore a diffuse map in a private PMX copy")
     args = parser.parse_args()
     if args.repeats < 2:
         parser.error("at least two exports per application required")
+    if len(args.models) > 2:
+        parser.error("supply at most two models")
+    if args.reload_texture and sum(p.suffix.lower() == ".pmx" for p in args.models) != 1:
+        parser.error("--reload-texture requires exactly one PMX")
     original, port = args.original.resolve(), args.port.resolve()
     data = original.parent / "Data"
     inputs = {"original": (original, data / "MMDxShow.dll"),
@@ -226,7 +342,12 @@ def main():
     root = Path(tempfile.mkdtemp(prefix=f"{arch}-", dir=args.output)).resolve()
     print(root, flush=True)
     mesh, shared = root / "color.x", root / "shared.pmm"
-    mesh.write_text(MESH, encoding="ascii")
+    models = prepare_models(args.models, root, STILL, LAST)
+    if not models:
+        mesh.write_text(MESH, encoding="ascii")
+    desired = dict(physics_disabled=True, grid=False, antialiasing=not args.no_aa,
+                   ground_shadow=bool(models) and not args.no_ground_shadow,
+                   self_shadow=not args.no_self_shadow)
     traces, hashes = {}, {}
     with tempfile.TemporaryDirectory(dir=root) as temp:
         for name, (binary, source) in inputs.items():
@@ -234,16 +355,30 @@ def main():
             config = exe.parent / "Data" / "mmconfig.ini"
             hashes[name] = dict(exe=sha256(binary.read_bytes()), filter=sha256(source.read_bytes()),
                                 config=sha256(config.read_bytes()))
-            traces[name] = capture(exe, root / name, mesh, shared, args.repeats, not args.no_aa)
+            traces[name] = capture(exe, root / name, models, shared, args.repeats, desired,
+                                   args.reload_texture)
             (root / name / "trace.json").write_text(json.dumps(traces[name], indent=2), encoding="utf-8")
     mismatch = first_difference(traces["original"], traces["port"])
     report = analyze(root, args.repeats)
+    if args.reload_texture:
+        reload = compare_states(root, RELOAD_PHASES)
+        report["texture_reload"] = dict(texture=str(args.reload_texture), **reload)
+        report["checks"].update(
+            reload_visible=all(pair["pixels"] for pair in reload["changed"]),
+            reload_equal=reload["first_difference"] is None,
+            reload_restored=all(not pair["pixels"] for pair in reload["restored"]))
+    if len(models) == 2:
+        order = compare_states(root, ("forward", "reverse"))
+        report["draw_order"] = order
+        report["checks"].update(order_visible=all(pair["pixels"] for pair in order["changed"]),
+                                order_equal=order["first_difference"] is None)
     report["checks"].update(
         gui_equal=mismatch is None,
         same_config=hashes["original"]["config"] == hashes["port"]["config"],
-        scene_valid=all(scene_valid(trace, not args.no_aa) for trace in traces.values()))
+        scene_valid=all(scene_valid(trace, desired, models) for trace in traces.values()))
     report.update(architecture=arch, inputs=hashes, shared_pmm=sha256(shared.read_bytes()),
-                  mesh=sha256(mesh.read_bytes()), first_gui_difference=mismatch)
+                  options=desired, models=describe_models(models),
+                  mesh=None if models else sha256(mesh.read_bytes()), first_gui_difference=mismatch)
     (root / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(dict(checks=report["checks"], peak_errors=report["peak_errors"],
                           first_gui_difference=mismatch,

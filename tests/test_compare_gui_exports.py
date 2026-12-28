@@ -1,16 +1,63 @@
-"""Raw RGBA fixtures exercise export analysis without a GPU or Pillow."""
+"""Exercise GUI scene inputs and RGBA comparisons without a GPU or Pillow."""
 
 from pathlib import Path
+import struct
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames,
                                  first_difference, peak_errors)
+from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
 
 
 def sample(name, *pixels):
     return Sample(name, len(pixels), 1, bytes(c for p in pixels for c in p))
+
+
+class ModelSceneTests(unittest.TestCase):
+    def test_motion_layout_and_blink(self):
+        name = "テスト".encode("cp932")
+        pmd = b"Pmd" + struct.pack("<f20s", 1, name)
+        motion = model_motion(model_name(pmd), -4.7, 3, 6)
+        target, count = struct.unpack_from("<20sI", motion, 30)
+        self.assertEqual(target.rstrip(b"\0"), name)
+        self.assertEqual(count, 12)
+        self.assertAlmostEqual(struct.unpack_from("<f", motion, 54 + 19)[0], -4.7, places=5)
+        offset = 54 + count * 111
+        self.assertEqual(struct.unpack_from("<I", motion, offset)[0], 3)
+        self.assertEqual([struct.unpack_from("<If", motion, offset + 4 + i * 23 + 15)
+                          for i in range(3)], [(0, 0), (3, 1), (6, 0)])
+        self.assertEqual(motion[offset + 4 + 3 * 23:], bytes(16))
+
+    def test_reload_isolated_from_source_and_shared_project(self):
+        # UTF-16 PMX with one extra UV, two-byte bone indices and all weight layouts.
+        header = b"PMX " + struct.pack("<f9B", 2, 8, 0, 1, 4, 1, 1, 2, 1, 1)
+        vertices = b"".join(bytes(48) + bytes([i]) + bytes(size + 4)
+                            for i, size in enumerate((2, 8, 24, 44, 24)))
+        name = "hair.png".encode("utf-16-le")
+        data = (header + bytes(16) + struct.pack("<I", 5) + vertices +
+                struct.pack("<6I", 3, 0, 1, 2, 1, len(name)) + name)
+        self.assertEqual(list(pmx_textures(data)), [Path("hair.png")])
+        with self.assertRaises(ValueError):
+            list(pmx_textures(data[:-1]))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.pmx"
+            source.write_bytes(data)
+            texture = root / "hair.png"
+            texture.write_bytes(b"original")
+            project = root / "shared.pmm"
+            original = str(source).encode("cp932").ljust(256, b"\0") + b"tail"
+            project.write_bytes(original)
+            private, local = reload_project(project, [(source, None)], Path("hair.png"),
+                                            root / "private")
+            local.rename(local.with_suffix(".missing"))
+            self.assertEqual(texture.read_bytes(), b"original")
+            self.assertEqual(project.read_bytes(), original)
+            self.assertEqual(private.read_bytes()[256:], b"tail")
+            self.assertNotEqual(private.read_bytes()[:256], original[:256])
 
 
 class ComparisonTests(unittest.TestCase):
@@ -37,6 +84,18 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["cross_pairs"][0]["rgb_pixels"], 0)
         self.assertEqual(result["cross_pairs"][0]["max_rgba"], [0, 0, 0, 1])
         self.assertEqual(result["cross_pairs"][0]["bounds"], [1, 0, 1, 0])
+        self.assertEqual(result["first_stable_difference"],
+                         dict(x=1, y=0, original=[10, 10, 10, 255], port=[10, 10, 10, 254]))
+
+    def test_first_stable_difference_after_variable_frames(self):
+        a = sample("a", (40, 3, 2, 1))
+        b = sample("b", (41, 3, 2, 1))
+        result = compare_frames([[a, a], [b, a]], [[a, b], [b, b]])
+        self.assertEqual(result["first_different_frame"], 0)
+        self.assertEqual(result["first_stable_difference_frame"], 1)
+        self.assertIsNone(result["frames"][0]["first_stable_difference"])
+        self.assertEqual(result["frames"][1]["cross_pairs"][0]["first_difference"],
+                         dict(x=0, y=0, left=[40, 3, 2, 1], right=[41, 3, 2, 1]))
 
     def test_frames_are_compared_by_time_including_transparent_rgb(self):
         a = sample("a", (1, 2, 3, 0))
@@ -59,6 +118,7 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(result["first_different_frame"], 1)
         frame = result["frames"][1]
         self.assertEqual(frame["original_repeats"][0]["alpha_pixels"], 1)
+        self.assertIsNone(result["first_stable_difference_frame"])
         self.assertEqual(frame["port_repeats"][0]["pixels"], 0)
         self.assertEqual(frame["stable_mismatch_pixels"], 0)
         peaks = peak_errors(result["frames"])

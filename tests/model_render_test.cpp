@@ -402,6 +402,44 @@ void TestCustomToon() {
               f.effect.colors["SphCAdd"][3] == -.5f && f.effect.colors["SphCMul"][0] == 2,
           "texture and sphere tints stay separate from the composed toon color");
 }
+void TestEffectTextureReload() {
+    Fixture f;
+    auto& material = f.materials[0];
+    auto& diffuse = f.renderer->resourcePool[0];
+    auto* original = diffuse.texture;
+    auto* sphere = f.renderer->resourcePool[1].texture;
+    f.model->physicsMode = 2;
+    wcscpy_s(material.texturePath, f.mainPath);
+    wcscpy_s(material.spherePath, f.spherePath);
+    material.sphereMode = 2;
+    const auto draw = [&] { DrawModelEffectMaterials(f.app.get(), f.model.get()); };
+    draw();
+    Check(f.device.textures[1] == original && f.device.textures[2] == sphere,
+          "PMX diffuse and sphere occupy separate stages");
+    diffuse.texture = nullptr;
+    draw();
+    Check(f.effect.technique == "BufferShadowTec" && !f.device.textures[1] &&
+              f.device.textures[2] == sphere,
+          "an unavailable diffuse map does not promote the sphere to stage one");
+    diffuse.texture = original;
+    draw();
+    Check(f.effect.technique == "BShadowSphiaTextureTec" && f.device.textures[1] == original,
+          "the next draw sees the recovered diffuse map");
+    material.texturePath[0] = 0;
+    draw();
+    Check(f.effect.technique == "BShadowSphiaTec" && f.device.textures[1] == sphere,
+          "a material authored with just a sphere map still uses it");
+    f.model->physicsMode = 1;
+    draw();
+    Check(f.effect.technique == "BufferShadowTec" && f.device.textures[1] == sphere,
+          "PMD ignores the second path when the first path is empty");
+    wcscpy_s(material.texturePath, f.mainPath);
+    diffuse.texture = nullptr;
+    draw();
+    Check(f.effect.technique == "BufferShadowTec" && !f.device.textures[1],
+          "PMD clears stage one after losing the diffuse map of a two-map material");
+    diffuse.texture = original;
+}
 void TestEffectAndShadows() {
     Fixture f;
     auto& m = f.materials[0];
@@ -636,6 +674,7 @@ int main() {
     TestDraws();
     TestTextureStages();
     TestCustomToon();
+    TestEffectTextureReload();
     TestEffectAndShadows();
     TestShadowPassSelection();
     TestSkinningBuffers();
