@@ -1,6 +1,6 @@
 # 移植与验证状态
 
-最近更新于 2026-12-26。x86 和 x64 端口分别以 MikuMikuDanceE v9.32 的对应架构为行为基准；二进制身份与验证规则见 [兼容性基准](X64_RECONSTRUCTION.md)。当前验证只覆盖下文列出的场景，尚无全库严格等价证明。
+最近更新于 2026-12-28。x86 和 x64 端口分别以 MikuMikuDanceE v9.32 的对应架构为行为基准，二进制身份与验证规则见 [兼容性基准](X64_RECONSTRUCTION.md)。当前验证只覆盖下文列出的场景，尚无全库严格等价证明。
 
 ## 当前实现
 
@@ -114,7 +114,31 @@ python scripts/compare_model_projects.py --x64 out/build-x64 --x86 out/build-x86
 - 测试向两侧发送播放和选项命令，用毫秒时间驱动移植版，跨过计时器低 32 位回绕点。原版侧按核对过的分支调用定位、初始化、推进和停止函数。停止时可保留编辑帧，或将编辑帧移至实际播放位置。后者在第 48 帧后推进到 2.2 秒时停在第 66 帧，时间轴起点为第 60 帧。
 - 第 21 帧手动停止后，原版与移植版分别保存 PMM，移植版加载器在两侧交叉读取并再次播放。检查起止帧、三个复选框、轨道活动标记、游标及编辑控件。x64 定位时按原版使用单精度相机插值，消除了停止瞬间相机距离和视图矩阵末位变化。
 
+## 在两个 GUI 中重放编辑并对照导出
+
+`scripts/run_gui_parity.py` 需要可交互的 Windows 桌面、D3D9、Python 3、pywin32、Pillow，以及 PATH 中的 ffmpeg 和 ffprobe。按 README 分别构建 x64 和 Win32 Release，配置 `-DMIKUDANCESTUDIO_EMBED_MME=OFF`。以下示例中两个构建目录分别为 `out/plain-x64` 和 `out/plain-x86`，各自的 Release 目录包含程序和 MMDxShow.dll。
+
+```powershell
+python scripts/run_gui_parity.py --original ../OpenMMD/MikuMikuDanceE_v932x64/MikuMikuDance.exe --port out/plain-x64/Release/MikuDanceStudio.exe --output out/gui
+python scripts/run_gui_parity.py --original ../OpenMMD/MikuMikuDanceE_v932/MikuMikuDance.exe --port out/plain-x86/Release/MikuDanceStudio.exe --output out/gui
+```
+
+脚本只向本次启动的进程发送 Win32 消息。两边使用相同的窗口配置、颜色表和 Toon 纹理，各自加载配套的 MMDxShow。运行结束后移除临时程序副本。每次对照都在输出目录下新建独立子目录，保留场景、两份 `trace.json`、每次导出的 PNG 和 AVI 以及 `report.json`。
+
+1. 两边调整窗口尺寸，加载脚本生成的不透明和半透明两种材质的 X 附件，关闭物理、坐标轴和地面阴影，启用自阴影和抗锯齿。可用 `--no-aa` 单独检查抗锯齿的影响。
+2. 第 6 帧注册相机水平旋转 28°、视角 22°，回到第 3 帧分别保存 PMM。除定长文本首个 NUL 后的填充外，比较全部字节。随后两边打开原版保存的同一份工程，前进一帧再退回，确认水平旋转 14°、视角 26°，核对每次录制前后的面板和菜单状态。
+3. 默认各导出三次。前两次直接使用 AVI Raw。第三次起，如果系统提供 Microsoft Video 1 或 MJPEG Compressor，则先选中其中一个再切回 AVI Raw。选择结果记录在对应的 `avi_*` 项内。使用 `--repeats 2` 可只测重复导出。
+4. 检查 320 × 180、30 fps、0 至 6 帧的时间戳及 BGRA 格式。PNG 与本次 AVI 第 3 帧逐像素对照，视频按相同帧号匹配。`peak_errors` 分别统计原版内部、移植版内部和两边交叉配对时，单帧最大的 RGB 和 Alpha 差异像素数以及逐通道最大绝对误差。样本波动不抵消差异。检查失败时返回非零，首处差异可查看 `first_gui_difference`、`first_project_difference` 和 `avi.first_different_frame`。
+
+IDA-MCP 核对了两版 MMD 9.32 的 AVI 列表填充、对话框通知和压缩器绑定。对应的 x64 RVA 为 `0xA110`、`0x564D0`、`0xA400`，x86 RVA 为 `0x8F20`、`0xF2F0`、`0x9730`。原版将名称按线程代码页转换后加入列表，在选择变化时直接用当前行号重新枚举压缩器。修复前的 x64 程序通过了图像对照，但第 2 行的附加数据为 1，原版为 0。移植版已去掉行附加数据和 AVI Raw 的特殊编号。
+
 ## 最近验证
+
+2026-12-28，x64 和 x86 的两个 GUI 各完成三轮 PNG 和 AVI 导出。原版内部、移植版内部和两边交叉对照的 RGB 与 Alpha 差异均为 0。每段 AVI 有 7 幅不同画面，第 3 帧与 PNG 一致。x64 切换了 MJPEG Compressor，x86 切换了 Microsoft Video 1，返回 AVI Raw 后两边的设置按钮均禁用，编辑帧和相机读数恢复一致。
+
+另用 `--no-aa --repeats 2` 在两个架构各复测两轮。关闭抗锯齿后，原版和移植版的第 3 帧均有 567 个像素的 RGB 发生变化、487 个像素的 Alpha 发生变化，Alpha 取值从 26 种降至 3 种。相同设置下，两边的 PNG 和全部 AVI 帧仍逐像素一致。
+
+这次 GUI 对照使用无外部模型依赖的 X 附件，关闭内置 MMEffect。带内置 MMEffect 的 D3D9 Release 全量 CTest 另行通过，x64 **161/161**、x86 **157/157**，无跳过或设备回退。此前复杂模型和效果场景的 GUI 差异仍需独立复核。
 
 2026-12-14，AVI 录制在 x64 和 x86 上分别与同架构 MMD 9.32、MMHack 和 MMEffect 0.37 对照。录制预览成功后重置 Bullet 求解器，首帧提交前取消可恢复编辑帧。录制时间测试覆盖 24、29.97、60、120 fps，并保留 x86 的 x87 中间精度。
 

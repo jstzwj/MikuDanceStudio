@@ -350,22 +350,7 @@ INT_PTR __stdcall BlinkRegisterDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
     return 0;
 }
 
-// VA 0x0040F2F0 - AVI-output options dialog proc (case 223, tpl 0x28E/
-// 0x260).  WM_INITDIALOG: topmost; edits 0x261/0x262 copy the main-window
-// frame edits (0x199/0x19A), 0x263 gets "30", 0x264/0x265 show the render
-// size "%5d" and are disabled; checkbox 0x266 is checked when app+0xA06CC
-// (else disabled); 0x326/0x327 disabled when the D3D wrapper stereo byte
-// (stereoEnabled, +0x1D566) is clear; FillCodecCombo (method of the 0xA06C0 codec obj) fills
-// the codec combo 0x274 and the selection is saved to app+0xA0CD8; the
-// "test" button 0x2D4 starts disabled.  OK: start/end/fps edits ->
-// app+0xA0B00/0xA0B04/0xA0B08, checkboxes -> app+0xA0B0C (0x266),
-// app+0xA0D61 (0x326) and app+0xA0D64 (0x327, 1..2); EndDialog(1) only
-// when end >= start, else a "WARNING" MessageBox (EN/JP).  Cancel:
-// EndDialog(2).  CBN_SELCHANGE on 0x274 -> RebindCodecOnComboChange (codec
-// bind) + app+0xA0CD8 update; button 0x2D4 -> ShowCodecConfigDialog (the
-// codec's own config dialog + state capture).
-INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
-                                LPARAM lParam) { // VA 0x0040F2F0
+INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lParam) {
     MMDApp* app = g_Block;
     char text[0x100];
     if (msg == WM_INITDIALOG) {
@@ -388,7 +373,7 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
             EnableWindow(GetDlgItem(hDlg, panel::kAviWaveCheckbox), FALSE);
         }
         const D3DRenderer* sub = app->Renderer();
-        if (sub->stereoEnabled == 0) { // 0x1D566
+        if (!sub->stereoEnabled) {
             EnableWindow(GetDlgItem(hDlg, panel::kAvi3dVisionCheckbox), FALSE);
             EnableWindow(GetDlgItem(hDlg, panel::kAviLeftHalfCheckbox), FALSE);
         }
@@ -419,18 +404,15 @@ INT_PTR __stdcall AviOutDlgProc(HWND hDlg, UINT msg, WPARAM wParam,
         } else if (LOWORD(wParam) == IDCANCEL) { // IDCANCEL
             TeardownDShowGraph(app->Recorder());
             EndDialog(hDlg, IDCANCEL);
-        } else if (HIWORD(wParam) == CBN_SELCHANGE) {
-            if (reinterpret_cast<HWND>(lParam) == GetDlgItem(hDlg, panel::kAviCodecCombo)) {
-                const LRESULT sel =
-                    SendMessageA(GetDlgItem(hDlg, panel::kAviCodecCombo), CB_GETCURSEL, 0, 0);
-                if (app->AviCodecSelection() != sel) {
-                    const auto codec = SendDlgItemMessageA(hDlg, panel::kAviCodecCombo,
-                                                           CB_GETITEMDATA, sel, 0);
-                    RebindCodecOnComboChange(app->Recorder(), static_cast<int>(codec),
-                                             GetDlgItem(hDlg, panel::kAviSettingsButton),
-                                             app->EnglishUI());
-                    app->AviCodecSelection() = static_cast<std::int32_t>(sel);
-                }
+        } else if (HIWORD(wParam) == CBN_SELCHANGE &&
+                   reinterpret_cast<HWND>(lParam) == GetDlgItem(hDlg, panel::kAviCodecCombo)) {
+            const auto combo = reinterpret_cast<HWND>(lParam);
+            const int row = static_cast<int>(SendMessageA(combo, CB_GETCURSEL, 0, 0));
+            if (row != CB_ERR && row != app->AviCodecSelection()) {
+                RebindCodecOnComboChange(app->Recorder(), row,
+                                         GetDlgItem(hDlg, panel::kAviSettingsButton),
+                                         app->EnglishUI());
+                app->AviCodecSelection() = row;
             }
         } else if (LOWORD(wParam) == panel::kAviSettingsButton) {
             ShowCodecConfigDialog(app->Recorder(), hDlg);

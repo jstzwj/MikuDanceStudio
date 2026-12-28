@@ -1,0 +1,255 @@
+"""Replay the same MMD 9.32 desktop edits and exports in two isolated applications."""
+
+import argparse
+import json
+from pathlib import Path
+import shutil
+import struct
+import tempfile
+
+import win32con as win
+import win32gui as gui
+
+from compare_gui_exports import (compare, compare_frames, difference, first_difference, load,
+                                 load_video, peak_errors)
+from compare_project_saves import difference as project_difference
+from freeze_scene_compare import inspect_pmm, sha256
+from mmd_gui import Application, choose, combo_labels, item, prepare, read, send, write
+
+
+WIDTH, HEIGHT = 320, 180
+STILL, LAST, FPS = 3, 6, 30
+# Two overlapping, double-sided triangles with distinct depths and opacity.
+MESH = """xof 0303txt 0032
+Mesh {
+ 6;
+ -0.89;0.43;0.16;,0.18;0.50;0.01;,0.06;1.72;-0.21;,
+ -0.21;0.63;-0.25;,0.93;0.43;0.00;,0.45;1.47;-0.42;;
+ 4;
+ 3;0,2,1;,3;0,1,2;,3;3,5,4;,3;3,4,5;;
+ MeshNormals {
+  1;0.0;0.0;-1.0;;
+  4;3;0,0,0;,3;0,0,0;,3;0,0,0;,3;0,0,0;;
+ }
+ MeshMaterialList {
+  2;4;0,0,1,1;;
+  Material {1.0;0.2;0.05;1.0;;4.0;0.0;0.0;0.0;;0.2;0.06;0.03;;}
+  Material {0.1;0.5;1.0;0.55;;8.0;0.0;0.0;0.0;;0.0;0.1;0.25;;}
+ }
+}
+"""
+
+# menu_commands.h and panel_controls.hpp
+OPTIONS = {"physics_disabled": 272, "grid": 215, "ground_shadow": 221,
+           "antialiasing": 277, "self_shadow": 279}
+FRAME, FOV, YAW = 417, 448, 548
+
+
+def machine(path):
+    with path.open("rb") as file:
+        file.seek(60)
+        file.seek(struct.unpack("<I", file.read(4))[0])
+        signature, cpu = struct.unpack("<4sH", file.read(6))
+    if signature != b"PE\0\0" or cpu not in (0x14c, 0x8664):
+        raise ValueError(f"unsupported executable: {path}")
+    return "x64" if cpu == 0x8664 else "x86"
+
+
+def snapshot(app):
+    main = app.main
+    return dict(window=gui.GetWindowRect(main), client=gui.GetClientRect(main),
+                frame=int(read(item(main, FRAME))), fov=int(read(item(main, FOV))),
+                camera=[read(item(main, i)) for i in range(544, 551)],
+                accessory=read(item(main, 471)),
+                options={name: app.menu(cmd) for name, cmd in OPTIONS.items()})
+
+
+def options(aa):
+    return dict(physics_disabled=True, grid=False, ground_shadow=False,
+                antialiasing=aa, self_shadow=True)
+
+
+def edit_scene(app, mesh, scene, aa, trace):
+    for width, height in [(1200, 760), (1280, 800)]:
+        gui.SetWindowPos(app.main, 0, 32, 32, width, height, win.SWP_NOZORDER | win.SWP_NOACTIVATE)
+        app.wait("resize", lambda: gui.GetWindowRect(app.main) == (32, 32, 32 + width, 32 + height))
+        send(app.main, win.WM_NULL)
+    app.file(472, mesh, button=True)
+    app.wait("accessory", lambda: read(item(app.main, 471)) == mesh.name)
+    trace["loaded"] = snapshot(app)
+    desired = options(aa)
+    for name, command in OPTIONS.items():
+        if app.menu(command) != desired[name]:
+            app.command(command)
+            app.wait(name, lambda: app.menu(command) == desired[name])
+    app.edit(FRAME, LAST)
+    app.edit(YAW, 28)
+    app.edit(FOV, 22)
+    send(item(app.main, 452), win.BM_CLICK)
+    trace["registered"] = snapshot(app)
+    app.edit(FRAME, STILL)
+    trace["interpolated"] = snapshot(app)
+    app.file(208, scene)
+    app.wait("save project", lambda: scene.is_file() and scene.name in gui.GetWindowText(app.main))
+    send(app.main, win.WM_NULL)
+    trace["saved"] = inspect_pmm(scene.read_bytes())
+
+
+def export_video(app, path, switch_codec):
+    app.file(223, path)
+    dialog = app.wait("AVI-out", lambda: app.window("#32770"))
+    combo = app.wait("codec list", lambda: gui.GetDlgItem(dialog, 628))
+    app.wait("AVI Raw", lambda: read(combo) == "AVI Raw")
+    for control, value in [(609, 0), (610, LAST), (611, FPS)]:
+        write(item(dialog, control), value)
+    labels = combo_labels(combo)
+    count = len(labels)
+    settings = dict(fields=[int(read(item(dialog, i))) for i in range(609, 614)],
+                    wave=send(item(dialog, 614), win.BM_GETCHECK),
+                    stereo=send(item(dialog, 806), win.BM_GETCHECK),
+                    labels=labels, selected=send(combo, win.CB_GETCURSEL),
+                    item_data=[send(combo, win.CB_GETITEMDATA, i) for i in range(count)],
+                    settings_enabled=bool(gui.IsWindowEnabled(item(dialog, 724))))
+    if (settings["fields"] != [0, LAST, FPS, WIDTH, HEIGHT] or settings["wave"]
+            or settings["stereo"] or count < 1 or settings["selected"] != count - 1):
+        raise RuntimeError(f"unexpected AVI settings: {settings}")
+    # Repeat the baseline before exercising CBN_SELCHANGE and graph teardown.
+    if switch_codec:
+        codec = next((c for c in ("Microsoft Video 1", "MJPEG Compressor") if c in labels), None)
+        settings["switch"] = codec
+        if codec:
+            choose(combo, labels.index(codec))
+            settings["codec_settings_enabled"] = bool(gui.IsWindowEnabled(item(dialog, 724)))
+            choose(combo, count - 1)
+            if read(combo) != "AVI Raw" or gui.IsWindowEnabled(item(dialog, 724)):
+                raise RuntimeError("returning to AVI Raw did not reset codec settings")
+    gui.PostMessage(item(dialog, 1), win.BM_CLICK, 0, 0)
+    app.wait("finish recording", lambda: path.is_file()
+             and path.stat().st_size >= (LAST + 1) * WIDTH * HEIGHT * 4
+             and not app.window("RecWindow") and gui.IsWindowVisible(app.main)
+             and gui.IsWindowEnabled(app.main) and gui.IsWindowEnabled(item(app.main, 408)))
+    send(app.main, win.WM_NULL)
+    return settings
+
+
+def capture(exe, folder, mesh, shared, repeats, aa):
+    trace = {}
+    folder.mkdir()
+    with Application(exe) as app:
+        scene = folder / "scene.pmm"
+        edit_scene(app, mesh, scene, aa, trace)
+        if not shared.exists():
+            shutil.copyfile(scene, shared)
+        app.file(205, shared)
+        app.wait("reopen project", lambda: shared.name in gui.GetWindowText(app.main))
+        send(app.main, win.WM_NULL)
+        trace["reopened"] = snapshot(app)
+        for button, name in [(419, "next"), (418, "previous")]:
+            send(item(app.main, button), win.BM_CLICK)
+            trace[name] = snapshot(app)
+        for index in range(repeats):
+            print(f"{folder.name}: export {index + 1}/{repeats}", flush=True)
+            app.edit(FRAME, STILL)
+            trace[f"png_{index}"] = snapshot(app)
+            png = folder / f"{index}.png"
+            app.file(276, png)
+            app.wait("save PNG", lambda: png.is_file() and png.stat().st_size
+                     and not app.window("RecWindow") and gui.IsWindowEnabled(app.main))
+            trace[f"avi_{index}"] = export_video(app, folder / f"{index}.avi", index >= 2)
+            trace[f"restored_{index}"] = snapshot(app)
+    return trace
+
+
+def scene_valid(trace, aa):
+    still = trace["interpolated"]
+    scene = trace["saved"]
+    return (trace["registered"]["frame"] == LAST and trace["next"]["frame"] == STILL + 1
+            and still["frame"] == scene["current_frame"] == STILL
+            and still["fov"] == scene["camera_fov"] == 26 and float(still["camera"][4]) == 14
+            and still["options"] == options(aa)
+            and scene["render_size"] == [WIDTH, HEIGHT] and scene["physics_mode"] == 0
+            and scene["ground_shadow"] == scene["ground_grid"] == 0
+            and scene["self_shadow"]["enabled"] and scene["last_registered_frame"] == LAST
+            and scene["camera_keys"]["additional_records"] == 1
+            and scene["accessory_list"] == ["color.x"]
+            and trace["reopened"] == trace["previous"] == still
+            and all(state == still for key, state in trace.items()
+                    if key.startswith(("png_", "restored_"))))
+
+
+def analyze(root, repeats):
+    images, videos, streams, stills = [], [], [], []
+    for name in ["original", "port"]:
+        images.append([])
+        videos.append([])
+        for i in range(repeats):
+            png = load(root / name / f"{i}.png", require_alpha=True)
+            stream, frames = load_video(root / name / f"{i}.avi", WIDTH, HEIGHT, LAST + 1, FPS)
+            streams.append(stream)
+            images[-1].append(png)
+            videos[-1].append(frames)
+            stills.append(difference(png, frames[STILL]))
+    png = compare(*images)
+    avi = compare_frames(*videos)
+    project = project_difference(root / "original/scene.pmm", root / "port/scene.pmm")
+    checks = dict(project_equal=project is None, streams_equal=all(s == streams[0] for s in streams),
+                  motion=len({f.rgba for f in videos[0][0]}) == LAST + 1,
+                  transparency=len(set(images[0][0].rgba[3::4])) > 2,
+                  still_matches_video=not any(s["pixels"] for s in stills),
+                  png_equal=png["exact_equal"], avi_equal=avi["exact_equal"])
+    return dict(checks=checks, first_project_difference=project, png=png, avi=avi,
+                peak_errors=dict(png=peak_errors([png]), avi=peak_errors(avi["frames"])),
+                streams=streams, still_vs_frame=stills)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--original", type=Path, required=True)
+    parser.add_argument("--port", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--repeats", type=int, default=3,
+                        help="exports per app, with codec switching from the third export onward")
+    parser.add_argument("--no-aa", action="store_true")
+    args = parser.parse_args()
+    if args.repeats < 2:
+        parser.error("at least two exports per application required")
+    original, port = args.original.resolve(), args.port.resolve()
+    data = original.parent / "Data"
+    inputs = {"original": (original, data / "MMDxShow.dll"),
+              "port": (port, port.parent / "MMDxShow.dll")}
+    arch = machine(original)
+    if any(machine(p) != arch for pair in inputs.values() for p in pair):
+        parser.error("both applications and filters must have the same architecture")
+    if original.samefile(port) or not all(shutil.which(t) for t in ("ffmpeg", "ffprobe")):
+        parser.error("use distinct executables and install ffmpeg and ffprobe")
+    args.output.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix=f"{arch}-", dir=args.output)).resolve()
+    print(root, flush=True)
+    mesh, shared = root / "color.x", root / "shared.pmm"
+    mesh.write_text(MESH, encoding="ascii")
+    traces, hashes = {}, {}
+    with tempfile.TemporaryDirectory(dir=root) as temp:
+        for name, (binary, source) in inputs.items():
+            exe = prepare(binary, data, source, Path(temp) / name, (WIDTH, HEIGHT))
+            config = exe.parent / "Data" / "mmconfig.ini"
+            hashes[name] = dict(exe=sha256(binary.read_bytes()), filter=sha256(source.read_bytes()),
+                                config=sha256(config.read_bytes()))
+            traces[name] = capture(exe, root / name, mesh, shared, args.repeats, not args.no_aa)
+            (root / name / "trace.json").write_text(json.dumps(traces[name], indent=2), encoding="utf-8")
+    mismatch = first_difference(traces["original"], traces["port"])
+    report = analyze(root, args.repeats)
+    report["checks"].update(
+        gui_equal=mismatch is None,
+        same_config=hashes["original"]["config"] == hashes["port"]["config"],
+        scene_valid=all(scene_valid(trace, not args.no_aa) for trace in traces.values()))
+    report.update(architecture=arch, inputs=hashes, shared_pmm=sha256(shared.read_bytes()),
+                  mesh=sha256(mesh.read_bytes()), first_gui_difference=mismatch)
+    (root / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(dict(checks=report["checks"], peak_errors=report["peak_errors"],
+                          first_gui_difference=mismatch,
+                          first_avi_difference=report["avi"]["first_different_frame"])))
+    return 0 if all(report["checks"].values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

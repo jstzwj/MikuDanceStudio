@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 
 #include <cstdlib>
+#include <string>
 #include <utility>
 
 #include "../media/media_time.hpp"
@@ -316,25 +317,25 @@ int FillCodecCombo(DShowRecorder* rec, HWND combo, char english) {
     auto codecs = VideoCompressors(combo);
     ComPtr<IMoniker> codec;
     ULONG fetched;
-    // A codec without a readable FriendlyName still occupies a moniker index.
-    const auto add = [&](const wchar_t* name, int codecIndex) {
-        const auto item = SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));
-        if (item >= 0)
-            SendMessageW(combo, CB_SETITEMDATA, item, codecIndex);
-        return item;
-    };
-    int codecIndex = 0;
-    for (; codecs && codecs->Next(1, &codec, &fetched) == S_OK; ++codecIndex) {
+    while (codecs && codecs->Next(1, &codec, &fetched) == S_OK) {
         ComPtr<IPropertyBag> bag;
         if (FAILED(codec->BindToStorage(nullptr, nullptr, IID_PPV_ARGS(&bag))))
             continue;
         VARIANT name{};
         name.vt = VT_BSTR;
-        if (bag->Read(L"FriendlyName", &name, nullptr) == S_OK && name.vt == VT_BSTR && name.bstrVal)
-            add(name.bstrVal, codecIndex);
+        if (bag->Read(L"FriendlyName", &name, nullptr) == S_OK && name.vt == VT_BSTR && name.bstrVal) {
+            const int size = WideCharToMultiByte(CP_THREAD_ACP, 0, name.bstrVal, -1, nullptr, 0,
+                                                 nullptr, nullptr);
+            std::string label(size, '\0');
+            if (size && WideCharToMultiByte(CP_THREAD_ACP, 0, name.bstrVal, -1, label.data(), size,
+                                            nullptr, nullptr))
+                SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+        }
         VariantClear(&name);
     }
-    const auto index = add(english ? L"AVI Raw" : L"\u672a\u5727\u7e2e", -1);
+    const auto index = english
+        ? SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("AVI Raw"))
+        : SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u672a\u5727\u7e2e"));
     SendMessageA(combo, CB_SETCURSEL, index, 0);
     return static_cast<int>(index);
 }

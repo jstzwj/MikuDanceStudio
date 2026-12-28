@@ -504,11 +504,12 @@ void CheckGraph(const std::filesystem::path& directory, bool stopBeforeFrame) {
     const int raw = FillCodecCombo(&recorder, combo, 1);
     Check(raw >= 0 && raw == SendMessageW(combo, CB_GETCOUNT, 0, 0) - 1 &&
               raw == SendMessageW(combo, CB_GETCURSEL, 0, 0), "uncompressed video is last and selected");
-    const int rawIndex = static_cast<int>(SendMessageW(combo, CB_GETITEMDATA, raw, 0));
-    Check(rawIndex == -1, "raw output is independent of the installed codec count");
-    RebindCodecOnComboChange(&recorder, rawIndex, combo, 1);
-    Check(!recorder.compressor && !recorder.compressorDialogs && !IsWindowEnabled(combo),
-          "raw selection has no codec settings");
+    for (int row = 0; row <= raw; ++row)
+        Check(SendMessageW(combo, CB_GETITEMDATA, row, 0) == 0, "codec rows have no item data");
+    RebindCodecOnComboChange(&recorder, raw, combo, 1);
+    Check(recorder.selectedCodec == raw && !recorder.compressor && !recorder.compressorDialogs &&
+              !IsWindowEnabled(combo),
+          "the final row selects raw output without codec settings");
     DestroyWindow(combo);
 
     BITMAPINFOHEADER format{};
