@@ -1,4 +1,5 @@
 #include "scene_fixture.hpp"
+#include "BulletDynamics/ConstraintSolver/btSequentialImpulseConstraintSolver.h"
 
 #include <algorithm>
 #include <cmath>
@@ -117,6 +118,8 @@ void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
     app.AviStereoOutput() = stereo;
     app.AviStereoWidthMultiplier() = stereo ? 2 : 1;
     device.stereo = stereo;
+    const auto editFrame = app.CurrentFrame();
+    app.Physics()->solver->setRandSeed(57);
     if (stereo) {
         // Keep the test swap chain windowed while exercising the fullscreen recording entry.
         app.Hwnd() = nullptr;
@@ -132,11 +135,15 @@ void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
     Check(push && renderer.captureSurface && !renderer.multisampleAvailable, "recording start");
     Check(app.state.recordPlaybackStartPending && !app.FrameStepPlayback(),
           "the first preview precedes submission");
+    Check(app.Physics()->solver->getRandSeed() == 0 && app.CurrentFrame() == app.AviRecordStartFrame() &&
+              app.state.recordSavedFrame == editFrame, "prepare recording pose and reset solver");
     if (recording == RecordingCase::CancelBeforeFirstFrame) {
         SendMessageW(app.RecordingWindow(), WM_CLOSE, 0, 0);
+        BeginAviPlayback(app);
+        FinishAviRecord(&app);
         Check(!app.state.recordPlaybackStartPending && !app.FrameStepPlayback() &&
                   !app.PlaybackActive() && !app.RecordingWindow() && !recorder.framePush &&
-                  app.CurrentFrame() == app.state.recordSavedFrame,
+                  app.CurrentFrame() == editFrame,
               "closing the initial preview cancels the pending start");
         app.Recorder() = nullptr;
         app.RecordingCompletionFlag() = nullptr;
@@ -435,6 +442,7 @@ int RecordWithDevice() {
     Check(RegisterClassW(&wc) != 0, "register recording window");
 
     const auto probe = f.directory / L"probe.avi";
+    app.Physics()->solver->setRandSeed(23);
     wcscpy_s(app.AviOutputPath(), 256, probe.c_str());
     device.colorResults.push_back(S_FALSE);
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -442,7 +450,8 @@ int RecordWithDevice() {
         Check(renderer.multisampleAvailable && !renderer.captureSurface && device.binds == 0 &&
                   device.colorCreates == 1,
               "failed allocation selects the back-buffer path");
-        Check(!app.RecordingWindow(), "failed graph startup closes the recording window");
+        Check(!app.RecordingWindow() && app.Physics()->solver->getRandSeed() == 23,
+              "failed graph startup closes the recording window before resetting the solver");
     }
     renderer.multisampleAvailable = 0;
     StartAviRecordWindow(&app);

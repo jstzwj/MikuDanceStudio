@@ -10,7 +10,9 @@
 
 #include <cstdint>
 
+#include "BulletDynamics/ConstraintSolver/btSequentialImpulseConstraintSolver.h"
 #include "../render/capture.hpp"
+#include "../render/device_lifecycle.hpp"
 #include "mikudancestudio/dshow_recorder.hpp"
 #include "mikudancestudio/globals.hpp"
 #include "mikudancestudio/mmd_app.hpp"
@@ -68,17 +70,6 @@ void RestoreRecordingViewport(MMDApp& app) {
     app.RecordingWindow() = nullptr;
 }
 
-bool BindRecordingViewport(MMDApp& app) {
-    if (!capture::BindTarget(*app.Renderer())) {
-        TeardownDShowGraph(app.Recorder());
-        RestoreRecordingViewport(app);
-        RefreshMainWindowViewport(&app);
-        return false;
-    }
-    RefreshMainWindowViewport(&app);
-    return true;
-}
-
 bool StartRecordGraph(MMDApp& app, int width, int height) {
     BITMAPINFOHEADER format{};
     format.biSize = sizeof format;
@@ -97,17 +88,38 @@ bool StartRecordGraph(MMDApp& app, int width, int height) {
     const float seconds = static_cast<float>(static_cast<double>(frames) / g_FrameScale);
 #endif
     const auto* wave = app.AviIncludeWave() && !first ? app.WavePath() : nullptr;
-    if (app.Recorder() && BuildRecordingGraph(app.Recorder(), app.MainWindow(), app.EnglishUI(),
-                                             app.AviOutputPath(), format, app.AviRecordFps(),
-                                             wave, seconds))
-        return true;
-
-    RestoreRecordingViewport(app);
-    RefreshMainWindowViewport(&app);
-    return false;
+    return BuildRecordingGraph(app.Recorder(), app.MainWindow(), app.EnglishUI(),
+                               app.AviOutputPath(), format, app.AviRecordFps(), wave, seconds);
 }
 
 void PrepareAviPlayback(MMDApp& app) {
+    const bool stereo = app.AviStereoOutput() != 0;
+    const auto width = app.RenderWidth() * (stereo ? app.AviStereoWidthMultiplier() : 1);
+    const bool bound = capture::BindTarget(*app.Renderer());
+    if (bound) {
+        RefreshMainWindowViewport(&app);
+        if (!stereo)
+            InvalidateRect(app.MainWindow(), &app.ViewportRect(), FALSE);
+    } else {
+        TeardownDShowGraph(app.Recorder());
+    }
+    if (!bound || !StartRecordGraph(app, width, app.RenderHeight())) {
+        RestoreRecordingViewport(app);
+        RefreshMainWindowViewport(&app);
+        return;
+    }
+
+    if (stereo)
+        ProbeWritable(app.AviOutputPath());
+    if (app.state.pictureBackgroundEnabled)
+        PicBgOverlayRefresh(&app);
+    if (!stereo) {
+        EnableWindow(GetDlgItem(app.MainWindow(), panel::kPlayButton), FALSE);
+        ShowWindow(app.MainWindow(), SW_HIDE);
+        if (app.FloatingWindow())
+            ShowWindow(app.FloatingWindow(), SW_HIDE);
+    }
+
     app.state.recordSavedFrame = app.CurrentFrame();
     if (app.CurrentFrame() != app.AviRecordStartFrame()) {
         app.CurrentFrame() = app.AviRecordStartFrame();
@@ -116,6 +128,8 @@ void PrepareAviPlayback(MMDApp& app) {
     }
     app.state.recordPlaybackStartPending = 1;
     timeBeginPeriod(1);
+    if (auto* scene = app.Physics(); scene && scene->solver)
+        scene->solver->reset();
 }
 
 } // namespace
@@ -143,12 +157,8 @@ void FinishAviRecord(MMDApp* app) {
     RefreshMainWindowViewport(app);
     RefreshAfterFrameApply(app);
     PostViewRefresh(app);
-    for (auto** slot : {&app->CaptureRenderTarget(), &app->CaptureSystemSurface()}) {
-        if (*slot) {
-            (*slot)->Release();
-            *slot = nullptr;
-        }
-    }
+    ReleaseResource(app->CaptureRenderTarget());
+    ReleaseResource(app->CaptureSystemSurface());
     app->ReleaseCaptureReadbackPixels();
     ShowWindow(app->MainWindow(), SW_SHOW);
     if (app->FloatingWindow())
@@ -195,19 +205,6 @@ void StartAviRecordWindow(MMDApp* app) {
     ShowWindow(recWnd, SW_SHOW);
     UpdateWindow(recWnd);
 
-    if (!BindRecordingViewport(s))
-        return;
-    InvalidateRect(s.MainWindow(), &s.ViewportRect(), FALSE);
-
-    if (!StartRecordGraph(s, s.RenderWidth(), s.RenderHeight()))
-        return;
-    if (s.state.pictureBackgroundEnabled)
-        PicBgOverlayRefresh(app);
-    HWND main = s.MainWindow();
-    EnableWindow(GetDlgItem(main, panel::kPlayButton), FALSE);
-    ShowWindow(main, SW_HIDE);
-    if (s.FloatingWindow())
-        ShowWindow(s.FloatingWindow(), SW_HIDE);
     PrepareAviPlayback(s);
 }
 
@@ -240,16 +237,6 @@ void StartAviRecordFullscreen(MMDApp* app) {
     }
     s.RecordingWindow() = main;
 
-    if (!BindRecordingViewport(s))
-        return;
-
-    const auto scaledW = w * s.AviStereoWidthMultiplier();
-    if (!StartRecordGraph(s, scaledW, h))
-        return;
-
-    ProbeWritable(s.AviOutputPath());
-    if (s.state.pictureBackgroundEnabled)
-        PicBgOverlayRefresh(app);
     PrepareAviPlayback(s);
 }
 

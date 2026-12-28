@@ -295,8 +295,7 @@ void FrameDriver(MMDApp* app) {
 #endif
     }
 
-    if (s.state.recordPlaybackStartPending)
-        BeginAviPlayback(s);
+    BeginAviPlayback(s);
 }
 
 } // namespace mikudancestudio

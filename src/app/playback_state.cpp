@@ -179,6 +179,8 @@ int ReadPlaybackFrame(HWND window, int control) {
 
 // The first Present displays the starting pose. Submission begins on the next frame.
 void BeginAviPlayback(MMDApp& app) {
+    if (!app.state.recordPlaybackStartPending)
+        return;
     app.state.recordPlaybackStartPending = 0;
     app.CurrentFrame() = app.state.recordSavedFrame;
     app.FrameStepPlayback() = 1;
