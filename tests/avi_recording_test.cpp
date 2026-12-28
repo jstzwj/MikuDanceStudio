@@ -18,7 +18,12 @@ struct RecordingDevice : SnapshotDeviceFixture {
     int frame = 0;
     bool stereo = false;
     bool failRight = false;
+    bool failReadback = false;
     bool loseDevice = false;
+    HRESULT STDMETHODCALLTYPE GetRenderTargetData(IDirect3DSurface9* target,
+                                                  IDirect3DSurface9* copy) override {
+        return failReadback ? D3DERR_INVALIDCALL : real->GetRenderTargetData(target, copy);
+    }
     HRESULT STDMETHODCALLTYPE Present(const RECT* from, const RECT* to, HWND window,
                                       const RGNDATA* dirty) override {
         if (loseDevice)
@@ -56,6 +61,9 @@ struct RecordingDevice : SnapshotDeviceFixture {
                 const LONG x = eye * screenWidth;
                 const RECT patch{x, 0, x + eyeWidth, frameHeight};
                 Check(real->ColorFill(dst, &patch, colors[frame][eye]) == D3D_OK, "eye image");
+                const RECT bottom{x, frameHeight - 1, x + eyeWidth, frameHeight};
+                Check(real->ColorFill(dst, &bottom, colors[1 - frame][eye]) == D3D_OK,
+                      "eye bottom row");
             }
             return D3D_OK;
         }
@@ -85,10 +93,12 @@ void CheckAvi(const std::filesystem::path& path, bool stereo) {
                             nullptr) == 0 &&
                   bytes == LONG(pixels.size() * 4),
               "read uncompressed frame");
-        for (LONG y = 0; y < frameHeight; ++y)
+        for (LONG y = 0; y < frameHeight; ++y) {
+            const auto& row = colors[y == 0 ? 1 - frame : frame];
             for (LONG x = 0; x < width; ++x)
-                Check(((pixels[y * width + x] ^ colors[frame][x / eyeWidth]) & 0xFFFFFF) == 0,
+                Check(((pixels[y * width + x] ^ row[x / eyeWidth]) & 0xFFFFFF) == 0,
                       "recorded RGB");
+        }
     }
     AVIStreamRelease(stream);
 }
@@ -170,6 +180,9 @@ void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
                       device.StretchRect(renderer.captureSurface, nullptr, back, nullptr,
                                          D3DTEXF_NONE) == D3D_OK,
                   "ordinary image from bound recording target");
+            const RECT bottom{0, frameHeight - 1, eyeWidth, frameHeight};
+            Check(device.ColorFill(back, &bottom, colors[1 - frame][0]) == D3D_OK,
+                  "ordinary bottom row");
             back->Release();
         }
         Check(RecordingReadbackPass(&app), "submit recording frame");
@@ -413,6 +426,15 @@ void CheckRecordingIntervals(Fixture& f, RecordingDevice& device) {
     app.AviRecordFps() = 30;
     app.AviIncludeWave() = 0;
 
+    StartAviRecordWindow(&app);
+    BeginAviPlayback(app);
+    device.failReadback = true;
+    Check(recorder.graph && !RecordingReadbackPass(&app) && !recorder.graph &&
+              !app.FrameStepPlayback() && !app.CaptureReadbackPixels() &&
+              !app.CaptureSystemSurface() && !app.CaptureRenderTarget(),
+          "readback failure releases the graph and surfaces before the next recording");
+    device.failReadback = false;
+
     app.Hwnd() = nullptr;
     app.AviStereoOutput() = 1;
     app.AviStereoWidthMultiplier() = 2;
@@ -528,8 +550,9 @@ void CheckGraph(const std::filesystem::path& directory) {
     start();
     app->FrameStepPlayback() = 1;
     std::vector<DWORD> pixels(eyeWidth * frameHeight);
-    for (const auto& frame : colors) {
-        std::fill(pixels.begin(), pixels.end(), frame[0]);
+    for (int frame = 0; frame < 2; ++frame) {
+        std::fill_n(pixels.begin(), eyeWidth, colors[1 - frame][0]);
+        std::fill(pixels.begin() + eyeWidth, pixels.end(), colors[frame][0]);
         Check(recorder.framePush->StartStreaming(reinterpret_cast<DWORD_PTR>(pixels.data())) == S_OK &&
                   WaitForRecordedFrame(*app) && ready, "pin acknowledges the submitted buffer");
     }
