@@ -3,10 +3,13 @@
 #include "original_commands.hpp"
 #include "animated_scene_fixture.hpp"
 #include "mikudancestudio/menu_commands.h"
+#include "../src/render/device_lifecycle.hpp"
+#include "recording_context.hpp"
 
 namespace {
 constexpr bool x64 = sizeof(void*) == 8;
 constexpr int kAccessory = 3;
+constexpr UINT kRecordingSize = 64;
 
 void PrepareProject(Fixture& f) {
     complexScene = true;
@@ -48,10 +51,14 @@ struct Reference {
         image.Function<Scene>(x64 ? 0x667E0 : 0x32FA0)(&app.state);
     }
 
+    void Initialize() {
+        image.Function<Scene>(x64 ? 0x69210 : 0x33A40)(&app.state);
+    }
+
     void Loop(float seconds) {
         app.PlaybackStartSeconds() = app.PlaybackCursorSeconds() = seconds;
         app.PlaybackPhysicsMode() = app.SavedPlaybackPhysicsMode();
-        image.Function<Scene>(x64 ? 0x69210 : 0x33A40)(&app.state);
+        Initialize();
         app.PlaybackClockAnchorLow() = app.TimeNowLow();
         app.PlaybackClockAnchorHigh() = app.TimeNowHigh();
         Advance(seconds);
@@ -582,7 +589,110 @@ void CheckPlayback(Fixture& port, Fixture& original, Reference& reference, Evalu
           "stop follows the elapsed time beyond the last key");
 }
 
-int Run(OriginalPhysicsModule& image, bool numericOnly) {
+void CheckEncoderAbort(Fixture& port, RenderTarget* target) {
+    auto& app = *port.app;
+    auto& recorder = *app.Recorder();
+    const int editFrame = app.CurrentFrame();
+    if (target)
+        Hr(port.device->SetRenderTarget(0, target->previous.p), "bind project swap chain");
+    StartAviRecordWindow(&app);
+    Check(app.RecordingWindow() && recorder.framePush && app.CurrentFrame() == 0,
+          "preview loaded project at first output frame");
+    if (target) {
+        FrameDriver(&app);
+        FrameDriver(&app);
+        Check(app.FrameStepPlayback() && app.state.recordedFrameCount == 1 && WaitForRecordedFrame(app),
+              "the preview precedes the first encoded frame");
+    } else {
+        BeginAviPlayback(app);
+    }
+    {
+        Com<IMediaEventSink> sink;
+        Hr(recorder.graph->QueryInterface(IID_PPV_ARGS(&sink.p)), "project graph event sink");
+        Hr(sink.p->Notify(EC_ERRORABORT, E_FAIL, 0), "simulate an encoder abort");
+    }
+    if (target)
+        FrameDriver(&app);
+    else
+        Check(!WaitForRecordedFrame(app), "encoder failure before the first frame");
+    Check(!app.RecordingWindow() && !recorder.graph && app.CurrentFrame() == editFrame &&
+              !app.CaptureReadbackPixels() && !app.CaptureSystemSurface() && !app.CaptureRenderTarget(),
+          "encoder failure releases the graph and restores the project");
+
+    if (target)
+        Hr(port.device->SetRenderTarget(0, target->color.p), "bind comparison target");
+}
+
+template <class Evaluate>
+void CheckRecording(Fixture& port, RenderTarget* target, Reference& reference, Evaluate evaluate) {
+    RegisterRecordingWindow();
+    auto& app = *port.app;
+    auto& native = reference.app;
+    for (auto* scene : {&app, &native}) {
+        scene->RenderWidth() = scene->RenderHeight() = kRecordingSize;
+        auto& renderer = *scene->Renderer();
+        renderer.screenWidth = renderer.screenHeight = kRecordingSize;
+        renderer.aspectRatio = 1.0f;
+        renderer.backbufferFormat = D3DFMT_A8R8G8B8;
+        renderer.multisampleAvailable = 1;
+    }
+    DShowRecorder recorder{};
+    BYTE ready = 1;
+    app.Recorder() = &recorder;
+    app.RecordingCompletionFlag() = &ready;
+    const auto path = port.directory / L"playback.avi";
+    wcscpy_s(app.AviOutputPath(), 256, path.c_str());
+    app.AviRecordFps() = 30;
+    app.AviRecordStartFrame() = 0;
+    app.AviRecordEndFrame() = 48;
+    app.AviIncludeWave() = 0;
+    app.state.moveToPlaybackCursorOnStop = 0;
+    const int editFrame = app.CurrentFrame();
+    CheckEncoderAbort(port, target);
+    StartAviRecordWindow(&app);
+    Check(app.RecordingWindow() && recorder.framePush, "start project recording");
+    reference.Seek(0);
+    BeginAviPlayback(app);
+    native.CurrentFrame() = editFrame;
+    native.FrameStepPlayback() = native.PlaybackActive() = 1;
+    native.PlaybackStartSeconds() = native.PlaybackCursorSeconds() = 0;
+    native.PlaybackEndSeconds() = 48.0f / 30;
+    reference.Initialize();
+
+    std::vector<std::vector<DWORD>> frames;
+    for (int frame = 0; frame <= 48; ++frame) {
+        const float seconds = static_cast<float>(frame) / 30;
+        if (frame)
+            reference.Advance(seconds);
+        Check(app.FrameStepPlayback() && app.PlaybackCursorSeconds() == seconds,
+              "project recording cursor");
+        auto pixels = evaluate();
+        if (target) {
+            frames.push_back(std::move(pixels));
+            Hr(port.device->StretchRect(target->color.p, nullptr, target->previous.p, nullptr,
+                                        D3DTEXF_NONE), "copy rendered image to swap chain");
+            Check(RecordingReadbackPass(&app), "submit project frame");
+        }
+        PlaybackCatchup(&app, 0);
+    }
+    Check(!app.PlaybackActive() && !app.FrameStepPlayback() && !app.RecordingWindow() &&
+              !recorder.graph && !recorder.framePush && !app.CaptureReadbackPixels() &&
+              !app.CaptureRenderTarget() && !app.CaptureSystemSurface() && ready &&
+              app.CurrentFrame() == editFrame &&
+              IsWindowEnabled(GetDlgItem(port.window, panel::kPlayButton)),
+          "project recording restores editor and releases capture resources");
+    app.Recorder() = nullptr;
+    app.RecordingCompletionFlag() = nullptr;
+    ReleaseDeviceSurfaces(app);
+    if (target) {
+        CheckRecordedVideo(path, kRecordingSize, kRecordingSize, 49, [&](LONG frame, LONG x, LONG y) {
+            return frames[frame][y * kRecordingSize + x];
+        });
+        std::puts("49 AVI frames matched the original scene render in RGB");
+    }
+}
+
+int Run(OriginalPhysicsModule& image, bool numericOnly, bool recording) {
     InitCommonControls();
     Fixture port(numericOnly);
     Fixture native(numericOnly);
@@ -631,8 +741,9 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
     reference.LoadLight();
     std::unique_ptr<RenderTarget> portTarget, nativeTarget;
     if (!numericOnly) {
-        portTarget = std::make_unique<RenderTarget>(port.device, 256);
-        nativeTarget = std::make_unique<RenderTarget>(native.device, 256);
+        const UINT size = recording ? kRecordingSize : 256;
+        portTarget = std::make_unique<RenderTarget>(port.device, size);
+        nativeTarget = std::make_unique<RenderTarget>(native.device, size);
     }
     std::vector<std::uint64_t> images;
     int samples = 0;
@@ -642,7 +753,6 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
         for (int slot : {0, 7}) {
             auto& model = *app.ModelSlot(slot);
             auto& originalModel = *expected.ModelSlot(slot);
-            SameRenderModel(model, originalModel);
             for (unsigned i = 0; i < model.morphCount; ++i)
                 Near(model.morphs[i].value, originalModel.morphs[i].value, "morph weight");
         }
@@ -663,6 +773,8 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
         for (int slot : {0, 7}) {
             const auto& model = *app.ModelSlot(slot);
             const auto& originalModel = *expected.ModelSlot(slot);
+            // Skinning rebuilds the working positions and UVs from the current morph weights.
+            SameRenderModel(model, originalModel);
             Check(Buffer(model.vertexBuffer) == Buffer(originalModel.vertexBuffer),
                   "skinned vertices");
             Check(Buffer(model.vertexBuffer2) == Buffer(originalModel.vertexBuffer2),
@@ -670,13 +782,14 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
         }
         ++samples;
         if (numericOnly)
-            return;
+            return original;
         const Difference difference(pixels, original);
         if (difference.pixels)
             std::fprintf(stderr, "sample %zu, different pixels %u, max %u\n", images.size(),
                          difference.pixels, difference.maximum);
         Check(!difference.pixels, "rendered PMX, PMD and accessory image");
         images.push_back(Digest(pixels));
+        return original;
     };
     const auto evaluate = [&] {
         CompareTracks(app, expected);
@@ -692,23 +805,29 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
                   app.ModelSlot(0)->ikChains[0].enabled ==
                       expected.ModelSlot(0)->ikChains[0].enabled,
               "external parent interval and IK switch");
-        compareFrame();
+        return compareFrame();
     };
-    // The frame driver first draws the pending edits, then updates model poses.
-    compareFrame();
-    evaluate();
-    for (int frame : {0, 12, 24, 48, 36, 23, 11, 0}) {
-        app.CurrentFrame() = frame;
-        RefreshAfterFrameApply(&app);
-        reference.Seek(frame);
+    if (recording) {
+        CheckRecording(port, portTarget.get(), reference, evaluate);
+        Check(samples == 49 && accessoryDraws == 25,
+              "complete project recording with an animated accessory");
+    } else {
+        // The frame driver first draws the pending edits, then updates model poses.
+        compareFrame();
         evaluate();
-    }
+        for (int frame : {0, 12, 24, 48, 36, 23, 11, 0}) {
+            app.CurrentFrame() = frame;
+            RefreshAfterFrameApply(&app);
+            reference.Seek(frame);
+            evaluate();
+        }
 
-    CheckPlayback(port, native, reference, evaluate);
-    Check(samples == 215, "load, seeks, playback, loop, stop, reload and replay");
-    Check(accessoryDraws == 104, "accessory visibility across playback and reload");
-    CheckCameraTracking(port, native, image);
-    CheckCameraCommands(port, native, reference);
+        CheckPlayback(port, native, reference, evaluate);
+        Check(samples == 215, "load, seeks, playback, loop, stop, reload and replay");
+        Check(accessoryDraws == 104, "accessory visibility across playback and reload");
+        CheckCameraTracking(port, native, image);
+        CheckCameraCommands(port, native, reference);
+    }
     Check(!dialogs, "no unexpected project dialogs");
     std::printf("%d pose and skinning comparisons, %d accessory draws\n", samples, accessoryDraws);
     if (numericOnly)
@@ -723,17 +842,22 @@ int Run(OriginalPhysicsModule& image, bool numericOnly) {
 
 int wmain(int argc, wchar_t** argv) {
     try {
-        const bool numericOnly = argc == 4 && !std::wcscmp(argv[3], L"--numeric");
-        Check((argc == 3 || numericOnly) && !std::wcscmp(argv[1], L"--original"),
-              "expected --original executable [--numeric]");
+        const bool numericOnly = argc > 3 && !std::wcscmp(argv[argc - 1], L"--numeric");
+        const int count = argc - (numericOnly ? 1 : 0);
+        const bool recording = count == 6 && !std::wcscmp(argv[3], L"--avi");
+        Check((count == 3 || recording) && !std::wcscmp(argv[1], L"--original"),
+              "expected --original executable [--avi application filter] [--numeric]");
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         omp_set_dynamic(0);
         omp_set_num_threads(1);
         OriginalPhysicsModule binary(argv[2]);
+        RecordingContext context;
+        if (recording)
+            context.Activate(argv[4], argv[5]);
         const auto hook =
             SetWindowsHookExW(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
-        const int result = Run(binary, numericOnly);
+        const int result = Run(binary, numericOnly, recording);
         UnhookWindowsHookEx(hook);
         return result;
     } catch (const std::exception& e) {

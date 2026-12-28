@@ -690,7 +690,8 @@ if(BUILD_TESTING)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)
     add_test(NAME avi_graph COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --graph)
-    set_tests_properties(avi_graph PROPERTIES TIMEOUT 30)
+    add_test(NAME avi_graph_stop COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --stop)
+    set_tests_properties(avi_graph avi_graph_stop PROPERTIES TIMEOUT 30)
     add_test(NAME avi_recording COMMAND avi_recording_test $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow>)
     set_tests_properties(avi_recording PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
     if(MDS_ORIGINAL_MMD_EXE)
@@ -698,6 +699,9 @@ if(BUILD_TESTING)
         set(original_filter "${original_mmd_dir}/Data/MMDxShow.dll")
         if(EXISTS "${original_filter}")
             add_test(NAME mmdxshow_protocol_native COMMAND mmdxshow_protocol_test "${original_filter}")
+            add_test(NAME avi_graph_native COMMAND avi_recording_test
+                     $<TARGET_FILE:MikuDanceStudio> "${original_filter}" --graph)
+            set_tests_properties(avi_graph_native PROPERTIES TIMEOUT 30)
             add_test(NAME avi_original_filter COMMAND avi_recording_test
                      $<TARGET_FILE:MikuDanceStudio> "${original_filter}")
             set_tests_properties(avi_original_filter PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
@@ -769,6 +773,7 @@ if(BUILD_TESTING)
         set_tests_properties(project_roundtrip_native PROPERTIES TIMEOUT 120)
 
         add_executable(project_playback_test tests/project_playback_test.cpp)
+        add_dependencies(project_playback_test MikuDanceStudio MMDxShow)
         target_link_libraries(project_playback_test PRIVATE mikudancestudio_core MMEffect dsound bcrypt)
         target_compile_definitions(project_playback_test PRIVATE MDS_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
         if(CMAKE_SIZEOF_VOID_P EQUAL 4)
@@ -779,6 +784,19 @@ if(BUILD_TESTING)
         add_test(NAME project_playback_native COMMAND ${original_mmd_launcher}
                  $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE})
         set_tests_properties(project_playback_numeric project_playback_native PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        add_test(NAME project_recording_native COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                 --avi $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow>)
+        add_test(NAME project_recording_numeric COMMAND ${original_mmd_launcher}
+                 $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                 --avi $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --numeric)
+        set_tests_properties(project_recording_native project_recording_numeric PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        if(EXISTS "${original_filter}")
+            add_test(NAME project_recording_original_filter COMMAND ${original_mmd_launcher}
+                     $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                     --avi $<TARGET_FILE:MikuDanceStudio> "${original_filter}")
+            set_tests_properties(project_recording_original_filter PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endif()
     endif()
     add_executable(scene_reset_test tests/scene_reset_test.cpp)
     target_link_libraries(scene_reset_test PRIVATE mikudancestudio_core MMEffect dsound)

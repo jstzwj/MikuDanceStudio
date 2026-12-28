@@ -116,6 +116,14 @@ python scripts/compare_model_projects.py --x64 out/build-x64 --x86 out/build-x86
 
 ## 最近验证
 
+2026-12-14，AVI 录制在 x64 和 x86 上分别与同架构 MMD 9.32、MMHack 和 MMEffect 0.37 对照。录制预览成功后重置 Bullet 求解器，首帧提交前取消可恢复编辑帧。录制时间测试覆盖 24、29.97、60、120 fps，并保留 x86 的 x87 中间精度。
+
+- `project_recording_native` 和 `project_recording_original_filter` 从同一份 PMM 重载 PMX、PMD 和 X 附件。测试在首帧后注入编码器错误，检查资源释放和编辑状态，再分别使用项目与原版 MMDxShow 滤镜录制第 0 至 48 帧。每次录制得到 49 帧 64 × 64 的未压缩 AVI，含 38 幅不同画面和 25 次附件绘制。逐帧解码后，所有 RGB 像素均与同架构原版的相机、姿态、蒙皮和材质绘制函数生成的参考画面一致。两路共用测试场景和 D3D9 绘制环境，未驱动原版 GUI 导出。
+- `avi_recording` 和 `avi_original_filter` 核对背景视频取帧、48 kHz 单声道 WAV 的 3,200 个 PCM 样本、图像行序、左右眼排列与取消路径。双眼输入由测试设备模拟。首帧前未通知流结束就直接调用 `IMediaControl::Stop` 时，两架构的原版滤镜均出现阻塞，`avi_graph_stop` 单独验证项目滤镜在该情形下能退出。
+- `scripts/compare_mme_render.py` 对照原版 MMEffect DLL 与内置引擎，两个架构各 252 项输出一致，包含录制游标固定、推进以及返回编辑后的颜色、阴影、光源矩阵和绘制记录。原版 MMHack 的编辑模式、帧时间和回读回调顺序由 `native_mmh_host_pmd`、`native_mmh_host_pmx` 分别验证。
+
+接入 D3D9 HAL 后，内置 MMEffect 的 Release 全量验收结果为 x64 **161/161**、x86 **157/157**，无跳过或设备回退。x86 的 `messages_native` 在并发测试时超过 90 秒，单独复跑用时 20.14 秒，原超时限制保持不变。关闭内置 MMEffect 的两个架构也完成了 Release 构建。仍保留一个已知兼容差异，原版 MMHack 0.37 x86 读取附件绑定时偏移了 4 字节，项目按 MMD 的实际字段读取。
+
 2026-12-14，全局轨道播放与重载的数值对照通过 x64、x86 Release 验证。停止后保存的 PMM 均为 4,592 字节，按现有比较器忽略定长字符串末尾的填充后，两个架构的文件分别与同架构原版一致。跨架构解析字段只在两个模型和一个附件的临时路径上有差异。关闭内置 MMEffect 的两个架构也已完成 Release 构建。
 
 恢复 D3D9 HAL 后，在提交 `0ace6d7` 上重跑内置 MMEffect 的 Release 全量测试。x64 通过 154/154，x86 通过 150/150，均无跳过。两个架构的 `project_playback_native` 各对照了 215 帧 256 × 256 的渲染结果，包含 150 幅不同画面和 104 次附件绘制。每帧与同架构 MMD 9.32 的差异像素均为零，覆盖循环、手动停止、PMM 交叉重载、再次播放和自动停止。

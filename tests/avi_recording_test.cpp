@@ -1,10 +1,9 @@
-#include "scene_fixture.hpp"
+#include "recording_context.hpp"
+#include "../src/render/device_lifecycle.hpp"
 #include "BulletDynamics/ConstraintSolver/btSequentialImpulseConstraintSolver.h"
 
 #include <algorithm>
 #include <cmath>
-#include <dshow.h>
-#include <vfw.h>
 
 namespace {
 
@@ -76,31 +75,11 @@ struct RecordingDevice : SnapshotDeviceFixture {
 };
 
 void CheckAvi(const std::filesystem::path& path, bool stereo) {
-    PAVISTREAM stream = nullptr;
-    Check(AVIStreamOpenFromFileW(&stream, path.c_str(), streamtypeVIDEO, 0, OF_READ, nullptr) == 0,
-          "open recorded video");
-    BITMAPINFOHEADER header{};
-    LONG size = sizeof header;
     const LONG width = eyeWidth * (stereo ? 2 : 1);
-    Check(AVIStreamReadFormat(stream, 0, &header, &size) == 0 && header.biWidth == width &&
-              header.biHeight == frameHeight && header.biCompression == BI_RGB &&
-              header.biBitCount == 32 && AVIStreamLength(stream) == 2,
-          "recorded video dimensions, format and frame count");
-    std::vector<DWORD> pixels(width * frameHeight);
-    for (LONG frame = 0; frame < 2; ++frame) {
-        LONG bytes = 0;
-        Check(AVIStreamRead(stream, frame, 1, pixels.data(), LONG(pixels.size() * 4), &bytes,
-                            nullptr) == 0 &&
-                  bytes == LONG(pixels.size() * 4),
-              "read uncompressed frame");
-        for (LONG y = 0; y < frameHeight; ++y) {
-            const auto& row = colors[y == 0 ? 1 - frame : frame];
-            for (LONG x = 0; x < width; ++x)
-                Check(((pixels[y * width + x] ^ row[x / eyeWidth]) & 0xFFFFFF) == 0,
-                      "recorded RGB");
-        }
-    }
-    AVIStreamRelease(stream);
+    CheckRecordedVideo(path, width, frameHeight, 2, [](LONG frame, LONG x, LONG y) {
+        const auto& row = colors[y == frameHeight - 1 ? 1 - frame : frame];
+        return row[x / eyeWidth];
+    });
 }
 
 enum class RecordingCase { Windowed, CancelBeforeFirstFrame, CancelWindowed, CancelDuringDrain, Stereo };
@@ -475,11 +454,7 @@ int RecordWithDevice() {
     app.AviRecordStartFrame() = 0;
     app.AviRecordEndFrame() = 1;
     app.AviIncludeWave() = 0;
-    WNDCLASSW wc{};
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpfnWndProc = RecWndProc;
-    wc.lpszClassName = L"RecWindow";
-    Check(RegisterClassW(&wc) != 0, "register recording window");
+    RegisterRecordingWindow();
 
     const auto probe = f.directory / L"probe.avi";
     app.Physics()->solver->setRandSeed(23);
@@ -512,9 +487,11 @@ int RecordWithDevice() {
     CheckRecordingIntervals(f, device);
     Record(f, device, RecordingCase::Stereo);
     renderer.device = f.device;
+    ReleaseDeviceSurfaces(app);
     return dialogs ? 1 : 0;
 }
-void CheckGraph(const std::filesystem::path& directory) {
+
+void CheckGraph(const std::filesystem::path& directory, bool stopBeforeFrame) {
     auto app = std::make_unique<MMDApp>();
     app->state = {};
     DShowRecorder recorder{};
@@ -548,6 +525,14 @@ void CheckGraph(const std::filesystem::path& directory) {
     };
 
     start();
+    if (stopBeforeFrame) {
+        // Direct Stop without end-of-stream is a robustness check for our push source.
+        Check(recorder.mediaControl && SUCCEEDED(recorder.mediaControl->Stop()),
+              "graph stops while its source is waiting for the first frame");
+        TeardownDShowGraph(&recorder);
+        Check(!recorder.graph, "stopped graph needs no completion event");
+        return;
+    }
     app->FrameStepPlayback() = 1;
     std::vector<DWORD> pixels(eyeWidth * frameHeight);
     for (int frame = 0; frame < 2; ++frame) {
@@ -561,12 +546,6 @@ void CheckGraph(const std::filesystem::path& directory) {
     CheckAvi(file, false);
 
     start();
-    Check(recorder.mediaControl && SUCCEEDED(recorder.mediaControl->Stop()),
-          "graph stops while its source is waiting for the first frame");
-    TeardownDShowGraph(&recorder);
-    Check(!recorder.graph, "stopped graph needs no completion event");
-
-    start();
     IMediaEventSink* sink = nullptr;
     Check(recorder.graph->QueryInterface(IID_PPV_ARGS(&sink)) == S_OK, "recording event sink");
     Check(SUCCEEDED(sink->Notify(EC_ERRORABORT, E_FAIL, 0)), "inject encoder failure");
@@ -577,41 +556,15 @@ void CheckGraph(const std::filesystem::path& directory) {
     Check(!recorder.graph && !recorder.framePush, "error teardown does not wait for a second event");
 }
 
-int Run(const wchar_t* appExe, const wchar_t* filter, bool graphOnly) {
-    wchar_t temp[MAX_PATH], unique[MAX_PATH];
-    Check(GetTempPathW(MAX_PATH, temp) && GetTempFileNameW(temp, L"mds", 0, unique),
-          "temporary manifest directory");
-    DeleteFileW(unique);
-    const std::filesystem::path directory = unique;
-    std::filesystem::create_directory(directory);
-    const auto exe = directory / L"MikuDanceStudio.exe";
-    std::filesystem::copy_file(appExe, exe);
-    std::filesystem::create_directory(directory / L"Data");
-    std::filesystem::copy_file(filter, directory / L"Data/MMDxShow.dll");
-    ACTCTXW context{};
-    context.cbSize = sizeof context;
-    context.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
-    context.lpSource = exe.c_str();
-    context.lpResourceName = MAKEINTRESOURCEW(1);
-    HANDLE handle = CreateActCtxW(&context);
-    ULONG_PTR cookie = 0;
-    Check(handle != INVALID_HANDLE_VALUE && ActivateActCtx(handle, &cookie), "app COM manifest");
-    Check(SUCCEEDED(CoInitialize(nullptr)), "COM initialization");
-    AVIFileInit();
-    int result = 0;
-    if (graphOnly) {
-        CheckGraph(directory);
-        result = dialogs ? 1 : 0;
-    } else {
-        result = RecordWithDevice();
-    }
-    AVIFileExit();
-    CoUninitialize();
-    DeactivateActCtx(0, cookie);
-    ReleaseActCtx(handle);
-    std::error_code ignored;
-    std::filesystem::remove_all(directory, ignored);
-    return result;
+int Run(const wchar_t* appExe, const wchar_t* filter, const wchar_t* mode) {
+    RecordingContext context;
+    context.Activate(appExe, filter);
+    if (!mode)
+        return RecordWithDevice();
+    const bool stopBeforeFrame = std::wcscmp(mode, L"--stop") == 0;
+    Check(stopBeforeFrame || std::wcscmp(mode, L"--graph") == 0, "unknown recording test");
+    CheckGraph(context.directory, stopBeforeFrame);
+    return dialogs ? 1 : 0;
 }
 } // namespace
 
@@ -621,7 +574,7 @@ int wmain(int argc, wchar_t** argv) {
     SetWindowsHookExW(WH_CBT, AnswerRecordingDialog, nullptr, GetCurrentThreadId());
     try {
         CheckShutdownWithRecordingBuffer();
-        return Run(argv[1], argv[2], argc == 4 && std::wcscmp(argv[3], L"--graph") == 0);
+        return Run(argv[1], argv[2], argc == 4 ? argv[3] : nullptr);
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         return 1;
