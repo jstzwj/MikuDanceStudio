@@ -260,12 +260,12 @@ void RecordWithWave(Fixture& f, RecordingDevice& device) {
               format.wFormatTag == WAVE_FORMAT_PCM && format.nChannels == 1 &&
               format.nSamplesPerSec == sampleRate && format.wBitsPerSample == 8,
           "recorded audio retains the WAV format");
-    std::uint8_t samples[32]{};
+    std::uint8_t samples[sampleCount]{};
     LONG bytes = 0;
     Check(AVIStreamRead(stream, 0, sizeof samples, samples, sizeof samples, &bytes, nullptr) == 0 &&
               bytes == sizeof samples, "read recorded PCM samples");
     for (unsigned i = 0; i < sizeof samples; ++i)
-        Check(samples[i] == i, "recorded audio starts at the first WAV sample");
+        Check(samples[i] == static_cast<std::uint8_t>(i), "recorded PCM sample sequence");
     AVIStreamRelease(stream);
 }
 
@@ -310,6 +310,24 @@ void CheckVideoBackground(Fixture& f) {
     app.state.aviPlaybackSampleOffset = 1;
     AviBgOverlayRefresh(&app);
     checkFrame(1);
+    app.FrameStepPlayback() = 1;
+    app.state.aviBackgroundSample = 0;
+    for (float fps : {24.0f, 29.97f, 60.0f}) {
+        app.AviRecordFps() = fps;
+        AviBgOverlayRefresh(&app);
+        checkFrame(1);
+        Check(app.state.aviBackgroundSample == 0, "time-based sampling preserves the 30 fps counter");
+    }
+    app.state.aviPlaybackSampleOffset = 0;
+    app.PlaybackCursorSeconds() = .04f;
+    AviBgOverlayRefresh(&app);
+    checkFrame(1);
+    app.state.aviPlaybackSampleOffset = 1;
+    app.AviRecordFps() = 30;
+    AviBgOverlayRefresh(&app);
+    checkFrame(0);
+    Check(app.state.aviBackgroundSample == 1, "30 fps uses sequential samples without offset");
+    app.FrameStepPlayback() = 0;
     app.state.aviPlaybackSampleOffset = 0;
     app.PlaybackActive() = 0;
 

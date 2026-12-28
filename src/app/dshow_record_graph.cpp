@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <utility>
 
+#include "../media/media_time.hpp"
 #include "mikudancestudio/dshow_recorder.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
@@ -224,6 +225,15 @@ bool ConnectVideo(DShowRecorder& rec, const wchar_t* path, GraphMessages message
     return true;
 }
 
+void ReleaseAudio(DShowRecorder& rec) {
+    Release(rec.audioGrabber);
+    Release(rec.audioGrabberInput);
+    Release(rec.audioGrabberOutput);
+    Release(rec.waveOutput);
+    Release(rec.waveSource);
+    Release(rec.muxAudioInput);
+}
+
 void ConnectAudio(DShowRecorder& rec, const wchar_t* path, float seconds, GraphMessages messages) {
     auto* graph = rec.graph;
     if (FAILED(graph->AddSourceFilter(path, L"Source", &rec.waveSource))) {
@@ -241,6 +251,7 @@ void ConnectAudio(DShowRecorder& rec, const wchar_t* path, float seconds, GraphM
         if (rec.audioGrabber)
             graph->RemoveFilter(rec.audioGrabber);
         graph->RemoveFilter(rec.waveSource);
+        ReleaseAudio(rec);
         messages.error("Could not out Wave file.\n\nTrying output only movie.", JP_WAVE_OUT);
         return;
     }
@@ -248,11 +259,7 @@ void ConnectAudio(DShowRecorder& rec, const wchar_t* path, float seconds, GraphM
     ComPtr<IAMStreamControl> stream;
     if (SUCCEEDED(rec.muxAudioInput->QueryInterface(IID_PPV_ARGS(&stream)))) {
         stream->StartAt(nullptr, 0);
-#ifdef _WIN64
-        REFERENCE_TIME stop = static_cast<REFERENCE_TIME>(seconds * 10000000.0f);
-#else
-        REFERENCE_TIME stop = static_cast<REFERENCE_TIME>(static_cast<double>(seconds) * 10000000.0);
-#endif
+        REFERENCE_TIME stop = MediaTicks(seconds, 10000000);
         stream->StopAt(&stop, FALSE, 0);
     }
     ComPtr<IConfigAviMux> mux;
@@ -471,12 +478,7 @@ void TeardownDShowGraph(DShowRecorder* recorder) {
 
     Release(rec.mediaEvent);
     Release(rec.mediaControl);
-    Release(rec.audioGrabber);
-    Release(rec.audioGrabberInput);
-    Release(rec.audioGrabberOutput);
-    Release(rec.waveOutput);
-    Release(rec.waveSource);
-    Release(rec.muxAudioInput);
+    ReleaseAudio(rec);
     Release(rec.reservedInput1);
     Release(rec.reservedInput0);
     Release(rec.muxVideoInput);

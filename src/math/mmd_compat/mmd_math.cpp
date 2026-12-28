@@ -363,6 +363,10 @@ double recordingFrame(double ticks, float fps, unsigned first) {
     return ticks / fps + first;
 }
 
+long long mediaTicks(float seconds, int ticksPerSecond) {
+    return static_cast<long long>(static_cast<double>(seconds) * ticksPerSecond);
+}
+
 int gravityNoiseOffset(int delta, float fraction) {
     return static_cast<int>(static_cast<double>(delta) * fraction);
 }

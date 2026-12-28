@@ -9,6 +9,7 @@
 #include <cstdint>
 
 #include "background_quad.hpp"
+#include "../media/media_time.hpp"
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
@@ -64,10 +65,9 @@ LONG BackgroundSample(MMDApp& app, PAVISTREAM stream) {
     } else if (app.FrameStepPlayback() && thirty && app.AviRecordFps() == 30.0f) {
         sample = app.state.aviBackgroundSample++;
     } else {
-        const BackgroundScalar seconds = app.PlaybackCursorSeconds();
-        const auto ms = static_cast<LONG>(seconds * 1000);
-        sample = AVIStreamTimeToSample(stream, ms) +
-                 static_cast<LONG>(app.state.aviPlaybackSampleOffset);
+        const auto ms = static_cast<LONG>(MediaTicks(app.PlaybackCursorSeconds(), 1000));
+        const auto index = static_cast<DWORD>(AVIStreamTimeToSample(stream, ms));
+        sample = static_cast<LONG>(index + app.state.aviPlaybackSampleOffset);
     }
     return std::clamp<LONG>(sample, app.AviStreamStartFrame(), app.AviStreamEndFrame() - 1);
 }
