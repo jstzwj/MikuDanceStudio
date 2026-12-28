@@ -47,13 +47,18 @@ float4x4 Projection : PROJECTION;
 float4 Diffuse : DIFFUSE < string Object="Geometry"; >;
 float4 LightColor : DIFFUSE < string Object="Light"; >;
 float3 LightDirection : DIRECTION < string Object="Light"; >;
+float Time : TIME;
+float FrameTime : TIME < bool SyncInEditMode=true; >;
 struct Vertex { float4 p:POSITION; float light:TEXCOORD0; };
 Vertex VS(float4 p:POSITION, float3 n:NORMAL) {
  Vertex o; o.p=mul(mul(mul(p,World),View),Projection);
  o.light=0.2+0.8*saturate(dot(normalize(mul(n,(float3x3)World)),-LightDirection));
  return o;
 }
-float4 PS(Vertex v):COLOR { return float4(Diffuse.rgb*LightColor.rgb*v.light,Diffuse.a); }
+float4 PS(Vertex v):COLOR {
+ float3 color=Diffuse.rgb*LightColor.rgb*v.light;
+ return float4(color+float3(Time,FrameTime,0),Diffuse.a);
+}
 technique Main < string MMDPass="object"; > {
  pass P { CullMode=None; AlphaBlendEnable=true; SrcBlend=SrcAlpha; DestBlend=InvSrcAlpha;
   VertexShader=compile vs_2_0 VS(); PixelShader=compile ps_2_0 PS(); }
@@ -361,6 +366,17 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     Mapping(f, native.get(), parameters.string(), parameters.string(), SubsetAssignment::Inherit,
             true);
     const auto parameterImage = sample("parameters");
+    app.PlaybackActive() = 1;
+    app.FrameStepPlayback() = 1;
+    app.PlaybackCursorSeconds() = .25f;
+    const auto recorded = sample("recording");
+    SameImage(recorded, sample("recording_repeat"), "recording time stays fixed between steps");
+    app.PlaybackCursorSeconds() = .375f;
+    Check(recorded.color != sample("recording_next").color, "time uniforms follow the AVI cursor");
+    app.FrameStepPlayback() = 0;
+    app.PlaybackActive() = 0;
+    app.PlaybackCursorSeconds() = 0;
+    SameImage(parameterImage, sample("recording_return"), "return to the editor frame");
     const float alpha = model.materials[0].diffuse[3];
     model.materials[0].diffuse[3] = alpha * .4f;
     const auto transparent = sample("transparent");

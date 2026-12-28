@@ -10,7 +10,6 @@
 
 #include "capture.hpp"
 #include "mikudancestudio/mmd_app.hpp"
-#include "mikudancestudio/mme_bridge.hpp"
 
 namespace mikudancestudio::capture {
 namespace {
@@ -93,8 +92,7 @@ bool Downsample(MMDApp& app) {
     if (FAILED(device->CreateOffscreenPlainSurface(width, height, renderer.backbufferFormat,
                                                    D3DPOOL_SYSTEMMEM, &surface, nullptr)))
         return false;
-    mme::PreRenderTargetCopy(&app, device, renderer.captureSurface);
-    if (FAILED(device->GetRenderTargetData(renderer.captureSurface, surface.Get())))
+    if (FAILED(ReadTarget(device, renderer.captureSurface, surface.Get())))
         return false;
     D3DLOCKED_RECT lock{};
     if (FAILED(surface->LockRect(&lock, nullptr, 0)))

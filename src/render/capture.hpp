@@ -16,6 +16,7 @@ bool RestoreTarget(D3DRenderer& renderer);
 void RestoreSize(MMDApp& app, bool resetRequired = false);
 HRESULT CopyRect(IDirect3DDevice9* device, IDirect3DSurface9* source, const RECT& from,
                  IDirect3DSurface9* target, const RECT* to = nullptr);
+HRESULT ReadTarget(IDirect3DDevice9* device, IDirect3DSurface9* source, IDirect3DSurface9* system);
 bool Downsample(MMDApp& app);
 void UpdateAccessoryTexture(MMDApp& app);
 

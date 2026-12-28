@@ -29,7 +29,7 @@ HRESULT BeginScene(MMDApp* app, IDirect3DDevice9* device);
 HRESULT EndScene(MMDApp* app, IDirect3DDevice9* device);
 HRESULT Present(MMDApp* app, IDirect3DDevice9* device, const RECT* source, const RECT* destination,
                 HWND destinationWindow, const RGNDATA* dirtyRegion);
-void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device, IDirect3DSurface9* source);
+void PreRenderTargetCopy(IDirect3DDevice9* device, IDirect3DSurface9* source);
 
 // Draw forwarding (current object/material/technique state comes from Exp* queries).
 HRESULT DrawPrimitive(IDirect3DDevice9* device, D3DPRIMITIVETYPE type, unsigned int start_vertex,

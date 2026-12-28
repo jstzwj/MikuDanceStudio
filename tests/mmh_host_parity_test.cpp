@@ -6,6 +6,7 @@
 #include "mmhack_api.h"
 #include "mmhack_state.h"
 #include "mikudancestudio/mme_bridge.hpp"
+#include "../src/render/capture.hpp"
 #include <sstream>
 #include <iomanip>
 #include <utility>
@@ -394,6 +395,28 @@ void ExerciseToon(Fixture& f, mdl::ModelRecord& model, OriginalPhysicsModule* im
     Check(query() == app.ToonTexture(0), "out-of-range material resolves default toon");
 }
 
+void CheckRecordingCopy(IDirect3DDevice9& device, IDirect3DDevice9* wrapped) {
+    Com<IDirect3DSurface9> target, other, system;
+    Hr(device.GetRenderTarget(0, target.Out()), "recording main target");
+    D3DSURFACE_DESC desc{};
+    Hr(target.p->GetDesc(&desc), "recording dimensions");
+    Hr(device.CreateRenderTarget(desc.Width, desc.Height, desc.Format, D3DMULTISAMPLE_NONE,
+                                 0, FALSE, other.Out(), nullptr), "secondary target");
+    Hr(device.CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM,
+                                          system.Out(), nullptr), "readback surface");
+    const auto read = [&](IDirect3DSurface9* source) {
+        Hr(wrapped ? wrapped->GetRenderTargetData(source, system.p)
+                   : capture::ReadTarget(&device, source, system.p), "capture before EndScene");
+    };
+    const auto before = events.size();
+    read(other.p);
+    Check(events.size() == before, "secondary copies keep the scene open");
+    read(target.p);
+    Check(events.size() == before + 1 && events.back() == "end", "finish effects before readback");
+    read(target.p);
+    Check(events.size() == before + 1, "one callback for repeated copies");
+}
+
 void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accessory,
               ID3DXEffect& effect, NativeMmdQueries* queries, IDirect3DDevice9* wrapped,
               OriginalPhysicsModule* image = nullptr) {
@@ -416,10 +439,12 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     const auto begin = [&] {
         if (queries)
             queries->Sync(app);
-        Hr(native ? wrapped->BeginScene() : MmeHostBeginScene(f.device, 0), "host begin");
+        Hr(native ? wrapped->BeginScene() : mikudancestudio::mme::BeginScene(&app, f.device),
+           "host begin");
     };
     const auto end = [&] {
-        Hr(native ? wrapped->EndScene() : MmeHostEndScene(f.device), "host end");
+        Hr(native ? wrapped->EndScene() : mikudancestudio::mme::EndScene(&app, f.device),
+           "host end");
     };
     const auto clear = [&](DWORD flags) {
         Check((native ? wrapped->Clear(0, nullptr, flags, 0xFF010203, 1, 0)
@@ -433,6 +458,50 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     auto* edges = std::exchange(model.vertexBuffer2, nullptr);
     auto* indices = std::exchange(model.indexBuffer, nullptr);
     begin();
+    end();
+
+    WNDCLASSW preview{};
+    preview.hInstance = GetModuleHandleW(nullptr);
+    preview.lpfnWndProc = DefWindowProcW;
+    preview.lpszClassName = L"RecWindow";
+    Check(RegisterClassW(&preview) != 0, "register preview window");
+    HWND window = CreateWindowW(preview.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, f.window,
+                                nullptr, preview.hInstance, nullptr);
+    Check(window != nullptr, "create recording preview");
+    HWND edit = GetDlgItem(f.window, panel::kCurrentFrameEdit);
+    const auto checkClock = [&](bool editing, float seconds) {
+        Check(Flag("IsEditMode", IsEditMode) == editing, "MMHack recording edit mode");
+        Check(Query("GetCurrentFrameTime", GetCurrentFrameTime) == seconds,
+              "MMHack snapshots time at BeginScene");
+    };
+    const float savedTime = app.CurrentFrame() / 30.0f;
+    EnableWindow(edit, FALSE);
+    begin();
+    checkClock(false, savedTime);
+    end();
+    EnableWindow(edit, TRUE);
+    begin();
+    checkClock(true, savedTime);
+    end();
+
+    app.PlaybackActive() = 1;
+    app.PlaybackCursorSeconds() = .125f;
+    begin();
+    app.PlaybackCursorSeconds() = .25f;
+    checkClock(false, .125f);
+    CheckRecordingCopy(*f.device, wrapped);
+    const auto afterCopy = events.size();
+    end();
+    Check(events.size() == afterCopy, "EndScene must not repeat the capture callback");
+    begin();
+    checkClock(false, .25f);
+    end();
+    app.PlaybackActive() = 0;
+    app.PlaybackCursorSeconds() = 0;
+    DestroyWindow(window);
+    UnregisterClassW(preview.lpszClassName, preview.hInstance);
+    begin();
+    checkClock(true, savedTime);
     end();
 
     // Neither vertex buffer is registered by MMHack. The index buffer alone

@@ -36,6 +36,14 @@ struct MmeHostDeviceState {
     mme::DeviceInitialization initialization;
     IDirect3DSurface9* trackedRT = nullptr; // Borrowed identity of the main target.
     bool endSceneFired = false;
+
+    void FinishScene(IDirect3DDevice9* device)
+    {
+        if (endSceneFired)
+            return;
+        OnEndScene(device);
+        endSceneFired = true;
+    }
 };
 
 MmeHostDeviceState g_host;
@@ -239,27 +247,17 @@ HRESULT __cdecl MmeHostBeginScene(IDirect3DDevice9* device, int not_edit_mode)
     return S_OK;
 }
 
-// Reading the current render target before EndScene
-// triggers OnEndScene once, early (back-buffer capture/AVI sampling path).
 void __cdecl MmeHostPreRenderTargetCopy(IDirect3DDevice9* device,
                                         IDirect3DSurface9* source)
 {
-    if (device == nullptr || source == nullptr)
-        return;
-    // MMHack's copy interceptors only fire when the copy reads the render
-    // target captured at BeginScene (wrapper+0x20).
-    if (!g_host.endSceneFired && source == g_host.trackedRT) {
-        OnEndScene(device);
-        g_host.endSceneFired = true;
-    }
+    // Only a read of the target bound at BeginScene needs the final effects.
+    if (device && source && source == g_host.trackedRT)
+        g_host.FinishScene(device);
 }
 
 HRESULT __cdecl MmeHostEndScene(IDirect3DDevice9* device)
 {
-    if (!g_host.endSceneFired) {
-        OnEndScene(device);
-        g_host.endSceneFired = true;
-    }
+    g_host.FinishScene(device);
     return device->EndScene();
 }
 

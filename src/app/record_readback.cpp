@@ -165,7 +165,7 @@ bool RecordingReadbackPass(MMDApp* app) {
     if (hr != D3D_OK)
         return fail("StretchRect", hr);
 
-    hr = device->GetRenderTargetData(target, system);
+    hr = capture::ReadTarget(device, target, system);
     if (FAILED(hr))
         return fail("GetRenderTargetData", hr);
 #ifdef MIKUDANCESTUDIO_DIAG

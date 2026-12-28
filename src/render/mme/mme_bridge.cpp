@@ -143,7 +143,7 @@ HRESULT Present(MMDApp* app, IDirect3DDevice9* device, const RECT* source, const
     return device->Present(source, destination, destinationWindow, dirtyRegion);
 }
 
-void PreRenderTargetCopy(MMDApp* app, IDirect3DDevice9* device, IDirect3DSurface9* source) {
+void PreRenderTargetCopy(IDirect3DDevice9* device, IDirect3DSurface9* source) {
     if (!session.active)
         return;
     MmeHostPreRenderTargetCopy(device, source);

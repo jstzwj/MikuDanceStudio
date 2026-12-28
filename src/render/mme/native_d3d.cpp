@@ -10,7 +10,7 @@ void OnDeviceCreated(MMDApp*, HWND) {}
 void OnDeviceDestroyed(MMDApp*) {}
 void OnLostDevice(MMDApp*) {}
 void OnResetDevice(MMDApp*) {}
-void PreRenderTargetCopy(MMDApp*, IDirect3DDevice9*, IDirect3DSurface9*) {}
+void PreRenderTargetCopy(IDirect3DDevice9*, IDirect3DSurface9*) {}
 void NotifyPmmLoaded(MMDApp*) {}
 void NotifyPmmSaved(MMDApp*) {}
 void RecordTexture(const wchar_t*, IDirect3DBaseTexture9*, IDirect3DTexture9* const*) {}

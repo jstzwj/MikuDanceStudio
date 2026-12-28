@@ -115,10 +115,16 @@ bool RestoreTarget(D3DRenderer& renderer) {
 
 HRESULT CopyRect(IDirect3DDevice9* device, IDirect3DSurface9* source, const RECT& from,
                  IDirect3DSurface9* target, const RECT* to) {
+    mme::PreRenderTargetCopy(device, source);
     HRESULT hr = device->StretchRect(source, &from, target, to, D3DTEXF_LINEAR);
     if (hr != D3D_OK)
         hr = device->StretchRect(source, &from, target, to, D3DTEXF_NONE);
     return hr;
+}
+
+HRESULT ReadTarget(IDirect3DDevice9* device, IDirect3DSurface9* source, IDirect3DSurface9* system) {
+    mme::PreRenderTargetCopy(device, source);
+    return device->GetRenderTargetData(source, system);
 }
 
 void UpdateAccessoryTexture(MMDApp& app) {
@@ -151,7 +157,6 @@ void UpdateAccessoryTexture(MMDApp& app) {
                                       : app.ViewportRect();
     if (mode == ScreenCaptureMode::CropFourByThree)
         area = CropFourByThree(area);
-    mme::PreRenderTargetCopy(&app, device, backBuffer);
     CopyRect(device, backBuffer, area, target.Get());
 }
 
