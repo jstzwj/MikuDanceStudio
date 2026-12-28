@@ -23,7 +23,7 @@ def main():
             subprocess.run([*command, "--export", root / arch], cwd=builds[arch],
                            timeout=90, check=True)
 
-        files = ["model.vmd", "camera.vmd", "port.vpd", "enhanced.pmd",
+        files = ["model.vmd", "camera.vmd", "tracks.vmd", "port.vpd", "enhanced.pmd",
                  "480.txt", "544.txt", "672.txt", "960.txt", "1024.txt", "1536.txt"]
         for name in files:
             compare(root / "x64" / "assets" / name, root / "x86" / "assets" / name)

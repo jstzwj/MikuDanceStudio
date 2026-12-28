@@ -77,7 +77,16 @@ void WriteModel(std::ostream& file, const mdl::ModelRecord& model) {
     }
 }
 
-void WriteCameraAndLight(std::ostream& file, MMDApp& app) {
+template <class Frame, class Key>
+void WriteSceneTrack(std::ostream& file, const Key* keys, const mdl::KeySlots& slots,
+                     std::uint32_t start) {
+    Write(file, static_cast<std::uint32_t>(slots.size()));
+    for (const auto slot : slots)
+        Write(file, Frame::FromKey(keys[slot], start));
+}
+
+void WriteSceneMotion(std::ostream& file, MMDApp& app) {
+    // Only these three tracks contribute to the VMD time origin.
     std::uint32_t start = std::numeric_limits<std::uint32_t>::max();
     const auto cameras = SelectedSlots(app.CameraKeys(), mdl::kTimelineKeyCapacity,
                                        &mdl::CameraKey::selected, start);
@@ -86,37 +95,10 @@ void WriteCameraAndLight(std::ostream& file, MMDApp& app) {
     const auto shadows = SelectedSlots(app.ShadowKeys(), mdl::kTimelineKeyCapacity,
                                        &mdl::SelfShadowKey::selected, start);
 
-    Write(file, std::uint32_t{0}); // bones
-    Write(file, std::uint32_t{0}); // morphs
-    Write(file, static_cast<std::uint32_t>(cameras.size()));
-    for (auto slot : cameras) {
-        const auto& key = app.CameraKeys()[slot];
-        vmd::CameraFrame frame{};
-        frame.pose.frame = key.frame - start;
-        frame.pose.distance = key.distance;
-        std::memcpy(frame.pose.eye, key.eye, sizeof key.eye);
-        std::memcpy(frame.pose.target, key.target, sizeof key.target);
-        frame.EncodeControls(key.interpolation);
-        frame.fov = key.fov;
-        frame.perspective = key.perspective != 0;
-        Write(file, frame);
-    }
-
-    Write(file, static_cast<std::uint32_t>(lights.size()));
-    for (auto slot : lights) {
-        const auto& key = app.LightKeys()[slot];
-        vmd::LightFrame frame{};
-        frame.frame = key.frame - start;
-        std::memcpy(frame.color, key.color, sizeof key.color);
-        std::memcpy(frame.direction, key.direction, sizeof key.direction);
-        Write(file, frame);
-    }
-
-    Write(file, static_cast<std::uint32_t>(shadows.size()));
-    for (auto slot : shadows) {
-        const auto& key = app.ShadowKeys()[slot];
-        Write(file, vmd::ShadowFrame{key.frame - start, key.mode, key.distance});
-    }
+    Write(file, std::uint32_t{0}, std::uint32_t{0}); // bones and morphs
+    WriteSceneTrack<vmd::CameraFrame>(file, app.CameraKeys(), cameras, start);
+    WriteSceneTrack<vmd::LightFrame>(file, app.LightKeys(), lights, start);
+    WriteSceneTrack<vmd::ShadowFrame>(file, app.ShadowKeys(), shadows, start);
     Write(file, std::uint32_t{0}); // display and IK
 }
 } // namespace
@@ -132,7 +114,7 @@ void SaveVmdFile(MMDApp& app, const wchar_t* path) {
         if (app.CameraMode()) {
             const auto header = vmd::Header::CameraTarget();
             file.write(header.text, vmd::kTargetNameLength);
-            WriteCameraAndLight(file, app);
+            WriteSceneMotion(file, app);
         } else {
             const auto& model = *app.SelectedModel();
             file.write(model.name, vmd::kTargetNameLength);

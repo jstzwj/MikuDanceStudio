@@ -31,7 +31,7 @@ def difference(original_path, port_path):
 
 
 def compare(directory):
-    common = {"edited", "reloaded", "camera-mode", "ui-edited"}
+    common = {"edited", "reloaded", "camera-mode", "motion-merged", "ui-edited"}
     legacy = {"upgraded", "upgraded-ground", "upgraded-attached", "upgraded-extended"}
     scenes = {"global": {"pasted", "deleted"},
               "mixed": common | {"cycle-1", "cycle-2"},

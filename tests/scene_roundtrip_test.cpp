@@ -485,6 +485,47 @@ void CheckLinkedTracks(MMDApp& app) {
           "sparse gravity, shadow and light keys in the final storage slot");
 }
 
+void ExerciseSceneMotion(Fixture& f) {
+    auto& app = *f.app;
+    app.CurrentFrame() = 24;
+    RefreshGlobalTracks(&app);
+    const auto gravity = app.GravityMagnitude();
+    const auto parent = app.AccessorySlot(3)->parentModel;
+    const auto bone = app.AccessorySlot(3)->parentBone;
+    app.GravityKeys()[0].selected = 1;
+    app.CameraKeys()[24].selected = 1;
+    app.LightColor()[0] = .625f;
+    RegisterLightState(&app, 24);
+    app.SelfShadowMode() = 2;
+    app.ShadowDistance() = .013f;
+    RegisterSelfShadowState(&app, 24);
+    const auto motion = f.directory / L"bound.vmd";
+    SaveVmdFile(app, motion.c_str());
+
+    app.CameraKeys()[24].fov = 53;
+    app.LightKeys()[app.LightKeys()[0].next].color[0] = .125f;
+    app.ShadowKeys()[app.ShadowKeys()[0].next].mode = 0;
+    app.GravityMagnitude() = 2;
+    LoadVmdMotion(app, motion.c_str());
+    const auto check = [&] {
+        const auto& camera = app.CameraKeys()[24];
+        Check(app.CurrentFrame() == 24 && camera.parentModel == -1 && !camera.parentBone &&
+                  app.CameraParentModel() == -1 && camera.fov == 42 && app.CameraFov() == 42 &&
+                  app.CameraPerspective() && app.LightColor()[0] == .625f &&
+                  app.SelfShadowMode() == 2 && app.ShadowDistance() == .013f,
+              "VMD overrides the bound camera, light and shadow at the current frame");
+        Check(app.GravityMagnitude() == gravity && app.AccessorySlot(3)->parentModel == parent &&
+                  app.AccessorySlot(3)->parentBone == bone,
+              "scene motion preserves gravity and the accessory parent");
+    };
+    check();
+    SaveProject(f, L"motion-merged.pmm");
+    f.Reload(L"motion-merged.pmm");
+    check();
+    RefreshGlobalTracks(&app);
+    check();
+}
+
 void Exercise(Fixture& f) {
     auto& app = *f.app;
     SeedAnimatedScene(f);
@@ -562,6 +603,7 @@ void Exercise(Fixture& f) {
           "camera mode retains the combo index read from the last model record");
     Check(app.CameraParentModel() == parentSlot && app.CameraParentBone() == parentBone,
           "camera mode restores the saved parent model and bone");
+    ExerciseSceneMotion(f);
 
     f.Reload(L"reloaded.pmm");
     CompareFrames(expectedFrames, EvaluateFrames(f));

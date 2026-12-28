@@ -4,6 +4,10 @@
 #include <cstring>
 #include <iterator>
 
+#include "mikudancestudio/clipboard_layout.hpp"
+#include "mikudancestudio/global_key_layout.hpp"
+#include "../model/global_key_values.hpp"
+
 namespace mikudancestudio::vmd {
 
 inline constexpr char kVersion1[30] = "Vocaloid Motion Data file";
@@ -81,38 +85,58 @@ struct CameraPose {
     float target[3];
 };
 
-struct CameraFrameV1 {
-    CameraPose pose;
-    std::uint8_t interpolation[4];
-};
-
 struct CameraFrame {
     CameraPose pose;
     std::uint8_t interpolation[6][4];
     std::int32_t fov;
     std::uint8_t perspective;
 
-    static CameraFrame FromLegacy(const CameraFrameV1& source) {
-        CameraFrame frame{};
-        frame.pose = source.pose;
-        frame.fov = 45;
-        for (auto& curve : frame.interpolation)
-            std::memcpy(curve, source.interpolation, sizeof curve);
-        return frame;
-    }
-
     // The file groups coordinates by axis. The editor groups them by control point.
     static constexpr int controlOrder[] = {0, 2, 1, 3};
-    void DecodeControls(std::uint8_t (&controls)[24]) const {
+
+    mdl::CameraClipboardRecord ToKey() const {
+        mdl::CameraClipboardRecord key{};
+        key.frame = pose.frame;
+        key.distance = pose.distance;
+        std::memcpy(key.eye, pose.eye, sizeof key.eye);
+        std::memcpy(key.target, pose.target, sizeof key.target);
+        key.fov = fov;
+        key.perspective = perspective != 0;
+        // VMD has no parent fields. Even an overwrite clears the PMM binding.
+        key.parentModel = -1;
         for (std::size_t channel = 0; channel < std::size(interpolation); ++channel)
             for (std::size_t point = 0; point < std::size(controlOrder); ++point)
-                controls[controlOrder[point] * std::size(interpolation) + channel] =
+                key.interpolation[controlOrder[point] * std::size(interpolation) + channel] =
                     interpolation[channel][point];
+        return key;
     }
-    void EncodeControls(const std::uint8_t (&controls)[4][6]) {
-        for (std::size_t channel = 0; channel < std::size(interpolation); ++channel)
+
+    static CameraFrame FromKey(const mdl::CameraKey& key, std::uint32_t start) {
+        CameraFrame frame{};
+        frame.pose.frame = key.frame - start;
+        frame.pose.distance = key.distance;
+        std::memcpy(frame.pose.eye, key.eye, sizeof frame.pose.eye);
+        std::memcpy(frame.pose.target, key.target, sizeof frame.pose.target);
+        frame.fov = key.fov;
+        frame.perspective = key.perspective != 0;
+        for (std::size_t channel = 0; channel < std::size(frame.interpolation); ++channel)
             for (std::size_t point = 0; point < std::size(controlOrder); ++point)
-                interpolation[channel][point] = controls[controlOrder[point]][channel];
+                frame.interpolation[channel][point] = key.interpolation[controlOrder[point]][channel];
+        return frame;
+    }
+};
+
+struct CameraFrameV1 {
+    CameraPose pose;
+    std::uint8_t interpolation[4];
+
+    mdl::CameraClipboardRecord ToKey() const {
+        CameraFrame frame{};
+        frame.pose = pose;
+        frame.fov = 45;
+        for (auto& curve : frame.interpolation)
+            std::memcpy(curve, interpolation, sizeof curve);
+        return frame.ToKey();
     }
 };
 
@@ -120,12 +144,37 @@ struct LightFrame {
     std::uint32_t frame;
     float color[3];
     float direction[3];
+
+    mdl::LightClipboardRecord ToKey() const {
+        mdl::LightClipboardRecord key{};
+        key.frame = frame;
+        mdl::CopyLightValues(key, *this);
+        return key;
+    }
+
+    static LightFrame FromKey(const mdl::LightKey& key, std::uint32_t start) {
+        LightFrame record{};
+        record.frame = key.frame - start;
+        mdl::CopyLightValues(record, key);
+        return record;
+    }
 };
 
 struct ShadowFrame {
     std::uint32_t frame;
     std::uint8_t mode;
     float distance;
+
+    mdl::ShadowClipboardRecord ToKey() const {
+        mdl::ShadowClipboardRecord key{};
+        key.frame = frame;
+        mdl::CopyShadowValues(key, *this);
+        return key;
+    }
+
+    static ShadowFrame FromKey(const mdl::SelfShadowKey& key, std::uint32_t start) {
+        return {key.frame - start, key.mode, key.distance};
+    }
 };
 
 struct DisplayFrame {

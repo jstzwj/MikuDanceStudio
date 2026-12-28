@@ -10,6 +10,7 @@
 #include <fstream>
 #include <new>
 #include <optional>
+#include <type_traits>
 #include <vector>
 
 #include "mikudancestudio/clipboard_layout.hpp"
@@ -108,72 +109,32 @@ private:
     std::uint64_t remaining = 0;
 };
 
-struct SceneMotion {
-    std::vector<vmd::CameraFrame> cameras;
+template <class Frame, class Register>
+void RegisterTrack(MMDApp& app, const std::vector<Frame>& frames, Register registerKey) {
+    // A full track stops accepting records, including later overwrites.
+    // The next track has its own capacity and still loads.
+    for (const auto& frame : frames)
+        if (!registerKey(&app, frame.ToKey()))
+            break;
+}
+
+template <class Camera> bool LoadSceneTracks(MMDApp& app, MotionReader& file) {
+    // Validate the complete input before changing the timeline. Keep V1 records
+    // in their original format until the individual key is registered.
+    std::vector<Camera> cameras;
     std::vector<vmd::LightFrame> lights;
     std::vector<vmd::ShadowFrame> shadows;
-
-    bool Read(MotionReader& file, bool legacy);
-    void Apply(MMDApp& app) const;
-
-private:
-    bool ReadCameras(MotionReader& file, bool legacy);
-};
-
-bool SceneMotion::ReadCameras(MotionReader& file, bool legacy) {
-    if (!legacy)
-        return file.ReadTrack(cameras);
-
-    std::vector<vmd::CameraFrameV1> frames;
-    if (!file.ReadTrack(frames))
+    if (!file.ReadTrack(cameras) || (!file.AtEnd() && !file.ReadTrack(lights)))
         return false;
-    cameras.reserve(frames.size());
-    for (const auto& frame : frames)
-        cameras.push_back(vmd::CameraFrame::FromLegacy(frame));
+    if constexpr (std::is_same_v<Camera, vmd::CameraFrame>) {
+        if (!file.AtEnd() && !file.ReadTrack(shadows))
+            return false;
+    }
+
+    RegisterTrack(app, cameras, RegisterCameraKey);
+    RegisterTrack(app, lights, RegisterLightKey);
+    RegisterTrack(app, shadows, RegisterSelfShadowKey);
     return true;
-}
-
-bool SceneMotion::Read(MotionReader& file, bool legacy) {
-    return ReadCameras(file, legacy) && (file.AtEnd() || file.ReadTrack(lights)) &&
-           (legacy || file.AtEnd() || file.ReadTrack(shadows));
-}
-
-void SceneMotion::Apply(MMDApp& app) const {
-    for (const auto& frame : cameras) {
-        mdl::CameraClipboardRecord key{};
-        key.frame = frame.pose.frame;
-        key.parentModel = -1;
-        key.distance = frame.pose.distance;
-        std::memcpy(key.eye, frame.pose.eye, sizeof key.eye);
-        std::memcpy(key.target, frame.pose.target, sizeof key.target);
-        frame.DecodeControls(key.interpolation);
-        key.fov = frame.fov;
-        key.perspective = frame.perspective != 0;
-        if (!RegisterCameraKey(&app, key))
-            break;
-    }
-    for (const auto& frame : lights) {
-        mdl::LightClipboardRecord key{};
-        key.frame = frame.frame;
-        std::memcpy(key.color, frame.color, sizeof key.color);
-        std::memcpy(key.direction, frame.direction, sizeof key.direction);
-        if (!RegisterLightKey(&app, key))
-            break;
-    }
-    for (const auto& frame : shadows) {
-        mdl::ShadowClipboardRecord key{};
-        key.frame = frame.frame;
-        key.mode = frame.mode;
-        key.distance = frame.distance;
-        if (!RegisterSelfShadowKey(&app, key))
-            break;
-    }
-    PanelPaint(&app);
-    SelectionReeval(&app);
-    ReloadModels(&app);
-    RefreshLightPanel(&app);
-    RefreshSelfShadowPanel(&app);
-    ApplyGravityTrack(&app);
 }
 
 struct DisplayKey {
@@ -188,7 +149,7 @@ struct ModelMotion {
     std::optional<std::vector<DisplayKey>> displays;
 
     bool Read(MotionReader& file);
-    int Apply(MMDApp& app, mdl::ModelRecord& model, const vmd::Header& header) const;
+    void Apply(MMDApp& app, mdl::ModelRecord& model, const vmd::Header& header) const;
 };
 
 bool ModelMotion::Read(MotionReader& file) {
@@ -223,7 +184,7 @@ bool ModelMotion::Read(MotionReader& file) {
     return true;
 }
 
-int ModelMotion::Apply(MMDApp& app, mdl::ModelRecord& model, const vmd::Header& header) const {
+void ModelMotion::Apply(MMDApp& app, mdl::ModelRecord& model, const vmd::Header& header) const {
     const int offset = app.CurrentFrame();
     BeginBoneKeyInsertionUndo(model, offset, bones.size());
     mdl::ClearModelKeySelection(model);
@@ -263,9 +224,6 @@ int ModelMotion::Apply(MMDApp& app, mdl::ModelRecord& model, const vmd::Header& 
         }
         app.LastRegisteredFrame() = std::max(app.LastRegisteredFrame(), model.maxFrame);
     }
-    PanelPaint(&app);
-    SelectionReeval(&app);
-    return SeekModelFrame(model, offset, app.PlaybackPhysicsMode());
 }
 
 bool ConfirmTarget(MMDApp& app, const char* target, bool legacy) {
@@ -300,53 +258,65 @@ bool ConfirmTarget(MMDApp& app, const char* target, bool legacy) {
               target);
     return MessageBoxA(app.MainWindow(), message, title, MB_OKCANCEL) == IDOK;
 }
-} // namespace
 
-int LoadVmdMotion(MMDApp& app, const wchar_t* path) {
-    if (!path || !*path)
-        return 0;
+bool ReadMotion(MMDApp& app, const wchar_t* path) {
     MotionReader file(path);
     if (!file.IsOpen()) {
         files::ReportFileError(app.MainWindow(), app.EnglishUI(), files::Operation::Open, errno);
-        return 0;
+        return false;
     }
 
     vmd::Header header;
     if (!file.Read(header.text))
-        return 0;
+        return false;
     const bool legacy = header.Legacy();
     if (!legacy && !header.Current()) {
         MessageBoxA(app.MainWindow(),
                     app.EnglishUI() ? "This is not Vocaloid Motion Data file !!" : kJpNotVmd,
                     app.EnglishUI() ? "load motion file" : kJpTitleMotionLoad, MB_OK);
-        return 0;
+        return false;
     }
 
     const auto length = legacy ? vmd::kLegacyTargetNameLength : vmd::kTargetNameLength;
     if (!file.ReadBytes(header.text, length) || !ConfirmTarget(app, header.text, legacy))
-        return 0;
-    try {
-        if (app.CameraMode()) {
-            if (!file.SkipTrack<vmd::BoneFrame>() || !file.SkipTrack<vmd::MorphFrame>())
-                return 0;
-            if (file.AtEnd()) {
-                MessageBoxA(app.MainWindow(),
-                            app.EnglishUI() ? "This motion data has not camera/light data !!"
-                                            : kJpNoCamLight,
-                            app.EnglishUI() ? "load motion data" : kJpTitleMotionLoad, MB_OK);
-                return 0;
-            }
-            SceneMotion motion;
-            if (motion.Read(file, legacy))
-                motion.Apply(app);
-        } else {
-            ModelMotion motion;
-            if (motion.Read(file))
-                return motion.Apply(app, *app.SelectedModel(), header);
-        }
-    } catch (const std::bad_alloc&) {
-        return 0;
+        return false;
+    if (!app.CameraMode()) {
+        ModelMotion motion;
+        if (!motion.Read(file))
+            return false;
+        motion.Apply(app, *app.SelectedModel(), header);
+        return true;
     }
+
+    if (!file.SkipTrack<vmd::BoneFrame>() || !file.SkipTrack<vmd::MorphFrame>())
+        return false;
+    if (file.AtEnd()) {
+        MessageBoxA(app.MainWindow(),
+                    app.EnglishUI() ? "This motion data has not camera/light data !!" : kJpNoCamLight,
+                    app.EnglishUI() ? "load motion data" : kJpTitleMotionLoad, MB_OK);
+        return false;
+    }
+    return legacy ? LoadSceneTracks<vmd::CameraFrameV1>(app, file)
+                  : LoadSceneTracks<vmd::CameraFrame>(app, file);
+}
+} // namespace
+
+int LoadVmdMotion(MMDApp& app, const wchar_t* path) try {
+    if (!path || !*path || !ReadMotion(app, path))
+        return 0;
+
+    // Release the input and temporary records before refreshing the editor.
+    PanelPaint(&app);
+    SelectionReeval(&app);
+    if (!app.CameraMode())
+        return SeekModelFrame(*app.SelectedModel(), app.CurrentFrame(), app.PlaybackPhysicsMode());
+
+    ReloadModels(&app);
+    RefreshLightPanel(&app);
+    RefreshSelfShadowPanel(&app);
+    ApplyGravityTrack(&app);
+    return 0;
+} catch (const std::bad_alloc&) {
     return 0;
 }
 

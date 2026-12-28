@@ -6,18 +6,26 @@ using Path = std::filesystem::path;
 constexpr bool x64 = sizeof(void*) == 8;
 Path peerDirectory;
 bool expectVsqError = false;
+int expectedLimits = 0;
 
 LRESULT CALLBACK MotionDialog(int code, WPARAM window, LPARAM data) {
-    if (expectVsqError && code == HCBT_ACTIVATE) {
+    if ((expectVsqError || expectedLimits > 0) && code == HCBT_ACTIVATE) {
         auto dialog = reinterpret_cast<HWND>(window);
         char title[64]{}, text[128]{};
         GetWindowTextA(dialog, title, sizeof title);
         GetDlgItemTextA(dialog, 0xffff, text, sizeof text);
-        if (!std::strcmp(title, "vsq analysis") && !std::strcmp(text, "vsq analysis error!!")) {
+        if (expectVsqError && !std::strcmp(title, "vsq analysis") &&
+            !std::strcmp(text, "vsq analysis error!!")) {
             expectVsqError = false;
-            SendMessageA(dialog, WM_COMMAND, IDOK, 0);
-            return CallNextHookEx(nullptr, code, window, data);
+        } else if (expectedLimits > 0 && !std::strcmp(title, "register frame") &&
+                   !std::strcmp(text, "You cannot regist over 10000point.\n"
+                                      "Please execute 'delete unused frame'")) {
+            --expectedLimits;
+        } else {
+            return CloseUnexpectedDialog(code, window, data);
         }
+        SendMessageA(dialog, WM_COMMAND, IDOK, 0);
+        return CallNextHookEx(nullptr, code, window, data);
     }
     return CloseUnexpectedDialog(code, window, data);
 }
@@ -443,6 +451,187 @@ void TestLegacyModel(OriginalPhysicsModule& mmd, Fixture& fixture) {
     app.SetSelectedModelSlot(0);
 }
 
+void ResetSceneTracks(MMDApp& app) {
+    std::fill_n(app.CameraKeys(), mdl::kTimelineKeyCapacity, mdl::CameraKey{});
+    std::fill_n(app.LightKeys(), mdl::kTimelineKeyCapacity, mdl::LightKey{});
+    std::fill_n(app.ShadowKeys(), mdl::kTimelineKeyCapacity, mdl::SelfShadowKey{});
+    std::fill_n(app.GravityKeys(), mdl::kTimelineKeyCapacity, mdl::GravityKey{});
+    app.CameraKeys()[0].parentModel = -1;
+    app.CameraKeys()[0].fov = 45;
+    app.CameraKeys()[0].distance = -30;
+    app.GravityKeys()[0].selected = 1;
+    app.GravityKeys()[0].acceleration = 8.75f;
+    app.GravityKeys()[0].direction[1] = -1;
+    app.GravityKeys()[0].noise = 4;
+    app.GravityMagnitude() = 3;
+    app.CurrentFrame() = 0;
+    app.LastRegisteredFrame() = 0;
+    app.CameraParentModel() = 0;
+    app.CameraParentBone() = 1;
+}
+
+void SeedSceneSelection(MMDApp& app) {
+    ResetSceneTracks(app);
+    // Slot order differs from time order. Only the self-shadow starts at 6.
+    auto& first = app.CameraKeys()[2];
+    first.frame = 30;
+    first.selected = 1;
+    first.parentModel = 0;
+    first.parentBone = 1;
+    first.fov = 57;
+    first.distance = -36;
+    first.eye[1] = 5;
+    first.target[2] = .25f;
+    first.perspective = 2;
+    for (int row = 0; row < 4; ++row)
+        for (int col = 0; col < 6; ++col)
+            first.interpolation[row][col] = static_cast<unsigned char>(10 + 30 * row + col);
+    auto& earlier = app.CameraKeys()[7];
+    earlier = first;
+    earlier.frame = 12;
+    auto& duplicate = app.CameraKeys()[mdl::kTimelineKeyCapacity - 1];
+    duplicate = earlier;
+    duplicate.fov = 63;
+    duplicate.interpolation[2][3] = 94;
+    auto& light = app.LightKeys()[9];
+    light.selected = 1;
+    light.frame = 9;
+    light.color[0] = .875f;
+    light.direction[2] = -.75f;
+    app.LightKeys()[11] = light;
+    app.LightKeys()[11].frame = 21;
+    app.ShadowKeys()[4].selected = 1;
+    app.ShadowKeys()[4].frame = 6;
+    app.ShadowKeys()[4].mode = 2;
+    app.ShadowKeys()[4].distance = .014f;
+    app.ShadowKeys()[5] = app.ShadowKeys()[4];
+    app.ShadowKeys()[5].frame = 22;
+}
+
+template <class Key> void FillTrack(Key* keys) {
+    for (unsigned i = 1; i < mdl::kTimelineKeyCapacity; ++i) {
+        keys[i - 1].next = i;
+        keys[i].previous = i - 1;
+        keys[i].frame = i == 1 ? 6 : i * 10;
+    }
+}
+
+void TestSceneMerge(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
+    auto& app = *fixture.app;
+    const auto portFile = fixture.directory / L"tracks.vmd";
+    const auto nativeFile = fixture.directory / L"native-tracks.vmd";
+    SeedSceneSelection(app);
+    SeedSceneSelection(native);
+    SaveVmdFile(app, portFile.c_str());
+    OriginalMotion(mmd, native, nativeFile, true);
+    CompareMotion(portFile, nativeFile);
+
+    // Both readers share a window and a device. Reset their outputs between
+    // calls so a missed refresh cannot inherit the previous reader's result.
+    native.Renderer()->aspectRatio = app.Renderer()->aspectRatio;
+    const auto read = [&](bool original, int limits, D3DMATRIX& projection) {
+        const int edits[] = {panel::kFovEdit, panel::kLightColorEditR, panel::kLightDirEditX,
+                             panel::kSelfShadowRangeEdit};
+        for (int id : edits)
+            SetDlgItemTextA(fixture.window, id, "");
+        fixture.Pick(panel::kMainComboNormal, -1);
+        D3DXMATRIX identity;
+        D3DXMatrixIdentity(&identity);
+        Check(SUCCEEDED(fixture.device->SetTransform(D3DTS_PROJECTION, &identity)), "reset projection");
+        expectedLimits = limits;
+        if (original)
+            OriginalMotion(mmd, native, InputFile(portFile), false);
+        else
+            LoadVmdMotion(app, InputFile(nativeFile).c_str());
+        Check(expectedLimits == 0, "track limit dialogs");
+        Check(SUCCEEDED(fixture.device->GetTransform(D3DTS_PROJECTION, &projection)) &&
+                  projection._44 == 0, "refreshed camera projection");
+        Check(SendDlgItemMessageA(fixture.window, panel::kMainComboNormal, CB_GETCURSEL, 0, 0) == 0,
+              "detached camera selected on the panel");
+        std::vector<std::string> controls;
+        for (int id : edits) {
+            char text[32]{};
+            Check(GetDlgItemTextA(fixture.window, id, text, sizeof text) > 0, "motion panel text");
+            controls.emplace_back(text);
+        }
+        return controls;
+    };
+    const auto load = [&](int limits) {
+        const int undo = app.SelectedModel()->UndoCursor();
+        D3DMATRIX portProjection{}, nativeProjection{};
+        const auto controls = read(false, limits, portProjection);
+        Check(read(true, limits, nativeProjection) == controls, "motion panel differs from MMD");
+        Check(!std::memcmp(&portProjection, &nativeProjection, sizeof portProjection),
+              "motion projection differs from MMD");
+        const auto compare = [](const auto* left, const auto* right, const char* name) {
+            Check(!std::memcmp(left, right, mdl::kTimelineKeyCapacity * sizeof(*left)), name);
+        };
+        compare(app.CameraKeys(), native.CameraKeys(), "merged cameras, links and selection");
+        compare(app.LightKeys(), native.LightKeys(), "merged lights, links and selection");
+        compare(app.ShadowKeys(), native.ShadowKeys(), "merged shadows, links and selection");
+        compare(app.GravityKeys(), native.GravityKeys(), "existing gravity track");
+        Check(app.GravityMagnitude() == 8.75f && app.GravityMagnitude() == native.GravityMagnitude() &&
+                  app.GravityNoise() == native.GravityNoise() &&
+                  app.LastRegisteredFrame() == native.LastRegisteredFrame() &&
+                  app.CurrentFrame() == native.CurrentFrame() && app.SelectedModel()->UndoCursor() == undo,
+              "scene import resamples gravity and preserves model undo");
+        Check(app.CameraFov() == native.CameraFov() &&
+                  app.CameraPerspective() == native.CameraPerspective() &&
+                  app.CameraParentModel() == native.CameraParentModel() &&
+                  app.CameraParentBone() == native.CameraParentBone() &&
+                  app.SelfShadowMode() == native.SelfShadowMode() &&
+                  app.ShadowDistance() == native.ShadowDistance() &&
+                  !std::memcmp(app.LightColor(), native.state.reservedLightColor, 3 * sizeof(float)) &&
+                  !std::memcmp(app.LightDirection(), native.state.reservedLightDirection, 3 * sizeof(float)),
+              "active camera, light and shadow after import");
+    };
+
+    for (auto* side : {&app, &native}) {
+        ResetSceneTracks(*side);
+        side->CurrentFrame() = 40;
+        auto* keys = side->CameraKeys();
+        keys[0].next = 4;
+        keys[0].selected = 1;
+        keys[4].frame = 46;
+        keys[4].parentModel = 0;
+        keys[4].parentBone = 1;
+        keys[4].next = 8;
+        keys[8] = keys[4];
+        keys[8].previous = 4;
+        keys[8].frame = 80;
+        keys[8].next = 0;
+        side->LastRegisteredFrame() = 80;
+    }
+    load(0);
+    const auto* keys = app.CameraKeys();
+    Check(keys[0].selected && keys[4].parentModel == -1 && !keys[4].parentBone &&
+              keys[4].fov == 63 && keys[4].interpolation[2][3] == 94 && keys[4].next == 1 &&
+              keys[1].frame == 64 && keys[1].next == 8 && keys[8].parentModel == 0 &&
+              keys[8].parentBone == 1 && app.LightKeys()[1].frame == 43 &&
+              app.ShadowKeys()[1].frame == 40,
+          "shared frame origin, ordered overwrite and preservation of adjacent bindings");
+
+    for (auto full : {GlobalTimelineTrack::Camera, GlobalTimelineTrack::Light,
+                      GlobalTimelineTrack::SelfShadow}) {
+        for (auto* side : {&app, &native}) {
+            ResetSceneTracks(*side);
+            side->LastRegisteredFrame() = (mdl::kTimelineKeyCapacity - 1) * 10;
+            if (full == GlobalTimelineTrack::Camera)
+                FillTrack(side->CameraKeys());
+            else if (full == GlobalTimelineTrack::Light)
+                FillTrack(side->LightKeys());
+            else
+                FillTrack(side->ShadowKeys());
+        }
+        load(1);
+        Check(app.ShadowKeys()[0].mode == 2 && app.ShadowKeys()[0].selected,
+              "even a full shadow track accepts its frame-zero overwrite");
+        if (full == GlobalTimelineTrack::Camera)
+            Check(!app.CameraKeys()[1].selected && app.LightKeys()[1].frame == 3,
+                  "first rejected camera stops later overwrites but allows lights");
+    }
+}
+
 void TestCamera(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
     auto& app = *fixture.app;
     std::vector<mdl::CameraKey> cameras(mdl::kTimelineKeyCapacity);
@@ -526,6 +715,7 @@ void TestCamera(OriginalPhysicsModule& mmd, Fixture& fixture, MMDApp& native) {
                   "shadow data");
         }
     }
+    TestSceneMerge(mmd, fixture, native);
 }
 
 } // namespace
