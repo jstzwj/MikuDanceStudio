@@ -12,7 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
-from compare_gui_mme import SIDES, STAGES, check_control, evaluate, export_series
+from compare_gui_mme import (SIDES, STAGES, check_control, evaluate, evaluate_clips, export_series,
+                             record_clips, runtime_directory)
 
 
 class EffectControlTests(unittest.TestCase):
@@ -34,6 +35,66 @@ class EffectControlTests(unittest.TestCase):
         source = self.original.replace(b"Pmd1[3]", b"Pmd2[3]")
         with self.assertRaises(ValueError):
             check_control(source, source.replace(b"hair.fx", b"none"))
+
+    @patch("compare_gui_mme.time.sleep")
+    @patch("compare_gui_mme.tempfile.TemporaryDirectory")
+    def test_runtime_retries_busy_dll_and_reports_persistent_locks(self, directory, sleep):
+        temp = directory.return_value
+        temp.name = "runtime"
+        temp.cleanup.side_effect = [PermissionError(), None]
+        with runtime_directory(Path(".")) as path:
+            self.assertEqual(path, Path("runtime"))
+        self.assertEqual(temp.cleanup.call_count, 2)
+        sleep.assert_called_once()
+        temp.cleanup.side_effect = PermissionError()
+        with self.assertRaises(PermissionError), runtime_directory(Path(".")):
+            pass
+
+    @patch("builtins.print")
+    def test_recording_stops_at_unexpected_success_or_view_change(self, _print):
+        motion, gui = Mock(), Mock()
+        args = (Mock(), Path("original"), 2, (512, 512), 0, 6)
+        with patch.dict(sys.modules, compare_gui_motion=motion, run_gui_parity=gui):
+            with self.assertRaisesRegex(RuntimeError, "record_24_0 despite expected X3004"):
+                record_clips(*args, expect_error="X3004")
+            gui.export_video.assert_called_once()
+            gui.export_video.reset_mock()
+            motion.state.side_effect = [{"frame": 3}, {"frame": 3}, {"frame": 6}]
+            with self.assertRaisesRegex(RuntimeError, "record_24_1 restore"):
+                record_clips(*args)
+            self.assertEqual(gui.export_video.call_count, 2)
+
+    @patch("compare_gui_mme.load_video")
+    def test_consecutive_clips_preserve_subframes_and_alpha(self, load_clip):
+        def video(path, width, height, count, fps):
+            self.assertEqual((width, height, count), (1, 1, {24: 2, 30: 2, 60: 4}[fps]))
+            changed = path.parent.name == "port" and path.stem == "record_60_1"
+            samples = [sample(f"{path}#{i}", (0, 0, 0, int(changed and i == 1)))
+                       for i in range(count)]
+            return {"fps": fps}, samples
+
+        load_clip.side_effect = video
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side in SIDES:
+                (root / side).mkdir()
+                (root / side / "trace.json").write_text("{}")
+            result = evaluate_clips(root, 2, (1, 1), 3, 4)
+        self.assertEqual(load_clip.call_count, 12)
+        self.assertTrue(result["rates"][30]["exact_equal"])
+        self.assertEqual(result["rates"][24]["frames"][1]["timeline_frame"], "17/4")
+        rate = result["rates"][60]
+        self.assertEqual(rate["first_different_frame"], 1)
+        self.assertIsNone(rate["first_stable_difference_frame"])
+        self.assertEqual(rate["constant_tail_from"], dict(original=[0, 0], port=[0, 2]))
+        frame = rate["frames"][1]
+        self.assertEqual(frame["timeline_frame"], "7/2")
+        self.assertEqual(frame["timeline_seconds"], "7/60")
+        self.assertEqual(rate["same_index_mismatches"], [dict(sample=1, repeat=1)])
+        self.assertEqual(frame["sequence"]["same_index_max_rgba"], [0, 0, 0, 1])
+        self.assertTrue(result["checks"]["streams_equal"])
+        self.assertFalse(result["checks"]["same_index_exports_equal"])
+        self.assertFalse(result["checks"]["all_exports_equal"])
 
     @patch("compare_gui_mme.load")
     def test_consecutive_exports_preserve_order_and_alpha(self, load_image):

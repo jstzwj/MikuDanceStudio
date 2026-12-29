@@ -118,7 +118,9 @@ def edit_scene(app, models, scene, desired, trace):
     trace["saved"] = inspect_pmm(scene.read_bytes())
 
 
-def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST):
+def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST,
+                 size=(WIDTH, HEIGHT), timeout=60):
+    width, height = size
     frames = recording_samples(first, last, fps)
     app.file(223, path)
     dialog = app.wait("AVI-out", lambda: app.window("#32770"))
@@ -134,7 +136,7 @@ def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST):
                     labels=labels, selected=send(combo, win.CB_GETCURSEL),
                     item_data=[send(combo, win.CB_GETITEMDATA, i) for i in range(count)],
                     settings_enabled=bool(gui.IsWindowEnabled(item(dialog, 724))))
-    if (settings["fields"] != [first, last, fps, WIDTH, HEIGHT] or settings["wave"]
+    if (settings["fields"] != [first, last, fps, width, height] or settings["wave"]
             or settings["stereo"] or count < 1 or settings["selected"] != count - 1):
         raise RuntimeError(f"unexpected AVI settings: {settings}")
     # Repeat the baseline before exercising CBN_SELCHANGE and graph teardown.
@@ -147,11 +149,18 @@ def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST):
             choose(combo, count - 1)
             if read(combo) != "AVI Raw" or gui.IsWindowEnabled(item(dialog, 724)):
                 raise RuntimeError("returning to AVI Raw did not reset codec settings")
+
+    def finished():
+        if error := app.window("#32770"):
+            if error == dialog:
+                return False
+            raise ExportDialogError(error)
+        return (path.is_file() and path.stat().st_size >= frames * width * height * 4
+                and not app.window("RecWindow") and gui.IsWindowVisible(app.main)
+                and gui.IsWindowEnabled(app.main) and gui.IsWindowEnabled(item(app.main, 408)))
+
     gui.PostMessage(item(dialog, 1), win.BM_CLICK, 0, 0)
-    app.wait("finish recording", lambda: path.is_file()
-             and path.stat().st_size >= frames * WIDTH * HEIGHT * 4
-             and not app.window("RecWindow") and gui.IsWindowVisible(app.main)
-             and gui.IsWindowEnabled(app.main) and gui.IsWindowEnabled(item(app.main, 408)))
+    app.wait("finish recording", finished, timeout=timeout)
     send(app.main, win.WM_NULL)
     return settings
 
@@ -167,7 +176,7 @@ class ExportDialogError(RuntimeError):
         self.title = gui.GetWindowText(dialog)
         labels = (gui.GetWindowText(c) for c in children(dialog) if gui.GetClassName(c) == "Static")
         self.detail = "\n".join(filter(None, labels))
-        super().__init__(f"{self.title} during PNG export: {self.detail}")
+        super().__init__(f"{self.title} during export: {self.detail}")
 
 
 def export_png(app, path):

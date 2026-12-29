@@ -3,6 +3,7 @@
 #include "mmhack_api.h"
 #include "MMDExport.h"
 #include "mme_recording_device.hpp"
+#include <cmath>
 
 namespace {
 void WriteEffect(const std::filesystem::path& path, bool secondPass) {
@@ -103,7 +104,8 @@ void Mapping(Fixture& f, NativeMmeOracle* native, const std::string& modelEffect
 // Read the previous targets before this frame overwrites them, like sdPBR's SSDO pass.
 // The recording device zeroes new targets on both sides of the comparison.
 template<class Sample>
-void VerifyFrameHistory(Fixture& f, NativeMmeOracle* native, Sample sample) {
+void VerifyFrameHistory(Fixture& f, NativeMmeOracle* native, mdl::ModelRecord& model,
+                        const std::filesystem::path& parameters, Sample sample) {
     const auto effect = f.directory / "history.fx";
     std::ofstream(effect) << R"FX(
 float Script : STANDARDSGLOBAL <string ScriptClass="scene"; string ScriptOrder="postprocess";
@@ -154,19 +156,20 @@ technique Post < string Script=
     app.PlaybackActive() = 1;
     app.PlaybackCursorSeconds() = 0;
     sample("history_baseline");
-    Mapping(f, native, "none", effect.string());
-    auto frame = [&](const char* name, UINT size, float cursor, float delta, int relative, int fixed) {
+    Mapping(f, native, parameters.string(), effect.string());
+    auto frame = [&](const std::string& name, UINT size, float cursor, float delta, int relative, int fixed) {
         app.PlaybackCursorSeconds() = cursor;
-        const auto image = sample(name, size);
+        auto image = sample(name, size);
         const DWORD history = image.color.at(size * (size / 2) + size / 2);
         const DWORD timeline = image.color.at(size * (size / 2) + 4);
-        std::printf("%s: history=%08lX timeline=%08lX\n", name, history, timeline);
-        const int timeByte = static_cast<int>(cursor * 128);
-        const int deltaByte = static_cast<int>((1 + delta) * 128);
+        std::printf("%s: history=%08lX timeline=%08lX\n", name.c_str(), history, timeline);
+        const int timeByte = std::lround(cursor * 128);
+        const int deltaByte = std::lround((1 + delta) * 128);
         Check(history == D3DCOLOR_ARGB(deltaByte, relative, fixed, timeByte),
               "viewport and fixed history counters, TIME and ELAPSEDTIME");
         Check(timeline == D3DCOLOR_ARGB(255, timeByte, deltaByte, 0),
               "synchronized frame time and signed timeline delta");
+        return std::move(image.shadow);
     };
     // Each PNG takes a priming frame followed by the frame saved to disk.
     frame("history_prime", kSize, .25f, .25f, 1, 1);
@@ -185,6 +188,34 @@ technique Post < string Script=
     Check(PostDeviceReset(&app), "Reset with previous frame targets");
     frame("history_reset", kSize, .25f, -.25f, 1, 1);
     frame("history_reuse", kSize, 0, -.25f, 2, 2);
+    // Stay in playback across rate changes to exercise signed seeks without
+    // introducing the wall-clock delta of the first frame after editing.
+    const auto savedStep = app.FrameStepPlayback();
+    const auto savedLight = app.SceneLight();
+    auto& opacity = model.materials[0].diffuse[3];
+    const float savedOpacity = opacity;
+    app.FrameStepPlayback() = 1;
+    int historyCount = 2;
+    float previous = 0;
+    for (int fps : {24, 30, 60}) {
+        std::vector<DWORD> firstShadow;
+        for (int n = 0; n * 30 < 7 * fps; ++n) {
+            const float seconds = static_cast<float>(n) / fps;
+            app.SceneLight().Direction.x = savedLight.Direction.x + seconds;
+            opacity = savedOpacity * (1 - 2 * seconds);
+            const auto name = "history_avi_" + std::to_string(fps) + "_" + std::to_string(n);
+            ++historyCount;
+            auto shadow = frame(name, kSize, seconds, seconds - previous, historyCount, historyCount);
+            if (n == 0)
+                firstShadow = std::move(shadow);
+            else
+                Check(shadow != firstShadow, "animated light must update the shadow target");
+            previous = seconds;
+        }
+    }
+    opacity = savedOpacity;
+    app.SceneLight() = savedLight;
+    app.FrameStepPlayback() = savedStep;
     app.PlaybackActive() = wasPlaying;
     app.PlaybackCursorSeconds() = savedCursor;
 }
@@ -511,7 +542,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     // Scene effects leave unrelated constant registers behind. Compare the
     // shaders' actual inputs and target readbacks, as for external packages.
     recording.capturePasses = true;
-    VerifyFrameHistory(f, native.get(), sample);
+    VerifyFrameHistory(f, native.get(), model, parameters, sample);
     MappingDefaults(f, native.get(), output, simple, multi, sample);
     Mapping(f, native.get(), "none", simple.string());
     Check(sample("atomic_accessory_assigned").color != baseline.color,

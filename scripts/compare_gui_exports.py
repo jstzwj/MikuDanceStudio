@@ -80,6 +80,15 @@ def load_video(path, width, height, frames, fps):
         Sample(f"{path}#{i}", width, height, data[i * size:(i + 1) * size]) for i in range(frames)]
 
 
+def differing_pixels(left, right):
+    if left == right:
+        return
+    for offset in range(0, len(left), 4):
+        a, b = left[offset:offset + 4], right[offset:offset + 4]
+        if a != b:
+            yield offset, a, b
+
+
 def difference(a, b):
     if (a.width, a.height) != (b.width, b.height) or len(a.rgba) != len(b.rgba):
         raise ValueError("cannot compare samples of different sizes")
@@ -87,10 +96,7 @@ def difference(a, b):
     maximum = [0] * 4
     bounds = [a.width, a.height, -1, -1]
     first = None
-    for offset in range(0, len(a.rgba), 4):
-        left, right = a.rgba[offset:offset + 4], b.rgba[offset:offset + 4]
-        if left == right:
-            continue
+    for offset, left, right in differing_pixels(a.rgba, b.rgba):
         count += 1
         rgb += left[:3] != right[:3]
         alpha += left[3] != right[3]
@@ -159,11 +165,13 @@ def compare(original, port):
     first = original[0]
     check_images(*original, *port)
     pairs = [difference(a, b) for a in original for b in port]
+    exact = all(pair["pixels"] == 0 for pair in pairs)
     changing = [0, 0]
     stable = disjoint = separated = 0
     first_stable = None
     examples = []
-    for offset in range(0, len(first.rgba), 4):
+    offsets = () if exact else range(0, len(first.rgba), 4)
+    for offset in offsets:
         values = [{sample.rgba[offset:offset + 4] for sample in group}
                   for group in (original, port)]
         a, b = values
@@ -190,7 +198,7 @@ def compare(original, port):
         return dict(path=sample.name, rgba_sha256=hashlib.sha256(sample.rgba).hexdigest())
 
     return dict(width=first.width, height=first.height,
-                exact_equal=all(pair["pixels"] == 0 for pair in pairs),
+                exact_equal=exact,
                 original=[metadata(s) for s in original], port=[metadata(s) for s in port],
                 original_repeats=[difference(a, b) for a, b in combinations(original, 2)],
                 port_repeats=[difference(a, b) for a, b in combinations(port, 2)],

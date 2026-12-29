@@ -7,17 +7,23 @@ Use --sequence-only instead of --control to isolate consecutive PNG exports
 from one project load. Export indices start at zero, matching the filenames.
 With --queue-next the next command is posted on a file write notification.
 The host may still draw an editor frame before the command reaches its queue.
+Use --avi FIRST LAST for short, repeated AVI Raw clips in a single session.
+Each rate is decoded and checked independently, including fractional frames.
 """
 
 import argparse
+from contextlib import contextmanager
+from fractions import Fraction
 from itertools import combinations
 import json
 from pathlib import Path
 import re
 import shutil
 import tempfile
+import time
 
-from compare_gui_exports import compare, compare_layer, first_difference, load, peak_errors
+from compare_gui_exports import (compare, compare_frames, compare_layer, first_difference, load,
+                                 load_video, peak_errors, recording_samples)
 from compare_project_saves import difference as project_difference
 from freeze_scene_compare import inspect_emm, inspect_pmm, sha256
 
@@ -26,6 +32,25 @@ SIDES = ("original", "port")
 INPUTS = ("assigned", "unassigned", "restored")
 STAGES = (*INPUTS, "saved", "cross")
 PLUGINS = ("d3d9.dll", "MMHack.dll", "MMEffect.dll")
+VIDEO_RATES = (24, 30, 60)
+
+
+@contextmanager
+def runtime_directory(root):
+    runtime = tempfile.TemporaryDirectory(dir=root)
+    try:
+        yield Path(runtime.name)
+    finally:
+        # Windows can briefly retain an image mapping for the original d3d9.dll
+        # after the GUI process has signaled exit.
+        for delay in (.05, .1, .2, .4, .8):
+            try:
+                runtime.cleanup()
+                break
+            except PermissionError:
+                time.sleep(delay)
+        else:
+            runtime.cleanup()
 
 
 def check_control(mapping, control):
@@ -125,7 +150,28 @@ def export_series(app, paths, queue_next):
     yield len(paths) - 1
 
 
-def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None, queue_next=False):
+def record_clips(app, folder, repeats, size, first, last, *, expect_error=None):
+    from compare_gui_motion import state
+    from run_gui_parity import export_video
+
+    trace = {"initial": state(app)}
+    for fps in VIDEO_RATES:
+        for i in range(repeats):
+            name = f"record_{fps}_{i}"
+            print(folder.name, name, flush=True)
+            settings = export_video(app, folder / (name + ".avi"), fps=fps, first=first,
+                                    last=last, size=size, timeout=240)
+            if expect_error:
+                raise RuntimeError(f"{folder.name} recorded {name} despite expected {expect_error}")
+            restored = state(app)
+            trace[name] = dict(settings=settings, restored=restored)
+            if restored != trace["initial"]:
+                raise RuntimeError(f"{name} restore: {first_difference(trace['initial'], restored)}")
+    return trace
+
+
+def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None, queue_next=False,
+            video=None):
     import win32con as win
     import win32gui as gui
     from mmd_gui import Application, send
@@ -168,6 +214,9 @@ def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None, queue
                 app.command(277)
                 app.wait("disable antialiasing", lambda: not app.menu(277))
             before = trace[name] = dict(frame=snapshot(app), menu=menu_state(app))
+            if video:
+                trace["recordings"] = record_clips(app, folder, repeats, *video, expect_error=expect_error)
+                continue
             paths = [folder / f"{name}_{i}.png" for i in range(repeats)]
             for i in export_series(app, paths, queue_next):
                 if expect_error:
@@ -275,6 +324,48 @@ def evaluate(root, repeats, *, stages=STAGES):
                 sequences=sequences, peaks=peaks, comparisons=comparisons)
 
 
+def last_change(clip):
+    """Index from which all remaining RGBA samples match the final image."""
+    for i in range(len(clip) - 2, -1, -1):
+        if clip[i].rgba != clip[-1].rgba:
+            return i + 1
+    return 0
+
+
+def evaluate_clips(root, repeats, size, first, last):
+    traces = [json.loads((root / side / "trace.json").read_text()) for side in SIDES]
+    view = first_difference(*traces)
+    rates = {}
+    for fps in VIDEO_RATES:
+        count = recording_samples(first, last, fps)
+        streams = []
+        clips = {side: [] for side in SIDES}
+        for side in SIDES:
+            for i in range(repeats):
+                path = root / side / f"record_{fps}_{i}.avi"
+                stream, frames = load_video(path, *size, count, fps)
+                streams.append(stream)
+                clips[side].append(frames)
+        report = compare_frames(clips["original"], clips["port"])
+        mismatches = []
+        for n, frame in enumerate(report["frames"]):
+            position = first + Fraction(30 * n, fps)
+            frame["timeline_frame"] = str(position)
+            frame["timeline_seconds"] = str(position / 30)
+            frame["sequence"] = export_sequence(frame)
+            for step in frame["sequence"]["steps"]:
+                if step["cross"]["pixels"]:
+                    mismatches.append(dict(sample=n, repeat=step["index"]))
+        tails = {side: [last_change(c) for c in clips[side]] for side in SIDES}
+        rates[fps] = dict(report, streams=streams, constant_tail_from=tails,
+                          same_index_mismatches=mismatches, peaks=peak_errors(report["frames"]))
+    checks = dict(views_equal=view is None,
+                  streams_equal=all(s == r["streams"][0] for r in rates.values() for s in r["streams"]),
+                  same_index_exports_equal=not any(r["same_index_mismatches"] for r in rates.values()),
+                  all_exports_equal=all(r["exact_equal"] for r in rates.values()))
+    return dict(checks=checks, view_difference=view, first=first, last=last, repeats=repeats, rates=rates)
+
+
 def main():
     from mmd_gui import prepare
     from run_gui_parity import ExportDialogError, machine
@@ -285,11 +376,15 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--control", type=Path)
     mode.add_argument("--sequence-only", action="store_true")
+    mode.add_argument("--avi", nargs=2, type=int, metavar=("FIRST", "LAST"),
+                      help="repeat an inclusive range at 24, 30 and 60 fps using AVI Raw")
     parser.add_argument("--queue-next", action="store_true",
                         help="post the next PNG command on the previous file's write notification")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--expect-error", help="compare the first export's MME error instead of pixels")
     args = parser.parse_args()
+    if args.avi and not 0 <= args.avi[0] <= args.avi[1]:
+        parser.error("expected 0 <= FIRST <= LAST")
     if args.queue_next and (not args.sequence_only or args.expect_error):
         parser.error("--queue-next requires --sequence-only and successful PNG exports")
     original, port = args.original.resolve(), args.port.resolve()
@@ -300,16 +395,17 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=arch + "-", dir=args.output)).resolve()
     print(root, flush=True)
-    stages = ("assigned",) if args.sequence_only else STAGES
-    inputs = ("assigned",) if args.sequence_only else INPUTS
+    stages = STAGES if args.control else ("assigned",)
+    inputs = INPUTS if args.control else ("assigned",)
     scene = fixture(root, args.project.resolve(), args.control.read_bytes() if args.control else None)
+    video = (scene["render_size"], *args.avi) if args.avi else None
     hashes = input_hashes(original, port, args.mme, root, inputs)
     (root / "inputs.json").write_text(json.dumps(hashes, indent=2))
     errors = {}
     for side, binary in zip(SIDES, (original, port)):
         source = (data if side == "original" else port.parent) / "MMDxShow.dll"
-        with tempfile.TemporaryDirectory(dir=root) as temp:
-            exe = prepare(binary, data, source, Path(temp) / side, scene["render_size"])
+        with runtime_directory(root) as temp:
+            exe = prepare(binary, data, source, temp / side, scene["render_size"])
             if side == "original":
                 for plugin in PLUGINS:
                     path = args.mme / plugin
@@ -318,7 +414,7 @@ def main():
                     shutil.copyfile(path, exe.parent / plugin)
             try:
                 capture(exe, root, side, args.repeats, stages=stages, expect_error=args.expect_error,
-                        queue_next=args.queue_next)
+                        queue_next=args.queue_next, video=video)
             except ExportDialogError as error:
                 (root / side / "error.txt").write_text(error.detail, encoding="utf-8")
                 if (not args.expect_error or error.title != "MikuMikuEffect"
@@ -329,6 +425,11 @@ def main():
                 raise RuntimeError(f"{side} inputs changed during capture")
     if args.expect_error:
         result = dict(checks=dict(error_equal=errors["original"] == errors["port"]), errors=errors)
+    elif video:
+        result = evaluate_clips(root, args.repeats, *video)
+        for fps, rate in result["rates"].items():
+            print(fps, "fps", len(rate["frames"]), "samples per clip,",
+                  len(rate["same_index_mismatches"]), "same-index mismatches")
     else:
         result = evaluate(root, args.repeats, stages=stages)
         print(json.dumps(result["sequences"]["assigned"]["first_difference"]))
