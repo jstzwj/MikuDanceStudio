@@ -3,19 +3,17 @@
 import argparse
 import json
 from pathlib import Path
-import tempfile
 
 from compare_gui_exports import compare, load, peak_errors
-from freeze_scene_compare import inspect_pmm, sha256
-from mmd_gui import Application, combo_labels, item, prepare
-from run_gui_parity import (FRAME, HEIGHT, STILL, WIDTH, YAW, export_png, machine, open_project,
+from gui_model_pair import SIDES, add_arguments, capture_pair
+from mmd_gui import Application, combo_labels, item
+from run_gui_parity import (FRAME, HEIGHT, STILL, WIDTH, YAW, export_png, open_project,
                             snapshot, swap_model_order)
 
 
 VIEWS = {"effect": (True, False), "effect_half": (True, True),
          "fixed_half": (False, True), "fixed": (False, False)}
 ORDERS = ("forward", "reverse", "restored")
-SIDES = ("original", "port")
 
 
 def capture(exe, project, folder, repeats):
@@ -105,38 +103,13 @@ def evaluate(root, repeats, single_sample=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("original", "port", "project", "output"):
-        parser.add_argument("--" + arg, required=True, type=Path)
+    add_arguments(parser)
     parser.add_argument("--single-sample", type=Path,
                         help="matched images from scene_blending_test --output")
-    parser.add_argument("--repeats", type=int, default=3)
     args = parser.parse_args()
-    original, port = args.original.resolve(), args.port.resolve()
-    arch = machine(original)
-    if args.repeats < 2 or original.samefile(port) or machine(port) != arch:
-        parser.error("use two distinct applications of the same architecture and at least two repeats")
-    raw = args.project.read_bytes()
-    scene = inspect_pmm(raw)
-    if (scene["render_size"] != [WIDTH, HEIGHT] or scene["physics_mode"] != 0
-            or scene["current_frame"] != STILL or len(scene["models"]) != 2):
-        parser.error("expected a two-model shared.pmm from run_gui_parity.py")
-    args.output.mkdir(parents=True, exist_ok=True)
-    root = Path(tempfile.mkdtemp(prefix=f"{arch}-", dir=args.output)).resolve()
-    print(root, flush=True)
-    project = root / "shared.pmm"
-    project.write_bytes(raw)
-    trace, hashes = {}, {}
-    data = original.parent / "Data"
-    for side, binary in zip(SIDES, (original, port)):
-        source = (data if side == "original" else port.parent) / "MMDxShow.dll"
-        hashes[side] = dict(exe=sha256(binary.read_bytes()), filter=sha256(source.read_bytes()))
-        with tempfile.TemporaryDirectory(dir=root) as temp:
-            exe = prepare(binary, data, source, Path(temp) / side, (WIDTH, HEIGHT))
-            trace[side] = capture(exe, project, root / side, args.repeats)
-            (root / side / "trace.json").write_text(json.dumps(trace[side], indent=2))
+    root, report = capture_pair(parser, args, capture)
     views = evaluate(root, args.repeats, args.single_sample)
-    report = dict(architecture=arch, inputs=hashes, shared_pmm=sha256(raw), views=views,
-                  gui_equal=trace["original"] == trace["port"])
+    report["views"] = views
     report["overlap_verified"] = all(
         not views[view]["order_positions"]["unmatched"] and
         (not half or views[view]["order_positions"]["common"] > 0)

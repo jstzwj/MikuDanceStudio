@@ -92,17 +92,59 @@ def difference(a, b):
                 max_rgba=maximum, bounds=bounds if count else None)
 
 
-def compare(original, port):
-    if len(original) < 2 or len(port) < 2:
-        raise ValueError("at least two independently exported images per application are required")
-    first = original[0]
+def check_images(first, *others):
     if first.width <= 0 or first.height <= 0:
         raise ValueError("image dimensions must be positive")
-    for sample in [*original, *port]:
+    for sample in (first, *others):
         if (sample.width, sample.height) != (first.width, first.height):
             raise ValueError("all exports must have identical dimensions")
         if len(sample.rgba) != first.width * first.height * 4:
             raise ValueError("incomplete RGBA image")
+
+
+def compare_layer(original_before, original_after, port_before, port_after):
+    """Compare the signed RGBA change caused by one setting, including its visible contour."""
+    check_images(original_before, original_after, port_before, port_after)
+    width = original_before.width
+
+    def changes(before, after):
+        pixels = {}
+        for offset in range(0, len(before.rgba), 4):
+            a, b = before.rgba[offset:offset + 4], after.rgba[offset:offset + 4]
+            if a != b:
+                y, x = divmod(offset // 4, width)
+                pixels[x, y] = tuple(right - left for left, right in zip(a, b))
+        return pixels
+
+    def contour(pixels):
+        return {(x, y) for x, y in pixels if (x - 1, y) not in pixels or (x + 1, y) not in pixels
+                or (x, y - 1) not in pixels or (x, y + 1) not in pixels}
+
+    def first_pixel(points):
+        return min(points, key=lambda p: (p[1], p[0]), default=None)
+
+    left = changes(original_before, original_after)
+    right = changes(port_before, port_after)
+    left_edge, right_edge = contour(left), contour(right)
+    mask_diff = left.keys() ^ right.keys()
+    edge_diff = left_edge ^ right_edge
+    changed = [p for p in left.keys() | right.keys() if left.get(p) != right.get(p)]
+    first = None
+    if changed:
+        x, y = first_pixel(changed)
+        first = dict(x=x, y=y, original=left.get((x, y)), port=right.get((x, y)))
+    return dict(original_pixels=len(left), port_pixels=len(right),
+                original_boundary=len(left_edge), port_boundary=len(right_edge),
+                mask_mismatch=len(mask_diff), first_mask_mismatch=first_pixel(mask_diff),
+                boundary_mismatch=len(edge_diff), first_boundary_mismatch=first_pixel(edge_diff),
+                delta_mismatch=len(changed), first_difference=first)
+
+
+def compare(original, port):
+    if len(original) < 2 or len(port) < 2:
+        raise ValueError("at least two independently exported images per application are required")
+    first = original[0]
+    check_images(*original, *port)
     pairs = [difference(a, b) for a in original for b in port]
     changing = [0, 0]
     stable = disjoint = separated = 0

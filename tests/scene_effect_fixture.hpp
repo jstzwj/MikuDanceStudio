@@ -111,13 +111,13 @@ public:
         const bool active = (state->playbackActive & 1) || static_cast<int>(state->editMode) >= 2;
         return active && state->selfShadowMode > 0 && (state->selfShadowEnabled & 1);
     }
-    void Shadow(OriginalModel& model, const D3DXMATRIX& view, const D3DXMATRIX& world) {
+    void Shadow(OriginalPhysicsModule& module, const D3DXMATRIX& view, const D3DXMATRIX& world) {
 #if defined(_M_X64)
         using Call = void (*)(MMDAppState*, const D3DXMATRIX*, const D3DXMATRIX*);
-        model.module.Function<Call>(0xA1030)(state.get(), &view, &world);
+        module.Function<Call>(0xA1030)(state.get(), &view, &world);
 #else
         using Call = void(__thiscall*)(MMDAppState*, D3DMATRIX, D3DMATRIX);
-        model.module.Function<Call>(0x26CD0)(state.get(), view, world);
+        module.Function<Call>(0x26CD0)(state.get(), view, world);
 #endif
     }
     void Frame(OriginalPhysicsModule& module, const D3DXMATRIX& world) {
@@ -237,7 +237,7 @@ Image Draw(Fixture& f, StandardEffect& effect, const D3DXMATRIX& camera,
         if (!originalState)
             originalState = std::make_unique<OriginalRenderApp>(app, *original);
         if (originalState->UsesSelfShadow())
-            originalState->Shadow(*original, camera, world);
+            originalState->Shadow(original->module, camera, world);
         // Each native frame gets a fresh ABI copy. Carry the last light matrix over
         // when a later key disables the depth pass.
         image.light = app.LightViewProjection() = originalState->LightMatrix();

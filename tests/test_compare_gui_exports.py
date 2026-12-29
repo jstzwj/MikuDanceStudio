@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames,
+from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
 
@@ -58,6 +58,34 @@ class ModelSceneTests(unittest.TestCase):
             self.assertEqual(project.read_bytes(), original)
             self.assertEqual(private.read_bytes()[256:], b"tail")
             self.assertNotEqual(private.read_bytes()[:256], original[:256])
+
+
+class LayerTests(unittest.TestCase):
+    def test_shift_and_alpha(self):
+        a, b = bytes(4), bytes((0, 0, 0, 1))
+        before = sample("blank", a, a)
+        left, right = sample("left", b, a), sample("right", a, b)
+        result = compare_layer(before, left, before, right)
+        self.assertEqual(result["original_pixels"], result["port_pixels"])
+        self.assertEqual(result["mask_mismatch"], 2)
+        self.assertEqual(result["boundary_mismatch"], 2)
+        self.assertEqual(result["first_mask_mismatch"], (0, 0))
+        self.assertEqual(result["first_boundary_mismatch"], (0, 0))
+        self.assertEqual(result["first_difference"]["original"], (0, 0, 0, 1))
+
+    def test_signed_change_on_same_contour(self):
+        a, b = sample("a", bytes(4)), sample("b", bytes((2, 0, 0, 0)))
+        result = compare_layer(a, b, b, a)
+        self.assertEqual(result["boundary_mismatch"], 0)
+        self.assertEqual(result["delta_mismatch"], 1)
+
+    def test_contour_stops_at_row_ends(self):
+        a, b = Sample("a", 3, 3, bytes(36)), Sample("b", 3, 3, bytes([1]) * 36)
+        result = compare_layer(a, b, a, b)
+        self.assertEqual(result["original_boundary"], 8)
+        self.assertEqual(result["delta_mismatch"], 0)
+        with self.assertRaises(ValueError):
+            compare_layer(a, b, a, Sample("bad", 1, 9, b.rgba))
 
 
 class ComparisonTests(unittest.TestCase):
