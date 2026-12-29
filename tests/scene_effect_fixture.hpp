@@ -77,12 +77,8 @@ class OriginalRenderApp {
     }
 
 public:
-    explicit OriginalRenderApp(MMDApp& source, OriginalModel& model) {
+    explicit OriginalRenderApp(MMDApp& source) {
         *state = source.state;
-        for (auto& slot : state->modelSlots)
-            slot = nullptr;
-        state->modelSlots[0] = source.ModelSlot(0) ? model.model.get() : nullptr;
-        state->renderer = model.renderer.get();
         static_assert(offsetof(MMDAppState, reservedLightDirection) ==
                           (sizeof(void*) == 8 ? 0x9F040 : 0x9E174),
                       "original PMM light direction");
@@ -104,6 +100,12 @@ public:
         Put(0xA0674, source.ViewRotationTransform());
 #endif
     }
+    OriginalRenderApp(MMDApp& source, OriginalModel& model) : OriginalRenderApp(source) {
+        for (auto& slot : state->modelSlots)
+            slot = nullptr;
+        state->modelSlots[0] = source.ModelSlot(0) ? model.model.get() : nullptr;
+        state->renderer = model.renderer.get();
+    }
     MMDAppState* State() { return state.get(); }
     bool UsesSelfShadow() const {
         const bool active = (state->playbackActive & 1) || static_cast<int>(state->editMode) >= 2;
@@ -118,13 +120,13 @@ public:
         model.module.Function<Call>(0x26CD0)(state.get(), view, world);
 #endif
     }
-    void Frame(OriginalModel& model, const D3DXMATRIX& world) {
+    void Frame(OriginalPhysicsModule& module, const D3DXMATRIX& world) {
 #if defined(_M_X64)
         const auto draw = UsesSelfShadow() ? 0xA1E60 : 0x9FB20;
-        model.module.Function<void (*)(MMDAppState*, const D3DXMATRIX*)>(draw)(state.get(), &world);
+        module.Function<void (*)(MMDAppState*, const D3DXMATRIX*)>(draw)(state.get(), &world);
 #else
         const auto draw = UsesSelfShadow() ? 0x277E0 : 0x25D20;
-        model.module.Function<void(__thiscall*)(MMDAppState*, D3DMATRIX)>(draw)(state.get(), world);
+        module.Function<void(__thiscall*)(MMDAppState*, D3DMATRIX)>(draw)(state.get(), world);
 #endif
     }
     D3DMATRIX LightMatrix() const {
@@ -248,7 +250,7 @@ Image Draw(Fixture& f, StandardEffect& effect, const D3DXMATRIX& camera,
         while (*repeat > 0) {
             Check(++turns < 32, "native MME render pass convergence");
             --*repeat;
-            originalState->Frame(*original, world);
+            originalState->Frame(original->module, world);
         }
         Check(turns > 0, "native frame driver must execute at least one turn");
     } else {

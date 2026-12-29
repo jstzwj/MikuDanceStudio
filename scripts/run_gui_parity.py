@@ -167,6 +167,19 @@ def export_png(app, path):
              and not app.window("RecWindow") and gui.IsWindowEnabled(app.main))
 
 
+def swap_model_order(app):
+    app.command(288)
+    dialog = app.wait("model draw order", lambda: app.window("#32770"))
+    rows = app.wait("model list", lambda: gui.GetDlgItem(dialog, 628))
+    if send(rows, win.LB_GETCOUNT) != 2 or send(rows, win.LB_SETCURSEL, 0) != 0:
+        raise RuntimeError("expected two models in the draw-order dialog")
+    send(item(dialog, 631), win.BM_CLICK)
+    if send(rows, win.LB_GETCURSEL) != 1:
+        raise RuntimeError("could not move the first model down")
+    gui.PostMessage(item(dialog, 632), win.BM_CLICK, 0, 0)
+    app.wait("apply draw order", lambda: not gui.IsWindow(dialog) and gui.IsWindowEnabled(app.main))
+
+
 def capture_draw_order(app, folder, trace):
     # Look along the line between the two models so the translucent surfaces
     # overlap. Move a row in the draw-order dialog without reloading either model.
@@ -186,16 +199,7 @@ def capture_draw_order(app, folder, trace):
     app.command(214)
     app.wait("model transparency", lambda: app.menu(214))
     capture_view("forward")
-    app.command(288)
-    dialog = app.wait("model draw order", lambda: app.window("#32770"))
-    rows = app.wait("model list", lambda: gui.GetDlgItem(dialog, 628))
-    if send(rows, win.LB_GETCOUNT) != 2 or send(rows, win.LB_SETCURSEL, 0) != 0:
-        raise RuntimeError("expected two models in the draw-order dialog")
-    send(item(dialog, 631), win.BM_CLICK)
-    if send(rows, win.LB_GETCURSEL) != 1:
-        raise RuntimeError("could not move the first model down")
-    gui.PostMessage(item(dialog, 632), win.BM_CLICK, 0, 0)
-    app.wait("apply draw order", lambda: not gui.IsWindow(dialog) and gui.IsWindowEnabled(app.main))
+    swap_model_order(app)
     capture_view("reverse")
     labels = trace["forward"]["labels"]
     if trace["reverse"]["labels"] != [labels[0], labels[2], labels[1]]:
