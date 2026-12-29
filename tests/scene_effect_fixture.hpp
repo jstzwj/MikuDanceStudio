@@ -139,9 +139,12 @@ public:
 std::vector<DWORD> ShadowPixels(IDirect3DDevice9* device, IDirect3DSurface9* surface,
                                 const std::filesystem::path& output) {
     Check(surface != nullptr, "shadow surface created");
+    D3DSURFACE_DESC desc{};
+    Hr(surface->GetDesc(&desc), "shadow surface size");
+    Check(desc.Format == D3DFMT_R32F, "expected R32F shadow map");
     Com<IDirect3DSurface9> copy;
-    Hr(device->CreateOffscreenPlainSurface(kSize, kSize, D3DFMT_R32F, D3DPOOL_SYSTEMMEM, copy.Out(),
-                                           nullptr),
+    Hr(device->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM,
+                                           copy.Out(), nullptr),
        "shadow readback surface");
     Hr(device->GetRenderTargetData(surface, copy.p), "read shadow map");
     if (!output.empty())
@@ -149,10 +152,10 @@ std::vector<DWORD> ShadowPixels(IDirect3DDevice9* device, IDirect3DSurface9* sur
            "save shadow map");
     D3DLOCKED_RECT lock{};
     Hr(copy->LockRect(&lock, nullptr, D3DLOCK_READONLY), "lock shadow map");
-    std::vector<DWORD> result(kSize * kSize);
-    for (UINT y = 0; y < kSize; ++y)
-        std::memcpy(result.data() + kSize * y,
-                    static_cast<const char*>(lock.pBits) + lock.Pitch * y, kSize * 4);
+    std::vector<DWORD> result(size_t(desc.Width) * desc.Height);
+    for (UINT y = 0; y < desc.Height; ++y)
+        std::memcpy(result.data() + size_t(desc.Width) * y,
+                    static_cast<const char*>(lock.pBits) + lock.Pitch * y, desc.Width * 4);
     Hr(copy->UnlockRect(), "unlock shadow map");
     return result;
 }
