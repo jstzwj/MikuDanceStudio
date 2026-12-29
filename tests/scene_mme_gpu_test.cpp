@@ -171,6 +171,10 @@ technique Post < string Script=
     // Each PNG takes a priming frame followed by the frame saved to disk.
     frame("history_prime", kSize, .25f, .25f, 1, 1);
     frame("history_export", kSize, .25f, 0, 2, 2);
+    // The editor restores its viewport between captures. If the next export
+    // arrives before another BeginScene, neither history texture is replaced.
+    const D3DVIEWPORT9 editor{0, 0, kSize / 2, kSize / 2, 0, 1};
+    Check(SUCCEEDED(f.device->SetViewport(&editor)), "restore editor viewport without drawing");
     frame("history_prime_again", kSize, .25f, 0, 3, 3);
     frame("history_export_again", kSize, .25f, 0, 4, 4);
     frame("history_forward", kSize, .5f, .25f, 5, 5);

@@ -55,20 +55,20 @@ bool SaveImage(MMDApp& app) {
 }
 
 void CloseImageWindow(MMDApp& app, bool deviceLost = false) {
-    app.state.imageSavePending = 0;
-    app.state.imageCaptureRequested = 0;
     const bool reset = deviceLost || (app.Renderer() && !capture::RestoreTarget(*app.Renderer()));
     if (app.RecordingWindow())
         DestroyWindow(app.RecordingWindow());
     app.RecordingWindow() = nullptr;
     capture::RestoreSize(app, reset);
     RefreshMainWindowViewport(&app);
+    app.state.imageSavePending = 0;
+    app.state.imageCaptureRequested = 0;
 }
 
 } // namespace
 
 bool StartImageCapture(MMDApp& app, const wchar_t* path) {
-    if (app.RecordingWindow() || !path || !*path ||
+    if (app.RecordingWindow() || app.ImageCaptureActive() || !path || !*path ||
         std::wcslen(path) >= _countof(app.CaptureSavePath()) || !capture::PrepareSize(app))
         return false;
     wcscpy_s(app.CaptureSavePath(), path);
@@ -99,6 +99,7 @@ bool StartImageCapture(MMDApp& app, const wchar_t* path) {
         AviBgOverlayRefresh(&app);
     RefreshMainWindowViewport(&app);
     InvalidateRect(app.MainWindow(), &app.ViewportRect(), FALSE);
+    app.MessageSeen() = 1;
     app.state.imageCaptureRequested = 1;
     return true;
 }

@@ -465,9 +465,13 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     preview.lpfnWndProc = DefWindowProcW;
     preview.lpszClassName = L"RecWindow";
     Check(RegisterClassW(&preview) != 0, "register preview window");
-    HWND window = CreateWindowW(preview.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, f.window,
-                                nullptr, preview.hInstance, nullptr);
-    Check(window != nullptr, "create recording preview");
+    const auto openPreview = [&] {
+        HWND window = CreateWindowW(preview.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1,
+                                    f.window, nullptr, preview.hInstance, nullptr);
+        Check(window != nullptr, "create recording preview");
+        return window;
+    };
+    HWND window = openPreview();
     HWND edit = GetDlgItem(f.window, panel::kCurrentFrameEdit);
     const auto checkClock = [&](bool editing, float seconds) {
         Check(Flag("IsEditMode", IsEditMode) == editing, "MMHack recording edit mode");
@@ -498,6 +502,24 @@ void Exercise(Fixture& f, mdl::ModelRecord& model, mdl::AccessoryRecord& accesso
     end();
     app.PlaybackActive() = 0;
     app.PlaybackCursorSeconds() = 0;
+    DestroyWindow(window);
+    // Window destruction alone doesn't end recording in MMHack. It samples
+    // the thread's windows only when the host actually begins a scene.
+    window = openPreview();
+    begin();
+    checkClock(false, savedTime);
+    end();
+    DestroyWindow(window);
+    begin();
+    checkClock(true, savedTime);
+    end();
+    window = openPreview();
+    begin();
+    checkClock(true, savedTime);
+    end();
+    begin();
+    checkClock(false, savedTime);
+    end();
     DestroyWindow(window);
     UnregisterClassW(preview.lpszClassName, preview.hInstance);
     begin();

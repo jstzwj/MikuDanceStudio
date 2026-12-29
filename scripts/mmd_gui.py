@@ -185,7 +185,10 @@ class Application:
     def file(self, command, path, *, button=False):
         (self.click if button else self.command)(command)
         dialog = self.wait(f"file dialog {command}", lambda: self.window("#32770"))
+        self.submit_path(dialog, path)
+        self.wait(f"accept path {path}", lambda: not gui.IsWindow(dialog))
 
+    def submit_path(self, dialog, path):
         def name_edit():
             return next((c for c in children(dialog) if gui.GetClassName(c) == "Edit"
                          and gui.IsWindowVisible(c) and gui.GetDlgCtrlID(c) in (1148, 1001)), None)
@@ -193,4 +196,3 @@ class Application:
         edit = self.wait("filename edit", name_edit, 15)
         write(edit, path)
         gui.PostMessage(item(dialog, 1), win.BM_CLICK, 0, 0)
-        self.wait(f"accept path {path}", lambda: not gui.IsWindow(dialog))

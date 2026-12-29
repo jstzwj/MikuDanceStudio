@@ -1,5 +1,6 @@
 #include "scene_fixture.hpp"
 #include "../src/app/image_capture.hpp"
+#include "../src/main/frame_loop.hpp"
 #include "../src/render/capture.hpp"
 
 #include <wrl/client.h>
@@ -25,6 +26,9 @@ struct CaptureDevice : SnapshotDeviceFixture {
     using SnapshotDeviceFixture::SnapshotDeviceFixture;
     Failure failure{};
     unsigned resets = 0, uploads = 0, copies = 0;
+    unsigned scenes = 0, presents = 0;
+    HWND presentedWindow = nullptr;
+    D3DVIEWPORT9 sceneViewport{}, presentViewport{};
     RECT source{};
     HRESULT STDMETHODCALLTYPE Reset(D3DPRESENT_PARAMETERS* parameters) override {
         ++resets;
@@ -62,6 +66,8 @@ struct CaptureDevice : SnapshotDeviceFixture {
         return real->CreateTexture(width, height, levels, usage, format, pool, texture, shared);
     }
     HRESULT STDMETHODCALLTYPE BeginScene() override {
+        ++scenes;
+        Check(SUCCEEDED(real->GetViewport(&sceneViewport)), "viewport at BeginScene");
         return failure == Failure::Begin ? E_FAIL : real->BeginScene();
     }
     HRESULT STDMETHODCALLTYPE GetRenderTargetData(IDirect3DSurface9* rt,
@@ -85,6 +91,9 @@ struct CaptureDevice : SnapshotDeviceFixture {
     }
     HRESULT STDMETHODCALLTYPE Present(const RECT* from, const RECT* to, HWND window,
                                       const RGNDATA* dirty) override {
+        ++presents;
+        presentedWindow = window;
+        Check(SUCCEEDED(real->GetViewport(&presentViewport)), "viewport at Present");
         return failure == Failure::Present ? D3DERR_DEVICELOST
                                            : real->Present(from, to, window, dirty);
     }
@@ -195,6 +204,13 @@ void CheckScreenTexture(MMDApp& app, CaptureDevice& device) {
 }
 
 bool expectWindowError = false;
+bool savingAtDestroy = false;
+
+LRESULT CALLBACK ObservePreview(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_DESTROY && g_Block && g_Block->RecordingWindow() == window)
+        savingAtDestroy = g_Block->state.imageSavePending != 0;
+    return RecWndProc(window, msg, wp, lp);
+}
 LRESULT CALLBACK ConfirmCancel(int code, WPARAM window, LPARAM data) {
     HWND dialog = reinterpret_cast<HWND>(window);
     if (code == HCBT_ACTIVATE && expectWindowError) {
@@ -214,6 +230,28 @@ LRESULT CALLBACK ConfirmCancel(int code, WPARAM window, LPARAM data) {
     return CloseUnexpectedDialog(code, window, data);
 }
 
+void CheckFrameClock(MMDApp& app) {
+    FrameClock clock(100);
+    DWORD delay = INFINITE;
+    const auto wait = [&](DWORD ms) { delay = ms; };
+    app.FpsLimit() = 60;
+    clock.advance(app, 101, wait);
+    Check(delay == 15 && app.TimeNowLow() == 116 && app.TimeNowHigh() == 0,
+          "idle editor advances from the requested delay");
+    Near(app.DeltaTime(), 1.0f / 60, "apply the fractional part of the editor interval");
+    delay = INFINITE;
+    clock.advance(app, 132, wait);
+    Check(delay == 0 && app.TimeNowLow() == 132, "yield for a sub-millisecond wait");
+    delay = INFINITE;
+    app.RecordingWindow() = app.MainWindow();
+    clock.advance(app, 133, wait);
+    app.RecordingWindow() = nullptr;
+    Check(delay == INFINITE && app.TimeNowLow() == 133 && app.DeltaTime() == .001f,
+          "an open preview bypasses the editor frame limit");
+    clock.advance(app, 134, wait);
+    Check(delay == 15 && app.TimeNowLow() == 149, "resume the editor clock after capture");
+}
+
 void CheckImages(Fixture& f, CaptureDevice& device) {
     auto& app = *f.app;
     app.RenderWidth() = 32;
@@ -227,13 +265,36 @@ void CheckImages(Fixture& f, CaptureDevice& device) {
         return file;
     };
     const auto render = [&](const wchar_t* name) {
+        const auto scenes = device.scenes;
+        const auto presents = device.presents;
+        savingAtDestroy = false;
         const auto path = start(name);
+        HWND preview = app.RecordingWindow();
+        Check(GetWindow(preview, GW_OWNER) == app.MainWindow() && app.MessageSeen() == 1,
+              "image command wakes the idle editor and owns its preview");
         FrameDriver(&app);
         Check(!app.state.imageCaptureRequested && app.state.imageSavePending &&
                   app.RecordingWindow() && !std::filesystem::exists(path),
               "preview precedes save");
+        Check(app.MessageSeen() == 2 && device.scenes == scenes + 1 &&
+                  device.presents == presents + 1 && device.presentedWindow == preview,
+              "first capture frame presents to the preview");
+        const auto viewport = device.sceneViewport;
         FrameDriver(&app);
         CheckEditor(app);
+        Check(savingAtDestroy && !IsWindow(preview) && app.MessageSeen() == 3,
+              "save stays pending until preview destruction");
+        Check(device.scenes == scenes + 2 && device.presents == presents + 2 &&
+                  device.presentedWindow == app.MainWindow() &&
+                  device.sceneViewport.Width == viewport.Width &&
+                  device.sceneViewport.Height == viewport.Height,
+              "save draws at capture size and presents to the editor without a third scene");
+        const auto& view = app.ViewportRect();
+        Check(device.presentViewport.X == static_cast<DWORD>(view.left) &&
+                  device.presentViewport.Y == static_cast<DWORD>(view.top) &&
+                  device.presentViewport.Width == static_cast<DWORD>(view.right - view.left) &&
+                  device.presentViewport.Height == static_cast<DWORD>(view.bottom - view.top),
+              "restore the editor viewport before the save frame's Present");
         return path;
     };
     for (auto name : {L"image.bmp", L"image.jpg", L"image.png", L"image.dds", L"image.dib",
@@ -245,12 +306,22 @@ void CheckImages(Fixture& f, CaptureDevice& device) {
             Check(input.get() == 0xff && input.get() == 0xd8, "JPG takes priority over PNG");
         }
     }
+    const auto scenes = device.scenes;
+    const auto presents = device.presents;
+    FrameDriver(&app);
+    Check(!app.MessageSeen() && device.scenes == scenes && device.presents == presents,
+          "an idle low power tick does not replace the capture textures");
     Check(!std::filesystem::exists(render(L"unknown.PNG")), "case-sensitive format selection");
     Check(!std::filesystem::exists(render(L"missing/failure.png")), "D3DX save failure");
+    const auto beforeCancel = device.scenes;
     const auto cancel = start(L"cancel.png");
-    SendMessageW(app.RecordingWindow(), WM_CLOSE, 0, 0);
+    Check(PostMessageW(app.RecordingWindow(), WM_CLOSE, 0, 0), "queue cancellation");
+    MSG message{};
+    while (app.RecordingWindow() && DispatchPendingMessage(message))
+        Check(message.message != WM_QUIT, "closing a preview must not quit the editor");
     CheckEditor(app);
-    Check(!std::filesystem::exists(cancel), "cancel before preview");
+    Check(!std::filesystem::exists(cancel) && device.scenes == beforeCancel,
+          "queued close takes priority over the first preview frame");
     start(L"cancel.png");
     FrameDriver(&app);
     SendMessageW(app.RecordingWindow(), WM_KEYDOWN, VK_ESCAPE, 0);
@@ -340,7 +411,7 @@ int Run() {
 
     WNDCLASSW wc{};
     wc.hInstance = GetModuleHandleW(nullptr);
-    wc.lpfnWndProc = RecWndProc;
+    wc.lpfnWndProc = ObservePreview;
     wc.lpszClassName = L"RecWindow";
     CaptureDevice device(f.device);
     r.device = &device;
@@ -363,6 +434,7 @@ int Run() {
           "window creation failure after growing the target");
     CheckEditor(app);
     Check(RegisterClassW(&wc) != 0, "register capture window");
+    CheckFrameClock(app);
     CheckFilter(app);
     CheckScreenTexture(app, device);
     CheckImages(f, device);

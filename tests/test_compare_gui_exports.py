@@ -6,13 +6,13 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
-from compare_gui_mme import SIDES, STAGES, check_control, evaluate
+from compare_gui_mme import SIDES, STAGES, check_control, evaluate, export_series
 
 
 class EffectControlTests(unittest.TestCase):
@@ -54,8 +54,44 @@ class EffectControlTests(unittest.TestCase):
         self.assertEqual(sequence["steps"][1]["matching_port_indices"], [2])
         self.assertEqual(sequence["steps"][1]["cross"]["alpha_pixels"], 1)
         self.assertEqual(sequence["steps"][2]["original"]["pixels"], 0)
+        self.assertEqual(sequence["same_index_max_pixels"], 1)
+        self.assertEqual(sequence["same_index_max_rgba"], [0, 0, 0, 1])
         self.assertTrue(result["checks"]["first_exports_equal"])
+        self.assertFalse(result["checks"]["same_index_exports_equal"])
         self.assertFalse(result["checks"]["all_exports_equal"])
+
+    @patch("compare_gui_mme.load")
+    def test_matching_export_sequences_can_change_between_frames(self, load_image):
+        load_image.side_effect = lambda path, **_: sample(path.name, (int(path.stem[-1]), 0, 0, 255))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side in SIDES:
+                (root / side).mkdir()
+                (root / side / "trace.json").write_text('{"assigned":{"frame":0}}')
+            result = evaluate(root, 3, stages=("assigned",))
+        self.assertEqual(result["sequences"]["assigned"]["first_difference"],
+                         dict(original=1, port=1, cross=None))
+        self.assertTrue(result["checks"]["same_index_exports_equal"])
+        self.assertFalse(result["checks"]["all_exports_equal"])
+
+    def test_queued_exports_check_each_view_only_after_posting_the_next_command(self):
+        app = Mock()
+        app.wait.side_effect = lambda label, ready: ready()
+        app.window.side_effect = lambda name: 123 if name == "#32770" else None
+        app.submit_path.side_effect = lambda dialog, path: path.write_bytes(b"png")
+        files = Mock()
+        event = Mock(WAIT_OBJECT_0=0)
+        event.WaitForSingleObject.return_value = 0
+        modules = dict(win32event=event, win32file=files, win32gui=Mock(),
+                       win32con=Mock(FILE_NOTIFY_CHANGE_SIZE=8, FILE_NOTIFY_CHANGE_LAST_WRITE=16),
+                       run_gui_parity=Mock())
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, modules):
+            paths = [Path(tmp) / f"image{i}.png" for i in range(3)]
+            steps = [(i, app.command.call_count, app.submit_path.call_count)
+                     for i in export_series(app, paths, True)]
+        self.assertEqual(steps, [(0, 2, 1), (1, 3, 2), (2, 3, 3)])
+        files.FindCloseChangeNotification.assert_called_once_with(
+            files.FindFirstChangeNotification.return_value)
 
     @patch("compare_gui_mme.project_difference", return_value=None)
     @patch("compare_gui_mme.load")

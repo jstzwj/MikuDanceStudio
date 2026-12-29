@@ -283,9 +283,8 @@ WindowStartup InitMainWindowAndD3D(MMDApp* app, HINSTANCE hInstance, int nShowCm
         return WindowStartup::WindowFailed;
     }
 
-    WNDCLASSA auxiliary{};
-    auxiliary.style = classStyle;
-    auxiliary.hInstance = hInstance;
+    WNDCLASSA auxiliary = mainClass;
+    auxiliary.lpszMenuName = nullptr;
     auxiliary.lpfnWndProc = RecWndProc;
     auxiliary.lpszClassName = "RecWindow";
     if (!RegisterClassA(&auxiliary)) {

@@ -5,6 +5,8 @@ change only explicit [Effect] assignments to none. Exit 1 preserves any RGBA
 difference, including variation between repeated exports of the same scene.
 Use --sequence-only instead of --control to isolate consecutive PNG exports
 from one project load. Export indices start at zero, matching the filenames.
+With --queue-next the next command is posted on a file write notification.
+The host may still draw an editor frame before the command reaches its queue.
 """
 
 import argparse
@@ -64,11 +66,70 @@ def menu_state(app):
     return {str(i): app.menu(i) for i in (40001, 40005, 40022)}
 
 
-def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None):
+def export_series(app, paths, queue_next):
+    """Yield completed exports for view checks, keeping those checks out of the queued interval."""
+    from run_gui_parity import ExportDialogError, export_png
+
+    if not queue_next:
+        for index, path in enumerate(paths):
+            export_png(app, path)
+            yield index
+        return
+
+    import time
+    import win32con as win
+    import win32event
+    import win32file
+    import win32gui as gui
+
+    def dialog():
+        window = app.window("#32770")
+        if window and gui.GetWindowText(window) == "MikuMikuEffect":
+            raise ExportDialogError(window)
+        return window
+
+    changes = win.FILE_NOTIFY_CHANGE_LAST_WRITE | win.FILE_NOTIFY_CHANGE_SIZE
+    watch = win32file.FindFirstChangeNotification(str(paths[0].parent), False, changes)
+    try:
+        app.command(276)
+        for index, path in enumerate(paths):
+            prompt = app.wait("PNG output dialog", dialog)
+            if index:
+                # The next modal dialog holds the render loop while the previous
+                # view is checked. No synchronous queries between save and post.
+                yield index - 1
+            app.submit_path(prompt, path)
+            deadline = time.monotonic() + 90
+            while True:
+                if win32event.WaitForSingleObject(watch, 250) == win32event.WAIT_OBJECT_0:
+                    win32file.FindNextChangeNotification(watch)
+                if path.is_file() and path.stat().st_size:
+                    if index + 1 < len(paths):
+                        app.command(276)
+                    break
+                if app.process.poll() is not None:
+                    raise RuntimeError(f"application exited while writing {path}")
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"waiting for {path}: {app.describe()}")
+                try:
+                    window = dialog()
+                    if window and window != prompt:
+                        raise ExportDialogError(window)
+                except gui.error as error:
+                    if error.winerror != 1400:
+                        raise
+        app.wait("finish queued exports", lambda: not app.window("RecWindow")
+                 and gui.IsWindowEnabled(app.main))
+    finally:
+        win32file.FindCloseChangeNotification(watch)
+    yield len(paths) - 1
+
+
+def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None, queue_next=False):
     import win32con as win
     import win32gui as gui
     from mmd_gui import Application, send
-    from run_gui_parity import export_png, open_project, snapshot
+    from run_gui_parity import open_project, snapshot
 
     folder = root / side
     folder.mkdir()
@@ -107,8 +168,8 @@ def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None):
                 app.command(277)
                 app.wait("disable antialiasing", lambda: not app.menu(277))
             before = trace[name] = dict(frame=snapshot(app), menu=menu_state(app))
-            for i in range(repeats):
-                export_png(app, folder / f"{name}_{i}.png")
+            paths = [folder / f"{name}_{i}.png" for i in range(repeats)]
+            for i in export_series(app, paths, queue_next):
                 if expect_error:
                     raise RuntimeError(f"{side} exported a PNG despite expected {expect_error}")
                 if before != dict(frame=snapshot(app), menu=menu_state(app)):
@@ -146,7 +207,10 @@ def export_sequence(report):
                 steps[j][side] = pair
         first[side] = next((step["index"] for step in steps[1:] if step[side]["pixels"]), None)
     first["cross"] = next((step["index"] for step in steps if step["cross"]["pixels"]), None)
-    return dict(first_difference=first, steps=steps)
+    return dict(first_difference=first, steps=steps,
+                same_index_max_pixels=max(step["cross"]["pixels"] for step in steps),
+                same_index_max_rgba=[max(step["cross"]["max_rgba"][i] for step in steps)
+                                     for i in range(4)])
 
 
 def evaluate(root, repeats, *, stages=STAGES):
@@ -171,6 +235,7 @@ def evaluate(root, repeats, *, stages=STAGES):
         report = comparisons["assigned"]
         checks = dict(views_equal=not any(views.values()),
                       first_exports_equal=report["cross_pairs"][0]["pixels"] == 0,
+                      same_index_exports_equal=sequences["assigned"]["first_difference"]["cross"] is None,
                       all_exports_equal=report["exact_equal"])
         return dict(checks=checks, view_differences=views, sequences=sequences,
                     peaks=peaks, comparisons=comparisons)
@@ -220,9 +285,13 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--control", type=Path)
     mode.add_argument("--sequence-only", action="store_true")
+    parser.add_argument("--queue-next", action="store_true",
+                        help="post the next PNG command on the previous file's write notification")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--expect-error", help="compare the first export's MME error instead of pixels")
     args = parser.parse_args()
+    if args.queue_next and (not args.sequence_only or args.expect_error):
+        parser.error("--queue-next requires --sequence-only and successful PNG exports")
     original, port = args.original.resolve(), args.port.resolve()
     data = original.parent / "Data"
     arch = machine(original)
@@ -248,7 +317,8 @@ def main():
                         parser.error("MME DLL architecture mismatch")
                     shutil.copyfile(path, exe.parent / plugin)
             try:
-                capture(exe, root, side, args.repeats, stages=stages, expect_error=args.expect_error)
+                capture(exe, root, side, args.repeats, stages=stages, expect_error=args.expect_error,
+                        queue_next=args.queue_next)
             except ExportDialogError as error:
                 (root / side / "error.txt").write_text(error.detail, encoding="utf-8")
                 if (not args.expect_error or error.title != "MikuMikuEffect"
@@ -262,6 +332,7 @@ def main():
     else:
         result = evaluate(root, args.repeats, stages=stages)
         print(json.dumps(result["sequences"]["assigned"]["first_difference"]))
+    result["queue_next"] = args.queue_next
     (root / "report.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result["checks"]))
     return 0 if all(result["checks"].values()) else 1

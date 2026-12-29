@@ -26,16 +26,11 @@ namespace mikudancestudio {
 
 namespace {
 
-void AdvanceFrameRenderGate(MMDApp* app) {
-    // 0x46B0B1..0x46B11D: transient render/present state machine.
-    // The three gates independently restart the cycle before its 1->2->3->0
-    // transition; the normal main-window path therefore enters rendering at 2.
-    auto& state = app->state.messageSeen;
-    if (app->PlaybackActive() || app->RecordingWindow())
-        state = 1;
-    if (app->state.frameVolumeControlEnabled == 0)
-        state = 1;
-    if (app->EnglishNameDialog() != nullptr)
+void AdvanceFrameRenderGate(MMDApp& app) {
+    // Low power mode draws twice after a message. A still export consumes
+    // those two frames for its preview and save, even with RecWindow open.
+    auto& state = app.MessageSeen();
+    if (app.PlaybackActive() || !app.FrameVolumeControlEnabled() || app.EnglishNameDialog())
         state = 1;
 
     if (state == 1)
@@ -99,7 +94,7 @@ void FrameDriver(MMDApp* app) {
         }
     }
 #endif
-    AdvanceFrameRenderGate(app);
+    AdvanceFrameRenderGate(*app);
 #ifdef MIKUDANCESTUDIO_DIAG
     char freezePhysics[2]{};
     if (GetEnvironmentVariableA("MIKUDANCESTUDIO_AB_FREEZE_PHYSICS", freezePhysics,
