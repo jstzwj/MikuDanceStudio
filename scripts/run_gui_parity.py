@@ -118,10 +118,8 @@ def edit_scene(app, models, scene, desired, trace):
     trace["saved"] = inspect_pmm(scene.read_bytes())
 
 
-def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST,
-                 size=(WIDTH, HEIGHT), timeout=60):
+def configure_video(app, path, *, fps, first, last, size, switch_codec=False):
     width, height = size
-    frames = recording_samples(first, last, fps)
     app.file(223, path)
     dialog = app.wait("AVI-out", lambda: app.window("#32770"))
     combo = app.wait("codec list", lambda: gui.GetDlgItem(dialog, 628))
@@ -150,14 +148,28 @@ def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST,
             if read(combo) != "AVI Raw" or gui.IsWindowEnabled(item(dialog, 724)):
                 raise RuntimeError("returning to AVI Raw did not reset codec settings")
 
+    return dialog, settings
+
+
+def recording_finished(app):
+    return (not app.window("RecWindow") and gui.IsWindowVisible(app.main)
+            and gui.IsWindowEnabled(app.main) and gui.IsWindowEnabled(item(app.main, 408)))
+
+
+def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST,
+                 size=(WIDTH, HEIGHT), timeout=60):
+    width, height = size
+    frames = recording_samples(first, last, fps)
+    dialog, settings = configure_video(app, path, fps=fps, first=first, last=last,
+                                       size=size, switch_codec=switch_codec)
+
     def finished():
         if error := app.window("#32770"):
             if error == dialog:
                 return False
             raise ExportDialogError(error)
         return (path.is_file() and path.stat().st_size >= frames * width * height * 4
-                and not app.window("RecWindow") and gui.IsWindowVisible(app.main)
-                and gui.IsWindowEnabled(app.main) and gui.IsWindowEnabled(item(app.main, 408)))
+                and recording_finished(app))
 
     gui.PostMessage(item(dialog, 1), win.BM_CLICK, 0, 0)
     app.wait("finish recording", finished, timeout=timeout)

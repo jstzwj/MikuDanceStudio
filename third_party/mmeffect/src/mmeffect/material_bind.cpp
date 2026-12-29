@@ -185,7 +185,27 @@ void EffectOwnerManager::dropAll(ModelData* model, int firstSubset)
 void EffectOwnerManager::forget(ModelData* model)
 {
     dropAll(model);
+    previousScene_.erase(model);
     clearOverrides(model->objectId(), -1);
+}
+
+void EffectOwnerManager::retainSceneEffects()
+{
+    // Import changes the editable rows immediately. Only the last rendered
+    // scene participates in device loss and recovery until the next plan.
+    if (!previousScene_.empty())
+        return;
+    for (const auto& [key, binding] : bindings_)
+        if (binding->instance)
+            previousScene_.emplace(key.model, binding->instance);
+}
+
+void EffectOwnerManager::releasePreviousScene()
+{
+    if (previousScene_.empty())
+        return;
+    previousScene_.clear();
+    MmeEngineRetireUnusedEffects();
 }
 
 void EffectOwnerManager::resetMaterials(ModelData* model)

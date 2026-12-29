@@ -18,7 +18,7 @@
 
 #include "effect_engine.h"
 #include "ini_file.h"
-#include "material_bind.h"   // eager binding build / drop
+#include "material_bind.h"
 #include "mme_context.h"
 #include "mme_dlg.h"
 #include "mme_globals.h"
@@ -394,7 +394,8 @@ void ClearAssignments(MmeAssignmentTarget target, ModelData* model)
 
 // File rows are explicit even when they agree with the inherited value.
 void ApplyEntry(MmeAssignmentTarget target, ModelData* model, const EmmEffectEntry& entry,
-                const std::string& directory, std::set<std::string>& paths)
+                const std::string& directory, std::set<std::string>& paths,
+                MappingFile kind = MappingFile::Scene)
 {
     const auto id = model->objectId();
     const auto applyPath = [&](int subset, const std::string& value) {
@@ -403,7 +404,12 @@ void ApplyEntry(MmeAssignmentTarget target, ModelData* model, const EmmEffectEnt
             paths.insert(path);
         if (target.resource)
             target.resource->effectOverrides[{id, subset}] = path.empty() ? kNone : path;
-        else if (subset < 0)
+        else if (kind == MappingFile::Scene) {
+            if (subset < 0)
+                model->setEffectFile(path);
+            else
+                model->setSubsetEffect(subset, path);
+        } else if (subset < 0)
             ApplyEffectToModel(model, path);
         else
             ApplySubsetEffectToModel(model, subset, path);
@@ -514,7 +520,13 @@ void ApplyOwnerSections(const std::vector<EmmEffectSection> &sections,
             MaterialBinding *binding = nullptr;
             if (section.ownerMaterialName.empty())
             {
-                binding = g_context->effects.find({0, owner->second, section.ownerSubsetIndex}, true);
+                // Only the carriers of explicit offscreen sections need their
+                // target declarations before the first render plan is built.
+                const auto& subsets = owner->second->subsetEffects();
+                const auto it = subsets.find(section.ownerSubsetIndex);
+                binding = it == subsets.end()
+                    ? MmeResolveModelEffectBinding(owner->second)
+                    : MmeResolveSubsetEffectBinding(owner->second, it->first, it->second);
             }
             else
             {
@@ -1002,6 +1014,7 @@ bool MmeEmmLoad(const char* path)
         return true;
     }
 
+    ctx->effects.retainSceneEffects();
     for (const auto& model : ctx->models())
         ClearAssignments({}, model.get());
 
@@ -1073,7 +1086,7 @@ bool MmeEmmLoad(const char* path)
         auto* model = object.model;
         const auto it = mainEntries.find(model);
         if (it == mainEntries.end() || it->second->effectPath.empty())
-            ApplyEffectToModel(model, MmeFindEffectFileForModel(model));
+            model->setEffectFile(MmeFindEffectFileForModel(model));
         if (it != mainEntries.end())
             ApplyEntry({}, model, *it->second, emmDir, assignedPaths);
     }
@@ -1116,7 +1129,7 @@ bool MmeEmdLoad(const char* path, const std::vector<ModelData*>& targets,
         if (!model)
             continue;
         ClearAssignments(target, model);
-        ApplyEntry(target, model, emd.entry(), directory, assignedPaths);
+        ApplyEntry(target, model, emd.entry(), directory, assignedPaths, MappingFile::Object);
     }
     ReportMissingEffects(assignedPaths);
     return true;

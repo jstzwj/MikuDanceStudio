@@ -23,6 +23,7 @@ namespace mme {
 class MmeContext;
 class ModelData;
 struct MaterialBinding;
+struct LoadedEffect;
 struct SasEffect;
 struct SasResource;
 struct SasTechnique;
@@ -119,6 +120,8 @@ public:
     void dropAll(ModelData* model, int firstSubset = -1);
     void forget(ModelData* model);
     void resetMaterials(ModelData* model);
+    void retainSceneEffects();
+    void releasePreviousScene();
     void pruneTurns(const std::set<MaterialBinding*>& used);
     unsigned turnId(MaterialBinding& binding, const std::string& name);
 
@@ -129,6 +132,7 @@ private:
 
     MmeContext& context_;
     Bindings bindings_;
+    std::multimap<ModelData*, std::shared_ptr<LoadedEffect>> previousScene_;
     unsigned nextTurnId_ = 0;
 };
 

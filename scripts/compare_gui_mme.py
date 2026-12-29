@@ -9,6 +9,9 @@ With --queue-next the next command is posted on a file write notification.
 The host may still draw an editor frame before the command reaches its queue.
 Use --avi FIRST LAST for short, repeated AVI Raw clips in a single session.
 Each rate is decoded and checked independently, including fractional frames.
+Use --stress FRAMES to compare longer 30 fps clips and partial recordings
+without retaining decoded video in memory. This mode requires psutil and
+the Windows GPU Process Memory performance counters.
 """
 
 import argparse
@@ -171,7 +174,7 @@ def record_clips(app, folder, repeats, size, first, last, *, expect_error=None):
 
 
 def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None, queue_next=False,
-            video=None):
+            video=None, stress=None):
     import win32con as win
     import win32gui as gui
     from mmd_gui import Application, send
@@ -214,6 +217,10 @@ def capture(exe, root, side, repeats, *, stages=STAGES, expect_error=None, queue
                 app.command(277)
                 app.wait("disable antialiasing", lambda: not app.menu(277))
             before = trace[name] = dict(frame=snapshot(app), menu=menu_state(app))
+            if stress:
+                from mme_recording import record_session
+                trace["recordings"] = record_session(app, folder, *stress, repeats)
+                continue
             if video:
                 trace["recordings"] = record_clips(app, folder, repeats, *video, expect_error=expect_error)
                 continue
@@ -378,11 +385,15 @@ def main():
     mode.add_argument("--sequence-only", action="store_true")
     mode.add_argument("--avi", nargs=2, type=int, metavar=("FIRST", "LAST"),
                       help="repeat an inclusive range at 24, 30 and 60 fps using AVI Raw")
+    mode.add_argument("--stress", type=int, metavar="FRAMES",
+                      help="record long 30 fps clips, interrupt, resume and sample Windows GPU memory")
     parser.add_argument("--queue-next", action="store_true",
                         help="post the next PNG command on the previous file's write notification")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--expect-error", help="compare the first export's MME error instead of pixels")
     args = parser.parse_args()
+    if args.stress is not None and (args.stress <= 4 or args.expect_error):
+        parser.error("--stress requires frames after the stop request and successful exports")
     if args.avi and not 0 <= args.avi[0] <= args.avi[1]:
         parser.error("expected 0 <= FIRST <= LAST")
     if args.queue_next and (not args.sequence_only or args.expect_error):
@@ -399,6 +410,7 @@ def main():
     inputs = INPUTS if args.control else ("assigned",)
     scene = fixture(root, args.project.resolve(), args.control.read_bytes() if args.control else None)
     video = (scene["render_size"], *args.avi) if args.avi else None
+    stress = (scene["render_size"], args.stress) if args.stress else None
     hashes = input_hashes(original, port, args.mme, root, inputs)
     (root / "inputs.json").write_text(json.dumps(hashes, indent=2))
     errors = {}
@@ -414,7 +426,7 @@ def main():
                     shutil.copyfile(path, exe.parent / plugin)
             try:
                 capture(exe, root, side, args.repeats, stages=stages, expect_error=args.expect_error,
-                        queue_next=args.queue_next, video=video)
+                        queue_next=args.queue_next, video=video, stress=stress)
             except ExportDialogError as error:
                 (root / side / "error.txt").write_text(error.detail, encoding="utf-8")
                 if (not args.expect_error or error.title != "MikuMikuEffect"
@@ -425,6 +437,9 @@ def main():
                 raise RuntimeError(f"{side} inputs changed during capture")
     if args.expect_error:
         result = dict(checks=dict(error_equal=errors["original"] == errors["port"]), errors=errors)
+    elif stress:
+        from mme_recording import evaluate_session
+        result = evaluate_session(root, *stress, args.repeats)
     elif video:
         result = evaluate_clips(root, args.repeats, *video)
         for fps, rate in result["rates"].items():

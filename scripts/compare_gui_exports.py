@@ -64,11 +64,15 @@ def check_raw_stream(probe, width, height, frames, fps):
         raise ValueError("dropped, duplicated or mistimed AVI frames")
 
 
-def load_video(path, width, height, frames, fps):
-    probe = json.loads(subprocess.check_output([
+def probe_video(path):
+    return json.loads(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries",
         "stream=codec_name,pix_fmt,width,height,time_base,nb_frames:packet=pts,duration",
         "-of", "json", str(path)]))
+
+
+def load_video(path, width, height, frames, fps):
+    probe = probe_video(path)
     check_raw_stream(probe, width, height, frames, fps)
     data = subprocess.check_output([
         "ffmpeg", "-v", "error", "-xerror", "-i", str(path), "-map", "0:v:0",

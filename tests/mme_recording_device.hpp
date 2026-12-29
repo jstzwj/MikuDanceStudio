@@ -2,6 +2,7 @@
 
 #include "d3d9_device_fixture.hpp"
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -76,6 +77,30 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
                 p->Release();
         }
     };
+    // D3D owns one reference per tagged texture. The probe never retains the
+    // texture itself, so a lost-device notification can release the entire set.
+    struct TargetReferences final : IUnknown {
+        std::atomic<ULONG> references{1};
+        ULONG live() const { return references.load() - 1; }
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+            if (!out)
+                return E_POINTER;
+            *out = nullptr;
+            if (iid != IID_IUnknown)
+                return E_NOINTERFACE;
+            *out = static_cast<IUnknown*>(this);
+            AddRef();
+            return S_OK;
+        }
+        ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+        ULONG STDMETHODCALLTYPE Release() override {
+            const ULONG remaining = --references;
+            if (!remaining)
+                delete this;
+            return remaining;
+        }
+    };
+    Owned<TargetReferences> historyTargets;
     static std::uint64_t Hash(const void* data, std::size_t size,
                               std::uint64_t hash = 14695981039346656037ull) {
         const auto* bytes = static_cast<const unsigned char*>(data);
@@ -509,6 +534,13 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
         }
         if (SUCCEEDED(result) && (usage & D3DUSAGE_RENDERTARGET) && format == D3DFMT_A8R8G8B8 &&
             width == height) {
+            if (historyTargets.p) {
+                static constexpr GUID tag = {0xd5f5b603, 0x03aa, 0x4892,
+                                             {0x94, 0x29, 0x6f, 0xcb, 0x18, 0x15, 0x72, 0xed}};
+                if (FAILED((*texture)->SetPrivateData(tag, historyTargets.p, sizeof(IUnknown*),
+                                                      D3DSPD_IUNKNOWN)))
+                    throw std::runtime_error("tag history texture");
+            }
             offscreen = *texture;
             offscreenSize = width;
         }

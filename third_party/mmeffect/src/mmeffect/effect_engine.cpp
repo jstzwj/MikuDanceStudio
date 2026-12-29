@@ -373,6 +373,10 @@ void MmeEngineRetireUnusedEffects()
         else
             ++it;
     }
+    auto& instances = EffectInstances();
+    instances.erase(std::remove_if(instances.begin(), instances.end(),
+                                   [](const auto& instance) { return instance.expired(); }),
+                    instances.end());
     auto& textures = TextureCacheRef();
     for (auto it = textures.begin(); it != textures.end();) {
         if (it->second.expired())

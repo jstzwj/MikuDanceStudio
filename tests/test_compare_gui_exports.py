@@ -14,6 +14,7 @@ from compare_gui_exports import (Sample, check_raw_stream, compare, compare_fram
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
 from compare_gui_mme import (SIDES, STAGES, check_control, evaluate, evaluate_clips, export_series,
                              record_clips, runtime_directory)
+from mme_recording import evaluate_session, frame_hashes, recording_plan
 
 
 class EffectControlTests(unittest.TestCase):
@@ -259,6 +260,57 @@ class LayerTests(unittest.TestCase):
         self.assertEqual(result["delta_mismatch"], 0)
         with self.assertRaises(ValueError):
             compare_layer(a, b, a, Sample("bad", 1, 9, b.rgba))
+
+
+class RecordingTests(unittest.TestCase):
+    @patch("mme_recording.subprocess.check_output")
+    @patch("mme_recording.probe_video")
+    def test_interrupted_recording_requires_a_valid_partial_stream(self, probe, ffmpeg):
+        stream = dict(width=320, height=180, codec_name="rawvideo", pix_fmt="bgra",
+                      nb_frames="2", time_base="333333/10000000")
+        packets = [dict(pts=i, duration=1) for i in range(2)]
+        probe.return_value = dict(streams=[stream], packets=packets)
+        ffmpeg.return_value = "#format: frame checksums\n0, " + "a" * 64 + "\n1, " + "b" * 64
+        path = Path("close.avi")
+        self.assertEqual(frame_hashes(path, (320, 180), 120, True), ["a" * 64, "b" * 64])
+        for count, interrupted in [(2, True), (120, False)]:
+            with self.assertRaises(ValueError):
+                frame_hashes(path, (320, 180), count, interrupted)
+        packets[1]["pts"] = 2
+        with self.assertRaises(ValueError):
+            frame_hashes(path, (320, 180), 120, True)
+
+    @patch("mme_recording.frame_hashes")
+    def test_short_clips_match_the_full_reference_prefix(self, hashes):
+        def decode(path, size, requested, interrupted):
+            frames = list(range(3 if interrupted else requested))
+            if path.parent.name == "port" and path.stem == "close_1":
+                frames[2] = 5
+            return frames
+
+        hashes.side_effect = decode
+        values = dict(private=40, working_set=80, dedicated=25, shared=0, committed=25,
+                      threads=5, handles=60)
+        samples = [dict(values, bytes=0, private=75), dict(values, bytes=8),
+                   dict(values, bytes=12, private=45), dict(values, bytes=16, private=41)]
+        runs = {name: dict(samples=samples, events={}, settings={}, after=values)
+                for name, _, _ in recording_plan(3600, 2)}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side in SIDES:
+                (root / side).mkdir()
+                trace = dict(assigned={}, recordings=dict(initial={}, runs=runs))
+                (root / side / "trace.json").write_text(json.dumps(trace))
+            report = evaluate_session(root, (320, 180), 3600, 2)
+        self.assertTrue(report["checks"]["full_recordings_equal"])
+        self.assertFalse(report["checks"]["interrupted_prefixes_equal"])
+        self.assertTrue(report["checks"]["gpu_samples_available"])
+        port = report["recordings"]["port"]
+        self.assertEqual(port["close_1"]["first_difference"], 2)
+        self.assertEqual(port["continue_0"]["frames"], 300)
+        self.assertEqual(port["full_0"]["memory"]["private"],
+                         dict(samples=3, first=40, peak=45, last=41, initial_median=40, final_median=41,
+                              change=1, after=40))
 
 
 class ComparisonTests(unittest.TestCase):

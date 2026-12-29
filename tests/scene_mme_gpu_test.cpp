@@ -105,7 +105,8 @@ void Mapping(Fixture& f, NativeMmeOracle* native, const std::string& modelEffect
 // The recording device zeroes new targets on both sides of the comparison.
 template<class Sample>
 void VerifyFrameHistory(Fixture& f, NativeMmeOracle* native, mdl::ModelRecord& model,
-                        const std::filesystem::path& parameters, Sample sample) {
+                        MmeRecordingDevice& recording, const std::filesystem::path& parameters,
+                        Sample sample) {
     const auto effect = f.directory / "history.fx";
     std::ofstream(effect) << R"FX(
 float Script : STANDARDSGLOBAL <string ScriptClass="scene"; string ScriptOrder="postprocess";
@@ -156,12 +157,15 @@ technique Post < string Script=
     app.PlaybackActive() = 1;
     app.PlaybackCursorSeconds() = 0;
     sample("history_baseline");
+    recording.historyTargets.p = new MmeRecordingDevice::TargetReferences;
+    const auto& targets = *recording.historyTargets.p;
     Mapping(f, native, parameters.string(), effect.string());
     auto frame = [&](const std::string& name, UINT size, float cursor, float delta, int relative, int fixed) {
         app.PlaybackCursorSeconds() = cursor;
         auto image = sample(name, size);
         const DWORD history = image.color.at(size * (size / 2) + size / 2);
         const DWORD timeline = image.color.at(size * (size / 2) + 4);
+        Check(targets.live() == 4, "only the current history textures remain live");
         std::printf("%s: history=%08lX timeline=%08lX\n", name.c_str(), history, timeline);
         const int timeByte = std::lround(cursor * 128);
         const int deltaByte = std::lround((1 + delta) * 128);
@@ -215,6 +219,63 @@ technique Post < string Script=
     }
     opacity = savedOpacity;
     app.SceneLight() = savedLight;
+    // Interrupt a resize while recording. Keep the pending presentation size,
+    // and verify that the retry starts both kinds of history from a clean slate.
+    RecoveryDevice recovery(f);
+    auto& presentation = f.renderer->presentParameters;
+    const auto initial = presentation;
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        const auto prefix = "history_recovery_" + std::to_string(cycle);
+        frame(prefix + "_small", kSize / 2, 0, -previous, 1, historyCount + 1);
+        frame(prefix + "_large", kSize, .25f, .25f, 1, historyCount + 2);
+        SeedResetResources(f);
+        Check(targets.live() == 6, "two additional capture textures before Reset");
+        const UINT width = initial.BackBufferWidth + (cycle == 1 ? 128 : 0);
+        presentation.BackBufferWidth = width;
+        recovery.failNextReset = true;
+        f.renderer->device = &recovery;
+        const bool reset = PostDeviceReset(&app);
+        f.renderer->device = f.device;
+        Check(!reset && app.ResetState() == DeviceResetState::Pending && !targets.live() &&
+                  presentation.BackBufferWidth == width,
+              "failed Reset releases capture and history textures but preserves requested width");
+        Check(PostDeviceReset(&app) && app.ResetState() == DeviceResetState::Ready,
+              "retry Reset during frame-step playback");
+        Com<IDirect3DSurface9> backbuffer;
+        Hr(f.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, backbuffer.Out()),
+           "recovered backbuffer");
+        D3DSURFACE_DESC desc{};
+        Hr(backbuffer->GetDesc(&desc), "recovered backbuffer size");
+        Check(desc.Width == width && desc.Height == initial.BackBufferHeight,
+              "recovered presentation dimensions");
+        frame(prefix + "_reset", kSize, .25f, 0, 1, 1);
+        frame(prefix + "_reuse", kSize, .5f, .25f, 2, 2);
+        previous = .5f;
+        historyCount = 2;
+    }
+    Mapping(f, native, "none", "none");
+    Check(targets.live() == 4, "the last scene owns its history until the next frame");
+    sample("history_detached");
+    Check(!targets.live(), "the new render plan releases detached history");
+    for (int i = 0; i < 3; ++i) {
+        Mapping(f, native, parameters.string(), effect.string());
+        Check(!targets.live(), "import alone does not allocate history targets");
+        Mapping(f, native, "none", "none");
+    }
+    sample("history_unused");
+    Check(!targets.live(), "unrendered assignments leave no cached targets");
+    Mapping(f, native, parameters.string(), effect.string());
+    frame("history_reattached", kSize, .5f, 0, 1, 1);
+    Mapping(f, native, "none", "none");
+    Mapping(f, native, parameters.string(), effect.string());
+    Check(targets.live() == 4, "several imports before one draw retain only the previous scene");
+    frame("history_rebound", kSize, .5f, 0, 1, 1);
+    Mapping(f, native, parameters.string(), effect.string());
+    frame("history_same_file", kSize, .5f, 0, 1, 1);
+    Mapping(f, native, "none", "none");
+    Check(PostDeviceReset(&app) && targets.live() == 4, "Reset restores the last rendered scene");
+    sample("history_after_detach_reset");
+    Check(!targets.live(), "the next plan retires restored history");
     app.FrameStepPlayback() = savedStep;
     app.PlaybackActive() = wasPlaying;
     app.PlaybackCursorSeconds() = savedCursor;
@@ -542,7 +603,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     // Scene effects leave unrelated constant registers behind. Compare the
     // shaders' actual inputs and target readbacks, as for external packages.
     recording.capturePasses = true;
-    VerifyFrameHistory(f, native.get(), model, parameters, sample);
+    VerifyFrameHistory(f, native.get(), model, recording, parameters, sample);
     MappingDefaults(f, native.get(), output, simple, multi, sample);
     Mapping(f, native.get(), "none", simple.string());
     Check(sample("atomic_accessory_assigned").color != baseline.color,

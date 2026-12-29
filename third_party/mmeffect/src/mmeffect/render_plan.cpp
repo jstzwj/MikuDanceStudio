@@ -160,6 +160,7 @@ void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
     ctx->postprocess.clear();
     ctx->SetCurrentTurn(nullptr);
     ctx->renderPassList.clear();
+    ctx->effects.releasePreviousScene();
 
     const bool reloaded = ctx->effects.reloadFiles(false);
 
