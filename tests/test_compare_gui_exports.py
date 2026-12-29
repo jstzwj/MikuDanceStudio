@@ -1,15 +1,66 @@
 """Exercise GUI scene inputs and RGBA comparisons without a GPU or Pillow."""
 
+import json
 from pathlib import Path
 import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
+from compare_gui_mme import SIDES, STAGES, check_control, evaluate
+
+
+class EffectControlTests(unittest.TestCase):
+    original = (b"[Info]\nVersion=3\n[Object]\nPmd1=actor.pmx\n"
+                b"[Effect]\nDefault=none\nPmd1=skin.fx\nPmd1[3]=hair.fx\n"
+                b"[Effect@depth]\nOwner=Pmd1\nAcs2.show=false\n")
+
+    def test_disable_only_the_selected_assignment(self):
+        control = self.original.replace(b"hair.fx", b"none")
+        self.assertEqual(check_control(self.original, control), ["Pmd1[3]"])
+        for invalid in (self.original, control.replace(b"false", b"true"),
+                        control.replace(b"actor.pmx", b"other.pmx"),
+                        control.replace(b"skin.fx", b"other.fx"),
+                        control.replace(b"Owner=Pmd1", b"Owner=Acs2")):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                check_control(self.original, invalid)
+
+    def test_unlisted_object_cannot_be_the_control(self):
+        source = self.original.replace(b"Pmd1[3]", b"Pmd2[3]")
+        with self.assertRaises(ValueError):
+            check_control(source, source.replace(b"hair.fx", b"none"))
+
+    @patch("compare_gui_mme.project_difference", return_value=None)
+    @patch("compare_gui_mme.load")
+    def test_mapping_and_image_checks_are_independent(self, load_image, _project):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "assigned.emm").write_bytes(self.original)
+            (root / "unassigned.emm").write_bytes(self.original.replace(b"skin.fx", b"none"))
+            for side in SIDES:
+                (root / side).mkdir()
+                (root / side / "saved.emm").write_bytes(self.original)
+                (root / side / "trace.json").write_text(json.dumps(dict.fromkeys(STAGES, {"frame": 0})))
+
+            def image(path, *, require_alpha):
+                brightness = 50 if path.stem.startswith("unassigned") else 80
+                return sample(path.name, (brightness, 0, 0, 255))
+
+            load_image.side_effect = image
+            self.assertTrue(all(evaluate(root, 2)["checks"].values()))
+            (root / "port/saved.emm").write_bytes(self.original.replace(b"Acs2.show=false\n", b""))
+            checks = evaluate(root, 2)["checks"]
+            self.assertTrue(checks["all_exports_equal"])
+            self.assertFalse(checks["saved_mapping_equal"])
+            (root / "port/saved.emm").write_bytes(self.original)
+            load_image.side_effect = None
+            load_image.return_value = sample("same", (80, 0, 0, 255))
+            self.assertFalse(evaluate(root, 2)["checks"]["effect_visible"])
 
 
 def sample(name, *pixels):

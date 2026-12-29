@@ -15,7 +15,7 @@ from compare_gui_exports import (compare, compare_frames, difference, first_diff
 from compare_project_saves import difference as project_difference
 from freeze_scene_compare import inspect_pmm, sha256
 from gui_model_scene import check_models, describe_models, prepare_models, reload_project
-from mmd_gui import Application, choose, combo_labels, item, prepare, read, send, write
+from mmd_gui import Application, children, choose, combo_labels, item, prepare, read, send, write
 
 
 WIDTH, HEIGHT = 320, 180
@@ -156,16 +156,30 @@ def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST):
     return settings
 
 
-def open_project(app, path):
+def open_project(app, path, *, timeout=60):
     app.file(205, path)
-    app.wait("reopen project", lambda: path.name in gui.GetWindowText(app.main))
+    app.wait("reopen project", lambda: path.name in gui.GetWindowText(app.main), timeout=timeout)
     send(app.main, win.WM_NULL)
+
+
+class ExportDialogError(RuntimeError):
+    def __init__(self, dialog):
+        self.title = gui.GetWindowText(dialog)
+        labels = (gui.GetWindowText(c) for c in children(dialog) if gui.GetClassName(c) == "Static")
+        self.detail = "\n".join(filter(None, labels))
+        super().__init__(f"{self.title} during PNG export: {self.detail}")
 
 
 def export_png(app, path):
     app.file(276, path)
-    app.wait("save PNG", lambda: path.is_file() and path.stat().st_size
-             and not app.window("RecWindow") and gui.IsWindowEnabled(app.main))
+
+    def finished():
+        if dialog := app.window("#32770"):
+            raise ExportDialogError(dialog)
+        return (path.is_file() and path.stat().st_size and not app.window("RecWindow")
+                and gui.IsWindowEnabled(app.main))
+
+    app.wait("save PNG", finished)
 
 
 def swap_model_order(app):

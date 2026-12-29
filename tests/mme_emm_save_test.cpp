@@ -111,7 +111,7 @@ void Run() {
     pmd->setEffectFile(main);
     other->setEffectFile(main);
     carrier->setEffectFile("C:\\effects\\ray.fx");
-    carrier->setRenderClass(2);
+    carrier->setRenderClass(mme::kSasOrderPostprocess);
     auto* binding = context.effects.replace({0, carrier, -1}, std::make_unique<mme::MaterialBinding>());
     binding->sas = &effect;
 
@@ -193,6 +193,26 @@ void Run() {
     Check(mme::MmeEmmSave(output.c_str()) && saved.Load(output.c_str()), "save reset visibility");
     Check(!Entry(saved.effectSections().front(), "Acs2").hasShow,
           "reset clears visibility row presence");
+
+    // sdPBR's pre/post effects are also hidden on targets owned by a different object.
+    auto& target = effect.resources.back();
+    mme::MmeAssignmentTarget offscreen{carrier, &target};
+    for (auto order : {mme::kSasOrderPreprocess, mme::kSasOrderPostprocess}) {
+        other->setRenderClass(order);
+        const auto checkVisibility = [&](bool visible) {
+            Check(mme::MmeEmmSave(output.c_str()) && saved.Load(output.c_str()),
+                  "save a scene effect matched by a wildcard path");
+            const auto& entry = Entry(saved.effectSections().back(), "Acs2");
+            Check(entry.effectPath.empty() && entry.hasShow && entry.shown == visible,
+                  "a scene effect saves only its offscreen visibility");
+        };
+        checkVisibility(false);
+        offscreen.setShown(other, -1, true);
+        checkVisibility(true);
+        offscreen.reset(other, -1);
+        checkVisibility(false);
+    }
+    other->setRenderClass(mme::kSasOrderStandard);
 
     pmd->setPlan({10});
     carrier->setPlan({20});

@@ -452,16 +452,18 @@ EmmEffectEntry CaptureEntry(MmeAssignmentTarget target, ModelData* model,
         return absolute;
     };
     const auto id = model->objectId();
+    const bool standard = model->renderClass() == kSasOrderStandard;
     entry.shown = target.shown(model);
     entry.hasShow = model->shownRecorded();
     if (target.resource) {
         const auto& res = *target.resource;
-        const auto* rule = MmeFindDefaultEffectRow(res.defaultEffectMap, model, target.owner);
-        entry.hasShow = res.shownOverrides.count({id, -1}) || (rule && rule->second == "hide");
+        // Pre/post effects have an explicit visibility row even on another object's target.
+        entry.hasShow = !standard || res.shownOverrides.count({id, -1}) ||
+                        !MmeDefaultEffectRowShown(MmeFindDefaultEffectRow(res.defaultEffectMap, model, target.owner));
     }
-    if (model->renderClass() == kSasOrderStandard || key == "Obj")
+    if (standard || key == "Obj")
         entry.effectPath = savedPath(target.effectPath(model));
-    if (model->renderClass() != kSasOrderStandard)
+    if (!standard)
         return entry;
 
     if (target.resource) {
