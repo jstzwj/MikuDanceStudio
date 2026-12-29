@@ -34,18 +34,12 @@ void CheckStream(IDirect3DVertexBuffer9* stream, const std::vector<unsigned char
     throw std::runtime_error("native skinning differs");
 }
 
-void Skin(Fixture& f, const FrameTransforms& frame, const View& view,
-          OriginalPhysicsModule* native) {
+void Skin(Fixture& f, const FrameTransforms& frame, OriginalPhysicsModule* native) {
     auto& app = *f.app;
-    app.GroundShadowEnabled() = view.ground;
-    app.ProjectedShadowBlendEnabled() = view.blend;
-    app.SelfShadowMode() = view.mode;
-    app.ShadowDistance() = (10000.f - view.range) / 100000.f;
     for (int slot = 0; slot < kModelSlotCount; ++slot) {
         auto* model = app.ModelSlot(slot);
         if (!model)
             continue;
-        model->edgeScale = view.edge;
         UpdateModelVertexBuffers(&app, model, &frame.world._11);
         if (!native)
             continue;
@@ -250,8 +244,41 @@ void ProjectionBoundaries(Fixture& f, const FrameTransforms& frame, const Target
     app.SelfShadowMode() = mode;
 }
 
+void CheckMotion(Fixture& f, const Targets& target, OriginalPhysicsModule& native) {
+    auto& app = *f.app;
+    app.CurrentFrame() = 0;
+    RefreshAfterFrameApply(&app);
+    app.AviRecordStartFrame() = 0;
+    app.AviRecordEndFrame() = 6;
+    app.AviRecordFps() = 60;
+    app.state.recordPlaybackStartPending = 1;
+    app.state.recordSavedFrame = 3;
+    BeginAviPlayback(app);
+    std::vector<DWORD> previous;
+    for (int i = 0; i < 14; ++i) {
+        app.MessageSeen() = 1;
+        if (i)
+            PlaybackCatchup(&app, 0);
+        Check(app.PlaybackCursorSeconds() == float(i) / 60, "unexpected half-frame cursor");
+        PhysicsFrame(&app, 0);
+        ApplyCameraProjection(app);
+        const auto frame = SetupFrameWorldTransform(&app);
+        Skin(f, frame, &native);
+        Com<IDirect3DStateBlock9> initial;
+        Hr(f.device->CreateStateBlock(D3DSBT_ALL, initial.Out()), "motion state");
+        auto port = Render(f, target, frame, *initial.p, nullptr);
+        std::printf("sample=%d mode=%d distance=%.8f ", i, int(app.SelfShadowMode()),
+                    app.ShadowDistance());
+        Compare(port, Render(f, target, frame, *initial.p, &native));
+        if (i && i <= 12)
+            Check(previous != port.color, "motion sample did not change");
+        previous = std::move(port.color);
+        Hr(initial.p->Apply(), "restore motion state");
+    }
+}
+
 int Run(const std::filesystem::path& project, const std::filesystem::path& exe,
-        const std::filesystem::path& output) {
+        const std::filesystem::path& output, bool motion) {
     omp_set_num_threads(1);
     std::unique_ptr<OriginalPhysicsModule> original;
     if (!exe.empty()) {
@@ -275,6 +302,13 @@ int Run(const std::filesystem::path& project, const std::filesystem::path& exe,
     if (!output.empty())
         std::filesystem::create_directories(output);
     auto& app = *f.app;
+    if (motion) {
+        Check(original && !project.empty() && output.empty(), "use --motion PMM --original EXE");
+        Targets target(f, D3DMULTISAMPLE_NONE, 0);
+        InitRenderStates(&app);
+        CheckMotion(f, target, *original);
+        return 0;
+    }
     const auto frame = Freeze(f, project.empty() ? 0 : 3);
     Targets target(f, D3DMULTISAMPLE_NONE, 0);
     InitRenderStates(&app);
@@ -286,7 +320,14 @@ int Run(const std::filesystem::path& project, const std::filesystem::path& exe,
     for (const auto& view : views) {
         std::printf("%s ", view.name);
         std::fflush(stdout);
-        Skin(f, frame, view, original.get());
+        app.GroundShadowEnabled() = view.ground;
+        app.ProjectedShadowBlendEnabled() = view.blend;
+        app.SelfShadowMode() = view.mode;
+        app.ShadowDistance() = (10000.f - view.range) / 100000.f;
+        for (auto* model : app.state.modelSlots)
+            if (model)
+                model->edgeScale = view.edge;
+        Skin(f, frame, original.get());
         auto port = Render(f, target, frame, *initial.p, nullptr);
         const auto reference = Render(f, target, frame, *initial.p, original.get());
         Compare(port, reference);
@@ -323,18 +364,20 @@ int Run(const std::filesystem::path& project, const std::filesystem::path& exe,
 int wmain(int argc, wchar_t** argv) {
     try {
         std::filesystem::path project, exe, output;
+        bool motion = false;
         for (int i = 1; i < argc; i += 2) {
             Check(i + 1 < argc, "option requires path");
             if (!std::wcscmp(argv[i], L"--original"))
                 exe = std::filesystem::canonical(argv[i + 1]);
-            else if (!std::wcscmp(argv[i], L"--project"))
+            else if (!std::wcscmp(argv[i], L"--project") || !std::wcscmp(argv[i], L"--motion")) {
+                motion = !std::wcscmp(argv[i], L"--motion");
                 project = std::filesystem::canonical(argv[i + 1]);
-            else if (!std::wcscmp(argv[i], L"--output"))
+            } else if (!std::wcscmp(argv[i], L"--output"))
                 output = std::filesystem::absolute(argv[i + 1]);
             else
-                throw std::runtime_error("expected --original, --project or --output");
+                throw std::runtime_error("expected --original, --project, --motion or --output");
         }
-        return Run(project, exe, output);
+        return Run(project, exe, output, motion);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "%s\n", e.what());
         return 1;

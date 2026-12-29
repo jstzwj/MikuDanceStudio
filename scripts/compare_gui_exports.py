@@ -34,6 +34,19 @@ def load(path, *, require_alpha=False):
         return Sample(str(path.resolve()), *rgba.size, rgba.tobytes())
 
 
+def recording_samples(first, last, fps):
+    """MMD records sample n while floor(first + 30*n/fps) <= last."""
+    if first < 0 or last < first or not isinstance(fps, int) or fps <= 0:
+        raise ValueError("invalid recording range or frame rate")
+    return ((last - first + 1) * fps + 29) // 30
+
+
+def timeline_samples(first, last, fps):
+    """Map exact integer timeline positions to AVI samples without rounding subframes."""
+    return {first + n * 30 // fps: n for n in range(recording_samples(first, last, fps))
+            if n * 30 % fps == 0}
+
+
 def check_raw_stream(probe, width, height, frames, fps):
     streams = probe["streams"]
     if len(streams) != 1:
@@ -195,8 +208,9 @@ def compare_frames(original, port):
                for i in range(len(original[0]))]
     first = next((i for i, frame in enumerate(reports) if not frame["exact_equal"]), None)
     stable = next((i for i, frame in enumerate(reports) if frame["stable_mismatch_pixels"]), None)
+    disjoint = next((i for i, frame in enumerate(reports) if frame["disjoint_observed_rgba_pixels"]), None)
     return dict(exact_equal=first is None, first_different_frame=first,
-                first_stable_difference_frame=stable, frames=reports)
+                first_stable_difference_frame=stable, first_disjoint_frame=disjoint, frames=reports)
 
 
 def first_difference(left, right, path=""):

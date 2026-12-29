@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
-                                 first_difference, peak_errors)
+                                 first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
 
 
@@ -89,6 +89,23 @@ class LayerTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_recording_end_and_subframe_positions(self):
+        self.assertEqual(recording_samples(0, 6, 30), 7)
+        self.assertEqual(recording_samples(0, 6, 60), 14)
+        self.assertEqual(recording_samples(1, 6, 24), 5)
+        self.assertEqual(timeline_samples(1, 6, 24), {1: 0, 6: 4})
+        self.assertEqual(timeline_samples(3, 4, 60), {3: 0, 4: 2})
+        for args in ((2, 1, 30), (-1, 1, 30), (0, 1, 0), (0, 1, 29.97)):
+            with self.assertRaises(ValueError):
+                recording_samples(*args)
+
+    def test_disjoint_repeats_can_differ_without_being_stable(self):
+        a, b, c = (sample(str(i), (i, 0, 0, 0)) for i in range(3))
+        result = compare_frames([[a, a], [b, b]], [[b, c], [c, c]])
+        self.assertEqual(result["first_different_frame"], 0)
+        self.assertEqual(result["first_disjoint_frame"], 1)
+        self.assertIsNone(result["first_stable_difference_frame"])
+
     def test_first_difference_follows_gui_operations(self):
         original = {"load": {"frame": 3}, "avi": {"item_data": [0, 0, 0]}, "after": 3}
         port = {"load": {"frame": 3}, "avi": {"item_data": [0, 1, -1]}, "after": 0}

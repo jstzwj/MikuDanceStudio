@@ -810,6 +810,12 @@ if(BUILD_TESTING)
                  $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
                  --avi $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --numeric)
         set_tests_properties(project_recording_native project_recording_numeric PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        foreach(rate IN ITEMS 24 60)
+            add_test(NAME project_recording_${rate}fps COMMAND ${original_mmd_launcher}
+                     $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}
+                     --avi $<TARGET_FILE:MikuDanceStudio> $<TARGET_FILE:MMDxShow> --fps ${rate})
+            set_tests_properties(project_recording_${rate}fps PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+        endforeach()
         if(EXISTS "${original_filter}")
             add_test(NAME project_recording_original_filter COMMAND ${original_mmd_launcher}
                      $<TARGET_FILE:project_playback_test> --original ${MDS_ORIGINAL_MMD_EXE}

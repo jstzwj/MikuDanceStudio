@@ -624,7 +624,8 @@ void CheckEncoderAbort(Fixture& port, RenderTarget* target) {
 }
 
 template <class Evaluate>
-void CheckRecording(Fixture& port, RenderTarget* target, Reference& reference, Evaluate evaluate) {
+void CheckRecording(Fixture& port, RenderTarget* target, Reference& reference, Evaluate evaluate,
+                    int fps, int sampleCount) {
     RegisterRecordingWindow();
     auto& app = *port.app;
     auto& native = reference.app;
@@ -642,7 +643,7 @@ void CheckRecording(Fixture& port, RenderTarget* target, Reference& reference, E
     app.RecordingCompletionFlag() = &ready;
     const auto path = port.directory / L"playback.avi";
     wcscpy_s(app.AviOutputPath(), 256, path.c_str());
-    app.AviRecordFps() = 30;
+    app.AviRecordFps() = static_cast<float>(fps);
     app.AviRecordStartFrame() = 0;
     app.AviRecordEndFrame() = 48;
     app.AviIncludeWave() = 0;
@@ -660,8 +661,9 @@ void CheckRecording(Fixture& port, RenderTarget* target, Reference& reference, E
     reference.Initialize();
 
     std::vector<std::vector<DWORD>> frames;
-    for (int frame = 0; frame <= 48; ++frame) {
-        const float seconds = static_cast<float>(frame) / 30;
+    for (int frame = 0; frame < sampleCount; ++frame) {
+        // At 24 and 60 fps the timeline increment is exactly 1.25 and 0.5 respectively.
+        const float seconds = static_cast<float>(frame * 30) / fps / 30;
         if (frame)
             reference.Advance(seconds);
         Check(app.FrameStepPlayback() && app.PlaybackCursorSeconds() == seconds,
@@ -685,14 +687,17 @@ void CheckRecording(Fixture& port, RenderTarget* target, Reference& reference, E
     app.RecordingCompletionFlag() = nullptr;
     ReleaseDeviceSurfaces(app);
     if (target) {
-        CheckRecordedVideo(path, kRecordingSize, kRecordingSize, 49, [&](LONG frame, LONG x, LONG y) {
-            return frames[frame][y * kRecordingSize + x];
-        });
-        std::puts("49 AVI frames matched the original scene render in RGB");
+        CheckRecordedVideo(path, kRecordingSize, kRecordingSize, sampleCount,
+                           [&](LONG frame, LONG x, LONG y) {
+                               return frames[frame][y * kRecordingSize + x];
+                           });
+        std::printf("%d AVI frames at %d fps matched the original scene render in RGB\n",
+                    sampleCount, fps);
     }
 }
 
-int Run(OriginalPhysicsModule& image, bool numericOnly, bool recording) {
+int Run(OriginalPhysicsModule& image, bool numericOnly, int recordingFps) {
+    const bool recording = recordingFps != 0;
     InitCommonControls();
     Fixture port(numericOnly);
     Fixture native(numericOnly);
@@ -808,8 +813,10 @@ int Run(OriginalPhysicsModule& image, bool numericOnly, bool recording) {
         return compareFrame();
     };
     if (recording) {
-        CheckRecording(port, portTarget.get(), reference, evaluate);
-        Check(samples == 49 && accessoryDraws == 25,
+        const int sampleCount = (49 * recordingFps + 29) / 30;
+        CheckRecording(port, portTarget.get(), reference, evaluate, recordingFps, sampleCount);
+        const int firstVisibleSample = (24 * recordingFps + 29) / 30;
+        Check(samples == sampleCount && accessoryDraws == sampleCount - firstVisibleSample,
               "complete project recording with an animated accessory");
     } else {
         // The frame driver first draws the pending edits, then updates model poses.
@@ -844,9 +851,16 @@ int wmain(int argc, wchar_t** argv) {
     try {
         const bool numericOnly = argc > 3 && !std::wcscmp(argv[argc - 1], L"--numeric");
         const int count = argc - (numericOnly ? 1 : 0);
-        const bool recording = count == 6 && !std::wcscmp(argv[3], L"--avi");
+        const bool recording = (count == 6 || count == 8) && !std::wcscmp(argv[3], L"--avi");
         Check((count == 3 || recording) && !std::wcscmp(argv[1], L"--original"),
-              "expected --original executable [--avi application filter] [--numeric]");
+              "expected --original executable [--avi application filter [--fps 24|60]] [--numeric]");
+        int fps = recording ? 30 : 0;
+        if (count == 8) {
+            Check(!std::wcscmp(argv[6], L"--fps") &&
+                      (!std::wcscmp(argv[7], L"24") || !std::wcscmp(argv[7], L"60")),
+                  "expected --fps 24 or --fps 60");
+            fps = _wtoi(argv[7]);
+        }
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
         std::setvbuf(stdout, nullptr, _IONBF, 0);
         omp_set_dynamic(0);
@@ -857,7 +871,7 @@ int wmain(int argc, wchar_t** argv) {
             context.Activate(argv[4], argv[5]);
         const auto hook =
             SetWindowsHookExW(WH_CBT, CloseUnexpectedDialog, nullptr, GetCurrentThreadId());
-        const int result = Run(binary, numericOnly, recording);
+        const int result = Run(binary, numericOnly, fps);
         UnhookWindowsHookEx(hook);
         return result;
     } catch (const std::exception& e) {

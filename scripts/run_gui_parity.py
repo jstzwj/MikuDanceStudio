@@ -11,7 +11,7 @@ import win32con as win
 import win32gui as gui
 
 from compare_gui_exports import (compare, compare_frames, difference, first_difference, load,
-                                 load_video, peak_errors)
+                                 load_video, peak_errors, recording_samples)
 from compare_project_saves import difference as project_difference
 from freeze_scene_compare import inspect_pmm, sha256
 from gui_model_scene import check_models, describe_models, prepare_models, reload_project
@@ -118,12 +118,13 @@ def edit_scene(app, models, scene, desired, trace):
     trace["saved"] = inspect_pmm(scene.read_bytes())
 
 
-def export_video(app, path, switch_codec):
+def export_video(app, path, switch_codec=False, *, fps=FPS, first=0, last=LAST):
+    frames = recording_samples(first, last, fps)
     app.file(223, path)
     dialog = app.wait("AVI-out", lambda: app.window("#32770"))
     combo = app.wait("codec list", lambda: gui.GetDlgItem(dialog, 628))
     app.wait("AVI Raw", lambda: read(combo) == "AVI Raw")
-    for control, value in [(609, 0), (610, LAST), (611, FPS)]:
+    for control, value in [(609, first), (610, last), (611, fps)]:
         write(item(dialog, control), value)
     labels = combo_labels(combo)
     count = len(labels)
@@ -133,7 +134,7 @@ def export_video(app, path, switch_codec):
                     labels=labels, selected=send(combo, win.CB_GETCURSEL),
                     item_data=[send(combo, win.CB_GETITEMDATA, i) for i in range(count)],
                     settings_enabled=bool(gui.IsWindowEnabled(item(dialog, 724))))
-    if (settings["fields"] != [0, LAST, FPS, WIDTH, HEIGHT] or settings["wave"]
+    if (settings["fields"] != [first, last, fps, WIDTH, HEIGHT] or settings["wave"]
             or settings["stereo"] or count < 1 or settings["selected"] != count - 1):
         raise RuntimeError(f"unexpected AVI settings: {settings}")
     # Repeat the baseline before exercising CBN_SELCHANGE and graph teardown.
@@ -148,7 +149,7 @@ def export_video(app, path, switch_codec):
                 raise RuntimeError("returning to AVI Raw did not reset codec settings")
     gui.PostMessage(item(dialog, 1), win.BM_CLICK, 0, 0)
     app.wait("finish recording", lambda: path.is_file()
-             and path.stat().st_size >= (LAST + 1) * WIDTH * HEIGHT * 4
+             and path.stat().st_size >= frames * WIDTH * HEIGHT * 4
              and not app.window("RecWindow") and gui.IsWindowVisible(app.main)
              and gui.IsWindowEnabled(app.main) and gui.IsWindowEnabled(item(app.main, 408)))
     send(app.main, win.WM_NULL)
