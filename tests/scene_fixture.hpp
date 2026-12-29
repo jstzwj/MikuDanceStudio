@@ -39,6 +39,9 @@ LRESULT CALLBACK CloseUnexpectedDialog(int code, WPARAM window, LPARAM data) {
             char text[256]{};
             GetWindowTextA(reinterpret_cast<HWND>(window), text, sizeof text);
             std::fprintf(stderr, "unexpected dialog: %s\n", text);
+            char detail[1024]{};
+            if (GetDlgItemTextA(reinterpret_cast<HWND>(window), 0xffff, detail, sizeof detail))
+                std::fprintf(stderr, "%s\n", detail);
             ++dialogs;
             SendMessageA(reinterpret_cast<HWND>(window), WM_COMMAND, IDOK, 0);
         }

@@ -146,7 +146,7 @@ void checkTargets(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& pp, const Fil
     auto* oldDepth = depth.texture.get();
     D3DVIEWPORT9 viewport{0, 0, 32, 32, 0, 1};
     check(SUCCEEDED(device->SetViewport(&viewport)), "SetViewport");
-    mme::SasRefreshViewport(sas.get(), device);
+    check(SUCCEEDED(mme::SasRefreshViewport(sas.get(), device)), "refresh render targets");
     check(fixed.texture.get() == fixedTexture && cube.texture.get() == cubeTexture,
           "viewport refresh replaced a fixed-size texture");
     checkSize(relative, 16, 8);
@@ -200,12 +200,21 @@ void checkGenerated(IDirect3DDevice9* device, const File& file)
     check(color == 0xffff0000, "generated texture color");
     D3DVIEWPORT9 viewport{0, 0, 32, 32, 0, 1};
     check(SUCCEEDED(device->SetViewport(&viewport)), "resize generated texture");
-    mme::SasRefreshViewport(sas.get(), device);
+    check(SUCCEEDED(mme::SasRefreshViewport(sas.get(), device)), "refresh generated textures");
     check(fixed.texture.get() == image && scaled.texture &&
           SUCCEEDED(static_cast<IDirect3DTexture9*>(scaled.texture.get())->GetLevelDesc(0, &desc)) &&
           desc.Width == 16 && desc.Height == 16, "relative generated texture did not resize");
     mme::SasReleaseDeviceResources(sas.get());
     check(fixed.texture.get() == image && scaled.texture, "managed texture dropped on device loss");
+
+    auto* previous = scaled.texture.get();
+    scaled.functionName = "MissingFill";
+    viewport.Width = 64;
+    check(SUCCEEDED(device->SetViewport(&viewport)), "resize before failed generation");
+    check(FAILED(mme::SasRefreshViewport(sas.get(), device)), "propagate texture generation failure");
+    ComPtr<IDirect3DBaseTexture9> bound;
+    check(!scaled.texture && SUCCEEDED(effect->GetTexture(scaled.param, &bound)) &&
+          bound.Get() == previous, "a failed resize must not publish a null texture");
 }
 
 void checkErrors(IDirect3DDevice9* device, const File& file)

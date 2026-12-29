@@ -113,6 +113,7 @@ public:
     MaterialBinding* replace(BindingKey key, std::unique_ptr<MaterialBinding> binding);
     MaterialBinding* load(BindingKey key, const std::string& path);
     MaterialBinding* resolve(BindingKey key, const std::string& path);
+    MaterialBinding* suspend(MaterialBinding& binding);
     bool reloadFiles(bool force);
     void drop(BindingKey key);
     void dropAll(ModelData* model, int firstSubset = -1);

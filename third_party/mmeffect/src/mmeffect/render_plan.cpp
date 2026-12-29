@@ -13,6 +13,7 @@
 #include "material_bind.h"
 #include "mme_context.h"
 #include "mme_globals.h"
+#include "mme_log.h"
 #include "mme_dlg.h"
 #include "model_data.h"
 #include "sas_exec.h"
@@ -73,6 +74,8 @@ public:
     OffscreenPlanner(EffectOwnerManager& manager, IDirect3DDevice9* device)
         : manager_(manager), device_(device) {}
 
+    bool assignmentsChanged() const { return assignmentsChanged_; }
+
     std::vector<MmeRenderPassItem> build(const std::vector<ModelData*>& carriers)
     {
         visit(carriers, nullptr);
@@ -103,7 +106,16 @@ private:
         if (!binding || !assignments_.insert(binding).second || !binding->sas)
             return;
 
-        SasRefreshViewport(binding->sas, device_);
+        if (FAILED(SasRefreshViewport(binding->sas, device_))) {
+            const std::string path = binding->effectPath;
+            const std::string error = SasGetLog(binding->sas);
+            assignments_.erase(binding);
+            if (auto* pending = manager_.suspend(*binding))
+                assignments_.insert(pending);
+            assignmentsChanged_ = true;
+            MmeLogEffectError(path, error);
+            return;
+        }
         MmeBindFrameParameters(model, binding, parent ? parent->item.carrier : nullptr);
         const bool visible = model->plan().visible && (!parent || parent->visible);
         for (auto& target : binding->sas->resources) {
@@ -124,6 +136,7 @@ private:
     IDirect3DDevice9* device_;
     std::deque<PendingTurn> pending_;
     std::set<MaterialBinding*> assignments_;
+    bool assignmentsChanged_ = false;
     std::vector<MmeRenderPassItem> visible_;
 };
 
@@ -160,9 +173,10 @@ void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
         int rhs = b->plan().renderOrder;
         return lhs != rhs ? lhs < rhs : std::less<const ModelData*>{}(a, b);
     });
-    ctx->renderPassList = OffscreenPlanner(ctx->effects, ctx->device()).build(carriers);
+    OffscreenPlanner planner(ctx->effects, ctx->device());
+    ctx->renderPassList = planner.build(carriers);
 
-    if (reloaded)
+    if (reloaded || planner.assignmentsChanged())
         MmeDlgRefreshAssignments(true);
 
     // Resolving an effect can change its script order on the first frame.

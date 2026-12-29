@@ -100,6 +100,91 @@ void Mapping(Fixture& f, NativeMmeOracle* native, const std::string& modelEffect
         Check(::mme::MmeEmmLoad(path.string().c_str()), "port EMM load");
 }
 
+// Read the previous targets before this frame overwrites them, like sdPBR's SSDO pass.
+// The recording device zeroes new targets on both sides of the comparison.
+template<class Sample>
+void VerifyFrameHistory(Fixture& f, NativeMmeOracle* native, Sample sample) {
+    const auto effect = f.directory / "history.fx";
+    std::ofstream(effect) << R"FX(
+float Script : STANDARDSGLOBAL <string ScriptClass="scene"; string ScriptOrder="postprocess";
+ string ScriptOutput="color";> = 0.8;
+float Seconds : TIME;
+float Delta : ELAPSEDTIME;
+float Cursor : TIME <bool SyncInEditMode=true;>;
+float CursorDelta : ELAPSEDTIME2;
+texture RelativeHistory : RENDERCOLORTARGET <float2 ViewportRatio={1,1}; string Format="A8R8G8B8";>;
+texture FixedHistory : RENDERCOLORTARGET <int Width=64; int Height=64; string Format="A8R8G8B8";>;
+texture Saved : RENDERCOLORTARGET <float2 ViewportRatio={1,1}; string Format="A8R8G8B8";>;
+texture Screen : RENDERCOLORTARGET <float2 ViewportRatio={1,1}; string Format="A8R8G8B8";>;
+texture Depth : RENDERDEPTHSTENCILTARGET <string Format="D24S8";>;
+sampler R = sampler_state {Texture=<RelativeHistory>; MinFilter=POINT; MagFilter=POINT;};
+sampler F = sampler_state {Texture=<FixedHistory>; MinFilter=POINT; MagFilter=POINT;};
+sampler S = sampler_state {Texture=<Saved>; MinFilter=POINT; MagFilter=POINT;};
+float4 VS(float4 p:POSITION):POSITION { return p; }
+float4 ReadHistory():COLOR {
+ float2 counts=float2(tex2D(R,float2(.5,.5)).r,tex2D(F,float2(.5,.5)).g);
+ return float4(counts+1.0/255, float2(Seconds,1+Delta)*(128.0/255));
+}
+float4 Stamp():COLOR { return tex2D(S,float2(.5,.5)); }
+float4 Display(float2 pixel:VPOS):COLOR {
+ return pixel.x<16 ? float4(float2(Cursor,1+CursorDelta)*(128.0/255),0,1) : tex2D(S,float2(.5,.5));
+}
+technique Post < string Script=
+ "RenderColorTarget0=Saved;Pass=Read;"
+ "RenderColorTarget0=RelativeHistory;Pass=Store;RenderColorTarget0=FixedHistory;Pass=Store;"
+ "RenderColorTarget0=Screen;RenderDepthStencilTarget=Depth;Clear=Color;Clear=Depth;"
+ "ScriptExternal=Color;RenderColorTarget0=;RenderDepthStencilTarget=;Pass=Show;"; > {
+ pass Read <string Script="Draw=Buffer;";> {
+  ZEnable=false; AlphaBlendEnable=false; AlphaTestEnable=false; CullMode=None;
+  VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 ReadHistory();
+ }
+ pass Store <string Script="Draw=Buffer;";> {
+  ZEnable=false; AlphaBlendEnable=false; AlphaTestEnable=false; CullMode=None;
+  VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 Stamp();
+ }
+ pass Show <string Script="Draw=Buffer;";> {
+  ZEnable=false; AlphaBlendEnable=false; AlphaTestEnable=false; CullMode=None;
+  VertexShader=compile vs_3_0 VS(); PixelShader=compile ps_3_0 Display();
+ }
+}
+)FX";
+    auto& app = *f.app;
+    const auto wasPlaying = app.PlaybackActive();
+    const auto savedCursor = app.PlaybackCursorSeconds();
+    app.PlaybackActive() = 1;
+    app.PlaybackCursorSeconds() = 0;
+    sample("history_baseline");
+    Mapping(f, native, "none", effect.string());
+    auto frame = [&](const char* name, UINT size, float cursor, float delta, int relative, int fixed) {
+        app.PlaybackCursorSeconds() = cursor;
+        const auto image = sample(name, size);
+        const DWORD history = image.color.at(size * (size / 2) + size / 2);
+        const DWORD timeline = image.color.at(size * (size / 2) + 4);
+        std::printf("%s: history=%08lX timeline=%08lX\n", name, history, timeline);
+        const int timeByte = static_cast<int>(cursor * 128);
+        const int deltaByte = static_cast<int>((1 + delta) * 128);
+        Check(history == D3DCOLOR_ARGB(deltaByte, relative, fixed, timeByte),
+              "viewport and fixed history counters, TIME and ELAPSEDTIME");
+        Check(timeline == D3DCOLOR_ARGB(255, timeByte, deltaByte, 0),
+              "synchronized frame time and signed timeline delta");
+    };
+    // Each PNG takes a priming frame followed by the frame saved to disk.
+    frame("history_prime", kSize, .25f, .25f, 1, 1);
+    frame("history_export", kSize, .25f, 0, 2, 2);
+    frame("history_prime_again", kSize, .25f, 0, 3, 3);
+    frame("history_export_again", kSize, .25f, 0, 4, 4);
+    frame("history_forward", kSize, .5f, .25f, 5, 5);
+    frame("history_seek", kSize, .125f, -.375f, 6, 6);
+    frame("history_resize", kSize / 2, .25f, .125f, 1, 7);
+    frame("history_restore", kSize, .5f, .25f, 1, 8);
+    frame("history_after_resize", kSize, .5f, 0, 2, 9);
+    Check(PostDeviceReset(&app), "Reset with previous frame targets");
+    frame("history_reset", kSize, .25f, -.25f, 1, 1);
+    frame("history_reuse", kSize, 0, -.25f, 2, 2);
+    app.PlaybackActive() = wasPlaying;
+    app.PlaybackCursorSeconds() = savedCursor;
+}
+
 std::vector<DWORD> Offscreen(MmeRecordingDevice& device, UINT size,
                              const std::filesystem::path& path) {
     if (!device.offscreen || device.offscreenSize != size)
@@ -422,6 +507,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     // Scene effects leave unrelated constant registers behind. Compare the
     // shaders' actual inputs and target readbacks, as for external packages.
     recording.capturePasses = true;
+    VerifyFrameHistory(f, native.get(), sample);
     MappingDefaults(f, native.get(), output, simple, multi, sample);
     Mapping(f, native.get(), "none", simple.string());
     Check(sample("atomic_accessory_assigned").color != baseline.color,

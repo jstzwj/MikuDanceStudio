@@ -377,6 +377,23 @@ MaterialBinding* EffectOwnerManager::resolve(BindingKey key, const std::string& 
     return binding;
 }
 
+MaterialBinding* EffectOwnerManager::suspend(MaterialBinding& binding)
+{
+    const auto it = std::find_if(bindings_.begin(), bindings_.end(),
+        [&](const auto& entry) { return entry.second.get() == &binding; });
+    if (it == bindings_.end())
+        return nullptr;
+
+    // Keep the assignment and its edits until the next file change or manual reload.
+    if (binding.instance == binding.owner)
+        MmeEngineUnloadEffectFile(binding.effectPath, binding.owner);
+    auto pending = std::make_unique<MaterialBinding>();
+    pending->effectPath = binding.effectPath;
+    pending->fileStamp = binding.fileStamp;
+    pending->lastFileCheck = binding.lastFileCheck;
+    return replace(it->first, std::move(pending));
+}
+
 bool EffectOwnerManager::reloadFiles(bool force)
 {
     if (!force && !g_autoReload)

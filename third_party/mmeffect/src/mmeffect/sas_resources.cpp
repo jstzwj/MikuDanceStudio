@@ -475,12 +475,10 @@ HRESULT CreateRenderTarget(SasEffect& sas, SasResource& res, TextureDimensions s
     return S_OK;
 }
 
-void ReleaseTexture(SasEffect& sas, SasResource& res)
+void ReleaseTexture(SasResource& res)
 {
-    if (res.texture && sas.effect)
-        sas.effect->SetTexture(res.param, nullptr);
-    res.texture.reset();
     res.surface.Reset();
+    res.texture.reset();
     res.offscreenDepth.Reset();
 }
 
@@ -488,6 +486,8 @@ HRESULT CreateResource(SasEffect& sas, SasResource& res)
 {
     if (!sas.device)
         return CreationError(sas, res, D3DERR_INVALIDCALL);
+    // On resize the effect keeps its reference until SetTexture installs the replacement.
+    ReleaseTexture(res);
     const auto size = ResolveSize(sas, res);
     HRESULT result;
     Texture texture;
@@ -561,9 +561,13 @@ void SasReleaseDeviceResources(SasEffect* sas)
 {
     if (!sas)
         return;
-    for (auto& res : sas->resources)
-        if (res.semanticId != kSasTexture)
-            ReleaseTexture(*sas, res);
+    for (auto& res : sas->resources) {
+        if (res.semanticId == kSasTexture)
+            continue;
+        if (sas->effect)
+            sas->effect->SetTexture(res.param, nullptr);
+        ReleaseTexture(res);
+    }
     for (auto& binding : sas->animations) {
         if (sas->effect)
             sas->effect->SetTexture(binding.param, nullptr);
@@ -581,7 +585,6 @@ HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device)
         for (auto& res : sas->resources) {
             if (res.semanticId == kSasTexture)
                 continue;
-            ReleaseTexture(*sas, res);
             HRESULT step = CreateResource(*sas, res);
             if (step != S_OK)
                 result = step;
@@ -595,24 +598,25 @@ HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device)
     return result;
 }
 
-void SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device)
+HRESULT SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device)
 {
     if (!sas || !device)
-        return;
+        return S_OK;
     D3DVIEWPORT9 viewport{};
     if (FAILED(device->GetViewport(&viewport)) ||
         (viewport.Width == sas->viewportWidth && viewport.Height == sas->viewportHeight))
-        return;
+        return S_OK;
     sas->device = device;
     sas->viewportWidth = viewport.Width;
     sas->viewportHeight = viewport.Height;
     for (auto& res : sas->resources) {
         if (!res.viewportRatio)
             continue;
-        ReleaseTexture(*sas, res);
-        if (FAILED(CreateResource(*sas, res)))
-            break;
+        const HRESULT result = CreateResource(*sas, res);
+        if (FAILED(result))
+            return result;
     }
+    return S_OK;
 }
 
 } // namespace mme

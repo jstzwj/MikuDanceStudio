@@ -35,6 +35,28 @@ class EffectControlTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_control(source, source.replace(b"hair.fx", b"none"))
 
+    @patch("compare_gui_mme.load")
+    def test_consecutive_exports_preserve_order_and_alpha(self, load_image):
+        def image(path, *, require_alpha):
+            self.assertTrue(require_alpha)
+            alpha = {"original": [0, 1, 1], "port": [0, 0, 1]}[path.parent.name]
+            return sample(path.name, (0, 0, 0, alpha[int(path.stem.split("_")[-1])]))
+
+        load_image.side_effect = image
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for side in SIDES:
+                (root / side).mkdir()
+                (root / side / "trace.json").write_text('{"assigned":{"frame":0}}')
+            result = evaluate(root, 3, stages=("assigned",))
+        sequence = result["sequences"]["assigned"]
+        self.assertEqual(sequence["first_difference"], dict(original=1, port=2, cross=1))
+        self.assertEqual(sequence["steps"][1]["matching_port_indices"], [2])
+        self.assertEqual(sequence["steps"][1]["cross"]["alpha_pixels"], 1)
+        self.assertEqual(sequence["steps"][2]["original"]["pixels"], 0)
+        self.assertTrue(result["checks"]["first_exports_equal"])
+        self.assertFalse(result["checks"]["all_exports_equal"])
+
     @patch("compare_gui_mme.project_difference", return_value=None)
     @patch("compare_gui_mme.load")
     def test_mapping_and_image_checks_are_independent(self, load_image, _project):
@@ -52,7 +74,10 @@ class EffectControlTests(unittest.TestCase):
                 return sample(path.name, (brightness, 0, 0, 255))
 
             load_image.side_effect = image
-            self.assertTrue(all(evaluate(root, 2)["checks"].values()))
+            result = evaluate(root, 2)
+            self.assertTrue(all(result["checks"].values()))
+            self.assertEqual(result["sequences"]["cross"]["first_difference"],
+                             dict(original=None, port=None, cross=None))
             (root / "port/saved.emm").write_bytes(self.original.replace(b"Acs2.show=false\n", b""))
             checks = evaluate(root, 2)["checks"]
             self.assertTrue(checks["all_exports_equal"])

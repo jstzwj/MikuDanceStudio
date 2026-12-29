@@ -442,6 +442,13 @@ void CheckSemanticParameters(ScriptDevice* device, const std::filesystem::path& 
     advance(109, 3, false, 3, 0.1f, 0);
     advance(200, 1, false, 1, -2, -2);
     advance(325, 1, true, 0, 0.125f, 0);
+    advance(358, 1, false, 1, 0.033f, 0);
+    advance(401, 1, false, 1, 0, 0);
+    advance(442, 1, true, 0, 0.041f, 0);
+    mme::g_effectTime = {};
+    advance(500, 1, false, 1, 1.0f / 30, 0);
+    advance(540, 1, false, 1, 0, 0);
+    advance(559, 1, true, 0, 0.019f, 0);
     D3DXMATRIX inverseTranspose;
     D3DXMatrixInverse(&inverseTranspose, nullptr, &world);
     D3DXMatrixTranspose(&inverseTranspose, &inverseTranspose);

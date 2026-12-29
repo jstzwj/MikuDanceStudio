@@ -274,6 +274,25 @@ int main() {
     std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(5));
     tick();
     check(retained() && ctx->renderPassList.size() == 1, "Repair restores offscreen assignments");
+    auto& targetToResize = current()->sas->resources.front();
+    targetToResize.viewportRatio = std::array<float, 2>{1, 1};
+    targetToResize.format = D3DFMT_D24S8;
+    targetToResize.mipLevels = 0;
+    std::weak_ptr<mme::LoadedEffect> beforeResize = current()->instance;
+    const auto resizeErrors = messages.size();
+    const D3DVIEWPORT9 smaller{0, 0, 32, 32, 0, 1};
+    check(SUCCEEDED(device->SetViewport(&smaller)), "Resize with an unsupported color format");
+    tick();
+    check(beforeResize.expired() && !current()->effect && ctx->renderPassList.empty() &&
+          messages.size() == resizeErrors + 1, "A failed resize retires the partial effect");
+    tick();
+    check(!current()->effect && messages.size() == resizeErrors + 1,
+          "A failed resize stays suspended until reload");
+    const D3DVIEWPORT9 restored{0, 0, 64, 64, 0, 1};
+    check(SUCCEEDED(device->SetViewport(&restored)), "Restore the viewport");
+    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(6));
+    tick();
+    check(retained() && ctx->renderPassList.size() == 1, "Reload after resize restores target edits");
     mme::g_autoReload = false;
     std::weak_ptr<mme::LoadedEffect> beforeManual = current()->instance;
     mme::MmeUiReloadAllEffects();
@@ -384,7 +403,7 @@ int main() {
     auto childBinding = [&] { return ctx->effects.find({originalIds.front(), leaf, -1}); };
     if (!childBinding()) return 1;
     std::weak_ptr<mme::LoadedEffect> onlyOffscreen = childBinding()->instance;
-    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(6));
+    std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(7));
     mme::g_autoReload = false;
     rebuild();
     check(!onlyOffscreen.expired(), "Offscreen resolution respects the reload switch");

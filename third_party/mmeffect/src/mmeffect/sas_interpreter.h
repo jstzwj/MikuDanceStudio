@@ -118,7 +118,7 @@ void SasUnload(SasEffect* sas);
 HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device);
 
 // Only resources whose size depends on the viewport are refreshed.
-void SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device);
+HRESULT SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device);
 
 // Lost-device half for resources created in D3DPOOL_DEFAULT. Must run before
 // IDirect3DDevice9::Reset; recreation alone after Reset is too late.
