@@ -5,7 +5,9 @@
 #include "mme_recording_device.hpp"
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
+#include <charconv>
 #include <iostream>
+#include <sstream>
 
 namespace {
 using namespace winrt;
@@ -81,6 +83,52 @@ void SwapSquares(std::vector<DWORD>& code) {
     Require(changed == 1, "expected one bilateral square pair");
 }
 
+std::vector<UINT> ParseRegisters(const std::string& text) {
+    std::vector<UINT> result;
+    std::array<bool, 224> seen{};
+    std::istringstream stream(text);
+    for (std::string item; std::getline(stream, item, ',');) {
+        UINT index = 0;
+        const auto end = item.data() + item.size();
+        const auto parsed = std::from_chars(item.data(), end, index);
+        Require(parsed.ec == std::errc{} && parsed.ptr == end && index < seen.size() && !seen[index],
+                "expected distinct pixel registers in 0..223");
+        result.push_back(index);
+        seen[index] = true;
+    }
+    Require(!result.empty() && text.back() != ',', "empty register list");
+    return result;
+}
+
+std::array<DWORD, 4> RegisterBits(const JsonArray& values) {
+    std::array<DWORD, 4> words;
+    for (UINT i = 0; i < words.size(); ++i)
+        words[i] = static_cast<DWORD>(values.GetNumberAt(i));
+    return words;
+}
+
+// Make selected float4s local DEF constants. Copy the recorded IEEE bits
+// directly so that only the availability of values at compile time changes.
+void BindLiterals(std::vector<DWORD>& code, const JsonObject& constants,
+                  const std::vector<UINT>& registers) {
+    Require(code.front() == D3DPS_VERSION(3, 0), "expected ps_3_0");
+    size_t first = 1;
+    while (first < code.size() && (code[first] & D3DSI_OPCODE_MASK) == D3DSIO_COMMENT)
+        first += 1 + ((code[first] & D3DSI_COMMENTSIZE_MASK) >> D3DSI_COMMENTSIZE_SHIFT);
+    Require(first + 6 <= code.size() && (code[first] & D3DSI_OPCODE_MASK) == D3DSIO_DEF,
+            "expected a filter with a leading DEF");
+    std::vector<DWORD> definitions;
+    for (auto index : registers) {
+        const auto key = to_hstring(index);
+        Require(constants.HasKey(key), "register is not an external input of this shader");
+        const auto words = RegisterBits(constants.GetNamedArray(key));
+        definitions.push_back(code[first]);
+        definitions.push_back((code[first + 1] & ~D3DSP_REGNUM_MASK) | index);
+        definitions.insert(definitions.end(), words.begin(), words.end());
+    }
+    code.insert(code.begin() + first, definitions.begin(), definitions.end());
+}
+
 struct Window {
     HWND handle = CreateWindowW(L"STATIC", L"Filter replay", WS_OVERLAPPED, 0, 0, 64, 64,
                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -105,6 +153,7 @@ struct Replay {
     com_ptr<IDirect3DDevice9> device;
     fs::path pixels;
     fs::path composition;
+    std::vector<UINT> literals;
 
     explicit Replay(const fs::path& folder) : pixels(folder / "pixels") {
         d3d.attach(Direct3DCreate9(D3D_SDK_VERSION));
@@ -151,12 +200,9 @@ struct Replay {
     void Constants(const JsonObject& registers, bool pixel) {
         for (const auto& entry : registers) {
             const auto index = std::stoul(entry.Key().c_str());
-            const auto values = entry.Value().GetArray();
-            DWORD words[4];
-            for (UINT i = 0; i < 4; ++i)
-                words[i] = static_cast<DWORD>(values.GetNumberAt(i));
+            const auto words = RegisterBits(entry.Value().GetArray());
             float data[4];
-            std::memcpy(data, words, sizeof data);
+            std::memcpy(data, words.data(), sizeof data);
             check_hresult(pixel ? device->SetPixelShaderConstantF(index, data, 1)
                                 : device->SetVertexShaderConstantF(index, data, 1));
         }
@@ -229,12 +275,16 @@ struct Replay {
         };
         const auto original = render();
         Require(render() == original, "immediate replay changed");
-        if (swap) {
-            SwapSquares(ps);
+        auto other = original;
+        if (swap || !literals.empty()) {
+            if (swap)
+                SwapSquares(ps);
+            else
+                BindLiterals(ps, pass.GetNamedObject(L"ps_constants"), literals);
             pixel = nullptr;
             check_hresult(device->CreatePixelShader(ps.data(), pixel.put()));
+            other = render();
         }
-        const auto other = swap ? render() : original;
         const auto target = pass.GetNamedArray(L"targets").GetObjectAt(0);
         const auto frame = static_cast<unsigned>(draw.GetNamedNumber(L"frame"));
         if (!composition.empty()) {
@@ -252,15 +302,18 @@ struct Replay {
 int wmain(int argc, wchar_t** argv) {
     const bool swap = argc == 4 && !wcscmp(argv[3], L"--swap-squares");
     const bool compose = argc == 5 && !wcscmp(argv[3], L"--compose");
-    if (argc != 3 && !swap && !compose) {
+    const bool literals = argc == 5 && !wcscmp(argv[3], L"--literal");
+    if (argc != 3 && !swap && !compose && !literals) {
         std::cerr << "usage: mme_filter_replay <trace folder> <ps hash> "
-                     "[--swap-squares | --compose <output folder>]\n";
+                     "[--swap-squares | --literal <registers> | --compose <output folder>]\n";
         return 2;
     }
     try {
         init_apartment();
         const fs::path folder(argv[1]);
         Replay replay(folder);
+        if (literals)
+            replay.literals = ParseRegisters(to_string(argv[4]));
         if (compose) {
             replay.composition = argv[4];
             fs::create_directories(replay.composition);
