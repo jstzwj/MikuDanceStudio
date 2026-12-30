@@ -80,7 +80,6 @@ struct MMDxShowStateAccess {
     static CBaseFilter*& P_pOwner(CBasePin* pin) { return pin->m_pFilterOwner; }
     static IPin*& P_connected(CBasePin* pin) { return pin->m_Connected; }
     static IMemAllocator*& P_alloc(CBasePin* pin) { return pin->m_pAllocator; }
-    static IMemInputPin*& P_input(CBasePin* pin) { return pin->m_pInputPin; }
     static void*& P_pNotify(CBasePin* pin) { return pin->m_pQSink; }
     static AM_MEDIA_TYPE& P_mt(CBasePin* pin) { return pin->m_mediaType; }
     static REFERENCE_TIME& P_tStart(CBasePin* pin) { return pin->m_tStart; }
@@ -960,23 +959,16 @@ HRESULT CBasePin::SetMediaType(const AM_MEDIA_TYPE* pmt) {
     return E_OUTOFMEMORY;
 }
 
-// VA 0x100030F0 (+0x10002EB0) - CheckConnect (was Pin_v28): initialize the
-// connection with the peer: reject same-filter peers (the original compares
-// PIN_INFO.pFilter against the +0x1C slot â€” the DIRECTION member, an apparent
-// original bug kept bit-faithful; the error 0x80040208 is
-// VFW_E_INVALID_DIRECTION), then QI the peer for IMemInputPin into +0x9C.
-HRESULT CBasePin::CheckConnect(IPin* pPeer) {
-    // 0x10002EB0:
-    PIN_INFO info;
-    pPeer->QueryPinInfo(&info); // IPin vtable +0x24
-    IBaseFilter* pPeerFilter = info.pFilter;
-    // 0x10002eca: compare with the +0x1C slot (m_dir) â€” kept as-is
-    if (reinterpret_cast<IBaseFilter*>((INT_PTR)MMDxShowStateAccess::P_dir(this)) == pPeerFilter)
-        return (HRESULT)0x80040208;
-    // 0x10003102:
-    const HRESULT hr = pPeer->QueryInterface(MMDXSHOW_IID_IMemInputPin,
-                                             (void**)&MMDxShowStateAccess::P_input(this)); // +0x9C
-    return hr >= 0 ? S_OK : hr; // 0x10003117/0x1000311f
+HRESULT CBasePin::CheckConnect(IPin* peer) {
+    PIN_DIRECTION direction{};
+    const HRESULT hr = peer->QueryDirection(&direction);
+    if (FAILED(hr))
+        return hr;
+    if (direction == m_dir)
+        return VFW_E_INVALID_DIRECTION;
+
+    return peer->QueryInterface(MMDXSHOW_IID_IMemInputPin,
+                                reinterpret_cast<void**>(&m_pInputPin));
 }
 
 // VA 0x10003130 - BreakConnect (was Pin_v2C): connection teardown â€”

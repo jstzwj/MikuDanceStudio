@@ -529,12 +529,20 @@ void CheckGraph(const std::filesystem::path& directory, bool stopBeforeFrame) {
               "start DirectShow capture without a display");
     };
 
+    const auto teardown = [&] {
+        auto* grabber = recorder.videoGrabber;
+        Check(grabber != nullptr, "graph has a video sample grabber");
+        grabber->AddRef();
+        TeardownDShowGraph(&recorder);
+        Check(grabber->Release() == 0, "teardown releases all sample grabber references");
+    };
+
     start();
     if (stopBeforeFrame) {
         // Direct Stop without end-of-stream is a robustness check for our push source.
         Check(recorder.mediaControl && SUCCEEDED(recorder.mediaControl->Stop()),
               "graph stops while its source is waiting for the first frame");
-        TeardownDShowGraph(&recorder);
+        teardown();
         Check(!recorder.graph, "stopped graph needs no completion event");
         return;
     }
@@ -547,7 +555,7 @@ void CheckGraph(const std::filesystem::path& directory, bool stopBeforeFrame) {
                   WaitForRecordedFrame(*app) && ready, "pin acknowledges the submitted buffer");
     }
     app->FrameStepPlayback() = 0;
-    TeardownDShowGraph(&recorder);
+    teardown();
     CheckAvi(file, false);
 
     start();
@@ -556,7 +564,7 @@ void CheckGraph(const std::filesystem::path& directory, bool stopBeforeFrame) {
     Check(SUCCEEDED(sink->Notify(EC_ERRORABORT, E_FAIL, 0)), "inject encoder failure");
     sink->Release();
     Check(!WaitForRecordedFrame(*app) && !recorder.mediaEvent, "encoder failure interrupts frame wait");
-    TeardownDShowGraph(&recorder);
+    teardown();
     TeardownDShowGraph(&recorder);
     Check(!recorder.graph && !recorder.framePush, "error teardown does not wait for a second event");
 }

@@ -1,6 +1,7 @@
 #include <initguid.h>
 #include "../src/mmdxshow/mmdxshow.hpp"
 #include <amvideo.h>
+#include <vfwmsgs.h>
 #include <uuids.h>
 #include <cstddef>
 #include <cstdio>
@@ -89,6 +90,9 @@ int wmain(int argc, wchar_t** argv) {
                 PIN_DIRECTION direction = PINDIR_INPUT;
                 Check(pin->QueryDirection(&direction) == S_OK && direction == PINDIR_OUTPUT,
                       "pin direction is read from its own base subobject");
+                AM_MEDIA_TYPE media{};
+                Check(pin->ReceiveConnection(pin, &media) == VFW_E_INVALID_DIRECTION,
+                      "reject another output before negotiating the media type");
                 PIN_INFO info{};
                 Check(pin->QueryPinInfo(&info) == S_OK && info.pFilter == filter,
                       "pin retains its owner filter");
