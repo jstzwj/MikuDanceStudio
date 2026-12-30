@@ -42,6 +42,7 @@
 #include <cstdio>
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "model_selectors.hpp"
 #include "interpolation_panel.hpp"
 #include "menu_state.hpp"
 #include "panel_input.hpp"
@@ -428,6 +429,10 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
         InstallControlSubclass(app, control, c.id);
     }
 
+    panel::ResetModelSelectors(hwnd, s.EnglishUI() != 0);
+    SendDlgItemMessageA(hwnd, panel::kMainComboModel, CB_SETCURSEL, 0, 0);
+    SendDlgItemMessageA(hwnd, panel::kMainComboNormal, CB_SETCURSEL, 0, 0);
+
     // 0x46A8ED..0x46A8F7: the current-frame edit is initialized only
     // after its numeric-edit subclass has been installed.  Leaving the
     // CreateWindow caption empty made the top overlay differ by one glyph.
@@ -464,6 +469,8 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     sprintf_s(text, 0x100, "%3d", static_cast<int>(s.CameraFov()));
     setEdit(panel::kFovEdit, text);
     setTrack(panel::kFovSlider, static_cast<int>(s.CameraFov()));
+    CheckDlgButton(hwnd, panel::kPerspectiveCheckbox,
+                   s.CameraPerspective() ? BST_UNCHECKED : BST_CHECKED);
     setEdit(panel::kCurrentFrameEdit, "0");
     setTrack(panel::kLightColorSliderR,
              static_cast<int>(static_cast<double>(s.LightColor()[0]) * 256.0));

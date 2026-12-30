@@ -14,6 +14,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "../window/model_selectors.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -46,13 +47,8 @@ void ResetProjectCombos(HWND hwnd, bool english) {
     add(panel::kRegisterScopeCombo, "gravity", L"重力");
     SendDlgItemMessageA(hwnd, panel::kRegisterScopeCombo, CB_SETCURSEL, 0, 0);
 
-    SendDlgItemMessageA(hwnd, panel::kMainComboModel, CB_RESETCONTENT, 0, 0);
-    add(panel::kMainComboModel, "camera/light/accessory", L"ｶﾒﾗ･照明･ｱｸｾｻﾘ");
+    panel::ResetModelSelectors(hwnd, english);
     SendDlgItemMessageA(hwnd, panel::kMainComboModel, CB_SETCURSEL, 0, 0);
-    SendDlgItemMessageA(hwnd, panel::kMainComboGround, CB_RESETCONTENT, 0, 0);
-    SendDlgItemMessageA(hwnd, panel::kMainComboNormal, CB_RESETCONTENT, 0, 0);
-    add(panel::kMainComboGround, "ground", L"地面");
-    add(panel::kMainComboNormal, "non", L"なし");
 
     for (int id : {panel::kAttachBoneCombo, panel::kBoneRegisterCombo, panel::kAccessoryCombo,
                    panel::kMorphCombo0, panel::kMorphCombo1, panel::kMorphCombo2,

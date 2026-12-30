@@ -1707,7 +1707,7 @@ inline constexpr ControlSpec kControls[] = {
     {panel::kEditOffCheckbox,
      L"BUTTON",
      nullptr,
-     L"q_j0W0",
+     L"影なし",
      nullptr,
      0x50001003,
      0x0,

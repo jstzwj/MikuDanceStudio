@@ -348,6 +348,40 @@ def analyze(root, repeats):
                 streams=streams, still_vs_frame=stills)
 
 
+def control_states(exe):
+    stages = {}
+    with Application(exe) as app:
+        for stage, width, height in (("startup", 1280, 800), ("compact", 1024, 768),
+                                     ("wide", 1580, 920), ("japanese", 1240, 780),
+                                     ("english", 1320, 810)):
+            if stage in ("japanese", "english"):
+                send(app.main, win.WM_COMMAND, 260)
+            gui.MoveWindow(app.main, 10, 10, width, height, True)
+            send(app.main, win.WM_NULL)
+            controls = {}
+            for hwnd in children(app.main):
+                if gui.GetParent(hwnd) != app.main:
+                    continue
+                identifier = gui.GetDlgCtrlID(hwnd)
+                kind = gui.GetClassName(hwnd).lower()
+                left, top, right, bottom = gui.GetWindowRect(hwnd)
+                x, y = gui.ScreenToClient(app.main, (left, top))
+                state = dict(kind=kind, rect=[x, y, right - left, bottom - top],
+                             visible=bool(gui.IsWindowVisible(hwnd)),
+                             enabled=bool(gui.IsWindowEnabled(hwnd)))
+                if stage not in ("compact", "wide"):
+                    state["text"] = read(hwnd)
+                    if kind == "button":
+                        state["checked"] = send(hwnd, win.BM_GETCHECK)
+                    elif kind == "combobox":
+                        state["selection"] = send(hwnd, win.CB_GETCURSEL)
+                if identifier in controls:
+                    raise ValueError(f"duplicate main control {identifier}")
+                controls[identifier] = state
+            stages[stage] = controls
+    return stages
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--original", type=Path, required=True)
@@ -355,6 +389,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--repeats", type=int, default=3,
                         help="exports per app, with codec switching from the third export onward")
+    parser.add_argument("--controls-only", action="store_true",
+                        help="compare startup, resize and language changes without exporting")
     parser.add_argument("--no-aa", action="store_true")
     parser.add_argument("--models", type=Path, nargs="+", default=[],
                         help="one or two local PMD/PMX models with standard bone and blink names")
@@ -376,11 +412,24 @@ def main():
     arch = machine(original)
     if any(machine(p) != arch for pair in inputs.values() for p in pair):
         parser.error("both applications and filters must have the same architecture")
-    if original.samefile(port) or not all(shutil.which(t) for t in ("ffmpeg", "ffprobe")):
-        parser.error("use distinct executables and install ffmpeg and ffprobe")
+    if original.samefile(port):
+        parser.error("use distinct executables")
+    if not args.controls_only and not all(shutil.which(t) for t in ("ffmpeg", "ffprobe")):
+        parser.error("install ffmpeg and ffprobe")
     args.output.mkdir(parents=True, exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix=f"{arch}-", dir=args.output)).resolve()
     print(root, flush=True)
+    if args.controls_only:
+        states = {}
+        with tempfile.TemporaryDirectory(dir=root) as temp:
+            for name, (binary, source) in inputs.items():
+                exe = prepare(binary, data, source, Path(temp) / name, (640, 360))
+                states[name] = control_states(exe)
+        mismatch = first_difference(states["original"], states["port"])
+        report = dict(architecture=arch, first_gui_difference=mismatch, controls=states)
+        (root / "report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+        print(mismatch or "Control states match")
+        return int(mismatch is not None)
     mesh, shared = root / "color.x", root / "shared.pmm"
     models = prepare_models(args.models, root, STILL, LAST)
     if not models:

@@ -10,6 +10,7 @@
 #include "mikudancestudio/model.hpp"
 #include "../model/model_order.hpp"
 #include "mikudancestudio/panel_controls.hpp"
+#include "model_selectors.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
 #include "dialog_scaffold.hpp"
 
@@ -65,18 +66,7 @@ void RebuildModelCombos(MMDApp& app, HWND list, int count) {
     const HWND models = GetDlgItem(app.MainWindow(), panel::kMainComboModel);
     const HWND ground = GetDlgItem(app.MainWindow(), panel::kMainComboGround);
     const HWND normal = GetDlgItem(app.MainWindow(), panel::kMainComboNormal);
-    for (auto combo : {models, ground, normal})
-        SendMessageA(combo, CB_RESETCONTENT, 0, 0);
-
-    const auto insert = [&](HWND combo, const char* english, const wchar_t* japanese) {
-        if (app.EnglishUI())
-            SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(english));
-        else
-            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(japanese));
-    };
-    insert(models, "camera/light/accessory", L"ｶﾒﾗ･照明･ｱｸｾｻﾘ");
-    insert(ground, "ground", L"地面");
-    insert(normal, "non", L"なし");
+    panel::ResetModelSelectors(app.MainWindow(), app.EnglishUI() != 0);
     for (int row = 0; row < count; ++row) {
         const auto name = RowText(list, row, LB_GETTEXTLEN, LB_GETTEXT);
         for (auto combo : {models, ground, normal})
