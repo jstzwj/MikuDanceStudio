@@ -106,6 +106,21 @@ class AuditTests(unittest.TestCase):
         self.assertEqual([len(clip) for clip in report["earlier_avis"]], [6, 7])
         self.assertEqual(report["earlier_avis"][1][0]["pixels"], 1)
 
+    def test_writer_trace_aligns_recording_frames_and_keeps_shader_instances_local(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "trace.csv").write_text("frame,operation\n3,editor\n4,record\n8,record\n")
+            (folder / "trace.writers.csv").write_text(
+                "frame,passes,id,start,count,shader,instance,before,after\n"
+                "4,0,5,0,6,skin,4,clear,scene\n4,0,6,,,tone,5,,\n8,0,8,,,tone,7,,\n")
+            frames = [dict(passes=[{"pass": dict(ps="tone")}])] * 2
+            draws, instances = targets.read_writers(folder, frames)
+            self.assertEqual(instances, {"skin": [4], "tone": [5, 7]})
+            self.assertEqual(draws[0][0]["after"], "scene")
+            self.assertEqual(draws[1], [])
+            with self.assertRaises(ValueError):
+                targets.read_writers(folder, [dict(passes=[]), frames[1]])
+
     def test_recreated_inputs_keep_address_and_content_matches_separate(self):
         allocations = [dict(id=str(i), width="2", height="2", format="113", hash="last")
                        for i in range(1, 5)]

@@ -18,6 +18,10 @@ class RecordingTargetDevice final : public SnapshotDeviceFixture, public MmeOrac
     std::ofstream targetLog;
     std::ofstream hostLog;
     std::ofstream objectLog;
+    std::ofstream writerLog;
+    std::unordered_map<std::uintptr_t, unsigned> shaders;
+    unsigned shaderSerial = 0;
+    unsigned bufferPasses = 0;
     std::unordered_map<std::uintptr_t, unsigned> textures, surfaces;
     std::filesystem::path pixels;
     MmeRecordingDevice reader;
@@ -25,6 +29,11 @@ class RecordingTargetDevice final : public SnapshotDeviceFixture, public MmeOrac
     unsigned serial = 0;
     unsigned frame = 0;
     bool recording = false;
+
+    unsigned shaderId(IDirect3DPixelShader9* shader) const {
+        const auto found = shaders.find(reinterpret_cast<std::uintptr_t>(shader));
+        return found == shaders.end() ? 0 : found->second;
+    }
 
     void capture(const char* operation, DWORD slot, IDirect3DSurface9* surface) {
         unsigned id = 0;
@@ -38,7 +47,7 @@ class RecordingTargetDevice final : public SnapshotDeviceFixture, public MmeOrac
     }
 
 public:
-    RecordingTargetDevice(HWND const& window, const std::filesystem::path& path, bool savePixels)
+    RecordingTargetDevice(HWND const& window, const std::filesystem::path& path, bool savePixels, bool writers)
         : SnapshotDeviceFixture(nullptr), recordingWindow(window), output(path), reader(nullptr) {
         output.exceptions(std::ios::badbit | std::ios::failbit);
         targetLog.exceptions(std::ios::badbit | std::ios::failbit);
@@ -54,6 +63,12 @@ public:
             pixels = path.parent_path() / "pixels";
             std::filesystem::create_directory(pixels);
         }
+        if (writers) {
+            log = path;
+            writerLog.exceptions(std::ios::badbit | std::ios::failbit);
+            writerLog.open(log.replace_extension(".writers.csv"));
+            writerLog << "frame,passes,id,start,count,shader,instance,before,after\n";
+        }
         targets.p = new Probe;
         output << "frame,operation,id,slot,width,height,format,hash,live\n";
     }
@@ -66,6 +81,7 @@ public:
 
     void beginFrame() override {
         ++frame;
+        bufferPasses = 0;
         recording = recordingWindow != nullptr;
     }
 
@@ -92,8 +108,47 @@ public:
             hostLog.close();
         if (objectLog.is_open())
             objectLog.close();
+        if (writerLog.is_open())
+            writerLog.close();
         if (!serial || !reader.readbacks)
             throw std::runtime_error("no render targets captured");
+    }
+
+    HRESULT STDMETHODCALLTYPE CreatePixelShader(const DWORD* code, IDirect3DPixelShader9** shader) override {
+        const auto result = real->CreatePixelShader(code, shader);
+        if (SUCCEEDED(result) && writerLog.is_open())
+            shaders[reinterpret_cast<std::uintptr_t>(*shader)] = ++shaderSerial;
+        return result;
+    }
+
+    // Scene geometry can modify the history texture between two fullscreen passes.
+    HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE type, INT base, UINT min, UINT vertices,
+                                                   UINT start, UINT count) override {
+        const auto draw = [&] { return real->DrawIndexedPrimitive(type, base, min, vertices, start, count); };
+        if (!recording || !writerLog.is_open())
+            return draw();
+        Owned<IDirect3DSurface9> target;
+        unsigned id = 0;
+        DWORD size = sizeof id;
+        D3DSURFACE_DESC desc{};
+        if (FAILED(real->GetRenderTarget(0, &target.p)) || !target.p ||
+            FAILED(target.p->GetPrivateData(serialTag, &id, &size)) ||
+            FAILED(target.p->GetDesc(&desc)) || desc.Format != D3DFMT_A16B16G16R16F)
+            return draw();
+
+        const auto before = reader.ReadTarget(0, target.p, pixels);
+        const auto result = draw();
+        if (FAILED(result))
+            return result;
+        const auto after = reader.ReadTarget(0, target.p, pixels);
+        Owned<IDirect3DPixelShader9> shader;
+        if (FAILED(real->GetPixelShader(&shader.p)))
+            throw std::runtime_error("read geometry shader");
+        writerLog << frame << ',' << bufferPasses << ',' << id << ',' << start << ',' << count
+                  << ',' << std::hex << reader.ShaderHash(shader.p, pixels) << std::dec << ','
+                  << shaderId(shader.p) << ',' << std::hex << before.hash << ',' << after.hash
+                  << std::dec << '\n';
+        return result;
     }
 
     HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT count,
@@ -118,6 +173,8 @@ public:
         reader.CapturePass(result, pixels, outputId != 0);
         Owned<IDirect3DPixelShader9> shader;
         real->GetPixelShader(&shader.p);
+        if (outputId)
+            ++bufferPasses;
         const auto used = reader.PixelSamplers(shader.p);
         DWORD fvf = 0;
         if (FAILED(real->GetFVF(&fvf)))
@@ -127,6 +184,10 @@ public:
         D3DVIEWPORT9 viewport{};
         if (FAILED(real->GetViewport(&viewport)))
             throw std::runtime_error("read buffer pass viewport");
+        if (writerLog.is_open() && outputId)
+            writerLog << frame << ',' << bufferPasses - 1 << ',' << outputId << ",,,"
+                      << std::hex << reader.ShaderHash(shader.p) << std::dec << ','
+                      << shaderId(shader.p) << ",,\n";
         passLog << "{\"frame\":" << frame << ",\"id\":" << outputId
                 << ",\"fvf\":" << fvf
                 << ",\"viewport\":[" << viewport.X << ',' << viewport.Y << ','

@@ -282,6 +282,9 @@ int wmain(int argc, wchar_t** argv) {
     const bool pixels = argc > 6 && !wcscmp(argv[argc - 1], L"--pixels");
     if (pixels)
         --argc;
+    const bool writers = pixels && argc > 6 && !wcscmp(argv[argc - 1], L"--writers");
+    if (writers)
+        --argc;
     if ((argc != 6 && argc != 7) || wcscmp(argv[3], L"record"))
         return 2;
     std::vector<int> rates;
@@ -369,7 +372,7 @@ int wmain(int argc, wchar_t** argv) {
 #ifdef MDS_RECORDING_TARGETS
         if (argc == 7)
             native = std::make_unique<NativeMmeOracle>(argv[6]);
-        trace = std::make_unique<RecordingTargetDevice>(app->RecordingWindow(), argv[5], pixels);
+        trace = std::make_unique<RecordingTargetDevice>(app->RecordingWindow(), argv[5], pixels, writers);
         SetMmeOracle(native.get(), trace.get());
 #endif
         Check(InitMainWindowAndD3D(app.get(), instance, SW_SHOWNORMAL) == WindowStartup::Ready,

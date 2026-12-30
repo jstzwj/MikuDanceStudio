@@ -35,6 +35,7 @@ def read_trace(folder, expected_frames):
     frames = []
     lifetime = {}
     transitions = []
+    extra_losses = []
     checkpoints = ("before_reset", "lost", "restored", "shutdown", "unload")
     with (folder / "trace.csv").open(newline="") as stream:
         for event in csv.DictReader(stream):
@@ -48,6 +49,8 @@ def read_trace(folder, expected_frames):
                 frames.append(dict(live=int(event["live"]), passes=passes.pop(frame, []),
                                    transitions=transitions, created=len(allocations)))
                 transitions = []
+            elif operation == "lost" and "before_reset" not in lifetime:
+                extra_losses.append(dict(frame=frame, live=int(event["live"])))
             elif operation in checkpoints:
                 if operation in lifetime:
                     raise ValueError(f"{folder}: duplicate {operation}")
@@ -58,6 +61,8 @@ def read_trace(folder, expected_frames):
         raise ValueError(f"{folder}: incomplete frame trace, expected {expected_frames}, got {len(frames)}")
     if not allocations or not any(frame["passes"] for frame in frames):
         raise ValueError(f"{folder}: no buffer passes targeting effect textures")
+    if extra_losses:
+        lifetime["unexpected_device_losses"] = extra_losses
     return allocations, frames, lifetime
 
 
@@ -241,7 +246,57 @@ def recreated_inputs(folder, allocations, frames, timeline):
     return result
 
 
-def evaluate(root, size, rounds, fps, *, pixels=False, sequence=None):
+def read_writers(folder, frames):
+    # Keep instance serials local to the device. Compare bytecode across processes.
+    with (folder / "trace.csv").open(newline="") as stream:
+        order = [row["frame"] for row in csv.DictReader(stream) if row["operation"] == "record"]
+    indexed = defaultdict(list)
+    fullscreen = defaultdict(list)
+    instances = defaultdict(set)
+    with (folder / "trace.writers.csv").open(newline="") as stream:
+        for row in csv.DictReader(stream):
+            frame = row.pop("frame")
+            instances[row["shader"]].add(int(row.pop("instance")))
+            if row["start"]:
+                indexed[frame].append(row)
+            else:
+                fullscreen[frame].append(row["shader"])
+    if list(fullscreen) != order or not set(indexed).issubset(order):
+        raise ValueError(f"{folder}: incomplete writer trace")
+    for key, frame in zip(order, frames):
+        if fullscreen[key] != [draw["pass"]["ps"] for draw in frame["passes"]]:
+            raise ValueError(f"{folder}: inconsistent shaders at frame {key}")
+    return [indexed[key] for key in order], {k: sorted(v) for k, v in instances.items()}
+
+
+def compare_writers(root, traces, timeline, runs):
+    writers = {}
+    for side, (_, frames) in traces.items():
+        writers[side], runs[side]["shader_instances"] = read_writers(root / side, frames)
+    changes = []
+    for (clip, sample), left, right in zip(timeline, writers["native"], writers["port"]):
+        if len(left) != len(right):
+            changes.append(dict(clip=clip, sample=sample, counts=[len(left), len(right)]))
+            continue
+        for i, (a, b) in enumerate(zip(left, right)):
+            if a == b:
+                continue
+            change = dict(clip=clip, sample=sample, draw=i, native=a, port=b)
+            # The first unequal draw may itself be reading different scene color.
+            if a["before"] == b["before"] and a["after"] != b["after"]:
+                targets = [traces[side][0][int(row["id"]) - 1]
+                           for side, row in (("native", a), ("port", b))]
+                desc = [[int(t[k]) for k in ("width", "height", "format")] for t in targets]
+                if desc[0] == desc[1]:
+                    images = [(root / side / "pixels" / (row["after"] + ".raw")).read_bytes()
+                              for side, row in (("native", a), ("port", b))]
+                    change["output"] = float_difference(*images, desc[0] + [0])
+            changes.append(change)
+            break
+    return changes
+
+
+def evaluate(root, size, rounds, fps, *, pixels=False, sequence=None, writers=False):
     rates = sequence or [fps] * (rounds + 1)
     timeline = clip_timeline(rates)
     runs = {}
@@ -296,6 +351,11 @@ def evaluate(root, size, rounds, fps, *, pixels=False, sequence=None):
                   last_avi_equal=all(not item["pixels"] for item in avi))
     result = dict(runs=runs, checks=checks, allocation_difference=allocation_diff,
                   initial_difference=initial_diff, frame_differences=changes, last_avi=avi)
+    if any(r.get("unexpected_device_losses") for r in runs.values()):
+        checks["uninterrupted"] = False
+    if writers:
+        result["writer_differences"] = compare_writers(root, traces, timeline, runs)
+        checks["writers_equal"] = not result["writer_differences"]
     if sequence:
         earlier = [compare_clip(f"audit-{i}.avi", rate) for i, rate in enumerate(rates[:-1])]
         result.update(sequence=rates, earlier_avis=earlier)
@@ -314,10 +374,14 @@ def main():
     parser.add_argument("--rounds", type=int, help="repetitions after warm-up (default 2)")
     parser.add_argument("--pixels", action="store_true",
                         help="save shaders, quads and raw level-zero surfaces for float comparison")
+    parser.add_argument("--writers", action="store_true",
+                        help="also trace FP16 indexed draws and pixel shader instances (requires --pixels)")
     parser.add_argument("--fps", type=int, choices=VIDEO_RATES, help="fixed rate (default 60)")
     parser.add_argument("--sequence", type=int, nargs="+", choices=VIDEO_RATES,
                         help="record these rates in order, including the first clip, and compare every AVI")
     args = parser.parse_args()
+    if args.writers and not args.pixels:
+        parser.error("--writers requires --pixels")
     if args.sequence:
         if args.rounds is not None or args.fps is not None:
             parser.error("--sequence replaces --rounds and --fps")
@@ -357,6 +421,8 @@ def main():
             command = [exe, project, str(args.rounds), "record", rates, folder / "trace.csv"]
             if side == "native":
                 command.append(engine)
+            if args.writers:
+                command.append("--writers")
             if args.pixels:
                 command.append("--pixels")
             with (folder / "runs.csv").open("wb") as log:
@@ -368,7 +434,8 @@ def main():
                     shutil.move(exe.parent / f"audit-{i}.avi", folder)
         if inputs != hashes():
             raise RuntimeError(f"{side} inputs changed during capture")
-    result = evaluate(root, size, args.rounds, args.fps, pixels=args.pixels, sequence=args.sequence)
+    result = evaluate(root, size, args.rounds, args.fps, pixels=args.pixels, sequence=args.sequence,
+                      writers=args.writers)
     result.update(inputs=inputs, size=size)
     if not args.sequence:
         result.update(fps=args.fps, rounds=args.rounds)
