@@ -153,12 +153,12 @@ def export_series(app, paths, queue_next):
     yield len(paths) - 1
 
 
-def record_clips(app, folder, repeats, size, first, last, *, expect_error=None):
+def record_clips(app, folder, repeats, size, first, last, frame_rates=VIDEO_RATES, *, expect_error=None):
     from compare_gui_motion import state
     from run_gui_parity import export_video
 
     trace = {"initial": state(app)}
-    for fps in VIDEO_RATES:
+    for fps in frame_rates:
         for i in range(repeats):
             name = f"record_{fps}_{i}"
             print(folder.name, name, flush=True)
@@ -339,11 +339,11 @@ def last_change(clip):
     return 0
 
 
-def evaluate_clips(root, repeats, size, first, last):
+def evaluate_clips(root, repeats, size, first, last, frame_rates=VIDEO_RATES):
     traces = [json.loads((root / side / "trace.json").read_text()) for side in SIDES]
     view = first_difference(*traces)
     rates = {}
-    for fps in VIDEO_RATES:
+    for fps in frame_rates:
         count = recording_samples(first, last, fps)
         streams = []
         clips = {side: [] for side in SIDES}
@@ -385,6 +385,8 @@ def main():
     mode.add_argument("--sequence-only", action="store_true")
     mode.add_argument("--avi", nargs=2, type=int, metavar=("FIRST", "LAST"),
                       help="repeat an inclusive range at 24, 30 and 60 fps using AVI Raw")
+    parser.add_argument("--avi-rates", type=int, choices=VIDEO_RATES, nargs="+",
+                        help="select AVI frame rates in capture order (default 24 30 60)")
     mode.add_argument("--stress", type=int, metavar="FRAMES",
                       help="record long 30 fps clips, interrupt, resume and sample Windows GPU memory")
     parser.add_argument("--queue-next", action="store_true",
@@ -394,6 +396,8 @@ def main():
     args = parser.parse_args()
     if args.stress is not None and (args.stress <= 4 or args.expect_error):
         parser.error("--stress requires frames after the stop request and successful exports")
+    if args.avi_rates and (not args.avi or len(set(args.avi_rates)) != len(args.avi_rates)):
+        parser.error("--avi-rates requires --avi and distinct rates")
     if args.avi and not 0 <= args.avi[0] <= args.avi[1]:
         parser.error("expected 0 <= FIRST <= LAST")
     if args.queue_next and (not args.sequence_only or args.expect_error):
@@ -409,7 +413,7 @@ def main():
     stages = STAGES if args.control else ("assigned",)
     inputs = INPUTS if args.control else ("assigned",)
     scene = fixture(root, args.project.resolve(), args.control.read_bytes() if args.control else None)
-    video = (scene["render_size"], *args.avi) if args.avi else None
+    video = (scene["render_size"], *args.avi, args.avi_rates or VIDEO_RATES) if args.avi else None
     stress = (scene["render_size"], args.stress) if args.stress else None
     hashes = input_hashes(original, port, args.mme, root, inputs)
     (root / "inputs.json").write_text(json.dumps(hashes, indent=2))

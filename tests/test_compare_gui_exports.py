@@ -1,5 +1,6 @@
 """Exercise GUI scene inputs and RGBA comparisons without a GPU or Pillow."""
 
+import io
 import json
 from pathlib import Path
 import struct
@@ -9,12 +10,34 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import audit_recording_resources as audit
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
 from compare_gui_mme import (SIDES, STAGES, check_control, evaluate, evaluate_clips, export_series,
                              record_clips, runtime_directory)
 from mme_recording import evaluate_session, frame_hashes, recording_plan, restored_resources
+
+
+class AuditTests(unittest.TestCase):
+    def samples(self):
+        yield ",".join(("phase", "iteration", *audit.COUNTERS))
+        for phase in (*audit.PHASES, "settled"):
+            for index, value in zip((1, 5, 15) if phase == "settled" else range(3), (100, 160, 120)):
+                yield ",".join([phase, str(index)] + [str(value)] * len(audit.COUNTERS))
+
+    def test_entry_cost_excludes_repetitions(self):
+        result = audit.summarize(io.StringIO("\n".join(self.samples())), 2)
+        self.assertIsNone(result["editor"]["handles"]["entry_change"])
+        self.assertEqual(result["graph"]["private"],
+                         dict(first=100, last=120, peak=160, change=20, entry_change=-20))
+        self.assertEqual(result["settled"]["heap_bytes"]["last"], 120)
+
+    def test_reject_missing_or_extra_measurements(self):
+        rows = list(self.samples())
+        for invalid in (rows[:2] + rows[3:], rows[:-1], rows + rows[-1:]):
+            with self.assertRaises(ValueError):
+                audit.summarize(io.StringIO("\n".join(invalid)), 2)
 
 
 class EffectControlTests(unittest.TestCase):
@@ -65,6 +88,14 @@ class EffectControlTests(unittest.TestCase):
                 record_clips(*args)
             self.assertEqual(gui.export_video.call_count, 2)
 
+    @patch("builtins.print")
+    def test_capture_only_the_requested_rates_in_order(self, _print):
+        motion, gui = Mock(), Mock()
+        motion.state.return_value = {"frame": 3}
+        with patch.dict(sys.modules, compare_gui_motion=motion, run_gui_parity=gui):
+            record_clips(Mock(), Path("original"), 2, (512, 512), 0, 6, (60, 24))
+        self.assertEqual([c.kwargs["fps"] for c in gui.export_video.call_args_list], [60, 60, 24, 24])
+
     @patch("compare_gui_mme.load_video")
     def test_consecutive_clips_preserve_subframes_and_alpha(self, load_clip):
         def video(path, width, height, count, fps):
@@ -81,7 +112,11 @@ class EffectControlTests(unittest.TestCase):
                 (root / side).mkdir()
                 (root / side / "trace.json").write_text("{}")
             result = evaluate_clips(root, 2, (1, 1), 3, 4)
-        self.assertEqual(load_clip.call_count, 12)
+            self.assertEqual(load_clip.call_count, 12)
+            load_clip.reset_mock()
+            focused = evaluate_clips(root, 2, (1, 1), 3, 4, (60,))
+            self.assertEqual(focused["rates"], {60: result["rates"][60]})
+        self.assertEqual(load_clip.call_count, 4)
         self.assertTrue(result["rates"][30]["exact_equal"])
         self.assertEqual(result["rates"][24]["frames"][1]["timeline_frame"], "17/4")
         rate = result["rates"][60]

@@ -21,12 +21,21 @@ void ReleaseShadowResources(D3DRenderer& renderer) {
     ReleaseResource(renderer.shadowDepthSurface);
 }
 
+static void ReleaseReadbackSurfaces(MMDApp& app) {
+    ReleaseResource(app.CaptureRenderTarget());
+    ReleaseResource(app.CaptureSystemSurface());
+}
+
+void ReleaseRecordingBuffers(MMDApp& app) {
+    ReleaseReadbackSurfaces(app);
+    app.ReleaseCaptureReadbackPixels();
+}
+
 void ReleaseDeviceSurfaces(MMDApp& app) {
     ReleaseResource(app.CaptureTexture());
     ReleaseResource(app.AviBackgroundTexture());
     ReleaseResource(app.AviBackgroundSurface());
-    ReleaseResource(app.CaptureRenderTarget());
-    ReleaseResource(app.CaptureSystemSurface());
+    ReleaseReadbackSurfaces(app);
     if (auto* renderer = app.Renderer()) {
         ReleaseResource(renderer->captureSurface);
         ReleaseResource(renderer->depthStencilSurface);

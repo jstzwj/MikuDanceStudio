@@ -4,6 +4,7 @@
 #include "mikudancestudio/ported_funcs.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
 #include "../src/render/model_materials.hpp"
+#include "../src/render/device_lifecycle.hpp"
 #include "d3d9_device_fixture.hpp"
 
 #include <array>
@@ -260,10 +261,8 @@ int main() {
         std::fprintf(stderr, "stereo AVI must present once during readback\n");
         return 1;
     }
-    renderer->backbufferSurface->Release();
-    app->CaptureRenderTarget()->Release();
-    app->CaptureSystemSurface()->Release();
-    app->ReleaseCaptureReadbackPixels();
+    ReleaseResource(renderer->backbufferSurface);
+    ReleaseRecordingBuffers(*app);
     renderer->device = device.p;
 
     Com<IDirect3DVertexBuffer9> selectionLines;

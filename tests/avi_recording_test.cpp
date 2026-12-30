@@ -212,7 +212,10 @@ void Record(Fixture& f, RecordingDevice& device, RecordingCase recording) {
 void CheckShutdownWithRecordingBuffer() {
     auto app = std::make_unique<MMDApp>();
     std::memset(&app->state, 0, sizeof app->state);
-    app->CaptureReadbackPixels() = new std::uint8_t[eyeWidth * frameHeight * 4];
+    auto* pixels = new std::uint8_t[eyeWidth * frameHeight * 4];
+    app->CaptureReadbackPixels() = pixels;
+    ReleaseDeviceSurfaces(*app);
+    Check(app->CaptureReadbackPixels() == pixels, "device reset retains the pin's borrowed buffer");
     ShutdownCleanup(app.get());
     Check(!app->CaptureReadbackPixels(), "shutdown clears a live recording buffer");
 }

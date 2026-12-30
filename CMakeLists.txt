@@ -686,6 +686,17 @@ if(BUILD_TESTING)
     add_test(NAME image_capture COMMAND image_capture_test)
     set_tests_properties(image_capture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 
+    if(MIKUDANCESTUDIO_EMBED_MME)
+        add_executable(recording_resource_audit EXCLUDE_FROM_ALL
+            tests/recording_resource_audit.cpp
+            third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES}
+            ${CMAKE_CURRENT_SOURCE_DIR}/exports/MikuMikuDance.def)
+        target_include_directories(recording_resource_audit PRIVATE third_party/mmeffect/src/mmeffect)
+        target_link_libraries(recording_resource_audit PRIVATE mikudancestudio_core MMEffect dsound winmm)
+        target_link_options(recording_resource_audit PRIVATE /MANIFEST:NO
+            "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}" "${MME_ICON_RES}")
+        add_dependencies(recording_resource_audit MMDxShow)
+    endif()
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
     add_dependencies(avi_recording_test MikuDanceStudio MMDxShow)

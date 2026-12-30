@@ -157,9 +157,7 @@ void FinishAviRecord(MMDApp* app) {
     RefreshMainWindowViewport(app);
     RefreshAfterFrameApply(app);
     PostViewRefresh(app);
-    ReleaseResource(app->CaptureRenderTarget());
-    ReleaseResource(app->CaptureSystemSurface());
-    app->ReleaseCaptureReadbackPixels();
+    ReleaseRecordingBuffers(*app);
     ShowWindow(app->MainWindow(), SW_SHOW);
     if (app->FloatingWindow())
         ShowWindow(app->FloatingWindow(), SW_SHOW);
