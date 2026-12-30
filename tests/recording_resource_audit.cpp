@@ -25,6 +25,9 @@
 #include "mme_globals.h"
 #include "mme_host_api.h"
 #include "mme_log.h"
+#ifdef MDS_RECORDING_STACKS
+#include "recording_stacks.hpp"
+#endif
 
 namespace {
 using namespace mikudancestudio;
@@ -85,8 +88,8 @@ void Sample(const char* phase, int iteration, MMDApp& app) {
     std::printf("%s,%d,%zu,%zu,%zu,%lu,%lu,%lu,%d,%zu,%zu,%zu",
                 phase, iteration, memory.PrivateUsage, busy.bytes, busy.count, handles,
                 GetGuiResources(process, GR_GDIOBJECTS), GetGuiResources(process, GR_USEROBJECTS),
-                app.Renderer()->captureSurface != nullptr, instances, targets,
-                std::strlen(::mme::MmeGetLogDialogText()));
+                app.Renderer() && app.Renderer()->captureSurface, instances, targets,
+                ::mme::g_context ? std::strlen(::mme::MmeGetLogDialogText()) : 0u);
     std::puts("");
     std::fflush(stdout);
 }
@@ -183,7 +186,7 @@ void RecordCycle(MMDApp& app) {
     Draw(app);
 }
 
-void Run(MMDApp& app, int rounds) {
+void PrepareEditor(MMDApp& app) {
     app.MilliToSec() = 0.001f;
     ::mme::g_autoReload = false;
     auto window = app.MainWindow();
@@ -198,17 +201,30 @@ void Run(MMDApp& app, int rounds) {
     app.AviIncludeWave() = 0;
     app.AviStereoOutput() = 0;
     app.AviStereoWidthMultiplier() = 1;
-    const auto movie = std::filesystem::path(app.ExeDir()) / L"audit.avi";
-    Check(!std::filesystem::exists(movie), "use an empty recording directory");
-    wcscpy_s(app.AviOutputPath(), 256, movie.c_str());
     for (int i = 0; i < 4; ++i)
         Draw(app);
     Check(::mme::g_context != nullptr, "initialize MMEffect");
+}
+
+void Run(MMDApp& app, int rounds, const wchar_t* phase, const std::filesystem::path& directory) {
+    const auto movie = directory / L"audit.avi";
+    Check(!std::filesystem::exists(movie), "use an empty recording directory");
+    Check(movie.native().size() < 256, "recording directory too long");
+    wcscpy_s(app.AviOutputPath(), 256, movie.c_str());
     std::puts("phase,iteration,private,heap_bytes,heap_blocks,handles,gdi,user,cached_surface,instances,targets,log_bytes");
     const auto measure = [&](const char* name, auto operation) {
+        if (phase && std::filesystem::path(name) != phase)
+            return;
+#ifdef MDS_RECORDING_STACKS
+        recording_stacks::Start();
+#endif
         for (int i = 0; i <= rounds; ++i) {
             operation(app);
             Sample(name, i, app);
+#ifdef MDS_RECORDING_STACKS
+            if (!i || i == rounds / 2 || i == rounds)
+                recording_stacks::Snapshot(!i ? "warm" : i == rounds ? "last" : "middle");
+#endif
         }
     };
     measure("editor", [](MMDApp& a) { for (int i = 0; i < 7; ++i) Draw(a); });
@@ -222,19 +238,81 @@ void Run(MMDApp& app, int rounds) {
     const auto start = GetTickCount64();
     for (int seconds : {1, 5, 15}) {
         while (GetTickCount64() - start < seconds * 1000ull) {
-            Draw(app);
+            if (app.Renderer()) {
+                Draw(app);
+            } else if (app.MainWindow()) {
+                MSG message{};
+                while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
             Sleep(40);
         }
         Sample("settled", seconds, app);
     }
+#ifdef MDS_RECORDING_STACKS
+    recording_stacks::Snapshot("settled", true);
+#endif
 }
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 3)
+#ifdef MDS_RECORDING_STACKS
+    if (argc != 6 || (wcscmp(argv[4], L"handles") && wcscmp(argv[4], L"heap")))
         return 2;
+    try {
+        recording_stacks::Install(argv[4], argv[5]);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "%s\n", error.what());
+        return 1;
+    }
+#else
+    if (argc != 3 && argc != 4)
+        return 2;
+#endif
     const int rounds = _wtoi(argv[2]);
-    if (rounds < 2 || rounds > 1000 || !std::filesystem::is_regular_file(argv[1]))
+    if (rounds < 2 || rounds > 1000)
+        return 2;
+    // The isolated graph and file dialog don't need a renderer. Neither
+    // operation should pay the startup cost of the editor or the plug-ins.
+    if (argv[3] && (!wcscmp(argv[3], L"graph") || !wcscmp(argv[3], L"save"))) {
+        auto app = std::make_unique<MMDApp>();
+        int width = 0, height = 0;
+        if (swscanf_s(argv[1], L"%dx%d", &width, &height) != 2 ||
+            width <= 0 || width > 8192 || height <= 0 || height > 8192)
+            return 2;
+        DShowRecorder recorder{};
+        app->Recorder() = &recorder;
+        app->RenderWidth() = width;
+        app->RenderHeight() = height;
+        if (FAILED(CoInitialize(nullptr)))
+            return 1;
+        int result = 0;
+        try {
+            auto directory = std::filesystem::current_path();
+            if (!wcscmp(argv[3], L"save")) {
+                g_Block = app.get();
+                Check(directory.native().size() < 256, "dialog directory too long");
+                wcscpy_s(app->ExeDir(), 256, directory.c_str());
+                app->EnglishUI() = 1;
+                app->MainWindow() = CreateWindowW(L"STATIC", L"AVI dialog audit", WS_POPUP,
+                                                  0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+                Check(app->MainWindow() != nullptr, "create file dialog owner");
+            }
+            Run(*app, rounds, argv[3], directory);
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            result = 1;
+        }
+        if (app->MainWindow())
+            DestroyWindow(app->MainWindow());
+        g_Block = nullptr;
+        TeardownDShowGraph(&recorder);
+        CoUninitialize();
+        return result;
+    }
+    if (!std::filesystem::is_regular_file(argv[1]))
         return 2;
     HINSTANCE instance = GetModuleHandleW(nullptr);
     MmeHostInitializeRuntime(instance);
@@ -247,7 +325,8 @@ int wmain(int argc, wchar_t** argv) {
     try {
         Check(InitMainWindowAndD3D(app.get(), instance, SW_SHOWNORMAL) == WindowStartup::Ready,
               "start application");
-        Run(*app, rounds);
+        PrepareEditor(*app);
+        Run(*app, rounds, argv[3], app->ExeDir());
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         status = 1;

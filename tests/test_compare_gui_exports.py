@@ -33,6 +33,27 @@ class AuditTests(unittest.TestCase):
                          dict(first=100, last=120, peak=160, change=20, entry_change=-20))
         self.assertEqual(result["settled"]["heap_bytes"]["last"], 120)
 
+    def test_isolated_operation_skips_unrelated_stages(self):
+        rows = [s for s in self.samples() if s.startswith(("phase,", "graph,", "settled,"))]
+        result = audit.summarize(io.StringIO("\n".join(rows)), 2, ("graph",))
+        self.assertEqual(list(result), ["graph", "settled"])
+        self.assertIsNone(result["graph"]["handles"]["entry_change"])
+
+    def test_handle_pairs_are_separate_from_live_counts(self):
+        lines = []
+        for point in ("warm", "middle", "last", "settled"):
+            lines.extend([f"{point}\t@replaced\t2\t0\t\t",
+                          f"{point}\t@unmatched\t1\t0\t\t",
+                          f"{point}\t#Event\t25\t0\t\t",
+                          f"{point}\tNtCreateEvent\t3\t0\tKERNELBASE.dll+1 Quartz.dll+2\t"])
+        lines.append("closed\tNtCreateEvent\t22\t0\tquartz.dll+3\tquartz.dll+4")
+        result = audit.summarize_stacks(io.StringIO("\n".join(lines)), "handles")
+        self.assertEqual(result["by_first_module"]["quartz.dll"]["settled"]["count"], 3)
+        self.assertEqual(result["checkpoints"]["last"]["types"], {"Event": 25})
+        self.assertEqual(result["closed_pairs"], {"NtCreateEvent": 22})
+        with self.assertRaises(ValueError):
+            audit.summarize_stacks(io.StringIO("\n".join(lines[:8])), "handles")
+
     def test_reject_missing_or_extra_measurements(self):
         rows = list(self.samples())
         for invalid in (rows[:2] + rows[3:], rows[:-1], rows + rows[-1:]):

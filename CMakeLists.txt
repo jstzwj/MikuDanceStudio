@@ -687,15 +687,28 @@ if(BUILD_TESTING)
     set_tests_properties(image_capture PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90)
 
     if(MIKUDANCESTUDIO_EMBED_MME)
-        add_executable(recording_resource_audit EXCLUDE_FROM_ALL
-            tests/recording_resource_audit.cpp
-            third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES}
-            ${CMAKE_CURRENT_SOURCE_DIR}/exports/MikuMikuDance.def)
-        target_include_directories(recording_resource_audit PRIVATE third_party/mmeffect/src/mmeffect)
-        target_link_libraries(recording_resource_audit PRIVATE mikudancestudio_core MMEffect dsound winmm)
-        target_link_options(recording_resource_audit PRIVATE /MANIFEST:NO
-            "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}" "${MME_ICON_RES}")
-        add_dependencies(recording_resource_audit MMDxShow)
+        function(add_recording_audit target)
+            add_executable(${target} EXCLUDE_FROM_ALL
+                tests/recording_resource_audit.cpp
+                third_party/mmeffect/res/MMEffect.rc ${MME_ICON_RES}
+                ${CMAKE_CURRENT_SOURCE_DIR}/exports/MikuMikuDance.def)
+            target_include_directories(${target} PRIVATE third_party/mmeffect/src/mmeffect)
+            target_link_libraries(${target} PRIVATE mikudancestudio_core MMEffect dsound winmm)
+            target_link_options(${target} PRIVATE /MANIFEST:NO
+                "${CMAKE_CURRENT_SOURCE_DIR}/${MIKUDANCESTUDIO_GEN_RES}" "${MME_ICON_RES}")
+            add_dependencies(${target} MMDxShow)
+        endfunction()
+        add_recording_audit(recording_resource_audit)
+        set(MDS_AUDIT_DETOURS "" CACHE PATH "Optional Microsoft Detours build for x64 resource profiling")
+        if(MDS_AUDIT_DETOURS AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+            add_recording_audit(recording_stack_audit)
+            target_sources(recording_stack_audit PRIVATE tests/recording_stacks.cpp)
+            target_compile_definitions(recording_stack_audit PRIVATE MDS_RECORDING_STACKS)
+            target_include_directories(recording_stack_audit PRIVATE "${MDS_AUDIT_DETOURS}/include")
+            target_link_libraries(recording_stack_audit PRIVATE
+                "${MDS_AUDIT_DETOURS}/lib.X64/detours.lib" ntdll)
+            target_link_options(recording_stack_audit PRIVATE /MAP)
+        endif()
     endif()
     add_executable(avi_recording_test tests/avi_recording_test.cpp)
     target_link_libraries(avi_recording_test PRIVATE mikudancestudio_core MMEffect dsound)
