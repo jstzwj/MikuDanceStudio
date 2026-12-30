@@ -31,8 +31,10 @@ jobs:
         include:
           - arch: x86
             platform: Win32
+            vc2008_sha256: 8742BCBF24EF328A72D2A27B693CC7071E38D3BB4B9B44DEC42AA3D2C8D61D92
           - arch: x64
             platform: x64
+            vc2008_sha256: C5E273A4A16AB4D5471E91C7477719A2F45DDADB76C7F98A38FA5074A6838654
     defaults:
       run:
         shell: pwsh
@@ -62,9 +64,19 @@ jobs:
         run: >-
           cmake -S . -B out/ci/build -G "Visual Studio 17 2022" -A ${{ matrix.platform }}
           -DCMAKE_TOOLCHAIN_FILE="$env:GITHUB_WORKSPACE/out/ci/build/generators/conan_toolchain.cmake"
-          -DBUILD_TESTING=ON -DMIKUDANCESTUDIO_DIAG=OFF
+          -DBUILD_TESTING=ON -DMIKUDANCESTUDIO_DIAG=OFF -DMIKUDANCESTUDIO_EMBED_MME=ON
       - name: Build Release
         run: cmake --build out/ci/build --config Release --parallel 4
+      - name: Install Visual C++ 2008 SP1 runtime for the application manifest
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'vcredist_${{ matrix.arch }}.exe'
+          # Microsoft Download Center 26368, version 9.0.30729.6161.
+          Invoke-WebRequest 'https://download.microsoft.com/download/5/D/8/5D8C65CB-C849-4025-8E95-C3966CAFD8AE/vcredist_${{ matrix.arch }}.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '${{ matrix.vc2008_sha256 }}') {
+            throw 'Unexpected Visual C++ 2008 redistributable payload'
+          }
+          $install = Start-Process -FilePath $installer -ArgumentList '/qn', '/norestart' -PassThru -Wait -WindowStyle Hidden
+          if ($install.ExitCode -notin 0, 3010) { throw "Visual C++ installation failed: $($install.ExitCode)" }
       - name: Install legacy DirectX test runtime
         run: |
           $archive = Join-Path $env:RUNNER_TEMP 'directx_Jun2010_redist.exe'
@@ -80,6 +92,11 @@ jobs:
           $install = Start-Process -FilePath (Join-Path $unpack 'DXSETUP.exe') -ArgumentList '/silent' -Wait -PassThru -WindowStyle Hidden
           if ($install.ExitCode -ne 0) { throw "DirectX installation failed: $($install.ExitCode)" }
       - name: Run Release regressions
+        env:
+          # Keep temporary PMM paths in long form, including in Python's tempfile module.
+          TMPDIR: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
         run: >-
           ctest --test-dir out/ci/build -C Release --output-on-failure
           --timeout 90 --no-tests=error
