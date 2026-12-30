@@ -135,7 +135,15 @@ tests may explicitly skip with code 77 when the required device is unavailable;
 a skip is not a GPU parity result. Optional local `ray.fx` tests are enabled only
 when `MIKUDANCESTUDIO_RAY_TEST_EFFECT` is configured; CI does not supply that asset.
 
+When a CMake cache is available, packaging checks the configured version,
+diagnostics setting and embedded MME option. The packager checks both PE
+architectures and reads every ZIP entry back before writing the archive and its
+SHA-256 file. ZIP timestamps are fixed so repeated packaging of identical inputs
+with the same tools produces the same checksum.
+
 压缩包需完整解压，运行库未打包。CI 构建不依赖本机安装的 MMD 或任何模型。
+打包脚本会核对构建版本、诊断开关、内嵌 MME 配置以及 EXE 和 DLL 的架构，
+逐项回读 ZIP 后生成 SHA-256 校验文件。
 
 ## Reproduce the release build
 
@@ -160,7 +168,8 @@ cmake --build out/ci/build --config Release --parallel 4
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 ctest --test-dir out/ci/build -C Release --output-on-failure --timeout 90 --no-tests=error
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-python scripts/release.py --tag v10.00 --build-dir out/ci/build --arch x64
+$releaseVersion = (Get-Content -Raw VERSION).Trim()
+python scripts/release.py --tag "v$releaseVersion" --build-dir out/ci/build --arch x64
 ```
 
 For x86 use `profiles/x86`, `-A Win32`, `--arch x86` and a separate output folder.

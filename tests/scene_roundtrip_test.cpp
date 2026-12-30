@@ -1,6 +1,7 @@
 #include "mikudancestudio/motion_files.hpp"
 #include "animated_scene_fixture.hpp"
 #include <btBulletDynamicsCommon.h>
+#include <array>
 #ifdef MDS_COMPARE_PROJECTS
 #include "original_physics_module.hpp"
 #endif
