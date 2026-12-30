@@ -588,7 +588,8 @@ HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device)
     HRESULT result = S_OK;
     if (device) {
         sas->device = device;
-        sas->viewport = EffectViewport::current(device);
+        // Reset exposes the backbuffer viewport. Each effect keeps its last
+        // drawing extent until the next render plan supplies the actual target.
         for (auto& res : sas->resources) {
             if (res.semanticId == kSasTexture)
                 continue;

@@ -168,7 +168,14 @@ void checkTargets(IDirect3DDevice9* device, D3DPRESENT_PARAMETERS& pp, const Fil
           SUCCEEDED(effect->OnResetDevice()), "Reset");
     check(SUCCEEDED(mme::SasRecreateResources(sas.get(), device)), "restore targets");
     checkSize(fixed, 16, 8);
+    checkSize(relative, 16, 8);
+    checkSize(depth, 32, 32);
+    checkDepth(depth);
+    check(mme::SasRefreshViewport(sas.get(), device, {32, 32}) == S_FALSE,
+          "restored effect keeps the previous pass viewport");
+    check(mme::SasRefreshViewport(sas.get(), device) == S_OK, "adopt changed viewport on the next pass");
     checkSize(relative, 32, 16);
+    checkSize(depth, 64, 64);
     checkDepth(depth);
     checkScriptTargets(device, *sas);
     auto* placeholder = depth.texture.get();

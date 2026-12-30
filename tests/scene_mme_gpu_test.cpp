@@ -335,8 +335,11 @@ technique Post < string Script=
         Check(!reset && app.ResetState() == DeviceResetState::Pending && !targets.live() &&
                   presentation.BackBufferWidth == width,
               "failed Reset releases capture and history textures but preserves requested width");
+        recording.allocations.clear();
         Check(PostDeviceReset(&app) && app.ResetState() == DeviceResetState::Ready,
               "retry Reset during frame-step playback");
+        Check(recording.allocations.empty(),
+              "square history must not be recreated at the temporary non-square backbuffer size");
         Com<IDirect3DSurface9> backbuffer;
         Hr(f.device->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, backbuffer.Out()),
            "recovered backbuffer");
