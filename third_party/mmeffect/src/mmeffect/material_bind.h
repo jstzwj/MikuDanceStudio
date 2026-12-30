@@ -30,6 +30,7 @@ struct MaterialBinding {
     std::uint64_t fileStamp = 0;
     DWORD lastFileCheck = 0;
     bool missingOnce = false;
+    bool parentResized = false;
     // Resource names are scoped to an assignment, never to the engine cache.
     std::map<std::string, unsigned int> offscreenTurns;
     // Retain edits while a source file is missing or being recompiled.
@@ -49,14 +50,14 @@ void MmeBindModelParameters(ModelData* model, MaterialBinding* binding, const Re
 void MmeBindPassParameters(ModelData* model, MaterialBinding* binding, const RenderSnapshot& snap);
 
 // Assignment lookup: (turn ID, object, subset), with optional whole-object
-// inheritance. owner retains the compiled-file cache; each assignment owns
-// a cloned runtime effect and its SAS model.
+// inheritance. Each assignment has its own parameters and SAS resources.
 MaterialBinding* MmeFindMaterialBinding(unsigned int turnId, ModelData* model,
                                         int subsetIndex, bool allowWholeObject);
 MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
                                           int subsetIndex, ID3DXEffect* effect,
                                           const std::string& effectPath,
-                                          const std::shared_ptr<LoadedEffect>& owner);
+                                          const std::shared_ptr<LoadedEffect>& owner,
+                                          EffectViewport viewport = {});
 void MmeDropMaterialBindings(ModelData* model);
 void MmeDropMainBinding(ModelData* model, int subset);
 

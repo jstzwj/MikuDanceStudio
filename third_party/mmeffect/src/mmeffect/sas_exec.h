@@ -116,6 +116,8 @@ struct SasResource : OffscreenOverrides {
     Microsoft::WRL::ComPtr<IDirect3DSurface9> surface;
     Microsoft::WRL::ComPtr<IDirect3DSurface9> offscreenDepth;
     std::shared_ptr<IDirect3DBaseTexture9> texture;
+
+    EffectViewport targetSize() const;
 };
 
 struct SasRuntimeParameter {
@@ -172,8 +174,7 @@ struct SasTechnique {
 struct SasEffect {
     ID3DXEffect* effect = nullptr; // Owned by the effect engine
     IDirect3DDevice9* device = nullptr;
-    UINT viewportWidth = 0;
-    UINT viewportHeight = 0;
+    EffectViewport viewport;
     std::string path;
     std::string log;
     bool hasErrors = false;

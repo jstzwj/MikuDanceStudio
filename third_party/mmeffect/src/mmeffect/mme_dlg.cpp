@@ -1081,6 +1081,10 @@ INT_PTR CALLBACK MmeAssignmentDlgProc(HWND dlg, UINT msg, WPARAM wParam, LPARAM 
 
 void MmeDlgLoadSceneMapping(const char* path) {
     MmeEmmLoad(path);
+    MmeDlgSceneMappingLoaded();
+}
+
+void MmeDlgSceneMappingLoaded() {
     if (editor.window) {
         DlgSyncTabs();
         DlgRebuildList(true);

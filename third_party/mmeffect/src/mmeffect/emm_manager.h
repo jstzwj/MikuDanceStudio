@@ -2,6 +2,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -121,6 +122,19 @@ bool MmeAssignEffect(unsigned long long objectId, int subsetIndex, const std::st
 std::string MmeFindEffectFileForModel(ModelData* model);
 
 void MmeAutoSaveEmmForPmm(const wchar_t* pmmPath);
-void MmeAutoLoadEmmForPmm(const wchar_t* project);
+// Project loads span the main and offscreen parts of one frame plan.
+class EmmSceneMapping {
+public:
+    bool load(const char* path);
+    void applyOwnerSections();
+
+private:
+    EmmFile emm;
+    std::string emmDir;
+    std::map<std::string, ModelData*> byKey;
+    std::set<std::string> assignedPaths;
+};
+
+std::unique_ptr<EmmSceneMapping> MmeAutoLoadEmmForPmm(const wchar_t* project);
 
 } // namespace mme

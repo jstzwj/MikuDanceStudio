@@ -1,11 +1,9 @@
-// effect_engine.cpp - see effect_engine.h
 #include "effect_engine.h"
 
 #include <direct.h>
 #include <wrl/client.h>
 #include <map>
 #include <vector>
-#include <set>
 #include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,13 +28,13 @@ HRESULT CreateFallbackTarget(IDirect3DDevice9* device)
                                       0, FALSE, fallbackTarget.ReleaseAndGetAddressOf(), nullptr);
 }
 
-using EffectCache = std::map<std::string, std::shared_ptr<LoadedEffect>>;
+using EffectCache = std::map<std::string, std::weak_ptr<LoadedEffect>>;
 using TextureCache = std::map<TextureFileKey, std::weak_ptr<IDirect3DBaseTexture9>>;
 
 EffectCache& EffectCacheRef()
 {
-    static EffectCache cache;   // constructed on first use, like the original's
-    return cache;               // function-local static engine containers
+    static EffectCache cache;
+    return cache;
 }
 
 TextureCache& TextureCacheRef()
@@ -54,26 +52,11 @@ std::vector<std::weak_ptr<LoadedEffect>>& EffectInstances()
 std::vector<std::shared_ptr<LoadedEffect>> LiveEffects()
 {
     std::vector<std::shared_ptr<LoadedEffect>> result;
-    std::set<LoadedEffect*> seen;
-    auto add = [&](const std::shared_ptr<LoadedEffect>& effect) {
-        if (effect && seen.insert(effect.get()).second)
-            result.push_back(effect);
-    };
-    for (const auto& entry : EffectCacheRef())
-        add(entry.second);
-
-    // Bindings may still refer to a previous version after a file reload.
-    auto& instances = EffectInstances();
-    instances.erase(std::remove_if(instances.begin(), instances.end(), [&](const auto& weak) {
-        auto instance = weak.lock();
-        if (!instance)
-            return true;
-        add(instance->source);
-        add(instance);
-        return false;
-    }), instances.end());
-    std::stable_partition(result.begin(), result.end(),
-                          [](const auto& effect) { return !effect->source; });
+    // Sources precede their clones, including versions still in use after a reload.
+    MmeEngineRetireUnusedEffects();
+    for (const auto& weak : EffectInstances())
+        if (auto instance = weak.lock())
+            result.push_back(std::move(instance));
     return result;
 }
 
@@ -225,10 +208,10 @@ std::uint64_t MmeEngineQueryFileStamp(const std::string& path)
 }
 
 namespace {
-bool ParseEffect(LoadedEffect& entry, IDirect3DDevice9* device)
+bool ParseEffect(LoadedEffect& entry, IDirect3DDevice9* device, EffectViewport viewport)
 {
     ScopedChdir directory(entry.path);
-    entry.sas = SasParse(entry.effect, entry.path, device, &entry.errorText);
+    entry.sas = SasParse(entry.effect, entry.path, device, &entry.errorText, viewport);
     if (!entry.sas || SasHadErrors(entry.sas)) {
         if (entry.sas)
             entry.errorText += SasGetLog(entry.sas);
@@ -283,13 +266,15 @@ void CompileEffect(LoadedEffect& entry, IDirect3DDevice9* device)
 }
 
 std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* device,
-                                                  const std::string& path)
+                                                  const std::string& path, EffectViewport viewport)
 {
     auto& cache = EffectCacheRef();
     const auto stamp = MmeEngineQueryFileStamp(path);
     auto found = cache.find(path);
-    if (found != cache.end() && found->second->fileStamp == stamp)
-        return found->second;
+    if (found != cache.end()) {
+        if (auto cached = found->second.lock(); cached && cached->fileStamp == stamp)
+            return cached;
+    }
 
     auto entry = std::make_shared<LoadedEffect>();
     entry->path = path;
@@ -297,8 +282,8 @@ std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* device,
     if (entry->fileStamp) {
         MmeLogWrite(("Loading effect file: " + path).c_str(), 0);
         CompileEffect(*entry, device);
-        if (entry->effect)
-            ParseEffect(*entry, device);
+        if (entry->effect && ParseEffect(*entry, device, viewport))
+            EffectInstances().push_back(entry);
     }
     cache[path] = entry;
     return entry;
@@ -307,9 +292,9 @@ std::shared_ptr<LoadedEffect> LoadCachedEffectFile(IDirect3DDevice9* device,
 
 std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
                                                      const std::string& pathAnsi,
-                                                     int materialCount)
+                                                     int materialCount, EffectViewport viewport)
 {
-    auto loaded = LoadCachedEffectFile(device, pathAnsi);
+    auto loaded = LoadCachedEffectFile(device, pathAnsi, viewport);
     if (!loaded || !loaded->effect) {
         return loaded;
     }
@@ -332,12 +317,11 @@ std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
 }
 
 std::shared_ptr<LoadedEffect> MmeEngineCreateEffectInstance(
-    IDirect3DDevice9* device, const std::shared_ptr<LoadedEffect>& source)
+    IDirect3DDevice9* device, const std::shared_ptr<LoadedEffect>& source, EffectViewport viewport)
 {
     if (!source || !source->effect) return nullptr;
     if (!source->assigned) {
         source->assigned = true;
-        EffectInstances().push_back(source);
         return source;
     }
     auto instance = std::make_shared<LoadedEffect>();
@@ -345,7 +329,7 @@ std::shared_ptr<LoadedEffect> MmeEngineCreateEffectInstance(
     instance->path = source->path;
     instance->fileStamp = source->fileStamp;
     if (FAILED(source->effect->CloneEffect(device, &instance->effect)) ||
-        !instance->effect || !ParseEffect(*instance, device))
+        !instance->effect || !ParseEffect(*instance, device, viewport))
         return nullptr;
     EffectInstances().push_back(instance);
     return instance;
@@ -356,19 +340,16 @@ void MmeEngineUnloadEffectFile(const std::string& pathAnsi,
 {
     auto& cache = EffectCacheRef();
     auto found = cache.find(pathAnsi);
-    if (found != cache.end() && found->second == expected) {
+    if (found != cache.end() && found->second.lock() == expected) {
         cache.erase(found);
     }
 }
 
 void MmeEngineRetireUnusedEffects()
 {
-    // The first binding uses the compiled effect itself. Keeping that cache entry
-    // alive after its last user would keep the old scene's render targets too.
     auto& cache = EffectCacheRef();
     for (auto it = cache.begin(); it != cache.end();) {
-        const auto& effect = it->second;
-        if (effect && effect->assigned && effect.use_count() == 1)
+        if (it->second.expired())
             it = cache.erase(it);
         else
             ++it;

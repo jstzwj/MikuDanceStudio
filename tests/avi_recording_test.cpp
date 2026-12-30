@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <psapi.h>
 
 namespace {
 
@@ -562,6 +563,21 @@ int Run(const wchar_t* appExe, const wchar_t* filter, const wchar_t* mode) {
     context.Activate(appExe, filter);
     if (!mode)
         return RecordWithDevice();
+    if (std::wcscmp(mode, L"--repeat") == 0) {
+        const HANDLE process = GetCurrentProcess();
+        for (int round = 1; round <= 12; ++round) {
+            CheckGraph(context.directory, false);
+            PROCESS_MEMORY_COUNTERS_EX memory{};
+            DWORD handles = 0;
+            Check(GetProcessMemoryInfo(process, reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory),
+                                       sizeof memory) && GetProcessHandleCount(process, &handles),
+                  "sample recorder process after graph teardown");
+            std::printf("round=%d private=%zu handles=%lu gdi=%lu user=%lu\n", round,
+                        memory.PrivateUsage, handles, GetGuiResources(process, GR_GDIOBJECTS),
+                        GetGuiResources(process, GR_USEROBJECTS));
+        }
+        return dialogs ? 1 : 0;
+    }
     const bool stopBeforeFrame = std::wcscmp(mode, L"--stop") == 0;
     Check(stopBeforeFrame || std::wcscmp(mode, L"--graph") == 0, "unknown recording test");
     CheckGraph(context.directory, stopBeforeFrame);

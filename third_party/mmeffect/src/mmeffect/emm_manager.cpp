@@ -20,7 +20,6 @@
 #include "ini_file.h"
 #include "material_bind.h"
 #include "mme_context.h"
-#include "mme_dlg.h"
 #include "mme_globals.h"
 #include "mme_log.h"
 #include "mme_util.h"
@@ -999,14 +998,13 @@ void MmeRestoreAssignments(const MmeAssignmentSnapshot& snapshot)
     }
 }
 
-bool MmeEmmLoad(const char* path)
+bool EmmSceneMapping::load(const char* path)
 {
-    EmmFile emm;
     if (!emm.Load(path)) {
         return false;
     }
 
-    const auto emmDir = MappingDirectory(path);
+    emmDir = MappingDirectory(path);
     MmeEmmSetDefaultEffect(ResolveEffectPath(emm.defaultEffect(), emmDir));
 
     MmeContext* ctx = g_context;
@@ -1025,7 +1023,7 @@ bool MmeEmmLoad(const char* path)
                          return a.slot < b.slot;
                      });
 
-    std::map<std::string, ModelData*> byKey;
+    byKey.clear();
     std::vector<const SceneObject*> unmatched;
     // Each record can match only one object. Finish the
     // exact-path walk for all objects before trying file-name-only matches;
@@ -1070,7 +1068,7 @@ bool MmeEmmLoad(const char* path)
     }
 
     // Owner-scoped assignments refer to resources declared by the main effects.
-    std::set<std::string> assignedPaths;
+    assignedPaths.clear();
     const auto& sections = emm.effectSections();
     std::map<ModelData*, const EmmEffectEntry*> mainEntries;
     for (const auto& section : sections) {
@@ -1090,8 +1088,21 @@ bool MmeEmmLoad(const char* path)
         if (it != mainEntries.end())
             ApplyEntry({}, model, *it->second, emmDir, assignedPaths);
     }
-    ApplyOwnerSections(sections, byKey, emmDir, assignedPaths);
+    return true;
+}
+
+void EmmSceneMapping::applyOwnerSections()
+{
+    ApplyOwnerSections(emm.effectSections(), byKey, emmDir, assignedPaths);
     ReportMissingEffects(assignedPaths);
+}
+
+bool MmeEmmLoad(const char* path)
+{
+    EmmSceneMapping mapping;
+    if (!mapping.load(path))
+        return false;
+    mapping.applyOwnerSections();
     return true;
 }
 
@@ -1213,13 +1224,16 @@ void MmeAutoSaveEmmForPmm(const wchar_t* project)
         MmeEmmSave(mapping.c_str());
 }
 
-void MmeAutoLoadEmmForPmm(const wchar_t* project)
+std::unique_ptr<EmmSceneMapping> MmeAutoLoadEmmForPmm(const wchar_t* project)
 {
     const auto mapping = ProjectMappingPath(project);
     if (mapping.empty() || _access_s(mapping.c_str(), 4))
-        return;
+        return nullptr;
     MmeLogWrite(("AutoLoading: " + mapping + "\n\n").c_str(), 0);
-    MmeDlgLoadSceneMapping(mapping.c_str());
+    auto scene = std::make_unique<EmmSceneMapping>();
+    if (!scene->load(mapping.c_str()))
+        return nullptr;
+    return scene;
 }
 
 } // namespace mme

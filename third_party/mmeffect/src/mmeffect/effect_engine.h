@@ -10,11 +10,10 @@
 #include <d3d9.h>
 #include <d3dx9.h>
 
+#include "sas_interpreter.h"
+
 namespace mme {
 
-struct SasEffect;   // parsed SAS model (sas_interpreter.h; Phase 3)
-
-// One cached effect file (the DXEffectCache entry).
 struct LoadedEffect {
     // Instances retain their compiled source; their parameters, scripts and
     // non-shared render targets belong to this instance alone.
@@ -52,9 +51,11 @@ std::uint64_t MmeEngineQueryFileStamp(const std::string& pathAnsi);
 // material count independently, including when reusing a cached effect.
 std::shared_ptr<LoadedEffect> MmeEngineLoadEffectFile(IDirect3DDevice9* device,
                                                       const std::string& pathAnsi,
-                                                      int materialCount = 0);
+                                                      int materialCount = 0,
+                                                      EffectViewport viewport = {});
 std::shared_ptr<LoadedEffect> MmeEngineCreateEffectInstance(
-    IDirect3DDevice9* device, const std::shared_ptr<LoadedEffect>& source);
+    IDirect3DDevice9* device, const std::shared_ptr<LoadedEffect>& source,
+    EffectViewport viewport = {});
 
 // Invalidate only the failed source, leaving other assignments intact.
 void MmeEngineUnloadEffectFile(const std::string& pathAnsi,

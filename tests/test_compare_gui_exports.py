@@ -14,7 +14,7 @@ from compare_gui_exports import (Sample, check_raw_stream, compare, compare_fram
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
 from compare_gui_mme import (SIDES, STAGES, check_control, evaluate, evaluate_clips, export_series,
                              record_clips, runtime_directory)
-from mme_recording import evaluate_session, frame_hashes, recording_plan
+from mme_recording import evaluate_session, frame_hashes, recording_plan, restored_resources
 
 
 class EffectControlTests(unittest.TestCase):
@@ -263,6 +263,19 @@ class LayerTests(unittest.TestCase):
 
 
 class RecordingTests(unittest.TestCase):
+    def test_restore_samples_are_compared_by_action_even_for_short_interrupts(self):
+        runs = {}
+        for index, (name, action, _) in enumerate(recording_plan(300, 3)):
+            runs[name] = dict(samples=[], after=dict(handles=100 + index, gdi=7, user=11, shared=0))
+        runs["close_1"]["after"]["shared"] = None
+        runs["escape_1"]["after"]["handles"] = 130
+        result = restored_resources(runs, 300, 3)
+        self.assertEqual(result["escape"]["handles"],
+                         dict(values=[101, 130, 109], change=8, minimum=101, peak=130))
+        self.assertEqual(result["continue"]["gdi"]["change"], 0)
+        self.assertEqual(result["full"]["shared"]["values"], [0, 0, 0])
+        self.assertNotIn("shared", result["close"])
+
     @patch("mme_recording.subprocess.check_output")
     @patch("mme_recording.probe_video")
     def test_interrupted_recording_requires_a_valid_partial_stream(self, probe, ffmpeg):

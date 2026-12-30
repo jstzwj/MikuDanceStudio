@@ -61,6 +61,7 @@ int main() {
     struct Files {
         std::filesystem::path directory;
         ~Files() {
+            std::filesystem::remove(directory / "scene.emm");
             std::filesystem::remove(directory / "parent.fx");
             std::filesystem::remove(directory / "child.fx");
             std::filesystem::remove(directory / "prepare.fx");
@@ -347,13 +348,23 @@ int main() {
     auto* b = addModel(2, "b.pmx", 22);
     auto* c = addModel(3, "c.pmx", 33);
     auto* leaf = addModel(4, "leaf.pmx", 44);
-    a->setEffectFile(parentPath);
-    b->setEffectFile(parentPath);
-    c->setSubsetEffect(1, parentPath);
-    mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}});
+    // The second object owns the first named EMM section. It must still
+    // clone the first object's effect, even though its target is named first.
+    std::ofstream(directory / "scene.emm")
+        << "[Info]\nVersion=3\n[Object]\nAcs1=a.pmx\nAcs2=b.pmx\nAcs3=c.pmx\nAcs4=leaf.pmx\n"
+        << "[Effect]\nDefault=none\nAcs1=parent.fx\nAcs2=parent.fx\nAcs3[1]=parent.fx\n"
+        << "[Effect@SceneColor]\nOwner=Acs2\nAcs1.show=false\n";
+    auto mapping = mme::MmeAutoLoadEmmForPmm((directory / "scene.pmm").c_str());
+    if (!mapping) return 1;
+    check(!mme::MmeActiveModelBinding(b), "Reading a project does not compile an offscreen owner early");
+    mme::MmeBuildRenderPlan(ctx, {{1,a},{2,b},{3,c},{4,leaf}}, mapping.get());
+    mapping.reset();
     check(ctx->renderPassList.size() == 6,
         "Three assignments and their three recursively discovered child targets must render");
     if (ctx->renderPassList.size() != 6) return 1;
+    const auto& second = ctx->renderPassList[1];
+    check(second.carrier == b && !mme::MmeAssignmentTarget{b, second.offscreen}.shown(a) && a->shown(),
+          "Project overrides apply to the named target before its first draw");
     std::set<unsigned int> ids;
     std::set<IDirect3DSurface9*> surfaces;
     std::vector<unsigned int> originalIds;
@@ -402,6 +413,20 @@ int main() {
         "Only the first assignment may use the compiled source instance");
     auto childBinding = [&] { return ctx->effects.find({originalIds.front(), leaf, -1}); };
     if (!childBinding()) return 1;
+    auto* lastChild = ctx->effects.find({originalIds[2], leaf, -1});
+    if (!lastChild) return 1;
+    std::weak_ptr<mme::LoadedEffect> clone = lastChild->instance;
+    check(childBinding()->sas->viewport.width == 16 && childBinding()->sas->viewport.height == 16,
+          "The child inherits the fixed parent surface size");
+    const D3DVIEWPORT9 reduced{0, 0, 32, 24, 0, 1};
+    const D3DVIEWPORT9 full{0, 0, 64, 64, 0, 1};
+    if (FAILED(device->SetViewport(&reduced))) return 1;
+    rebuild();
+    check(clone.expired() && mme::MmeActiveModelBinding(a) == ba &&
+          childBinding()->sas->viewport.width == 16 && childBinding()->sas->viewport.height == 16,
+          "A resized carrier rebuilds its children even when its target is fixed");
+    if (FAILED(device->SetViewport(&full))) return 1;
+    rebuild();
     std::weak_ptr<mme::LoadedEffect> onlyOffscreen = childBinding()->instance;
     std::filesystem::last_write_time(childPath, oldTime + std::chrono::seconds(7));
     mme::g_autoReload = false;

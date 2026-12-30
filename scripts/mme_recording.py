@@ -1,6 +1,6 @@
 """Run repeated AVI recordings against a live MMD GUI process on Windows."""
 
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import json
 from statistics import median
 import subprocess
@@ -17,11 +17,9 @@ def recording_plan(frames, repeats):
 
 
 @contextmanager
-def process_counters(pid):
-    import psutil
+def gpu_counters(pid):
     import win32pdh as pdh
 
-    process = psutil.Process(pid)
     prefix = f"pid_{pid}_"
     query = pdh.OpenQuery()
     try:
@@ -30,9 +28,7 @@ def process_counters(pid):
                                           ("committed", "Total Committed"))}
 
         def read():
-            mem = process.memory_info()
-            sample = dict(private=mem.private, working_set=mem.rss, handles=process.num_handles(),
-                          threads=process.num_threads())
+            sample = {}
             pdh.CollectQueryData(query)
             for name, counter in counters.items():
                 values = pdh.GetFormattedCounterArray(counter, pdh.PDH_FMT_LARGE)
@@ -43,6 +39,26 @@ def process_counters(pid):
         yield read
     finally:
         pdh.CloseQuery(query)
+
+
+@contextmanager
+def process_counters(pid):
+    import psutil
+    import win32api
+    import win32con as win
+    import win32process
+
+    process = psutil.Process(pid)
+    with closing(win32api.OpenProcess(win.PROCESS_QUERY_INFORMATION, False, pid)) as handle, \
+            gpu_counters(pid) as gpu:
+        def read():
+            mem = process.memory_info()
+            return dict(private=mem.private, working_set=mem.rss, handles=process.num_handles(),
+                        threads=process.num_threads(),
+                        gdi=win32process.GetGuiResources(handle, win.GR_GDIOBJECTS),
+                        user=win32process.GetGuiResources(handle, win.GR_USEROBJECTS), **gpu())
+
+        yield read
 
 
 def record(app, path, size, frames, action, counters):
@@ -138,13 +154,33 @@ def frame_hashes(path, size, requested, interrupted):
     return hashes
 
 
+COUNTERS = ("private", "working_set", "dedicated", "shared", "committed", "handles", "threads", "gdi", "user")
+
+
+def restored_resources(runs, frames, repeats):
+    """Compare returns to the editor after the same operation in each round."""
+    actions = {}
+    for name, action, _ in recording_plan(frames, repeats):
+        actions.setdefault(action, []).append(runs[name]["after"])
+    report = {}
+    for action, samples in actions.items():
+        counters = report[action] = {}
+        for key in COUNTERS:
+            values = [s.get(key) for s in samples]
+            if any(v is None for v in values):
+                continue
+            counters[key] = dict(values=values, change=values[-1] - values[0],
+                                 minimum=min(values), peak=max(values))
+    return report
+
+
 def memory_summary(run, payload_size):
     # DirectShow buffers writes. Exclude samples before writing starts and
     # while the editor viewport is being restored after the last frame.
     samples = [s for s in run["samples"] if 0 < s["bytes"] < payload_size]
     result = {}
-    for name in ("private", "working_set", "dedicated", "shared", "committed", "handles", "threads"):
-        values = [s[name] for s in samples if s[name] is not None]
+    for name in COUNTERS:
+        values = [s[name] for s in samples if s.get(name) is not None]
         if values:
             window = max(1, len(values) // 10)
             result[name] = dict(samples=len(values), first=values[0], peak=max(values), last=values[-1],
@@ -155,6 +191,7 @@ def memory_summary(run, payload_size):
 
 def evaluate_session(root, size, frames, repeats):
     results = {}
+    restored = {}
     views = []
     checks = dict(views_equal=True, full_recordings_equal=True, interrupted_prefixes_equal=True,
                   gpu_samples_available=True)
@@ -162,6 +199,7 @@ def evaluate_session(root, size, frames, repeats):
     for side in ("original", "port"):
         trace = json.loads((root / side / "trace.json").read_text())
         session = trace["recordings"]
+        restored[side] = restored_resources(session["runs"], frames, repeats)
         settings = {name: run["settings"] for name, run in session["runs"].items()}
         views.append(dict(assigned=trace["assigned"], initial=session["initial"], settings=settings))
         reports = results[side] = {}
@@ -184,4 +222,4 @@ def evaluate_session(root, size, frames, repeats):
     view = first_difference(*views)
     checks["views_equal"] = view is None
     return dict(checks=checks, view_difference=view, frames=frames, repeats=repeats,
-                recordings=results)
+                recordings=results, restored=restored)

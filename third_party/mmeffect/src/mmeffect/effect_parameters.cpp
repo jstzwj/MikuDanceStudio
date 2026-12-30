@@ -147,10 +147,8 @@ D3DXVECTOR4 ViewportSize()
     if (!offscreen)
         return {float(g_beginViewport.Width), float(g_beginViewport.Height), 0, 0};
 
-    D3DSURFACE_DESC desc{};
-    if (offscreen->surface)
-        offscreen->surface->GetDesc(&desc);
-    return {float(desc.Width), float(desc.Height), 0, 0};
+    const auto size = offscreen->targetSize();
+    return {float(size.width), float(size.height), 0, 0};
 }
 
 DWORD ReadVertexDiffuseColor(IDirect3DDevice9* device, int baseVertexIndex, UINT startIndex)

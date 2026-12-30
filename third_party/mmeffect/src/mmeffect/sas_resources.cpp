@@ -260,8 +260,8 @@ TextureDimensions ResolveSize(const SasEffect& sas, const SasResource& res)
         auto scale = [](UINT extent, float ratio) {
             return ratio < 0 ? -1 : static_cast<int>(static_cast<float>(extent) * ratio);
         };
-        size.width = scale(sas.viewportWidth, (*res.viewportRatio)[0]);
-        size.height = scale(sas.viewportHeight, (*res.viewportRatio)[1]);
+        size.width = scale(sas.viewport.width, (*res.viewportRatio)[0]);
+        size.height = scale(sas.viewport.height, (*res.viewportRatio)[1]);
     }
     return size;
 }
@@ -516,17 +516,23 @@ HRESULT CreateResource(SasEffect& sas, SasResource& res)
     return S_OK;
 }
 
-void UpdateViewport(SasEffect& sas, IDirect3DDevice9* device)
+} // namespace
+
+EffectViewport EffectViewport::current(IDirect3DDevice9* device)
 {
-    sas.device = device;
     D3DVIEWPORT9 viewport{};
-    if (SUCCEEDED(device->GetViewport(&viewport))) {
-        sas.viewportWidth = viewport.Width;
-        sas.viewportHeight = viewport.Height;
-    }
+    if (!device || FAILED(device->GetViewport(&viewport)))
+        return {};
+    return {viewport.Width, viewport.Height};
 }
 
-} // namespace
+EffectViewport SasResource::targetSize() const
+{
+    D3DSURFACE_DESC desc{};
+    if (!surface || FAILED(surface->GetDesc(&desc)))
+        return {};
+    return {desc.Width, desc.Height};
+}
 
 bool SasRegisterResource(const SasParameter& param, SasSemanticId semantic)
 {
@@ -581,7 +587,8 @@ HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device)
         return S_OK;
     HRESULT result = S_OK;
     if (device) {
-        UpdateViewport(*sas, device);
+        sas->device = device;
+        sas->viewport = EffectViewport::current(device);
         for (auto& res : sas->resources) {
             if (res.semanticId == kSasTexture)
                 continue;
@@ -598,17 +605,16 @@ HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device)
     return result;
 }
 
-HRESULT SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device)
+HRESULT SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device, EffectViewport viewport)
 {
     if (!sas || !device)
-        return S_OK;
-    D3DVIEWPORT9 viewport{};
-    if (FAILED(device->GetViewport(&viewport)) ||
-        (viewport.Width == sas->viewportWidth && viewport.Height == sas->viewportHeight))
-        return S_OK;
+        return S_FALSE;
+    if (!viewport.width)
+        viewport = EffectViewport::current(device);
+    if (!viewport.width || (viewport.width == sas->viewport.width && viewport.height == sas->viewport.height))
+        return S_FALSE;
     sas->device = device;
-    sas->viewportWidth = viewport.Width;
-    sas->viewportHeight = viewport.Height;
+    sas->viewport = viewport;
     for (auto& res : sas->resources) {
         if (!res.viewportRatio)
             continue;

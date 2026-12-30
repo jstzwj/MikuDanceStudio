@@ -145,7 +145,7 @@ void AssignmentFailures() {
           "A smaller model still binds the shared source after rejection");
     mme::MmeAssignEffect(101, -1, shared->path);
     Check(binding(compatible) == good && good->owner == shared && good->effect == shared->effect &&
-              mme::EffectCacheRef().at(shared->path) == shared,
+              mme::EffectCacheRef().at(shared->path).lock() == shared,
           "Rejecting another model leaves the live binding and shared cache unchanged");
     Check(messages.size() == 1, "Repeated identical failures are deduplicated within a phase");
 

@@ -12,6 +12,13 @@ namespace mme {
 
 struct SasEffect;
 
+struct EffectViewport {
+    UINT width = 0;
+    UINT height = 0;
+
+    static EffectViewport current(IDirect3DDevice9* device);
+};
+
 enum SasSemanticId {
     kSasUnknownSemantic = -1,
     kSasWorld = 0x00,
@@ -110,15 +117,16 @@ enum SasMmdPass {
 
 // The caller owns the effect. Failed loads return the accumulated diagnostics.
 SasEffect* SasParse(ID3DXEffect* effect, const std::string& pathAnsi,
-                    IDirect3DDevice9* device, std::string* outFailureLog = nullptr);
+                    IDirect3DDevice9* device, std::string* outFailureLog = nullptr,
+                    EffectViewport viewport = {});
 
 void SasUnload(SasEffect* sas);
 
 // Restore default-pool resources after the effect has processed OnResetDevice.
 HRESULT SasRecreateResources(SasEffect* sas, IDirect3DDevice9* device);
 
-// Only resources whose size depends on the viewport are refreshed.
-HRESULT SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device);
+// S_FALSE leaves the assignment and all its child turns unchanged.
+HRESULT SasRefreshViewport(SasEffect* sas, IDirect3DDevice9* device, EffectViewport viewport = {});
 
 // Lost-device half for resources created in D3DPOOL_DEFAULT. Must run before
 // IDirect3DDevice9::Reset; recreation alone after Reset is too late.

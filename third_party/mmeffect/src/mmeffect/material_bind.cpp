@@ -185,7 +185,12 @@ void EffectOwnerManager::dropAll(ModelData* model, int firstSubset)
 void EffectOwnerManager::forget(ModelData* model)
 {
     dropAll(model);
-    previousScene_.erase(model);
+    for (auto it = previousScene_.begin(); it != previousScene_.end();) {
+        if (it->first.model == model)
+            it = previousScene_.erase(it);
+        else
+            ++it;
+    }
     clearOverrides(model->objectId(), -1);
 }
 
@@ -197,15 +202,18 @@ void EffectOwnerManager::retainSceneEffects()
         return;
     for (const auto& [key, binding] : bindings_)
         if (binding->instance)
-            previousScene_.emplace(key.model, binding->instance);
+            previousScene_.emplace(key, binding->instance);
 }
 
-void EffectOwnerManager::releasePreviousScene()
+bool EffectOwnerManager::releasePreviousMainEffects()
 {
     if (previousScene_.empty())
-        return;
-    previousScene_.clear();
-    MmeEngineRetireUnusedEffects();
+        return false;
+    // Main assignments replace the same keys. Newly numbered offscreen turns
+    // can still clone the previous sources until the plan prunes unused turns.
+    while (!previousScene_.empty() && !previousScene_.begin()->first.turnId)
+        previousScene_.erase(previousScene_.begin());
+    return true;
 }
 
 void EffectOwnerManager::resetMaterials(ModelData* model)
@@ -231,6 +239,7 @@ void EffectOwnerManager::clearOverrides(unsigned long long id, int firstSubset)
 
 void EffectOwnerManager::pruneTurns(const std::set<MaterialBinding*>& used)
 {
+    previousScene_.clear();
     // An unavailable parent can recover with the same targets. Its descendants
     // keep their assignments but do not contribute passes to the current frame.
     std::set<unsigned> suspended;
@@ -254,7 +263,8 @@ void EffectOwnerManager::pruneTurns(const std::set<MaterialBinding*>& used)
 MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
                                           int subsetIndex, ID3DXEffect* effect,
                                           const std::string& effectPath,
-                                          const std::shared_ptr<LoadedEffect>& owner)
+                                          const std::shared_ptr<LoadedEffect>& owner,
+                                          EffectViewport viewport)
 {
     if (!g_context || !model)
         return nullptr;
@@ -273,8 +283,7 @@ MaterialBinding* MmeEnsureMaterialBinding(unsigned int turnId, ModelData* model,
         binding->lastFileCheck = GetTickCount();
     }
     if (owner) {
-        binding->instance = MmeEngineCreateEffectInstance(
-            g_context->device(), owner);
+        binding->instance = MmeEngineCreateEffectInstance(g_context->device(), owner, viewport);
         if (!binding->instance) return nullptr;
         binding->effect = binding->instance->effect;
         binding->sas = binding->instance->sas;
@@ -353,7 +362,7 @@ static void ApplySceneClass(ModelData& model, const MaterialBinding& binding)
         model.clearSasBinding();
 }
 
-MaterialBinding* EffectOwnerManager::load(BindingKey key, const std::string& path)
+MaterialBinding* EffectOwnerManager::load(BindingKey key, const std::string& path, EffectViewport viewport)
 {
     const auto [turn, model, subset] = key;
     // Release the instance before compiling. An empty binding still blocks
@@ -361,7 +370,7 @@ MaterialBinding* EffectOwnerManager::load(BindingKey key, const std::string& pat
     auto* pending = MmeEnsureMaterialBinding(turn, model, subset, nullptr, path, nullptr);
     if (!pending || path.empty())
         return pending;
-    auto source = MmeEngineLoadEffectFile(context_.device(), path, model->materialCount());
+    auto source = MmeEngineLoadEffectFile(context_.device(), path, model->materialCount(), viewport);
     pending->fileStamp = source ? source->fileStamp : 0;
     pending->lastFileCheck = GetTickCount();
     pending->missingOnce = false;
@@ -373,7 +382,7 @@ MaterialBinding* EffectOwnerManager::load(BindingKey key, const std::string& pat
         return find(key);
     }
 
-    auto* binding = MmeEnsureMaterialBinding(turn, model, subset, source->effect, path, source);
+    auto* binding = MmeEnsureMaterialBinding(turn, model, subset, source->effect, path, source, viewport);
     if (!binding)
         return pending;
     if (turn || subset < 0)
@@ -387,11 +396,24 @@ MaterialBinding* EffectOwnerManager::load(BindingKey key, const std::string& pat
     return binding;
 }
 
-MaterialBinding* EffectOwnerManager::resolve(BindingKey key, const std::string& path)
+void EffectOwnerManager::invalidateTurn(unsigned turnId)
+{
+    // A whole-object binding can supply many subsets. Rebuild it on the first
+    // lookup in this turn, leaving hidden assignments for pruneTurns.
+    auto it = bindings_.lower_bound({turnId, nullptr, -1});
+    for (; it != bindings_.end() && it->first.turnId == turnId; ++it)
+        it->second->parentResized = true;
+}
+
+MaterialBinding* EffectOwnerManager::resolve(BindingKey key, const std::string& path,
+                                             const SasResource* target)
 {
     auto* binding = find(key);
-    if (!binding || binding->effectPath != path)
-        return load(key, path);
+    if (!binding || binding->effectPath != path || binding->parentResized) {
+        if (binding)
+            binding->parentResized = false;
+        return load(key, path, target ? target->targetSize() : EffectViewport{});
+    }
     if (!key.turnId && key.subset < 0)
         ApplySceneClass(*key.model, *binding);
     return binding;
@@ -453,7 +475,7 @@ bool EffectOwnerManager::reloadFiles(bool force)
     for (const auto& [key, path] : changes) {
         const auto* binding = find(key);
         if (binding && binding->effectPath == path)
-            load(key, path);
+            load(key, path, binding->sas ? binding->sas->viewport : EffectViewport{});
     }
     return !changes.empty();
 }
@@ -641,7 +663,7 @@ MaterialBinding* MmeResolveTurnEffectBinding(unsigned int turnId,
         }
         if (path.empty()) return nullptr;
     }
-    return g_context->effects.resolve({turnId, model, assignmentSubset}, path);
+    return g_context->effects.resolve({turnId, model, assignmentSubset}, path, &resource);
 }
 
 MaterialBinding* MmeResolveOffscreenDefaultBinding(ModelData* model, int subsetIndex)

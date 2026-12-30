@@ -3,7 +3,9 @@
 #include "mmhack_api.h"
 #include "MMDExport.h"
 #include "mme_recording_device.hpp"
+#include <chrono>
 #include <cmath>
+#include <optional>
 
 namespace {
 void WriteEffect(const std::filesystem::path& path, bool secondPass) {
@@ -101,6 +103,100 @@ void Mapping(Fixture& f, NativeMmeOracle* native, const std::string& modelEffect
         Check(::mme::MmeEmmLoad(path.string().c_str()), "port EMM load");
 }
 
+// A child owns both a fixed texture and a texture relative to its parent's
+// offscreen surface. Their dimensions distinguish a resize from a new instance.
+void VerifyChildTargets(Fixture& f, NativeMmeOracle* native, MmeRecordingDevice& recording) {
+    const auto child = f.directory / "nested.fx";
+    const auto parent = f.directory / "carrier.fx";
+    std::ofstream(child) << R"FX(
+texture Half : RENDERCOLORTARGET < float2 ViewportRatio={0.5,0.25}; int Miplevels=0; string Format="A8R8G8B8"; >;
+texture Fixed : RENDERCOLORTARGET < int Width=40; int Height=24; int Miplevels=0; string Format="A8R8G8B8"; >;
+)FX";
+    std::ofstream(parent) << R"FX(
+texture Scene : OFFSCREENRENDERTARGET < float2 ViewportRatio={0.5,0.25};
+ int Miplevels=0; string Format="A8R8G8B8"; string DefaultEffect="self=nested.fx;*=none;";
+ float4 ClearColor={0,0,0,1}; float ClearDepth=1; >;
+)FX";
+    // Exercise only the allocation path, even with a device that cannot rasterize.
+    for (const auto& path : {child, parent}) {
+        std::ofstream file(path, std::ios::app);
+        file << R"FX(
+technique Main < string MMDPass="object"; string Subset=""; > { pass P {} }
+)FX";
+        Check(file.good(), "write nested target effect");
+    }
+    const auto mapping = f.directory / "nested.emm";
+    std::ofstream(mapping) << "[Info]\nVersion=3\n[Object]\nPmd0=" << ExpGetPmdFilename(0)
+                           << "\n[Effect]\nDefault=none\nPmd0=" << parent.string() << '\n';
+
+    Com<IDirect3DSurface9> color, depth;
+    Hr(f.device->CreateRenderTarget(kSize, kSize, D3DFMT_A8R8G8B8, D3DMULTISAMPLE_NONE,
+                                    0, FALSE, color.Out(), nullptr), "plan color target");
+    Hr(f.device->CreateDepthStencilSurface(kSize, kSize, D3DFMT_D24S8, D3DMULTISAMPLE_NONE,
+                                           0, FALSE, depth.Out(), nullptr), "plan depth target");
+    Hr(f.device->SetRenderTarget(0, color.p), "bind plan color target");
+    Hr(f.device->SetDepthStencilSurface(depth.p), "bind plan depth target");
+    Hr(f.device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, FALSE), "disable multisampling");
+    const auto load = [&] {
+        if (native)
+            native->LoadMapping(mapping, f.window);
+        else
+            Check(::mme::MmeEmmLoad(mapping.string().c_str()), "load nested targets");
+    };
+    using Clock = std::chrono::steady_clock;
+    const auto micros = [](Clock::duration duration) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+    };
+    auto& targets = recording.allocations;
+    auto plan = [&](UINT size) {
+        targets.clear();
+        D3DVIEWPORT9 viewport{0, 0, size, size, 0, 1};
+        Hr(f.device->SetViewport(&viewport), "plan viewport");
+        const auto start = Clock::now();
+        Hr(mikudancestudio::mme::BeginScene(f.app.get(), f.device), "plan begin");
+        const auto elapsed = Clock::now() - start;
+        Hr(mikudancestudio::mme::EndScene(f.app.get(), f.device), "plan end");
+        return micros(elapsed);
+    };
+    plan(kSize);
+    recording.trackedTargets.p = new MmeRecordingDevice::TargetReferences;
+    auto frame = [&](const char* name, UINT size, bool changed, ULONG live) {
+        const auto elapsed = plan(size);
+        std::printf("%s: BeginScene=%lld us", name, elapsed);
+        for (const auto& target : targets)
+            std::printf(" %ux%u", target.width, target.height);
+        if (targets.size() == 3)
+            std::printf(" parent_to_child=%lld us", micros(targets[1].created - targets[0].created));
+        std::printf(" live=%lu\n", recording.trackedTargets.p->live());
+        Check(recording.trackedTargets.p->live() == live, "nested effect source lifetime");
+        if (!changed) {
+            Check(targets.empty(), "unchanged viewport reuses the offscreen assignment");
+            return;
+        }
+        Check(targets.size() == 3 &&
+              targets[0].width == size / 2 && targets[0].height == size / 4 &&
+              targets[1].width == size / 4 && targets[1].height == size / 16 &&
+              targets[2].width == 40 && targets[2].height == 24,
+              "child targets use the parent surface dimensions");
+    };
+    for (int cycle = 0; cycle != 8; ++cycle) {
+        load();
+        // On a remap the new turn clones the old child effect. Its two source
+        // textures survive until resizing retires the last clone.
+        const ULONG beforeResize = cycle == 0 ? 3 : 5;
+        frame("first", kSize, true, beforeResize);
+        frame("reuse", kSize, false, beforeResize);
+        frame("resize", kSize / 2, true, 3);
+        frame("small_reuse", kSize / 2, false, 3);
+        frame("restore", kSize, true, 3);
+    }
+    std::ofstream(mapping) << "[Info]\nVersion=3\n[Object]\nPmd0=" << ExpGetPmdFilename(0)
+                           << "\n[Effect]\nDefault=none\nPmd0=none\n";
+    load();
+    plan(kSize);
+    Check(!recording.trackedTargets.p->live(), "all nested targets retire on detach");
+}
+
 // Read the previous targets before this frame overwrites them, like sdPBR's SSDO pass.
 // The recording device zeroes new targets on both sides of the comparison.
 template<class Sample>
@@ -157,8 +253,8 @@ technique Post < string Script=
     app.PlaybackActive() = 1;
     app.PlaybackCursorSeconds() = 0;
     sample("history_baseline");
-    recording.historyTargets.p = new MmeRecordingDevice::TargetReferences;
-    const auto& targets = *recording.historyTargets.p;
+    recording.trackedTargets.p = new MmeRecordingDevice::TargetReferences;
+    const auto& targets = *recording.trackedTargets.p;
     Mapping(f, native, parameters.string(), effect.string());
     auto frame = [&](const std::string& name, UINT size, float cursor, float delta, int relative, int fixed) {
         app.PlaybackCursorSeconds() = cursor;
@@ -415,13 +511,13 @@ technique Post < string Script="RenderColorTarget0=Screen;RenderDepthStencilTarg
 
 int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll,
         const std::filesystem::path& output, const std::filesystem::path& modelEffect,
-        const std::filesystem::path& sceneEffect) {
+        const std::filesystem::path& sceneEffect, bool targetsOnly) {
     Fixture f;
     if (!f.ready)
         return 77;
     D3DCAPS9 caps{};
     Hr(f.device->GetDeviceCaps(&caps), "oracle caps");
-    if (caps.DeviceType == D3DDEVTYPE_NULLREF || (caps.PixelShaderVersion >> 8 & 255) < 3)
+    if (!targetsOnly && (caps.DeviceType == D3DDEVTYPE_NULLREF || (caps.PixelShaderVersion >> 8 & 255) < 3))
         return 77;
     auto path = modelFile;
     if (path.empty()) {
@@ -471,7 +567,9 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
     D3DXMatrixLookAtLH(&view, &eye, &center, &up);
     D3DXMatrixPerspectiveFovLH(&projection, 3.14159265358979323846f / 6, 1, .1f, 1000);
     UpdateModelVertexBuffers(&app, &model, &world._11);
-    CompositeScene composite(f);
+    std::optional<CompositeScene> composite;
+    if (!targetsOnly)
+        composite.emplace(f);
     StandardEffect effect(*f.renderer, f.device, 3);
     if (!output.empty())
         std::filesystem::create_directories(output);
@@ -491,7 +589,7 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
         Check(light.good(), "write light matrix");
         return image;
     };
-    const auto plain = sample("unhosted");
+    const auto plain = targetsOnly ? Image{} : sample("unhosted");
     EnableWindow(GetDlgItem(f.window, panel::kCurrentFrameEdit), FALSE);
     MmeHostInitializeRuntime(GetModuleHandleW(nullptr));
     mikudancestudio::mme::OnDeviceCreated(&app, f.window);
@@ -502,6 +600,10 @@ int Run(const std::filesystem::path& modelFile, const std::filesystem::path& dll
             MmeHostShutdownRuntime();
         }
     } host{app};
+    if (targetsOnly) {
+        VerifyChildTargets(f, native.get(), recording);
+        return dialogs ? 1 : 0;
+    }
     auto baseline = sample("unassigned");
     SameImage(plain, baseline, "unassigned effect engine changed standard scene");
     if (!modelEffect.empty() || !sceneEffect.empty()) {
@@ -678,8 +780,10 @@ int wmain(int argc, wchar_t** argv) {
     int result = 1;
     try {
         std::filesystem::path model, dll, output, modelEffect, sceneEffect;
-        Check(argc % 2 == 1, "expected oracle option/path pairs");
-        for (int i = 1; i + 1 < argc; i += 2) {
+        const bool targetsOnly = argc > 1 && std::wstring(argv[1]) == L"--targets-only";
+        const int first = targetsOnly ? 2 : 1;
+        Check((argc - first) % 2 == 0, "expected oracle option/path pairs");
+        for (int i = first; i + 1 < argc; i += 2) {
             const std::wstring option(argv[i]);
             const auto path = std::filesystem::absolute(argv[i + 1]);
             if (option == L"--model")
@@ -699,7 +803,7 @@ int wmain(int argc, wchar_t** argv) {
         if (temporary)
             output = std::filesystem::temp_directory_path() /
                      ("mds-mme-images-" + std::to_string(GetCurrentProcessId()));
-        result = Run(model, dll, output, modelEffect, sceneEffect);
+        result = Run(model, dll, output, modelEffect, sceneEffect, targetsOnly);
         if (temporary && result == 0) {
             std::error_code ignored;
             std::filesystem::remove_all(output, ignored);

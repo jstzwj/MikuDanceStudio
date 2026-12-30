@@ -17,6 +17,7 @@
 #include <wrl/client.h>
 #include "render_snapshot.h"
 #include "render_targets.h"
+#include "sas_interpreter.h"
 
 namespace mme {
 
@@ -112,8 +113,9 @@ public:
     const auto& bindings() const { return bindings_; }
     MaterialBinding* find(BindingKey key, bool inherit = false) const;
     MaterialBinding* replace(BindingKey key, std::unique_ptr<MaterialBinding> binding);
-    MaterialBinding* load(BindingKey key, const std::string& path);
-    MaterialBinding* resolve(BindingKey key, const std::string& path);
+    MaterialBinding* load(BindingKey key, const std::string& path, EffectViewport viewport = {});
+    MaterialBinding* resolve(BindingKey key, const std::string& path, const SasResource* target = nullptr);
+    void invalidateTurn(unsigned turnId);
     MaterialBinding* suspend(MaterialBinding& binding);
     bool reloadFiles(bool force);
     void drop(BindingKey key);
@@ -121,7 +123,7 @@ public:
     void forget(ModelData* model);
     void resetMaterials(ModelData* model);
     void retainSceneEffects();
-    void releasePreviousScene();
+    bool releasePreviousMainEffects();
     void pruneTurns(const std::set<MaterialBinding*>& used);
     unsigned turnId(MaterialBinding& binding, const std::string& name);
 
@@ -132,7 +134,7 @@ private:
 
     MmeContext& context_;
     Bindings bindings_;
-    std::multimap<ModelData*, std::shared_ptr<LoadedEffect>> previousScene_;
+    std::map<BindingKey, std::shared_ptr<LoadedEffect>> previousScene_;
     unsigned nextTurnId_ = 0;
 };
 

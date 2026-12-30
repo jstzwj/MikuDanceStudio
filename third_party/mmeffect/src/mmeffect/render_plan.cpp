@@ -9,6 +9,7 @@
 
 #include "MMDExport.h"
 #include "mmhack_api.h"
+#include "effect_engine.h"
 #include "emm_manager.h"
 #include "material_bind.h"
 #include "mme_context.h"
@@ -42,6 +43,7 @@ struct PendingTurn {
     MmeRenderPassItem item;
     const PendingTurn* parent;
     bool visible;
+    bool parentResized;
 
     bool contains(ModelData* model, const MaterialBinding& binding, const SasResource& target) const
     {
@@ -76,9 +78,13 @@ public:
 
     bool assignmentsChanged() const { return assignmentsChanged_; }
 
-    std::vector<MmeRenderPassItem> build(const std::vector<ModelData*>& carriers)
+    std::vector<MmeRenderPassItem> build(const std::vector<ModelData*>& carriers,
+                                         EmmSceneMapping* mapping)
     {
         visit(carriers, nullptr);
+        // Resolve the main effects in draw order before looking up their targets.
+        if (mapping)
+            mapping->applyOwnerSections();
         // Appending to the deque keeps parent addresses stable. The host
         // consumes the resulting breadth-first list in reverse order.
         for (size_t i = 0; i < pending_.size(); ++i)
@@ -91,22 +97,26 @@ public:
 private:
     void visit(const std::vector<ModelData*>& carriers, const PendingTurn* parent)
     {
+        if (parent && parent->parentResized)
+            manager_.invalidateTurn(parent->item.turnId);
+        const auto viewport = parent ? parent->item.offscreen->targetSize() : EffectViewport::current(device_);
         for (auto* model : carriers) {
-            collect(model, -1, parent);
+            collect(model, -1, parent, viewport);
             if (model->renderClass() == kSasOrderStandard) {
                 for (int subset = 0; subset < model->materialCount(); ++subset)
-                    collect(model, subset, parent);
+                    collect(model, subset, parent, viewport);
             }
         }
     }
 
-    void collect(ModelData* model, int subset, const PendingTurn* parent)
+    void collect(ModelData* model, int subset, const PendingTurn* parent, EffectViewport viewport)
     {
         auto* binding = ResolveAssignment(model, subset, parent);
         if (!binding || !assignments_.insert(binding).second || !binding->sas)
             return;
 
-        if (FAILED(SasRefreshViewport(binding->sas, device_))) {
+        const auto refresh = SasRefreshViewport(binding->sas, device_, viewport);
+        if (FAILED(refresh)) {
             const std::string path = binding->effectPath;
             const std::string error = SasGetLog(binding->sas);
             assignments_.erase(binding);
@@ -118,6 +128,9 @@ private:
         }
         MmeBindFrameParameters(model, binding, parent ? parent->item.carrier : nullptr);
         const bool visible = model->plan().visible && (!parent || parent->visible);
+        const bool resized = refresh == S_OK || (parent && parent->parentResized);
+        if (resized)
+            assignmentsChanged_ = true;
         for (auto& target : binding->sas->resources) {
             if (target.semanticId != kSasOffScreenRenderTarget ||
                 (parent && parent->contains(model, *binding, target)))
@@ -126,7 +139,7 @@ private:
             const unsigned id = manager_.turnId(*binding, target.name);
             MmeRenderPassItem item(model, &target, id);
             item.assignment = binding;
-            pending_.push_back({item, parent, visible});
+            pending_.push_back({item, parent, visible, resized});
             if (visible)
                 visible_.push_back(item);
         }
@@ -154,13 +167,13 @@ void UpdateViewport(MmeContext& ctx)
 
 } // namespace
 
-void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
+void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible, EmmSceneMapping* mapping)
 {
     ctx->preprocess.clear();
     ctx->postprocess.clear();
     ctx->SetCurrentTurn(nullptr);
     ctx->renderPassList.clear();
-    ctx->effects.releasePreviousScene();
+    const bool remapped = ctx->effects.releasePreviousMainEffects();
 
     const bool reloaded = ctx->effects.reloadFiles(false);
 
@@ -175,8 +188,10 @@ void MmeBuildRenderPlan(MmeContext* ctx, const SceneOrder& visible)
         return lhs != rhs ? lhs < rhs : std::less<const ModelData*>{}(a, b);
     });
     OffscreenPlanner planner(ctx->effects, ctx->device());
-    ctx->renderPassList = planner.build(carriers);
+    ctx->renderPassList = planner.build(carriers, mapping);
 
+    if (remapped || reloaded || planner.assignmentsChanged())
+        MmeEngineRetireUnusedEffects();
     if (reloaded || planner.assignmentsChanged())
         MmeDlgRefreshAssignments(true);
 
@@ -210,10 +225,12 @@ void MmeRebuildRenderPassPlan()
     for (int i = 0; i < accessories; ++i)
         RegisterHostObject(ctx, visible, reinterpret_cast<unsigned long long>(ExpGetAcsID(i)), i);
 
-    if (const wchar_t* file = LoadedPMMFile())
-        MmeAutoLoadEmmForPmm(file);
+    const wchar_t* file = LoadedPMMFile();
+    auto mapping = file ? MmeAutoLoadEmmForPmm(file) : nullptr;
     SasEnsureHostCallbacksInstalled();
-    MmeBuildRenderPlan(&ctx, visible);
+    MmeBuildRenderPlan(&ctx, visible, mapping.get());
+    if (mapping)
+        MmeDlgSceneMappingLoaded();
     UpdateViewport(ctx);
 
     ctx.lastRepeatCount = 1;

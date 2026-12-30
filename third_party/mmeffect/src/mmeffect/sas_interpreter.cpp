@@ -415,7 +415,7 @@ static bool SasScanTechnique(SasEffect* sas, D3DXHANDLE hTech) {
 }
 
 SasEffect* SasParse(ID3DXEffect* effect, const std::string& pathAnsi,
-                    IDirect3DDevice9* device, std::string* outFailureLog)
+                    IDirect3DDevice9* device, std::string* outFailureLog, EffectViewport viewport)
 {
     if (!effect)
         return nullptr;
@@ -423,11 +423,7 @@ SasEffect* SasParse(ID3DXEffect* effect, const std::string& pathAnsi,
     sas->effect = effect;
     sas->device = device;
     sas->path = pathAnsi;
-    D3DVIEWPORT9 viewport{};
-    if (device && SUCCEEDED(device->GetViewport(&viewport))) {
-        sas->viewportWidth = viewport.Width;
-        sas->viewportHeight = viewport.Height;
-    }
+    sas->viewport = viewport.width ? viewport : EffectViewport::current(device);
 
     bool valid = ReadEffectParameters(*sas);
     if (valid) {
