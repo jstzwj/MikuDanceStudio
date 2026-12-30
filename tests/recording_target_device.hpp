@@ -1,0 +1,160 @@
+#pragma once
+
+#include "mme_recording_device.hpp"
+#include "mme_native_oracle.hpp"
+
+// Observe texture lifetimes without holding a reference to the texture. Unlike
+// the fixed-scene fixture, this device never initializes the target itself.
+class RecordingTargetDevice final : public SnapshotDeviceFixture, public MmeOracleObserver {
+    using Probe = MmeRecordingDevice::TargetReferences;
+    template<class T> using Owned = MmeRecordingDevice::Owned<T>;
+    static constexpr GUID serialTag = {0xc6966f99, 0x64e9, 0x4171,
+        {0x80, 0x18, 0x57, 0x80, 0xd1, 0x21, 0xf1, 0x08}};
+    static constexpr GUID lifetimeTag = {0x10b4755c, 0x86dc, 0x42bf,
+        {0x98, 0xbb, 0x81, 0x74, 0x13, 0x67, 0xf2, 0x72}};
+    HWND const& recordingWindow;
+    std::ofstream output;
+    std::ofstream passLog;
+    MmeRecordingDevice reader;
+    Owned<Probe> targets;
+    unsigned serial = 0;
+    unsigned frame = 0;
+    bool recording = false;
+
+    void capture(const char* operation, DWORD slot, IDirect3DSurface9* surface) {
+        unsigned id = 0;
+        DWORD size = sizeof id;
+        if (FAILED(surface->GetPrivateData(serialTag, &id, &size)))
+            return;
+        const auto target = reader.ReadTarget(slot, surface);
+        output << frame << ',' << operation << ',' << id << ',' << slot << ','
+               << target.desc.Width << ',' << target.desc.Height << ',' << target.desc.Format
+               << ',' << std::hex << target.hash << std::dec << ',' << targets.p->live() << '\n';
+    }
+
+public:
+    RecordingTargetDevice(HWND const& window, const std::filesystem::path& path)
+        : SnapshotDeviceFixture(nullptr), recordingWindow(window), output(path), reader(nullptr) {
+        output.exceptions(std::ios::badbit | std::ios::failbit);
+        passLog.exceptions(std::ios::badbit | std::ios::failbit);
+        auto log = path;
+        passLog.open(log.replace_extension(".jsonl"));
+        targets.p = new Probe;
+        output << "frame,operation,id,slot,width,height,format,hash,live\n";
+    }
+
+    IDirect3DDevice9* attach(IDirect3DDevice9* device) override {
+        real = device;
+        reader.real = device;
+        return this;
+    }
+
+    void beginFrame() override {
+        ++frame;
+        recording = recordingWindow != nullptr;
+    }
+
+    void checkpoint(const char* name) {
+        output << frame << ',' << name << ",0,0,0,0,0,0," << targets.p->live() << '\n';
+        output.flush();
+    }
+
+    void endFrame() override {
+        checkpoint(recording ? "record" : "editor");
+        recording = false;
+        passLog.flush();
+    }
+
+    void deviceLost() override { checkpoint("lost"); }
+
+    void finish() {
+        checkpoint("unload");
+        output.close();
+        passLog.close();
+        if (!serial || !reader.readbacks)
+            throw std::runtime_error("no render targets captured");
+    }
+
+    HRESULT STDMETHODCALLTYPE DrawPrimitiveUP(D3DPRIMITIVETYPE type, UINT count,
+                                               const void* data, UINT stride) override {
+        const auto result = real->DrawPrimitiveUP(type, count, data, stride);
+        if (FAILED(result) || !recording || type != D3DPT_TRIANGLEFAN || count != 2)
+            return result;
+        Owned<IDirect3DSurface9> destination;
+        unsigned outputId = 0;
+        DWORD length = sizeof outputId;
+        if (FAILED(real->GetRenderTarget(0, &destination.p)) ||
+            !destination.p || FAILED(destination.p->GetPrivateData(serialTag, &outputId, &length)))
+            return result;
+        reader.capturePasses = true;
+        reader.CapturePass(result);
+        Owned<IDirect3DPixelShader9> shader;
+        real->GetPixelShader(&shader.p);
+        const auto used = reader.PixelSamplers(shader.p);
+        D3DVIEWPORT9 viewport{};
+        if (FAILED(real->GetViewport(&viewport)))
+            throw std::runtime_error("read buffer pass viewport");
+        passLog << "{\"frame\":" << frame << ",\"id\":" << outputId
+                << ",\"viewport\":[" << viewport.X << ',' << viewport.Y << ','
+                << viewport.Width << ',' << viewport.Height << ',' << viewport.MinZ
+                << ',' << viewport.MaxZ << "],\"quad\":\"" << std::hex
+                << reader.Hash(data, 4 * stride) << std::dec << "\",\"inputs\":[";
+        bool first = true;
+        for (DWORD slot = 0; slot < 16; ++slot) {
+            if (!used[slot])
+                continue;
+            Owned<IDirect3DBaseTexture9> texture;
+            if (FAILED(real->GetTexture(slot, &texture.p)))
+                throw std::runtime_error("query buffer pass sampler");
+            if (!texture.p || texture.p->GetType() != D3DRTYPE_TEXTURE)
+                continue;
+            Owned<IDirect3DSurface9> surface;
+            if (FAILED(static_cast<IDirect3DTexture9*>(texture.p)->GetSurfaceLevel(0, &surface.p)))
+                throw std::runtime_error("get sampled texture surface");
+            unsigned id = 0;
+            DWORD size = sizeof id;
+            if (FAILED(surface.p->GetPrivateData(serialTag, &id, &size)))
+                continue;
+            if (!first)
+                passLog << ',';
+            first = false;
+            const auto input = reader.ReadTarget(slot, surface.p);
+            passLog << '[' << slot << ',' << id << ",\"" << std::hex << input.hash << std::dec << '"';
+            for (int i = D3DSAMP_ADDRESSU; i <= D3DSAMP_DMAPOFFSET; ++i) {
+                DWORD value = 0;
+                if (FAILED(real->GetSamplerState(slot, static_cast<D3DSAMPLERSTATETYPE>(i), &value)))
+                    throw std::runtime_error("read buffer pass sampler");
+                passLog << ',' << value;
+            }
+            passLog << ']';
+        }
+        passLog << "],\"pass\":" << reader.passes.back() << "}\n";
+        reader.passes.clear();
+        reader.passTargets.clear();
+        return result;
+    }
+
+    HRESULT STDMETHODCALLTYPE CreateTexture(UINT width, UINT height, UINT levels, DWORD usage,
+                                          D3DFORMAT format, D3DPOOL pool,
+                                          IDirect3DTexture9** texture, HANDLE* shared) override {
+        const auto result = real->CreateTexture(width, height, levels, usage, format, pool, texture, shared);
+        if (FAILED(result) || !(usage & D3DUSAGE_RENDERTARGET))
+            return result;
+        Owned<IDirect3DSurface9> surface;
+        ++serial;
+        if (FAILED((*texture)->GetSurfaceLevel(0, &surface.p)) ||
+            FAILED(surface.p->SetPrivateData(serialTag, &serial, sizeof serial, 0)) ||
+            FAILED((*texture)->SetPrivateData(lifetimeTag, targets.p, sizeof(IUnknown*), D3DSPD_IUNKNOWN)))
+            throw std::runtime_error("tag recording render target");
+        capture("create", 0, surface.p);
+        return result;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetRenderTarget(DWORD slot, IDirect3DSurface9* surface) override {
+        Owned<IDirect3DSurface9> previous;
+        if (recording && SUCCEEDED(real->GetRenderTarget(slot, &previous.p)) &&
+            previous.p && previous.p != surface)
+            capture("leave", slot, previous.p);
+        return real->SetRenderTarget(slot, surface);
+    }
+};

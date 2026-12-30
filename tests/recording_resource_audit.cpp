@@ -28,6 +28,9 @@
 #ifdef MDS_RECORDING_STACKS
 #include "recording_stacks.hpp"
 #endif
+#ifdef MDS_RECORDING_TARGETS
+#include "recording_target_device.hpp"
+#endif
 
 namespace {
 using namespace mikudancestudio;
@@ -181,8 +184,9 @@ void RecordCycle(MMDApp& app) {
         Draw(app);
     Check(!app.RecordingWindow() && !app.FrameStepPlayback() && !app.PlaybackActive(),
           "return to editor");
+    const auto samples = (7 * static_cast<unsigned>(app.AviRecordFps()) + 29) / 30;
     Check(std::filesystem::file_size(app.AviOutputPath()) >=
-              7ull * app.RenderWidth() * app.RenderHeight() * 4, "incomplete AVI");
+              4ull * samples * app.RenderWidth() * app.RenderHeight(), "incomplete AVI");
     Draw(app);
 }
 
@@ -203,7 +207,9 @@ void PrepareEditor(MMDApp& app) {
     app.AviStereoWidthMultiplier() = 1;
     for (int i = 0; i < 4; ++i)
         Draw(app);
+#ifndef MDS_RECORDING_TARGETS
     Check(::mme::g_context != nullptr, "initialize MMEffect");
+#endif
 }
 
 void Run(MMDApp& app, int rounds, const wchar_t* phase, const std::filesystem::path& directory) {
@@ -258,7 +264,13 @@ void Run(MMDApp& app, int rounds, const wchar_t* phase, const std::filesystem::p
 }
 
 int wmain(int argc, wchar_t** argv) {
-#ifdef MDS_RECORDING_STACKS
+#if defined(MDS_RECORDING_TARGETS)
+    if ((argc != 6 && argc != 7) || wcscmp(argv[3], L"record"))
+        return 2;
+    const int fps = _wtoi(argv[4]);
+    if (fps != 24 && fps != 30 && fps != 60)
+        return 2;
+#elif defined(MDS_RECORDING_STACKS)
     if (argc != 6 || (wcscmp(argv[4], L"handles") && wcscmp(argv[4], L"heap")))
         return 2;
     try {
@@ -322,11 +334,30 @@ int wmain(int argc, wchar_t** argv) {
     app->InitDefaults();
     wcscpy_s(app->state.envFileName, argv[1]);
     int status = 0;
+#ifdef MDS_RECORDING_TARGETS
+    std::unique_ptr<RecordingTargetDevice> trace;
+    std::unique_ptr<NativeMmeOracle> native;
+#endif
     try {
+#ifdef MDS_RECORDING_TARGETS
+        if (argc == 7)
+            native = std::make_unique<NativeMmeOracle>(argv[6]);
+        trace = std::make_unique<RecordingTargetDevice>(app->RecordingWindow(), argv[5]);
+        SetMmeOracle(native.get(), trace.get());
+#endif
         Check(InitMainWindowAndD3D(app.get(), instance, SW_SHOWNORMAL) == WindowStartup::Ready,
               "start application");
         PrepareEditor(*app);
+#ifdef MDS_RECORDING_TARGETS
+        app->AviRecordFps() = static_cast<float>(fps);
+#endif
         Run(*app, rounds, argv[3], app->ExeDir());
+#ifdef MDS_RECORDING_TARGETS
+        trace->checkpoint("before_reset");
+        Check(PostDeviceReset(app.get()), "reset recording device");
+        Draw(*app);
+        trace->checkpoint("restored");
+#endif
     } catch (const std::exception& error) {
         std::fprintf(stderr, "%s\n", error.what());
         status = 1;
@@ -335,5 +366,18 @@ int wmain(int argc, wchar_t** argv) {
     g_Block = nullptr;
     app.reset();
     MmeHostShutdownRuntime();
+#ifdef MDS_RECORDING_TARGETS
+    SetMmeOracle(nullptr);
+    if (!status) {
+        try {
+            trace->checkpoint("shutdown");
+            native.reset();
+            trace->finish();
+        } catch (const std::exception& error) {
+            std::fprintf(stderr, "%s\n", error.what());
+            return 1;
+        }
+    }
+#endif
     return status;
 }

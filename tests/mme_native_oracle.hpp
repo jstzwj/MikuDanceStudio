@@ -27,4 +27,15 @@ public:
     void* Module() const;
 };
 
-void SetMmeOracle(NativeMmeOracle* oracle);
+struct IDirect3DDevice9;
+
+// The effect engine can retain its device from Initialize onwards. Install
+// the observer before opening a project, including the first editor draw.
+struct MmeOracleObserver {
+    virtual IDirect3DDevice9* attach(IDirect3DDevice9* device) = 0;
+    virtual void beginFrame() = 0;
+    virtual void endFrame() = 0;
+    virtual void deviceLost() = 0;
+};
+
+void SetMmeOracle(NativeMmeOracle* oracle, MmeOracleObserver* observer = nullptr);

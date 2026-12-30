@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import audit_recording_resources as audit
+from compare_recording_targets import repeated_inputs
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
@@ -53,6 +54,17 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(result["closed_pairs"], {"NtCreateEvent": 22})
         with self.assertRaises(ValueError):
             audit.summarize_stacks(io.StringIO("\n".join(lines[:8])), "handles")
+
+    def test_buffer_pass_inputs_survive_recreation_but_not_resampling(self):
+        def frame(texture_id, sampler, result):
+            state = dict(ps="shader", textures=[[512, 512, 114, 0]],
+                         targets=[dict(desc=[512, 512, 113, 0], hash=result)])
+            draw = {"quad": "quad", "viewport": [0, 0, 512, 512, 0, 1], "pass": state,
+                    "inputs": [[0, texture_id, "depth", sampler]]}
+            return dict(passes=[draw])
+
+        variants = repeated_inputs([frame(1, 1, "a"), frame(2, 2, "b"), frame(3, 1, "c")])
+        self.assertEqual(variants, [dict(first=(0, 0, ["a"]), other=(2, 0, ["c"]), shader="shader")])
 
     def test_reject_missing_or_extra_measurements(self):
         rows = list(self.samples())
