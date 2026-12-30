@@ -308,6 +308,37 @@ void Run(const OriginalPhysicsModule& binary, int mode, ParentTrack track) {
             Compare(port, original, seconds * 30, mode, "advance");
         }
     }
+
+    // Reuse the exhausted tracks across recording restarts. A nonzero start makes
+    // the samples cross both the parent switches and the physics-disabled key.
+    auto app = std::make_unique<MMDApp>();
+    app->state = {};
+    app->state.modelSlots[0] = port.model.get();
+    app->PlaybackActive() = 1;
+    app->FrameStepPlayback() = 1;
+    app->AviStereoOutput() = 1;
+    app->state.messageSeen = 1;
+    app->AviRecordStartFrame() = 3;
+    app->AviRecordEndFrame() = 30;
+    for (float fps : {24.0f, 30.0f, 60.0f, 29.97f}) {
+        app->AviRecordFps() = fps;
+        app->PlaybackPhysicsMode() = mode;
+        app->PlaybackCursorSeconds() = 0.1f;
+        app->state.recordedFrameCount = 0;
+        SeekModelFrame(*port.model, 3, mode);
+        seek(original.model.get(), 3, mode);
+        InitModelTrackCursors(port.model.get(), 0.1f, mode);
+        init(original.model.get(), 0.1f, mode);
+        Compare(port, original, 3, mode, "restart");
+        for (int sample = 1; sample <= static_cast<int>(fps * 0.75f); ++sample) {
+            PlaybackCatchup(app.get(), 0);
+            const float seconds = app->PlaybackCursorSeconds();
+            Check(std::abs(seconds - (0.1f + sample / fps)) < 1e-6f, "recording sample time");
+            advance(original.model.get(), seconds, mode);
+            Compare(port, original, seconds * 30, mode, "recording");
+        }
+    }
+    app->state.modelSlots[0] = nullptr;
 }
 
 void CheckBoneCurves(const OriginalPhysicsModule& binary) {
