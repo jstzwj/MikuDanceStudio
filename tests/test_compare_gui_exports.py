@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import audit_recording_resources as audit
-from compare_recording_targets import repeated_inputs
+from compare_recording_targets import float_difference, repeated_inputs, sampled_content
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
@@ -65,6 +65,28 @@ class AuditTests(unittest.TestCase):
 
         variants = repeated_inputs([frame(1, 1, "a"), frame(2, 2, "b"), frame(3, 1, "c")])
         self.assertEqual(variants, [dict(first=(0, 0, ["a"]), other=(2, 0, ["c"]), shader="shader")])
+
+    def test_filter_precision_counts_pixels_and_raw_components(self):
+        left = struct.pack("<8H", 0x3c00, 0x8000, 0xbc00, 0x7e00, 0, 0, 0, 0)
+        right = struct.pack("<8H", 0x3bff, 0, 0xbc02, 0x7e01, 0, 0, 0, 0)
+        diff = float_difference(left, right, [2, 1, 113, 0])
+        self.assertEqual(diff["first"], dict(x=0, y=0, channel="R", bits=["0x3c00", "0x3bff"]))
+        self.assertEqual((diff["pixels"], diff["components"], diff["nonfinite"]), (1, 4, 1))
+        self.assertEqual((diff["max_abs"], diff["max_ulp"]), (2 ** -9, 2))
+        a, b = struct.pack("<2I", 0, 0x80000001), struct.pack("<2I", 0, 1)
+        diff = float_difference(a, b, [1, 2, 114, 0])
+        self.assertEqual((diff["first"]["y"], diff["max_ulp"]), (1, 2))
+        with self.assertRaises(ValueError):
+            float_difference(a, b[:-1], [1, 2, 114, 0])
+
+    def test_history_matches_last_write_of_same_texture(self):
+        frames = [dict(transitions=[dict(id="1", hash="a"), dict(id="1", hash="b")]),
+                  dict(passes=[{"id": 1, "pass": dict(targets=[dict(hash="c")])}])]
+        trace = [dict(hash="zero"), dict(hash="b")], frames
+        self.assertEqual(sampled_content(trace, 1, 0, 1, "a"), "unknown")
+        self.assertEqual(sampled_content(trace, 1, 0, 1, "b"), "previous_frame")
+        self.assertEqual(sampled_content(trace, 1, 0, 2, "b"), "allocation")
+        self.assertEqual(sampled_content(trace, 1, 1, 1, "c"), "pass 0")
 
     def test_reject_missing_or_extra_measurements(self):
         rows = list(self.samples())

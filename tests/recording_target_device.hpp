@@ -14,7 +14,9 @@ class RecordingTargetDevice final : public SnapshotDeviceFixture, public MmeOrac
         {0x98, 0xbb, 0x81, 0x74, 0x13, 0x67, 0xf2, 0x72}};
     HWND const& recordingWindow;
     std::ofstream output;
-    std::ofstream passLog;
+    std::ofstream targetLog;
+    std::ofstream hostLog;
+    std::filesystem::path pixels;
     MmeRecordingDevice reader;
     Owned<Probe> targets;
     unsigned serial = 0;
@@ -33,12 +35,18 @@ class RecordingTargetDevice final : public SnapshotDeviceFixture, public MmeOrac
     }
 
 public:
-    RecordingTargetDevice(HWND const& window, const std::filesystem::path& path)
+    RecordingTargetDevice(HWND const& window, const std::filesystem::path& path, bool savePixels)
         : SnapshotDeviceFixture(nullptr), recordingWindow(window), output(path), reader(nullptr) {
         output.exceptions(std::ios::badbit | std::ios::failbit);
-        passLog.exceptions(std::ios::badbit | std::ios::failbit);
+        targetLog.exceptions(std::ios::badbit | std::ios::failbit);
         auto log = path;
-        passLog.open(log.replace_extension(".jsonl"));
+        targetLog.open(log.replace_extension(".jsonl"));
+        if (savePixels) {
+            hostLog.exceptions(std::ios::badbit | std::ios::failbit);
+            hostLog.open(log.replace_extension(".host.jsonl"));
+            pixels = path.parent_path() / "pixels";
+            std::filesystem::create_directory(pixels);
+        }
         targets.p = new Probe;
         output << "frame,operation,id,slot,width,height,format,hash,live\n";
     }
@@ -62,7 +70,9 @@ public:
     void endFrame() override {
         checkpoint(recording ? "record" : "editor");
         recording = false;
-        passLog.flush();
+        targetLog.flush();
+        if (hostLog.is_open())
+            hostLog.flush();
     }
 
     void deviceLost() override { checkpoint("lost"); }
@@ -70,7 +80,9 @@ public:
     void finish() {
         checkpoint("unload");
         output.close();
-        passLog.close();
+        targetLog.close();
+        if (hostLog.is_open())
+            hostLog.close();
         if (!serial || !reader.readbacks)
             throw std::runtime_error("no render targets captured");
     }
@@ -83,22 +95,35 @@ public:
         Owned<IDirect3DSurface9> destination;
         unsigned outputId = 0;
         DWORD length = sizeof outputId;
-        if (FAILED(real->GetRenderTarget(0, &destination.p)) ||
-            !destination.p || FAILED(destination.p->GetPrivateData(serialTag, &outputId, &length)))
+        if (FAILED(real->GetRenderTarget(0, &destination.p)) || !destination.p)
             return result;
+        if (FAILED(destination.p->GetPrivateData(serialTag, &outputId, &length))) {
+            if (pixels.empty())
+                return result;
+            // The host may use a multisampled back buffer. Save the final
+            // shader and its inputs separately without resolving that surface.
+            outputId = 0;
+        }
         reader.capturePasses = true;
-        reader.CapturePass(result);
+        auto& passLog = outputId ? targetLog : hostLog;
+        reader.CapturePass(result, pixels, outputId != 0);
         Owned<IDirect3DPixelShader9> shader;
         real->GetPixelShader(&shader.p);
         const auto used = reader.PixelSamplers(shader.p);
+        DWORD fvf = 0;
+        if (FAILED(real->GetFVF(&fvf)))
+            throw std::runtime_error("read buffer pass vertex format");
+        const auto quad = reader.Hash(data, 4 * stride);
+        reader.SaveRows(pixels, quad, ".quad", data, 4 * stride);
         D3DVIEWPORT9 viewport{};
         if (FAILED(real->GetViewport(&viewport)))
             throw std::runtime_error("read buffer pass viewport");
         passLog << "{\"frame\":" << frame << ",\"id\":" << outputId
+                << ",\"fvf\":" << fvf
                 << ",\"viewport\":[" << viewport.X << ',' << viewport.Y << ','
                 << viewport.Width << ',' << viewport.Height << ',' << viewport.MinZ
                 << ',' << viewport.MaxZ << "],\"quad\":\"" << std::hex
-                << reader.Hash(data, 4 * stride) << std::dec << "\",\"inputs\":[";
+                << quad << std::dec << "\",\"inputs\":[";
         bool first = true;
         for (DWORD slot = 0; slot < 16; ++slot) {
             if (!used[slot])
@@ -118,7 +143,7 @@ public:
             if (!first)
                 passLog << ',';
             first = false;
-            const auto input = reader.ReadTarget(slot, surface.p);
+            const auto input = reader.ReadTarget(slot, surface.p, pixels);
             passLog << '[' << slot << ',' << id << ",\"" << std::hex << input.hash << std::dec << '"';
             for (int i = D3DSAMP_ADDRESSU; i <= D3DSAMP_DMAPOFFSET; ++i) {
                 DWORD value = 0;

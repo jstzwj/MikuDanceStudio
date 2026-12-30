@@ -265,6 +265,9 @@ void Run(MMDApp& app, int rounds, const wchar_t* phase, const std::filesystem::p
 
 int wmain(int argc, wchar_t** argv) {
 #if defined(MDS_RECORDING_TARGETS)
+    const bool pixels = argc > 6 && !wcscmp(argv[argc - 1], L"--pixels");
+    if (pixels)
+        --argc;
     if ((argc != 6 && argc != 7) || wcscmp(argv[3], L"record"))
         return 2;
     const int fps = _wtoi(argv[4]);
@@ -342,7 +345,7 @@ int wmain(int argc, wchar_t** argv) {
 #ifdef MDS_RECORDING_TARGETS
         if (argc == 7)
             native = std::make_unique<NativeMmeOracle>(argv[6]);
-        trace = std::make_unique<RecordingTargetDevice>(app->RecordingWindow(), argv[5]);
+        trace = std::make_unique<RecordingTargetDevice>(app->RecordingWindow(), argv[5], pixels);
         SetMmeOracle(native.get(), trace.get());
 #endif
         Check(InitMainWindowAndD3D(app.get(), instance, SW_SHOWNORMAL) == WindowStartup::Ready,

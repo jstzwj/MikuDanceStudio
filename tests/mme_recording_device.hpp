@@ -121,7 +121,27 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
             hash = (hash ^ bytes[i]) * 1099511628211ull;
         return hash;
     }
-    template <class T> static std::uint64_t ShaderHash(T* shader) {
+    // Keep one copy per content hash. A texture can be sampled by many
+    // passes or overwritten several times within a single frame.
+    static void SaveRows(const std::filesystem::path& directory, std::uint64_t hash,
+                         const char* extension, const void* data, std::size_t rowBytes,
+                         UINT height = 1, std::ptrdiff_t pitch = 0) {
+        if (directory.empty())
+            return;
+        std::ostringstream name;
+        name << std::hex << hash << extension;
+        const auto path = directory / name.str();
+        if (std::filesystem::exists(path))
+            return;
+        std::ofstream file(path, std::ios::binary);
+        file.exceptions(std::ios::badbit | std::ios::failbit);
+        for (UINT y = 0; y < height; ++y)
+            file.write(static_cast<const char*>(data) + static_cast<std::ptrdiff_t>(y) * pitch,
+                       rowBytes);
+        file.close();
+    }
+    template <class T> static std::uint64_t ShaderHash(T* shader,
+                                                       const std::filesystem::path& pixels = {}) {
         if (!shader)
             return 0;
         UINT size = 0;
@@ -130,7 +150,9 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
         std::vector<unsigned char> code(size);
         if (FAILED(shader->GetFunction(code.data(), &size)))
             throw std::runtime_error("MME shader bytecode");
-        return Hash(code.data(), code.size());
+        const auto hash = Hash(code.data(), code.size());
+        SaveRows(pixels, hash, ".bin", code.data(), code.size());
+        return hash;
     }
     static std::array<bool, 16> PixelSamplers(IDirect3DPixelShader9* shader) {
         std::array<bool, 16> used{};
@@ -273,7 +295,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
                 << static_cast<unsigned>(result);
         throw std::runtime_error(message.str());
     }
-    PassTarget ReadTarget(DWORD index, IDirect3DSurface9* surface) {
+    PassTarget ReadTarget(DWORD index, IDirect3DSurface9* surface,
+                          const std::filesystem::path& pixels = {}) {
         PassTarget target;
         target.present = true;
         auto& desc = target.desc;
@@ -310,8 +333,9 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
         if (FAILED(result))
             ReadbackFailure("LockRect", index, desc, result);
         try {
-            target.hash = HashRows(lock.pBits, lock.Pitch,
-                                   static_cast<std::size_t>(desc.Width) * pixelBytes, desc.Height);
+            const auto rowBytes = static_cast<std::size_t>(desc.Width) * pixelBytes;
+            target.hash = HashRows(lock.pBits, lock.Pitch, rowBytes, desc.Height);
+            SaveRows(pixels, target.hash, ".raw", lock.pBits, rowBytes, desc.Height, lock.Pitch);
         } catch (...) {
             copy.p->UnlockRect();
             throw;
@@ -359,7 +383,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
     }
     // Read back each public render target after an actual draw. Store hashes
     // instead of retaining default-pool resources across effect changes/Reset.
-    void CapturePass(HRESULT drawResult) {
+    void CapturePass(HRESULT drawResult, const std::filesystem::path& pixels = {},
+                     bool readOutputs = true) {
         if (!capturePasses)
             return;
         if (FAILED(drawResult))
@@ -378,7 +403,17 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
             }
             if (FAILED(result) || !target.p)
                 ReadbackFailure("GetRenderTarget", i, {}, FAILED(result) ? result : E_POINTER);
-            targets[i] = ReadTarget(i, target.p);
+            if (!readOutputs) {
+                D3DSURFACE_DESC desc{};
+                const auto describe = target.p->GetDesc(&desc);
+                if (FAILED(describe))
+                    ReadbackFailure("GetDesc", i, desc, describe);
+                out << "{\"desc\":";
+                Description(out, desc);
+                out << ",\"readback\":null,\"hash\":null}";
+                continue;
+            }
+            targets[i] = ReadTarget(i, target.p, pixels);
             out << "{\"desc\":";
             Description(out, targets[i].desc);
             out << ",\"readback\":0,\"hash\":\"" << std::hex << targets[i].hash << std::dec
@@ -396,7 +431,8 @@ struct MmeRecordingDevice : SnapshotDeviceFixture {
         Owned<IDirect3DPixelShader9> ps;
         real->GetVertexShader(&vs.p);
         real->GetPixelShader(&ps.p);
-        out << ",\"vs\":\"" << std::hex << ShaderHash(vs.p) << "\",\"ps\":\"" << ShaderHash(ps.p)
+        out << ",\"vs\":\"" << std::hex << ShaderHash(vs.p, pixels)
+            << "\",\"ps\":\"" << ShaderHash(ps.p, pixels)
             << std::dec << "\",\"vs_constants\":";
         ShaderConstants(out, vs.p, false);
         out << ",\"ps_constants\":";
