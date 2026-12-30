@@ -55,20 +55,8 @@ static const char kMsgPmxUtf8Jp[] = "MMD"
                                     "\x82\xB5\x82\xA9"
                                     "\x93\xC7\x82\xDD\x8D\x9E\x82\xDF"
                                     "\x82\xDC\x82\xB9\x82\xF1";
-static const wchar_t kFmtPmxWrongMorphDataJp[] = L"\x30E2\x30C7\x30EB"
-                                                 L"\"%s\""
-                                                 L"\x306E"
-                                                 L"\x8868\x60C5"
-                                                 L"\"%s\""
-                                                 L"\x306B"
-                                                 L"\x4E0D\x6B63\x306A"
-                                                 L"\x30C7\x30FC\x30BF"
-                                                 L"\x304C"
-                                                 L"\x542B\x307E\x308C\x3066"
-                                                 L"\x304A\x308A\x307E\x3059"
-                                                 L"\n"
-                                                 L"\x5F37\x5236\x7684\x306B"
-                                                 L"\x5909\x63DB\x3057\x307E\x3059";
+static const wchar_t kFmtPmxWrongMorphDataJp[] =
+    L"モデル\"%s\"の表情\"%s\"に不正なデータが含まれております\n強制的に変換します";
 
 template <std::size_t AdditionalUvCount>
 void InitializePmxMainVertices(const mdl::PmxVertex* source, std::int32_t count,
@@ -881,7 +869,7 @@ bool LoadPMX(mdl::ModelRecord* modelRecord, D3DRenderer* renderer, std::uint8_t 
     };
     readModelText(TextSlot::japaneseName, model.name);
     readModelText(TextSlot::englishName, model.nameEn);
-    readModelText(TextSlot::japaneseComment, model.comment, L"\x60C5\x5831\x306A\x3057");
+    readModelText(TextSlot::japaneseComment, model.comment, L"情報なし");
     readModelText(TextSlot::englishComment, model.commentEn, L"NoInfo");
     if (showLoadMessages) {
         const int r = MessageBoxW(hwnd,

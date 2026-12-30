@@ -47,15 +47,12 @@
 namespace mikudancestudio {
 namespace {
 
-// JP wide labels (.rdata 0x531090/0x53107C/0x53106C/0x531048/0x531038/
-// 0x531024) and the SJIS name/format constants (0x5310A8 / 0x531054).
-const wchar_t* kJpAllFrame = L"\x5168\xFF8C\xFF9A\xFF70\xFF91"; // all frames
-const wchar_t* kJpDispIkOp =
-    L"\x8868\x793A\xFF65I\x004B\xFF65\x5916\x89AA";                  // display/IK/external parent
-const wchar_t* kJpSelBone = L"\x9078\x629E\xFF8E\xFF9E\xFF70\xFF9D"; // selected bones
-const wchar_t* kJpSelFacial = L"\x9078\x629E\x8868\x60C5";           // selected morphs
-const wchar_t* kJpAllFacial = L"\x5168\x8868\x60C5\xFF8C\xFF9A\xFF70\xFF91";     // all morph frames
-const wchar_t* kJpAllBone = L"\x5168\x30DC\x30FC\x30F3\xFF8C\xFF9A\xFF70\xFF91"; // all bone frames
+constexpr wchar_t kJpAllFrame[] = L"全ﾌﾚｰﾑ";
+constexpr wchar_t kJpDispIkOp[] = L"表示･IK･外親";
+constexpr wchar_t kJpSelBone[] = L"選択ﾎﾞｰﾝ";
+constexpr wchar_t kJpSelFacial[] = L"選択表情";
+constexpr wchar_t kJpAllFacial[] = L"全表情ﾌﾚｰﾑ";
+constexpr wchar_t kJpAllBone[] = L"全ボーンﾌﾚｰﾑ";
 const char kJpBoneFmt[] = "\xCE\xDE\xB0\xDD"
                           "%02d"; // ﾎﾞｰﾝ%02d
 const char kDummyBoneName[13] = {char(0x83), char(0x5F), char(0x83), char(0x7E), char(0x81),

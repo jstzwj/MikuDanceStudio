@@ -1,23 +1,3 @@
-// ===========================================================================
-// VA 0x00466D20 - CreateUIControls  (original: sub_466D20, 0x436B bytes)
-// ===========================================================================
-// Called from WM_CREATE in the main WndProc (0x004C3A10); returning false
-// aborts creation and returns ownership to WinMain.
-//
-// PHASE A (this file): drag-and-drop acceptance + the full 168-control
-// creation sequence (recovered table in ui_controls.inc - ids,
-// classes, texts, styles, geometry and
-// sidebar-relative positions are the original's, in original order).
-//
-// TODO(port) remaining phases of the original (tracked in docs/PORTING_STATUS.md):
-//   - splite.tga / auxiliary D3D texture load
-//   - font system init tail (0x00424DC0 / 0x0042AE80 beyond CreateUiFont)
-//
-// Deviation note (resolved): per-control ANSI/wide variants are now issued
-// through CreateWindowExA/W exactly like the original call sites; ANSI
-// captions (".<", ">|", "X", SJIS texts) reach the A entry points as the
-// original .rdata bytes, wide texts as \xXXXX escapes from .rdata.
-// ===========================================================================
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "mikudancestudio/menu_commands.h"
@@ -37,6 +17,7 @@
 
 #include "mikudancestudio/mmd_app.hpp"
 #include "mikudancestudio/screen_vertex.hpp"
+#include "mikudancestudio/timeline_selection_grid.hpp"
 #include "mikudancestudio/scene_ownership.hpp"
 #include "mikudancestudio/image_resources.hpp"
 #include <cstdio>
@@ -46,19 +27,18 @@
 #include "interpolation_panel.hpp"
 #include "menu_state.hpp"
 #include "panel_input.hpp"
-#include "ui_controls.inc"
+#include "ui_controls.hpp"
 
 namespace mikudancestudio {
 
-static int EvalPos(const ui::PosExpr& e, int sidebar) {
-    switch (e.kind) {
-    case 1:
-        return sidebar + e.off; // sidebar + off
-    case 2:
-        return sidebar / 2 + e.off; // sidebar/2 + off
-    default:
-        return e.off; // fixed literal
-    }
+HWND ui::ControlSpec::Create(HWND parent, HINSTANCE instance, int sidebarWidth) const {
+    const auto menu = reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
+    const int left = x.Resolve(sidebarWidth);
+    if (wideButtonText)
+        return CreateWindowExW(extendedStyle, L"BUTTON", wideButtonText, style, left, y, width,
+                               height, parent, menu, instance, nullptr);
+    return CreateWindowExA(extendedStyle, ansiClass, ansiText, style, left, y, width, height,
+                           parent, menu, instance, nullptr);
 }
 
 // Porting-era trace under MIKUDANCESTUDIO_PMM_TRACE_DIR (CMake option
@@ -98,11 +78,6 @@ static bool InitTimelineAudio(MMDApp* app, HWND hwnd, HDC timeline, bool english
 
     IDirectSound*& directSound = audio->directSound;
     if (FAILED(DirectSoundCreate(nullptr, &directSound, nullptr))) {
-        // x64 sub_7FF7CB4FA070 @ 0x7FF7CB4FA0C9: JP text is the full blob at
-        // 0x7FF7CB552568 =
-        // "Cannot create DirectSound.\nDirectSound is unavailable".
-        // Caption stays the empty string: the original passes a pointer at
-        // a NUL byte (IDA name "Locale" resolves to zeroed data).
         static const char kJpCannotMakeDirectSound[] =
             "DirectSound\x82\xAA\x90\xB6\x90\xAC\x82\xC5\x82\xAB\x82\xDC"
             "\x82\xB9\x82\xF1\nDirectSound\x82\xCC\x8E\x67\x97\x70\x82\xAA"
@@ -112,8 +87,6 @@ static bool InitTimelineAudio(MMDApp* app, HWND hwnd, HDC timeline, bool english
         return false;
     }
     if (FAILED(directSound->SetCooperativeLevel(hwnd, DSSCL_PRIORITY))) {
-        // JP text at x64 0x7FF7CB5525C8:
-        // "Failed to set DirectSound cooperative level".
         static const char kJpFailedCooperateDirectSound[] =
             "DirectSound\x82\xCC\x8B\xA2\x92\xB2\x82\xC9\x8E\xB8\x94\x73\x82\xB5\x82\xDC\x82\xB5\x82\xBD";
         MessageBoxA(hwnd,
@@ -132,8 +105,9 @@ static bool InitTimelineAudio(MMDApp* app, HWND hwnd, HDC timeline, bool english
 
     DSBUFFERDESC desc{};
     desc.dwSize = sizeof(desc);
-    desc.dwFlags = 0x81E0;
-    desc.dwBufferBytes = 352800;
+    desc.dwFlags = DSBCAPS_CTRLFREQUENCY | DSBCAPS_CTRLPAN | DSBCAPS_CTRLVOLUME |
+                   DSBCAPS_CTRLPOSITIONNOTIFY | DSBCAPS_GLOBALFOCUS;
+    desc.dwBufferBytes = format.nAvgBytesPerSec * 2;
     desc.lpwfxFormat = &format;
     audio->bufferBytes = static_cast<std::int32_t>(desc.dwBufferBytes);
 
@@ -153,15 +127,12 @@ static bool InitTimelineAudio(MMDApp* app, HWND hwnd, HDC timeline, bool english
     return true;
 }
 
-// VA 0x0040AE00 - .  Blank the timeline strip and the
-// interpolation-curve box: white rectangles over both GDI surfaces (the
-// timeline spans the backbuffer width at 49 px, the curve is 127x127) plus
-// the black centre line at timeline y=25.
+static constexpr int kRulerHeight = 50;
+
 void ClearTimelineAndCurveDCs(MMDApp* app) {
     HDC timeline = app->TimelineDC();
     HDC curve = app->CurveDC();
-    D3DRenderer* r = app->Renderer();
-    const int backbufferWidth = r->screenWidth;
+    const int backbufferWidth = app->Renderer()->screenWidth;
 
     HPEN whitePen = CreatePen(PS_SOLID, 1, 0xFFFFFF);
     HBRUSH whiteBrush = CreateSolidBrush(0xFFFFFF);
@@ -169,8 +140,8 @@ void ClearTimelineAndCurveDCs(MMDApp* app) {
     HGDIOBJ oldBrush = SelectObject(timeline, whiteBrush);
     SelectObject(curve, whitePen);
     SelectObject(curve, whiteBrush);
-    Rectangle(timeline, 0, 0, backbufferWidth, 49);
-    Rectangle(curve, 0, 0, 127, 127);
+    Rectangle(timeline, 0, 0, backbufferWidth, kRulerHeight - 1);
+    Rectangle(curve, 0, 0, kCurvePanelSize - 1, kCurvePanelSize - 1);
     SelectObject(timeline, oldPen);
     SelectObject(curve, oldPen);
     DeleteObject(whitePen);
@@ -180,8 +151,8 @@ void ClearTimelineAndCurveDCs(MMDApp* app) {
 
     HPEN blackPen = CreatePen(PS_SOLID, 1, 0);
     SelectObject(timeline, blackPen);
-    MoveToEx(timeline, 0, 25, nullptr);
-    LineTo(timeline, backbufferWidth, 25);
+    MoveToEx(timeline, 0, kRulerHeight / 2, nullptr);
+    LineTo(timeline, backbufferWidth, kRulerHeight / 2);
     SelectObject(timeline, oldPen);
     DeleteObject(blackPen);
 }
@@ -218,148 +189,115 @@ static bool CreateOverlayResources(MMDApp& app, HWND hwnd) {
     return true;
 }
 
-bool CreateUIControls(MMDApp* app, HWND hwnd) {
-    auto& s = *app;
-
-    // D3D bootstrap first (original call site 0x00466D5B, top of UI init).
-    if (!InitD3D(app, hwnd, app->EnglishUI() != 0, static_cast<HMODULE>(app->HInstance())))
-        return false;
-
-    // Physics scene construction (original call site 0x00466D78, directly
-    // after the D3D bootstrap): gizmo buffers + the Bullet world and its
-    // static ground body inside the 0x048 wrapper.
-    if (!SceneConstruct(app->Physics(), app->Renderer()))
-        return false;
-
-    // Phase 1 of the original: enable drag-and-drop of model/scene files.
-    DragAcceptFiles(hwnd, TRUE);
-
-    // ---- 0x466D8A..0x466E69: off-screen GDI surfaces ------------------------
-    // Four DCs track the D3D back-buffer size (wrapper at this+0xA06C4,
-    // dims +0x1D4E4/+0x1D4E8): the horizontal frame ruler strip (bbW x 50,
-    // this+0x2E0), the main panel double buffer (bbW x bbH, this+0x2D4, with
-    // a spare bitmap at this+0x2D8), the 128x128 interpolation-curve cache
-    // (this+0x2E8) and a temporary scratch DC the pre-draw fills below use
-    // to paint the spare bitmap.  WM_PAINT blits these DCs
-    // (wm_paint.cpp:396) - without them the timeline area stays black.
+static void InitializePanelSurfaces(MMDApp& app, HWND hwnd) {
     HDC hdc = GetDC(hwnd);
-    D3DRenderer* wrap = app->Renderer();
-    const int bbW = wrap->screenWidth;
-    const int bbH = wrap->screenHeight;
+    const auto& renderer = *app.Renderer();
+    const int width = renderer.screenWidth;
+    const int height = renderer.screenHeight;
 
-    s.TimelineDC() = CreateCompatibleDC(hdc);               // 0x466D97
-    HBITMAP ruler = CreateCompatibleBitmap(hdc, bbW, 0x32); // 0x466DB3
-    s.TimelineBitmap() = ruler;
-    SelectObject(s.TimelineDC(), ruler);
+    app.TimelineDC() = CreateCompatibleDC(hdc);
+    HBITMAP ruler = CreateCompatibleBitmap(hdc, width, kRulerHeight);
+    app.TimelineBitmap() = ruler;
+    SelectObject(app.TimelineDC(), ruler);
 
-    s.PanelDC() = CreateCompatibleDC(hdc);                 // 0x466DD0
-    HBITMAP panel = CreateCompatibleBitmap(hdc, bbW, bbH); // 0x466DF1
-    s.PanelBitmap() = panel;
-    HBITMAP spare = CreateCompatibleBitmap(hdc, bbW, bbH); // 0x466E12
-    s.PanelSpareBitmap() = spare;
-    SelectObject(s.PanelDC(), panel);
+    app.PanelDC() = CreateCompatibleDC(hdc);
+    HBITMAP panel = CreateCompatibleBitmap(hdc, width, height);
+    app.PanelBitmap() = panel;
+    HBITMAP spare = CreateCompatibleBitmap(hdc, width, height);
+    app.PanelSpareBitmap() = spare;
+    SelectObject(app.PanelDC(), panel);
 
-    s.CurveDC() = CreateCompatibleDC(hdc);
+    app.CurveDC() = CreateCompatibleDC(hdc);
     HBITMAP curve = CreateCompatibleBitmap(hdc, kCurvePanelSize, kCurvePanelSize);
-    s.CurveBitmap() = curve;
-    SelectObject(s.CurveDC(), curve);
+    app.CurveBitmap() = curve;
+    SelectObject(app.CurveDC(), curve);
 
-    HDC scratch = CreateCompatibleDC(hdc); // 0x466E5D
+    HDC scratch = CreateCompatibleDC(hdc);
     SelectObject(scratch, spare);
 
-    // ---- 0x466E7A..0x467023: pre-draw fills on the spare bitmap -------------
-    // Pen+brush of the same COLORREF, Rectangle, restore, delete - three
-    // passes with the color.txt palette fields.
-    auto fill = [&](COLORREF color, void (*rects)(HDC, int, int)) {
-        HPEN pen = CreatePen(PS_SOLID, 1, color);        // 0x466E7A
-        HBRUSH brush = CreateSolidBrush(color);          // 0x466E8B
-        HGDIOBJ oldPen = SelectObject(scratch, pen);     // 0x466E97
-        HGDIOBJ oldBrush = SelectObject(scratch, brush); // 0x466EA3
-        rects(scratch, bbW, bbH);
-        SelectObject(scratch, oldBrush); // 0x466ECE
-        SelectObject(scratch, oldPen);   // 0x466ED6
-        DeleteObject(pen);               // 0x466EE1
-        DeleteObject(brush);             // 0x466EEC
+    constexpr int labelEdge = 90;
+    constexpr int bandHeight = kTimelineTrackRowHeight + 1;
+    auto fill = [&](COLORREF color, auto draw) {
+        HPEN pen = CreatePen(PS_SOLID, 1, color);
+        HBRUSH brush = CreateSolidBrush(color);
+        HGDIOBJ oldPen = SelectObject(scratch, pen);
+        HGDIOBJ oldBrush = SelectObject(scratch, brush);
+        draw(scratch, width, height);
+        SelectObject(scratch, oldBrush);
+        SelectObject(scratch, oldPen);
+        DeleteObject(pen);
+        DeleteObject(brush);
     };
-    fill(s.ThemeColor(UiThemeColor::TimelineBase), // base fill
+    fill(app.ThemeColor(UiThemeColor::TimelineBase),
          [](HDC dc, int w, int h) { Rectangle(dc, 0, 0, w, h); });
-    fill(s.ThemeColor(UiThemeColor::HeaderBand), // header bands
+    fill(app.ThemeColor(UiThemeColor::HeaderBand),
          [](HDC dc, int w, int h) {
-             Rectangle(dc, 1, 0xF, 0x5A, h); // 0x466F3C
-             Rectangle(dc, 0x5A, 1, w, 0xF); // 0x466F56
+             Rectangle(dc, 1, bandHeight, labelEdge, h);
+             Rectangle(dc, labelEdge, 1, w, bandHeight);
          });
-    fill(s.ThemeColor(UiThemeColor::RowBand), // row bands
+    fill(app.ThemeColor(UiThemeColor::RowBand),
          [](HDC dc, int w, int h) {
-             for (int i = 0xF; i + 0xF < h; i += 0x1C) // 0x466FE4
-                 Rectangle(dc, 1, i, 0x5A, i + 0xF);
+             for (int y = bandHeight; y + bandHeight < h; y += 2 * kTimelineTrackRowHeight)
+                 Rectangle(dc, 1, y, labelEdge, y + bandHeight);
          });
 
-    // ---- 0x467023..0x46725F: remaining palette fills and grid lines -------
-    fill(ColorLerp(s.ThemeColor(UiThemeColor::ControlLight),
-                   s.ThemeColor(UiThemeColor::ControlDark), 0.08281938f),
-         [](HDC dc, int, int) { Rectangle(dc, 0, 0, 0x59, 0xF); });
-    fill(s.ThemeColor(UiThemeColor::TimelineRows), [](HDC dc, int w, int h) {
-        for (int y = 0xF; y < h; y += 0x1C)
-            Rectangle(dc, 0x5B, y, w, y + 0xF);
+    fill(ColorLerp(app.ThemeColor(UiThemeColor::ControlLight),
+                   app.ThemeColor(UiThemeColor::ControlDark), 0.08281938f),
+         [](HDC dc, int, int) { Rectangle(dc, 0, 0, labelEdge - 1, bandHeight); });
+    fill(app.ThemeColor(UiThemeColor::TimelineRows), [](HDC dc, int w, int h) {
+        for (int y = bandHeight; y < h; y += 2 * kTimelineTrackRowHeight)
+            Rectangle(dc, labelEdge + 1, y, w, y + bandHeight);
     });
 
     auto drawRows = [&](COLORREF color, int x0, int x1) {
         HPEN rowPen = CreatePen(PS_SOLID, 1, color);
         HGDIOBJ previous = SelectObject(scratch, rowPen);
-        for (int y = 0xF; y < bbH; y += 0xE) {
+        for (int y = bandHeight; y < height; y += kTimelineTrackRowHeight) {
             MoveToEx(scratch, x0, y, nullptr);
             LineTo(scratch, x1, y);
         }
         SelectObject(scratch, previous);
         DeleteObject(rowPen);
     };
-    drawRows(s.ThemeColor(UiThemeColor::LabelGrid), 1, 0x5A);
-    drawRows(s.ThemeColor(UiThemeColor::TimelineGrid), 0x5B, bbW);
+    drawRows(app.ThemeColor(UiThemeColor::LabelGrid), 1, labelEdge);
+    drawRows(app.ThemeColor(UiThemeColor::TimelineGrid), labelEdge + 1, width);
 
-    // The original releases the window DC and destroys the temporary DC,
-    // then copies the completed spare bitmap into the persistent panel DC.
-    ReleaseDC(hwnd, hdc);                     // 0x46726B
-    DeleteDC(scratch);                        // 0x467272
-    HDC copyDc = CreateCompatibleDC(nullptr); // 0x46727A
+    ReleaseDC(hwnd, hdc);
+    DeleteDC(scratch);
+    HDC copyDc = CreateCompatibleDC(nullptr);
     SelectObject(copyDc, spare);
-    BitBlt(s.PanelDC(), 0, 0, bbW, bbH, copyDc, 0, 0, SRCCOPY); // 0x4672B5
+    BitBlt(app.PanelDC(), 0, 0, width, height, copyDc, 0, 0, SRCCOPY);
     DeleteDC(copyDc);
 
-    // 0x4672C2..0x4672E4: initialize the ruler/curve caches, then bind the
-    // ruler HDC to the wave/timeline object while DirectSound is initialized.
-    ClearTimelineAndCurveDCs(app); // 0x40AE00
+    ClearTimelineAndCurveDCs(&app);
+}
+
+bool CreateUIControls(MMDApp* app, HWND hwnd) {
+    auto& s = *app;
+    if (!InitD3D(app, hwnd, app->EnglishUI() != 0, static_cast<HMODULE>(app->HInstance())))
+        return false;
+    if (!SceneConstruct(app->Physics(), app->Renderer()))
+        return false;
+
+    DragAcceptFiles(hwnd, TRUE);
+    InitializePanelSurfaces(s, hwnd);
     s.DirectSoundAvailable() = static_cast<std::uint8_t>(
         InitTimelineAudio(app, hwnd, s.TimelineDC(), app->EnglishUI() != 0));
 
-    SetCurrentDirectoryW(app->ExeDir()); // 0x4672F1
+    SetCurrentDirectoryW(app->ExeDir());
     s.state.bmpRes101 =
-        LoadBitmapA(static_cast<HMODULE>(s.HInstance()), MAKEINTRESOURCEA(0x65)); // 0x467303
+        LoadBitmapA(static_cast<HMODULE>(s.HInstance()), MAKEINTRESOURCEA(101));
     s.state.bmpRes119 =
-        LoadBitmapA(static_cast<HMODULE>(s.HInstance()), MAKEINTRESOURCEA(0x77)); // 0x467311
+        LoadBitmapA(static_cast<HMODULE>(s.HInstance()), MAKEINTRESOURCEA(119));
 
-    // 0x467320: DirectShowInit (sub_408EF0, this = the 0x6C AVI-codec
-    // subsystem object at app+0xA06C0 which only supplies the failure
-    // MessageBox parent).  Failure terminates CreateUIControls.
     if (CoInitialize(nullptr) < 0) {
         MessageBoxA(hwnd, "Failed CoInitialize!", "DirectShowInit", 0);
         return false;
     }
 
-    // 0x46732D..0x467336: the recording step-flag byte.  operator new(1)
-    // with NO initialization in the original; the wait loops at 0x46E8F5 /
-    // 0x46F08C and FinishAviRecord:0x464A28 all dereference app+0x9EDD4
-    // unconditionally, so this allocation is what keeps those paths alive.
-    // The fresh-heap byte reads as 0 in practice; we zero it explicitly so
-    // the port stays deterministic.
     s.ComInitialized() = true;
     s.RecordingCompletionFlag() = new unsigned char(0);
 
-    // 0x46733C..0x467375: material used for projected accessory shadows.
-    // The original memsets the whole D3DMATERIAL9 at 0xA0CE0 and then
-    // seeds a half-transparent diffuse term, white ambient term, and a
-    // specular alpha; only those promoted fields are ever read back
-    // (ProjectedShadowMaterial() rebuilds the struct from them), so the
-    // setters alone are observably identical to the memset + setters.
     s.SetProjectedShadowAmbient(1.0f);
     s.ProjectedShadowDiffuseAlpha() = 0.5f;
     s.ProjectedShadowSpecularAlpha() = 1.0f;
@@ -393,30 +331,16 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
 
     InitializeDefaultTracks(s);
     const float* direction = s.LightDirection();
-    D3DRenderer* w = app->Renderer();
-    const int sidebar = app->SidebarWidth();                    // 657096
-    HINSTANCE hInst = static_cast<HINSTANCE>(app->HInstance()); // this+0
+    const auto& renderer = *app->Renderer();
+    const int sidebar = app->SidebarWidth();
+    HINSTANCE hInst = static_cast<HINSTANCE>(app->HInstance());
 
-    // The font object is created before the first UI child in the original.
-    // Every child then receives its font/range/subclass messages immediately
-    // at its own creation site.
     AVIFileInit();
     s.AviInitialized() = true;
     CreateUiFont(app, hwnd);
 
     for (const ui::ControlSpec& c : ui::kControls) {
-        // Original mixes CreateWindowExW/A per control; the table carries the
-        // exact wire bytes for both variants (wide flag from the original
-        // call site), so ANSI captions reach the A entry points verbatim.
-        HWND control = c.wide
-                           ? CreateWindowExW(c.ex, c.wcls, c.wtext, c.style, EvalPos(c.x, sidebar),
-                                             EvalPos(c.y, sidebar), c.w, c.h, hwnd,
-                                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(c.id)),
-                                             hInst, nullptr)
-                           : CreateWindowExA(c.ex, c.acls, c.atext, c.style, EvalPos(c.x, sidebar),
-                                             EvalPos(c.y, sidebar), c.w, c.h, hwnd,
-                                             reinterpret_cast<HMENU>(static_cast<INT_PTR>(c.id)),
-                                             hInst, nullptr);
+        HWND control = c.Create(hwnd, hInst, sidebar);
         if (control == nullptr)
             return false;
         ApplyUiFontToControl(app, control, c.id);
@@ -433,20 +357,14 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     SendDlgItemMessageA(hwnd, panel::kMainComboModel, CB_SETCURSEL, 0, 0);
     SendDlgItemMessageA(hwnd, panel::kMainComboNormal, CB_SETCURSEL, 0, 0);
 
-    // 0x46A8ED..0x46A8F7: the current-frame edit is initialized only
-    // after its numeric-edit subclass has been installed.  Leaving the
-    // CreateWindow caption empty made the top overlay differ by one glyph.
+    // Set the frame only after the numeric edit subclass is installed.
     SetWindowTextA(GetDlgItem(hwnd, panel::kGotoFrameEdit), "0");
 
-    // UI-init tail (original 0x004675FB / 0x00467602, adjacent calls):
-    // toon gradient textures, then the in-scene HUD font atlas.  Both are
-    // device-guarded no-ops if the device could not be created.
     InitToonTextures(app);
     InitSceneFontTexture(app);
     if (!InitAxisMesh(app))
         return false;
 
-    // ---- 0x46A99F..0x46AC5E: edit/trackbar mirrors of the work records ---
     char text[0x100];
     auto setEdit = [&](int id, const char* t) {
         SendMessageA(GetDlgItem(hwnd, id), EM_REPLACESEL, 0, reinterpret_cast<LPARAM>(t));
@@ -482,7 +400,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     setTrack(panel::kLightDirSliderY, static_cast<int>(static_cast<double>(direction[1]) * 100.0));
     setTrack(panel::kLightDirSliderZ, static_cast<int>(static_cast<double>(direction[2]) * 100.0));
 
-    // ---- 0x46AC60..0x46AF22: initial command availability/state ----------
     // MF_GRAYED is passed by command ID in the original.  These commands
     // become available later when a model, accessory, motion or media file
     // establishes the corresponding editing context.
@@ -492,12 +409,12 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
                     MDS_CMD_TOGGLE_MOTION_CAPTURE})
         EnableMenuItem(menu, id, MF_GRAYED);
 
-    if (w->multisampleAvailable == 0)
+    if (renderer.multisampleAvailable == 0)
         EnableMenuItem(menu, MDS_CMD_TOGGLE_ANTIALIASING, MF_BYCOMMAND | MF_GRAYED);
     else
         CheckMenuItem(menu, MDS_CMD_TOGGLE_ANTIALIASING, MF_BYCOMMAND | MF_CHECKED);
 
-    if (w->standardEffectAvailable == 0) {
+    if (renderer.standardEffectAvailable == 0) {
         EnableMenuItem(menu, MDS_CMD_TOGGLE_SELF_SHADOW, MF_BYCOMMAND | MF_GRAYED);
         s.SelfShadowMode() = 0;
         s.state.selfShadowEnabled = 0;
@@ -523,7 +440,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     SendMessageA(GetDlgItem(hwnd, panel::kCoordAxisCheckbox), BM_SETCHECK, BST_CHECKED, 0);
     SendMessageA(GetDlgItem(hwnd, panel::kPhysicsCheckbox), BM_SETCHECK, BST_CHECKED, 0);
 
-    // ---- 0x46AF24..0x46AFCE: submenu state and dynamic full-screen label --
     MENUITEMINFOA mii{};
     mii.cbSize = sizeof(mii);
     mii.fMask = MIIM_STATE;
@@ -534,7 +450,7 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     static const char kJpFullScreen[] = "\x83\x74\x83\x8B\x83\x58\x83\x4E\x83\x8A\x81\x5B"
                                         "\x83\x93\x95\x5C\x8E\xA6(Alt+Enter)";
     static const char kJpNvidia3D[] = "NVIDIA 3D Vision\x95\x5C\x8E\xA6(Alt+Enter)";
-    const bool stereoCapable = w->stereoEnabled != 0;
+    const bool stereoCapable = renderer.stereoEnabled != 0;
     const char* fullScreenText;
     if (app->EnglishUI() != 0)
         fullScreenText = stereoCapable ? "NDIVIA 3D Vision(Alt+Enter)" : "full screen(Alt+Enter)";
@@ -546,7 +462,6 @@ bool CreateUIControls(MMDApp* app, HWND hwnd) {
     mii.dwTypeData = const_cast<char*>(fullScreenText);
     SetMenuItemInfoA(GetSubMenu(menu, 2), 0x1D, TRUE, &mii);
 
-    // ---- 0x46AFD4..0x46B06E: self-shadow mode/range mirrors ---------------
     SendMessageA(GetDlgItem(hwnd, panel::kEditMode1Checkbox), BM_SETCHECK, BST_CHECKED, 0);
     SetSelfShadowDistanceControls(hwnd, s.ShadowDistance());
     return true;

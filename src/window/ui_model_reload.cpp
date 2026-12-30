@@ -152,9 +152,9 @@ void PostModelReload2(MMDApp* app) {
             SetWindowTextA(MainControl(app, panel::kViewBottomButton), "btm");
             SetWindowTextA(GetDlgItem(viewportWindow, panel::kModelEditToggle), "To model");
         } else {
-            SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"\x4e0b\x9762");
+            SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"下面");
             SetWindowTextW(GetDlgItem(viewportWindow, panel::kModelEditToggle),
-                           L"\x30e2\x30c7\x30eb\x7de8");
+                           L"モデル編");
         }
         ShowWindow(GetDlgItem(viewportWindow, panel::kCameraDistanceButton), SW_SHOW);
         ShowWindow(GetDlgItem(viewportWindow, panel::kReadoutDistEdit), SW_SHOW);
@@ -170,9 +170,9 @@ void PostModelReload2(MMDApp* app) {
         SetWindowTextA(MainControl(app, panel::kViewBottomButton), "camer");
         SetWindowTextA(GetDlgItem(viewportWindow, panel::kModelEditToggle), "To camera");
     } else {
-        SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"\x30ab\x30e1\x30e9");
+        SetWindowTextW(MainControl(app, panel::kViewBottomButton), L"カメラ");
         SetWindowTextW(GetDlgItem(viewportWindow, panel::kModelEditToggle),
-                       L"\x30ab\x30e1\x30e9\x7de8");
+                       L"カメラ編");
     }
     ShowWindow(GetDlgItem(viewportWindow, panel::kCameraDistanceButton), SW_HIDE);
     ShowWindow(GetDlgItem(viewportWindow, panel::kReadoutDistEdit), SW_HIDE);
@@ -236,9 +236,9 @@ void RebuildCameraModePanel(MMDApp* app) { // 0x44D780
         SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("view angle"));
         SendMessageA(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("all"));
     } else {
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x8ddd\x96e2"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x8996\x91ce\x89d2"));
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x3059\x3079\x3066"));
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"距離"));
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"視野角"));
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"すべて"));
     }
 
     app->ViewOffsetX() = 0.0f;
@@ -270,10 +270,10 @@ void ApplyModelComboSelection(MMDApp* app) { // 0x44D940
                 }
             } else {
                 static constexpr const wchar_t* kNames[] = {
-                    L"\x30ab\x30e1\x30e9",
-                    L"\x7167\x660e",
-                    L"\x30bb\x30eb\x30d5\x5f71",
-                    L"\x91cd\x529b",
+                    L"カメラ",
+                    L"照明",
+                    L"セルフ影",
+                    L"重力",
                 };
                 for (const wchar_t* name : kNames) {
                     SendMessageW(frameCombo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name));

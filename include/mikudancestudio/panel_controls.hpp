@@ -1,30 +1,6 @@
-// ===========================================================================
-// MikuDanceStudio - main-window panel & dialog control IDs
-// ===========================================================================
-// Single home for the control IDs that used to appear as scattered decimal /
-// hexadecimal literals (the old code even ran both tracks in parallel:
-// GetDlgItem(hwnd, 686) next to GetDlgItem(hDlg, 0x2AE)).
-//
-// Values are pinned to the original binary:
-//   * main-window panel controls 400..567 - creation table
-//     src/window/ui_controls.inc (decompiled 0x00466D20), JP captions in the
-//     table, EN captions in src/window/localize_ui.cpp kEnTexts;
-//     all 168 main-window controls are named here;
-//   * dialog controls 600..817 - res/templates/dialog/dialogs.rc
-//     (JP/EN template twins share control IDs);
-//   * per-ID behavior cross-checked against the WM_COMMAND dispatchers
-//     (command_frame_edit / command_panel_toggles / command_frame_register (.cpp)) and the loader/UI refresh code.
-//
-// IDs are dialog-local in places: the same number can mean different
-// controls in different dialogs (e.g. 628 is the codec combo in the AVI
-// dialog but a list box in the ordering dialogs; 637..639 are position
-// edits in the numeric-input dialogs and direction sliders in the gravity
-// dialog).  Where that happens both names are defined with the same value
-// and each call site uses the name that matches its dialog.
-//
-// NOTE: src/window/physics_model_dialog.cpp keeps its own file-local
-// constants (kSizeXEdit & friends); they were deliberately NOT migrated.
-// ===========================================================================
+// The main window creates controls 400..567 in the order listed in src/window/ui_controls.hpp.
+// Japanese captions live with the controls and English captions in localize_ui.cpp.
+// Dialog IDs are scoped to each dialog and can have different meanings elsewhere.
 #pragma once
 
 namespace mikudancestudio {

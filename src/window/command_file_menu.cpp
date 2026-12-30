@@ -167,10 +167,10 @@ static const char kMsgEndLessJp[] = "\x98\x5E\x89\xE6"         // end
 // 0x52B784: "Camera" / 0x52D390: "Lighting" / 0x52D398: "Self-shadow" /
 // 0x52D3A4: "Gravity" - accessory-type combo entries of the modal dialog
 // (0x44CA40), sent as wide strings (SendMessageW).
-static const wchar_t kAccTypeCameraJp[] = L"\x30AB\x30E1\x30E9";           // カメラ
-static const wchar_t kAccTypeLightJp[] = L"\x7167\x660E";                  // lighting
-static const wchar_t kAccTypeSelfShadowJp[] = L"\x30BB\x30EB\x30D5\x5F71"; // self-shadow
-static const wchar_t kAccTypeGravityJp[] = L"\x91CD\x529B";                // gravity
+static const wchar_t kAccTypeCameraJp[] = L"カメラ";           // カメラ
+static const wchar_t kAccTypeLightJp[] = L"照明";                  // lighting
+static const wchar_t kAccTypeSelfShadowJp[] = L"セルフ影"; // self-shadow
+static const wchar_t kAccTypeGravityJp[] = L"重力";                // gravity
 
 // 0x529679: the original's "Locale" label - a zero-initialised string blob,
 // so the canvas "too big" MessageBox caption is EMPTY (the original pushes

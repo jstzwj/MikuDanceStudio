@@ -206,31 +206,25 @@ inline bool ReadPmmAccessoryKey(int fd, mdl::AccessoryKey& key) {
     return input.complete;
 }
 
-// AVIFIL32 imports used by both loader teardowns.
-inline const wchar_t kWNashi[] = L"\x306A\x3057";  // 0x52D360
-inline const wchar_t kWGround[] = L"\x5730\x9762"; // 0x52D368
-inline const wchar_t kWCamLight[] = L"\xFF76\xFF92\xFF97\xFF65\x7167\x660E\xFF65"
-                                    L"\xFF71\xFF78\xFF7E\xFF7B\xFF98"; // 0x52D370
-inline const wchar_t kWLight[] = L"\x7167\x660E";                      // 0x52D390
-inline const wchar_t kWSelfSh[] = L"\x30BB\x30EB\x30D5\x5F71";         // 0x52D398
-inline const wchar_t kWGravity[] = L"\x91CD\x529B";                    // 0x52D3A4
-inline const wchar_t kWAll[] = L"\x3059\x3079\x3066";                  // 0x52D3AC
-inline const wchar_t kWViewAng[] = L"\x8996\x91CE\x89D2";              // 0x52D3B4
-inline const wchar_t kWDist[] = L"\x8DDD\x3000\x96E2";                 // 0x52D3BC
-inline const wchar_t kWZMove[] = L"\xFF5A\x79FB\x52D5";                // 0x52D3C4
-inline const wchar_t kWYMove[] = L"\xFF59\x79FB\x52D5";                // 0x52D3CC
-inline const wchar_t kWXMove[] = L"\xFF58\x79FB\x52D5";                // 0x52D3D4
-inline const wchar_t kWRot[] = L"\x56DE\x3000\x8EE2";                  // 0x52D470
-inline const wchar_t kWCamera[] = L"\x30AB\x30E1\x30E9";               // 0x52B784
-inline const char kNon[] = "non"; // 0x52D38C
-
+// Japanese captions shared by both PMM loaders.
+inline const wchar_t kWNashi[] = L"なし";
+inline const wchar_t kWGround[] = L"地面";
+inline const wchar_t kWCamLight[] = L"ｶﾒﾗ･照明･ｱｸｾｻﾘ";
+inline const wchar_t kWLight[] = L"照明";
+inline const wchar_t kWSelfSh[] = L"セルフ影";
+inline const wchar_t kWGravity[] = L"重力";
+inline const wchar_t kWAll[] = L"すべて";
+inline const wchar_t kWViewAng[] = L"視野角";
+inline const wchar_t kWDist[] = L"距　離";
+inline const wchar_t kWZMove[] = L"ｚ移動";
+inline const wchar_t kWYMove[] = L"ｙ移動";
+inline const wchar_t kWXMove[] = L"ｘ移動";
+inline const wchar_t kWRot[] = L"回　転";
+inline const wchar_t kWCamera[] = L"カメラ";
+inline const char kNon[] = "non";
 // ---- SJIS box texts shared verbatim by both loader bodies ----------------
 inline const char kJpCannotOpenModel[] =
     "\x83\x82\x83\x66\x83\x8B\x83\x74\x83\x40\x83\x43\x83\x8B\x93\xC7"
-    "\x82\xDD\x8D\x9E\x82\xDD\x8E\xB8\x94\x73";                                          // 0x52DB64
-inline const char kJpOpenCaption[] = "\x83\x74\x83\x40\x83\x43\x83\x8B\x93\xC7\x8D\x9E"; // 0x52DB80
-
-// Main-window title format set after every successful load/save (v1 load
-// tail 0x45E2A4 / v2 load tail 0x4582C2 / save tail 0x41E747).
-
+    "\x82\xDD\x8D\x9E\x82\xDD\x8E\xB8\x94\x73";
+inline const char kJpOpenCaption[] = "\x83\x74\x83\x40\x83\x43\x83\x8B\x93\xC7\x8D\x9E";
 } // namespace mikudancestudio::pmm_io

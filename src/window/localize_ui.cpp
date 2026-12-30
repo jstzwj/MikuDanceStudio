@@ -10,7 +10,7 @@
 #include "mikudancestudio/model.hpp"
 #include "../model/model_order.hpp"
 #include "mikudancestudio/ported_funcs.hpp"
-#include "ui_controls.inc"
+#include "ui_controls.hpp"
 
 namespace mikudancestudio {
 namespace {
@@ -18,7 +18,7 @@ namespace {
 struct TextEntry {
     int id;
     const char* en;
-    const wchar_t* jp = nullptr;
+    const wchar_t* jp = ui::ButtonText(id);
 };
 
 // English texts in original call order (0x441AD0 EN branch).
@@ -105,21 +105,12 @@ HWND Dlg(MMDApp* app, int id) {
     return GetDlgItem(static_cast<HWND>(app->Hwnd()), id);
 }
 
-const wchar_t* JpControlText(int id) {
-    static wchar_t buf[64];
-    for (const ui::ControlSpec& c : ui::kControls) {
-        if (c.id != id)
-            continue;
-        if (c.wtext != nullptr)
-            return c.wtext;
-        int i = 0;
-        for (; i < 63 && c.atext != nullptr && c.atext[i] != '\0'; ++i)
-            buf[i] = static_cast<unsigned char>(c.atext[i]);
-        buf[i] = L'\0';
-        return buf;
-    }
-    return L"";
-}
+static_assert([] {
+    for (const auto& entry : kEnTexts)
+        if (!entry.jp)
+            return false;
+    return true;
+}(), "Each translated control needs a Japanese caption");
 
 } // namespace
 
@@ -146,28 +137,28 @@ void LocalizeUI(MMDApp* app) {
         SendMessageA(interpolationChannelCombo, CB_ADDSTRING, 0, (LPARAM) "all");
     } else {
         for (const TextEntry& t : kEnTexts)
-            SetWindowTextW(Dlg(app, t.id), t.jp ? t.jp : JpControlText(t.id));
+            SetWindowTextW(Dlg(app, t.id), t.jp);
         SetWindowTextW(Dlg(app, panel::kModelEditToggle), cameraMode ? L"モデル編" : L"カメラ編");
         // JP combo strings verified byte-exact against the push sequence
         // 0x442909..0x442991 of the original: X translation(0x52D3D4) Y translation(0x52D3CC)
         // Z translation(0x52D3C4) rotation(0x52D470, full-width space) [distance(0x52D3BC)
         // view angle(0x52D3B4) in camera mode] all(0x52D3AC).
         SendMessageW(interpolationChannelCombo, CB_ADDSTRING, 0,
-                     (LPARAM)L"\xff38\x79fb\x52d5"); // 0x52D3D4
+                     (LPARAM)L"Ｘ移動"); // 0x52D3D4
         SendMessageW(interpolationChannelCombo, CB_ADDSTRING, 0,
-                     (LPARAM)L"\xff39\x79fb\x52d5"); // 0x52D3CC
+                     (LPARAM)L"Ｙ移動"); // 0x52D3CC
         SendMessageW(interpolationChannelCombo, CB_ADDSTRING, 0,
-                     (LPARAM)L"\xff3a\x79fb\x52d5"); // 0x52D3C4
+                     (LPARAM)L"Ｚ移動"); // 0x52D3C4
         SendMessageW(interpolationChannelCombo, CB_ADDSTRING, 0,
-                     (LPARAM)L"\x56de\x3000\x8ee2"); // 0x52D470
+                     (LPARAM)L"回　転"); // 0x52D470
         if (cameraMode) {
             SendMessageW(interpolationChannelCombo, CB_ADDSTRING, 0,
-                         (LPARAM)L"\x8ddd\x3000\x96e2"); // 0x52D3BC
+                         (LPARAM)L"距　離"); // 0x52D3BC
             SendMessageW(interpolationChannelCombo, CB_ADDSTRING, 0,
-                         (LPARAM)L"\x8996\x91ce\x89d2"); // 0x52D3B4
+                         (LPARAM)L"視野角"); // 0x52D3B4
         }
         SendMessageW(interpolationChannelCombo, CB_ADDSTRING, 0,
-                     (LPARAM)L"\x3059\x3079\x3066"); // 0x52D3AC
+                     (LPARAM)L"すべて"); // 0x52D3AC
     }
     SendMessageA(interpolationChannelCombo, CB_SETCURSEL, 3, 0);
 
@@ -202,13 +193,13 @@ void LocalizeUI(MMDApp* app) {
             // JP strings verified byte-exact: gravity(0x52D3A4) self-shadow(0x52D398)
             // lighting(0x52D390) camera(0x52B784).
             SendMessageW(combo434, CB_INSERTSTRING, 0,
-                         (LPARAM)L"\x91cd\x529b"); // 0x52D3A4
+                         (LPARAM)L"重力"); // 0x52D3A4
             SendMessageW(combo434, CB_INSERTSTRING, 0,
-                         (LPARAM)L"\x30bb\x30eb\x30d5\x5f71"); // 0x52D398
+                         (LPARAM)L"セルフ影"); // 0x52D398
             SendMessageW(combo434, CB_INSERTSTRING, 0,
-                         (LPARAM)L"\x7167\x660e"); // 0x52D390
+                         (LPARAM)L"照明"); // 0x52D390
             SendMessageW(combo434, CB_INSERTSTRING, 0,
-                         (LPARAM)L"\x30ab\x30e1\x30e9"); // 0x52B784
+                         (LPARAM)L"カメラ"); // 0x52B784
         }
         SendMessageA(combo434, CB_SETCURSEL, 0, 0);
     } else {

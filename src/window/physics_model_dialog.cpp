@@ -388,7 +388,7 @@ bool InitPhysicsModelDialog(HWND hDlg) {
                      reinterpret_cast<LPARAM>("none"));
     } else {
         SendMessageW(GetDlgItem(hDlg, kBoneCombo), CB_ADDSTRING, 0,
-                     reinterpret_cast<LPARAM>(L"\x306A\x3057"));
+                     reinterpret_cast<LPARAM>(L"なし"));
     }
     mdl::BoneRecord* bones = model->boneTable;
     for (std::uint32_t b = 0; b < model->boneCount; ++b) {
