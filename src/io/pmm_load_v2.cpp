@@ -183,22 +183,23 @@ bool ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace, mdl::D
             return false;
         mdl::DisplayKey discarded{};
         mdl::DisplayKey& key = keys ? keys[index] : discarded;
-        Rd(fd, &key.frame, 4);
-        Rd(fd, &key.previous, 4);
-        Rd(fd, &key.next, 4);
+        KeyReader input{fd};
+        input.Field(key.frame);
+        input.Field(key.previous);
+        input.Field(key.next);
         std::uint8_t flag = 0;
-        Rd(fd, &flag, 1);
+        input.Field(flag);
         key.visible = flag == 1;
         for (int i = 0; i < workspace.ikCount; ++i) {
-            Rd(fd, &flag, 1);
+            input.Field(flag);
             const int mapped = keys ? workspace.ikIndexMap[i].mappedIndex : -1;
             if (mapped >= 0)
                 mdl::IkStates(key)[mapped] = flag == 1;
         }
         for (int i = 0; i < workspace.selectorCount; ++i) {
             mdl::BoneReference parent{};
-            Rd(fd, &parent.modelIndex, 4);
-            Rd(fd, &parent.boneIndex, 4);
+            input.Field(parent.modelIndex);
+            input.Field(parent.boneIndex);
             const int mapped = keys ? workspace.selectorIndexMap[i].mappedIndex : -1;
             if (mapped >= 0) {
                 auto* parents = mdl::SelectorStates(key);
@@ -207,9 +208,9 @@ bool ReadModelDisplayKeys(int fd, const PmmModelLoadWorkspace& workspace, mdl::D
                 parents[mapped] = parent;
             }
         }
-        Rd(fd, &flag, 1);
+        input.Field(flag);
         key.allocated = flag == 1;
-        return true;
+        return input.complete;
     });
 }
 
@@ -273,13 +274,11 @@ bool SkipModelState(int fd, PmmModelLoadWorkspace& workspace) {
     mdl::BoneKey bone{};
     mdl::MorphKey morph{};
     if (!ReadTrackSlots(fd, workspace.boneCount, [&](std::size_t) {
-            ReadPmmBoneKey<PmmStream::V2>(fd, bone);
-            return true;
+            return ReadPmmBoneKey<PmmStream::V2>(fd, bone);
         }))
         return false;
     if (!ReadTrackSlots(fd, workspace.morphCount, [&](std::size_t) {
-            ReadPmmMorphKey(fd, morph);
-            return true;
+            return ReadPmmMorphKey(fd, morph);
         }))
         return false;
     if (!ReadModelDisplayKeys(fd, workspace, nullptr))
@@ -336,7 +335,7 @@ void ResetRemovedKey(mdl::MorphKey& key) {
 template <class Key>
 bool ReadMappedTrack(int fd, Key* keys, std::size_t capacity, std::uint32_t currentCount,
                      NameMapping* names, std::uint32_t savedCount, bool identical,
-                     void (*readKey)(int, Key&)) {
+                     bool (*readKey)(int, Key&)) {
     if (identical)
         return ReadKeyTrack(fd, keys, savedCount, capacity, readKey);
     if (currentCount > capacity || (!keys && currentCount))
@@ -349,7 +348,8 @@ bool ReadMappedTrack(int fd, Key* keys, std::size_t capacity, std::uint32_t curr
             auto& name = names[slot];
             Key discarded{};
             auto& root = name.mappedIndex < 0 ? discarded : keys[name.mappedIndex];
-            readKey(fd, root);
+            if (!readKey(fd, root))
+                return false;
             if (root.next)
                 root.next = static_cast<std::uint32_t>(root.next + shift);
             name.firstKey = root.next;
@@ -359,7 +359,8 @@ bool ReadMappedTrack(int fd, Key* keys, std::size_t capacity, std::uint32_t curr
         if (!keys || index < 0 || static_cast<std::size_t>(index) >= capacity)
             return false;
         auto& key = keys[index];
-        readKey(fd, key);
+        if (!readKey(fd, key))
+            return false;
         if (key.previous >= savedCount)
             key.previous = static_cast<std::uint32_t>(key.previous + shift);
         if (key.next)

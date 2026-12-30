@@ -215,18 +215,20 @@ static bool ReadLegacyModel(PmmV1LoadContext& ctx, int fd) {
         return false;
 
     const auto readDisplay = [model](int file, mdl::DisplayKey& key) {
-        Rd(file, &key.frame, 4);
-        Rd(file, &key.previous, 4);
-        Rd(file, &key.next, 4);
+        KeyReader input{file};
+        input.Field(key.frame);
+        input.Field(key.previous);
+        input.Field(key.next);
         unsigned char flag = 0;
-        Rd(file, &flag, 1);
+        input.Field(flag);
         key.visible = flag == 1;
         for (std::uint32_t i = 0; i < model->ikChainCount; ++i) {
-            Rd(file, &flag, 1);
+            input.Field(flag);
             mdl::IkStates(key)[i] = flag == 1;
         }
-        Rd(file, &flag, 1);
+        input.Field(flag);
         key.allocated = flag == 1;
+        return input.complete;
     };
     if (!ReadKeyTrack(fd, model->displayKeys, 1, mdl::kDisplayKeyCapacity, readDisplay))
         return false;

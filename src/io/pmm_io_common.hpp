@@ -91,47 +91,60 @@ bool ReadKeyTrack(int fd, Key* keys, std::size_t roots, std::size_t capacity, Re
     return ReadTrackSlots(fd, roots, [&](std::size_t slot) {
         if (!keys || slot >= capacity)
             return false;
-        readKey(fd, keys[slot]);
-        return true;
+        return readKey(fd, keys[slot]);
     });
 }
 
-// ---- record readers (stream byte order is the original's) -----------------
+// Optional scene extensions may end at EOF. Once a key starts, every field is required.
+struct KeyReader {
+    int fd;
+    bool complete = true;
 
-// v1 body: ReadV1BoneKey (0x459DF4 dense / 0x459F18 sparse helper shape);
-// v2 body: ReadPmmBoneKey (0x452C97 / 0x453087).  Only difference: the v2
-// tail byte.
-template <PmmStream S> inline void ReadPmmBoneKey(int fd, mdl::BoneKey& key) {
-    Rd(fd, &key.frame, 4);
-    Rd(fd, &key.previous, 4);
-    Rd(fd, &key.next, 4);
-    for (int lane = 0; lane < 4; ++lane) {
-        Rd(fd, &key.interpolation[lane], 1);
-        Rd(fd, &key.interpolation[lane + 4], 1);
-        Rd(fd, &key.interpolation[lane + 8], 1);
-        Rd(fd, &key.interpolation[lane + 12], 1);
+    template <class T> void Field(T& value) {
+        if (complete)
+            complete = Rd(fd, &value, sizeof value) == sizeof value;
     }
-    Rd(fd, key.position, sizeof key.position);
-    Rd(fd, key.rotation, sizeof key.rotation);
-    Rd(fd, &key.allocated, 1);
+
+    void Flag(std::uint8_t& value) {
+        std::uint8_t flag = 0;
+        Field(flag);
+        value = flag == 1;
+    }
+};
+
+template <PmmStream S> inline bool ReadPmmBoneKey(int fd, mdl::BoneKey& key) {
+    KeyReader input{fd};
+    input.Field(key.frame);
+    input.Field(key.previous);
+    input.Field(key.next);
+    for (int lane = 0; lane < 4; ++lane) {
+        input.Field(key.interpolation[lane]);
+        input.Field(key.interpolation[lane + 4]);
+        input.Field(key.interpolation[lane + 8]);
+        input.Field(key.interpolation[lane + 12]);
+    }
+    input.Field(key.position);
+    input.Field(key.rotation);
+    input.Field(key.allocated);
     if constexpr (S == PmmStream::V2)
-        Rd(fd, &key.physicsDisabled, 1);
+        input.Field(key.physicsDisabled);
+    return input.complete;
 }
 
-// v1 body: ReadV1MorphKey (0x45A0D7); v2 body: ReadPmmMorphKey (0x453427).
-// Byte-identical dialects.
-inline void ReadPmmMorphKey(int fd, mdl::MorphKey& key) {
-    Rd(fd, &key.frame, 4);
-    Rd(fd, &key.previous, 4);
-    Rd(fd, &key.next, 4);
-    Rd(fd, &key.value, 4);
-    Rd(fd, &key.allocated, 1);
+inline bool ReadPmmMorphKey(int fd, mdl::MorphKey& key) {
+    KeyReader input{fd};
+    input.Field(key.frame);
+    input.Field(key.previous);
+    input.Field(key.next);
+    input.Field(key.value);
+    input.Field(key.allocated);
+    return input.complete;
 }
 
 // PMM stores each track in slot order. The parent fields, curve order and
 // one-byte flags below belong to the file format, independent of the key ABI.
 template <class Stream, class Key>
-void GlobalKeyFields(Stream stream, Key& key, PmmStream version) {
+void GlobalKeyFields(Stream&& stream, Key& key, PmmStream version) {
     using Record = std::remove_const_t<Key>;
     stream.Field(key.frame);
     stream.Field(key.previous);
@@ -165,42 +178,32 @@ void GlobalKeyFields(Stream stream, Key& key, PmmStream version) {
     stream.Flag(key.selected);
 }
 
-struct GlobalKeyReader {
-    int fd;
-    unsigned char flag = 0;
-
-    template <class T> void Field(T& value) { Rd(fd, &value, sizeof value); }
-    void Flag(std::uint8_t& value) {
-        Field(flag);
-        value = flag == 1;
-    }
-};
-
 template <class Key> bool ReadGlobalTrack(int fd, Key* keys, PmmStream version) {
     return ReadKeyTrack(fd, keys, 1, mdl::kTimelineKeyCapacity, [version](int file, Key& key) {
-        GlobalKeyFields(GlobalKeyReader{file}, key, version);
+        KeyReader input{file};
+        GlobalKeyFields(input, key, version);
+        return input.complete;
     });
 }
 
-// Accessory track record, 55 stream bytes (v1 0x45BBF3 / v2 0x455DCA;
-// identical), including the (100 - b/2)/100.0 transparency quirk byte.
-inline void ReadPmmAccessoryKey(int fd, mdl::AccessoryKey& key) {
+// Both PMM versions pack visibility and transparency into one byte.
+inline bool ReadPmmAccessoryKey(int fd, mdl::AccessoryKey& key) {
+    KeyReader input{fd};
     unsigned char b = 0;
-    Rd(fd, &key.frame, 4);
-    Rd(fd, &key.previous, 4);
-    Rd(fd, &key.next, 4);
-    Rd(fd, &b, 1);
+    input.Field(key.frame);
+    input.Field(key.previous);
+    input.Field(key.next);
+    input.Field(b);
     key.visible = b & 1;
     key.opacity = static_cast<float>(100 - (b >> 1)) / 100.0f;
-    Rd(fd, &key.parentModel, 4);
-    Rd(fd, &key.parentBone, 4);
-    Rd(fd, key.position, sizeof key.position);
-    Rd(fd, key.rotation, sizeof key.rotation);
-    Rd(fd, &key.scale, 4);
-    Rd(fd, &b, 1);
-    key.shadowEnabled = (b == 1) ? 1 : 0;
-    Rd(fd, &b, 1);
-    key.selected = (b == 1) ? 1 : 0;
+    input.Field(key.parentModel);
+    input.Field(key.parentBone);
+    input.Field(key.position);
+    input.Field(key.rotation);
+    input.Field(key.scale);
+    input.Flag(key.shadowEnabled);
+    input.Flag(key.selected);
+    return input.complete;
 }
 
 // AVIFIL32 imports used by both loader teardowns.

@@ -527,6 +527,43 @@ void TestPmmModel() {
     Check(_tell(fd) == sparseBoneOffset + 57 && decoded.physicsDisabled == 7 &&
               decoded.allocated == 1 && denseBoneOffset < sparseBoneOffset,
           "PMM v1 reader consumes 57 bytes and leaves the absent physics byte untouched");
+
+    // A sparse slot is followed by a complete key, even at the end of a track.
+    const auto shortTrack = [&](auto* keys, auto readKey, int bytes) {
+        const std::uint32_t record[] = {1, 1};
+        _lseek(fd, 0, SEEK_SET);
+        Check(_write(fd, record, sizeof record) == sizeof record, "write sparse slot");
+        Check(_chsize_s(fd, sizeof record + bytes - 1) == 0, "truncate last key");
+        _lseek(fd, 0, SEEK_SET);
+        Check(!pmm_io::ReadKeyTrack(fd, keys, 0, 2, readKey), "reject truncated sparse key");
+        const unsigned char last = 0;
+        Check(_write(fd, &last, 1) == 1, "complete key");
+        _lseek(fd, 0, SEEK_SET);
+        Check(pmm_io::ReadKeyTrack(fd, keys, 0, 2, readKey), "accept complete sparse key");
+    };
+    mdl::BoneKey bones[2]{};
+    mdl::MorphKey morphs[2]{};
+    mdl::AccessoryKey accessories[2]{};
+    shortTrack(bones, pmm_io::ReadPmmBoneKey<pmm_io::PmmStream::V1>, 57);
+    shortTrack(bones, pmm_io::ReadPmmBoneKey<pmm_io::PmmStream::V2>, 58);
+    shortTrack(morphs, pmm_io::ReadPmmMorphKey, 17);
+    shortTrack(accessories, pmm_io::ReadPmmAccessoryKey, 51);
+
+    mdl::CameraKey cameras[2]{};
+    for (auto version : {pmm_io::PmmStream::V1, pmm_io::PmmStream::V2}) {
+        const int keySize = version == pmm_io::PmmStream::V1 ? 70 : 78;
+        const std::uint32_t record[] = {1, 1};
+        _lseek(fd, keySize, SEEK_SET);
+        Check(_write(fd, record, sizeof record) == sizeof record, "write camera key count and slot");
+        Check(_chsize_s(fd, 2 * keySize + sizeof record - 1) == 0, "truncate camera selection");
+        _lseek(fd, 0, SEEK_SET);
+        Check(!pmm_io::ReadGlobalTrack(fd, cameras, version), "reject truncated camera track");
+        const unsigned char selected = 1;
+        Check(_write(fd, &selected, 1) == 1, "complete camera selection");
+        _lseek(fd, 0, SEEK_SET);
+        Check(pmm_io::ReadGlobalTrack(fd, cameras, version) && cameras[1].selected,
+              "accept complete camera track");
+    }
 }
 void TestVsq(bool pmx) {
     Fixture f;
