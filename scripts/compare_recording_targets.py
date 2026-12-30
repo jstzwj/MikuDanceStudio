@@ -1,6 +1,7 @@
 """Trace offscreen target lifetimes and buffer passes on a common MMD host.
 
-Each engine gets a clean runtime, a warm-up recording and N subsequent recordings.
+Each engine gets a clean runtime and a sequence of recordings. By default the
+first recording warms up the device and the next N repeat the same frame rate.
 The first draw of each clip is the pre-roll. Keep strict output comparison even
 when one engine produces different results for the same observed inputs.
 """
@@ -194,21 +195,67 @@ def repeated_inputs(frames):
     return list(variations.values())
 
 
-def evaluate(root, size, rounds, fps, *, pixels=False):
-    count = recording_samples(0, 6, fps)
-    expected = (rounds + 1) * (count + 1)
+def clip_timeline(rates):
+    return [(clip, sample) for clip, fps in enumerate(rates)
+            for sample in range(-1, recording_samples(0, 6, fps))]
+
+
+def recreated_inputs(folder, allocations, frames, timeline):
+    """Compare content and interface reuse independently at clip boundaries."""
+    path = folder / "trace.objects.csv"
+    with path.open(newline="") as stream:
+        objects = list(csv.DictReader(stream))
+    if len(objects) != len(allocations):
+        raise ValueError(f"{path}: incomplete object trace")
+    for i, (obj, event) in enumerate(zip(objects, allocations), 1):
+        if obj["id"] != event["id"] or int(obj["id"]) != i or not (
+                0 <= int(obj["previous_texture"]) < i and 0 <= int(obj["previous_surface"]) < i):
+            raise ValueError(f"{path}: invalid object history at allocation {i}")
+
+    result = []
+    for index, (clip, sample) in enumerate(timeline):
+        if not clip or sample != -1:
+            continue
+        previous = frames[index - 1]
+        outputs = defaultdict(list)
+        for j, draw in enumerate(previous["passes"]):
+            target = draw["pass"]["targets"][0]
+            outputs[tuple(target["desc"][:3]), target["hash"]].append(dict(draw=j, id=draw["id"]))
+
+        seen = set()
+        for j, draw in enumerate(frames[index]["passes"]):
+            for slot, texture, digest, *_ in draw["inputs"]:
+                if texture <= previous["created"] or texture in seen:
+                    continue
+                seen.add(texture)
+                event = allocations[texture - 1]
+                if digest != event["hash"]:
+                    continue
+                obj = objects[texture - 1]
+                desc = tuple(int(event[k]) for k in ("width", "height", "format"))
+                result.append(dict(clip=clip, draw=j, slot=slot, id=texture, hash=digest,
+                                   previous_texture=int(obj["previous_texture"]),
+                                   previous_surface=int(obj["previous_surface"]),
+                                   matching_outputs=outputs.get((desc, digest), [])))
+            seen.add(draw["id"])
+    return result
+
+
+def evaluate(root, size, rounds, fps, *, pixels=False, sequence=None):
+    rates = sequence or [fps] * (rounds + 1)
+    timeline = clip_timeline(rates)
     runs = {}
-    clips = {}
     traces = {}
     for side in ("native", "port"):
         folder = root / side
-        allocations, frames, lifetime = read_trace(folder, expected)
-        _, clips[side] = load_video(folder / "audit.avi", *size, count, fps)
+        allocations, frames, lifetime = read_trace(folder, len(timeline))
         traces[side] = allocations, frames
         runs[side] = dict(allocations=len(allocations), recording_frames=len(frames),
                           passes=sum(len(f["passes"]) for f in frames),
                           live=sorted({f["live"] for f in frames}), **lifetime,
                           repeated_input_variations=repeated_inputs(frames))
+        if pixels and (folder / "trace.objects.csv").exists():
+            runs[side]["recreated_inputs"] = recreated_inputs(folder, allocations, frames, timeline)
 
     allocations, original = traces["native"]
     replacements, port = traces["port"]
@@ -228,12 +275,18 @@ def evaluate(root, size, rounds, fps, *, pixels=False):
     for index, (left, right) in enumerate(zip(original, port)):
         delta = first_difference(left, right)
         if delta:
-            clip, sample = divmod(index, count + 1)
-            change = dict(clip=clip, sample=sample - 1, difference=delta)
+            clip, sample = timeline[index]
+            change = dict(clip=clip, sample=sample, difference=delta)
             if pixels:
                 change["first_pass"] = first_pass_difference(root, traces, index)
             changes.append(change)
-    avi = [difference(a, b) for a, b in zip(clips["native"], clips["port"])]
+    def compare_clip(name, rate):
+        count = recording_samples(0, 6, rate)
+        left, right = [load_video(root / side / name, *size, count, rate)[1]
+                       for side in ("native", "port")]
+        return [difference(a, b) for a, b in zip(left, right)]
+
+    avi = compare_clip("audit.avi", rates[-1])
     checks = dict(allocations_equal=allocation_diff is None,
                   initial_contents_equal=initial_diff is None, recording_equal=not changes,
                   reset_released=all(r["lost"] == 0 for r in runs.values()),
@@ -241,8 +294,14 @@ def evaluate(root, size, rounds, fps, *, pixels=False):
                   shutdown_equal=runs["native"]["shutdown"] == runs["port"]["shutdown"],
                   all_released=all(r["unload"] == 0 for r in runs.values()),
                   last_avi_equal=all(not item["pixels"] for item in avi))
-    return dict(runs=runs, checks=checks, allocation_difference=allocation_diff,
-                initial_difference=initial_diff, frame_differences=changes, last_avi=avi)
+    result = dict(runs=runs, checks=checks, allocation_difference=allocation_diff,
+                  initial_difference=initial_diff, frame_differences=changes, last_avi=avi)
+    if sequence:
+        earlier = [compare_clip(f"audit-{i}.avi", rate) for i, rate in enumerate(rates[:-1])]
+        result.update(sequence=rates, earlier_avis=earlier)
+        checks["all_avis_equal"] = checks["last_avi_equal"] and all(
+            not item["pixels"] for clip in earlier for item in clip)
+    return result
 
 
 def main():
@@ -252,13 +311,27 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("audit", "original", "data", "project", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
-    parser.add_argument("--rounds", type=int, default=2)
+    parser.add_argument("--rounds", type=int, help="repetitions after warm-up (default 2)")
     parser.add_argument("--pixels", action="store_true",
                         help="save shaders, quads and raw level-zero surfaces for float comparison")
-    parser.add_argument("--fps", type=int, choices=VIDEO_RATES, default=60)
+    parser.add_argument("--fps", type=int, choices=VIDEO_RATES, help="fixed rate (default 60)")
+    parser.add_argument("--sequence", type=int, nargs="+", choices=VIDEO_RATES,
+                        help="record these rates in order, including the first clip, and compare every AVI")
     args = parser.parse_args()
-    if not 2 <= args.rounds <= 1000:
-        parser.error("choose 2 to 1000 rounds")
+    if args.sequence:
+        if args.rounds is not None or args.fps is not None:
+            parser.error("--sequence replaces --rounds and --fps")
+        args.rounds = len(args.sequence) - 1
+        if not 3 <= len(args.sequence) <= 1001:
+            parser.error("choose 3 to 1001 rates")
+        rates = ",".join(map(str, args.sequence))
+    else:
+        if args.rounds is None:
+            args.rounds = 2
+        if not 2 <= args.rounds <= 1000:
+            parser.error("choose 2 to 1000 rounds")
+        args.fps = args.fps or 60
+        rates = str(args.fps)
     audit = args.audit.resolve()
     engine = args.original.resolve()
     source = audit.with_name("MMDxShow.dll")
@@ -281,7 +354,7 @@ def main():
         folder.mkdir()
         with runtime_directory(root) as temp:
             exe = prepare(audit, args.data, source, temp / "app", size)
-            command = [exe, project, str(args.rounds), "record", str(args.fps), folder / "trace.csv"]
+            command = [exe, project, str(args.rounds), "record", rates, folder / "trace.csv"]
             if side == "native":
                 command.append(engine)
             if args.pixels:
@@ -290,10 +363,15 @@ def main():
                 subprocess.run(command, cwd=exe.parent, check=True, stdout=log,
                                timeout=300 + args.rounds * 120)
             shutil.move(exe.parent / "audit.avi", folder / "audit.avi")
+            if args.sequence:
+                for i in range(args.rounds):
+                    shutil.move(exe.parent / f"audit-{i}.avi", folder)
         if inputs != hashes():
             raise RuntimeError(f"{side} inputs changed during capture")
-    result = evaluate(root, size, args.rounds, args.fps, pixels=args.pixels)
-    result.update(inputs=inputs, fps=args.fps, rounds=args.rounds, size=size)
+    result = evaluate(root, size, args.rounds, args.fps, pixels=args.pixels, sequence=args.sequence)
+    result.update(inputs=inputs, size=size)
+    if not args.sequence:
+        result.update(fps=args.fps, rounds=args.rounds)
     (root / "report.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result["checks"]))
     return 0 if all(result["checks"].values()) else 1

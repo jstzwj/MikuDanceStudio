@@ -11,7 +11,9 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import audit_recording_resources as audit
-from compare_recording_targets import float_difference, repeated_inputs, sampled_content
+import compare_recording_targets as targets
+from compare_recording_targets import (clip_timeline, float_difference, recreated_inputs,
+                                       repeated_inputs, sampled_content)
 from compare_gui_exports import (Sample, check_raw_stream, compare, compare_frames, compare_layer,
                                  first_difference, peak_errors, recording_samples, timeline_samples)
 from gui_model_scene import model_motion, model_name, pmx_textures, reload_project
@@ -78,6 +80,51 @@ class AuditTests(unittest.TestCase):
         self.assertEqual((diff["first"]["y"], diff["max_ulp"]), (1, 2))
         with self.assertRaises(ValueError):
             float_difference(a, b[:-1], [1, 2, 114, 0])
+
+    def test_mixed_rate_clips_have_independent_pre_rolls(self):
+        timeline = clip_timeline([24, 30, 60])
+        self.assertEqual(len(timeline), 30)
+        self.assertEqual(timeline[6:9], [(0, 5), (1, -1), (1, 0)])
+        self.assertEqual(timeline[14:17], [(1, 6), (2, -1), (2, 0)])
+        self.assertEqual(timeline[-1], (2, 13))
+
+    def test_mixed_rate_comparison_checks_earlier_movies(self):
+        rates = [24, 30, 60]
+        frames = [dict(live=1, passes=[]) for _ in clip_timeline(rates)]
+        lifetime = dict(before_reset=1, lost=0, restored=1, shutdown=0, unload=0)
+
+        def video(path, width, height, count, fps):
+            changed = path.parent.name == "port" and path.name == "audit-1.avi"
+            pixels = bytes([int(changed), 0, 0, 255])
+            return {}, [Sample(str(path), width, height, pixels)] * count
+
+        with patch.object(targets, "read_trace", return_value=([], frames, lifetime)), \
+                patch.object(targets, "load_video", side_effect=video):
+            report = targets.evaluate(Path("test"), (1, 1), 2, None, sequence=rates)
+        self.assertTrue(report["checks"]["last_avi_equal"])
+        self.assertFalse(report["checks"]["all_avis_equal"])
+        self.assertEqual([len(clip) for clip in report["earlier_avis"]], [6, 7])
+        self.assertEqual(report["earlier_avis"][1][0]["pixels"], 1)
+
+    def test_recreated_inputs_keep_address_and_content_matches_separate(self):
+        allocations = [dict(id=str(i), width="2", height="2", format="113", hash="last")
+                       for i in range(1, 5)]
+        target = dict(desc=[2, 2, 113, 0], hash="last")
+        previous = {"created": 2, "passes": [{"id": 1, "pass": dict(targets=[target])}]}
+        current = dict(passes=[dict(id=3, inputs=[]),
+                               dict(id=2, inputs=[[0, 3, "last"], [3, 4, "last"]]),
+                               dict(id=3, inputs=[[3, 4, "last"]])])
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            path = folder / "trace.objects.csv"
+            path.write_text("id,previous_texture,previous_surface\n1,0,0\n2,0,0\n3,1,0\n4,2,0\n")
+            inputs = recreated_inputs(folder, allocations, [previous, current], [(0, 5), (1, -1)])
+            self.assertEqual(inputs, [dict(clip=1, draw=1, slot=3, id=4, hash="last",
+                                           previous_texture=2, previous_surface=0,
+                                           matching_outputs=[dict(draw=0, id=1)])])
+            path.write_text("id,previous_texture,previous_surface\n")
+            with self.assertRaises(ValueError):
+                recreated_inputs(folder, allocations, [previous, current], [(0, 5), (1, -1)])
 
     def test_history_matches_last_write_of_same_texture(self):
         frames = [dict(transitions=[dict(id="1", hash="a"), dict(id="1", hash="b")]),

@@ -2,6 +2,7 @@
 
 #include "mme_recording_device.hpp"
 #include "mme_native_oracle.hpp"
+#include <unordered_map>
 
 // Observe texture lifetimes without holding a reference to the texture. Unlike
 // the fixed-scene fixture, this device never initializes the target itself.
@@ -16,6 +17,8 @@ class RecordingTargetDevice final : public SnapshotDeviceFixture, public MmeOrac
     std::ofstream output;
     std::ofstream targetLog;
     std::ofstream hostLog;
+    std::ofstream objectLog;
+    std::unordered_map<std::uintptr_t, unsigned> textures, surfaces;
     std::filesystem::path pixels;
     MmeRecordingDevice reader;
     Owned<Probe> targets;
@@ -44,6 +47,10 @@ public:
         if (savePixels) {
             hostLog.exceptions(std::ios::badbit | std::ios::failbit);
             hostLog.open(log.replace_extension(".host.jsonl"));
+            log = path;
+            objectLog.exceptions(std::ios::badbit | std::ios::failbit);
+            objectLog.open(log.replace_extension(".objects.csv"));
+            objectLog << "id,previous_texture,previous_surface\n";
             pixels = path.parent_path() / "pixels";
             std::filesystem::create_directory(pixels);
         }
@@ -83,6 +90,8 @@ public:
         targetLog.close();
         if (hostLog.is_open())
             hostLog.close();
+        if (objectLog.is_open())
+            objectLog.close();
         if (!serial || !reader.readbacks)
             throw std::runtime_error("no render targets captured");
     }
@@ -172,6 +181,14 @@ public:
             FAILED((*texture)->SetPrivateData(lifetimeTag, targets.p, sizeof(IUnknown*), D3DSPD_IUNKNOWN)))
             throw std::runtime_error("tag recording render target");
         capture("create", 0, surface.p);
+        if (objectLog.is_open()) {
+            // These are CPU interface addresses, independent of GPU allocation.
+            // Only log the previous serial, never a pointer or a strong reference.
+            auto& textureId = textures[reinterpret_cast<std::uintptr_t>(*texture)];
+            auto& surfaceId = surfaces[reinterpret_cast<std::uintptr_t>(surface.p)];
+            objectLog << serial << ',' << textureId << ',' << surfaceId << '\n';
+            textureId = surfaceId = serial;
+        }
         return result;
     }
 

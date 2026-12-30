@@ -9,6 +9,8 @@
 #include <cstring>
 #include <filesystem>
 #include <memory>
+#include <sstream>
+#include <string_view>
 #include <stdexcept>
 #include <vector>
 
@@ -212,7 +214,8 @@ void PrepareEditor(MMDApp& app) {
 #endif
 }
 
-void Run(MMDApp& app, int rounds, const wchar_t* phase, const std::filesystem::path& directory) {
+void Run(MMDApp& app, int rounds, const wchar_t* phase, const std::filesystem::path& directory,
+         const std::vector<int>& rates = {}) {
     const auto movie = directory / L"audit.avi";
     Check(!std::filesystem::exists(movie), "use an empty recording directory");
     Check(movie.native().size() < 256, "recording directory too long");
@@ -238,7 +241,18 @@ void Run(MMDApp& app, int rounds, const wchar_t* phase, const std::filesystem::p
     measure("codecs", CodecCycle);
     measure("graph", GraphCycle);
     measure("readback", CaptureCycle);
-    measure("record", RecordCycle);
+    int clip = 0;
+    measure("record", [&](MMDApp& a) {
+        if (!rates.empty())
+            a.AviRecordFps() = static_cast<float>(rates.at(clip));
+        RecordCycle(a);
+        if (!rates.empty() && clip < rounds) {
+            const auto completed = directory / ("audit-" + std::to_string(clip) + ".avi");
+            Check(!std::filesystem::exists(completed), "use an empty recording directory");
+            std::filesystem::rename(movie, completed);
+        }
+        ++clip;
+    });
     measure("save", CancelSaveDialog);
     // Let shell workers and COM timers run before the final sample.
     const auto start = GetTickCount64();
@@ -270,8 +284,14 @@ int wmain(int argc, wchar_t** argv) {
         --argc;
     if ((argc != 6 && argc != 7) || wcscmp(argv[3], L"record"))
         return 2;
-    const int fps = _wtoi(argv[4]);
-    if (fps != 24 && fps != 30 && fps != 60)
+    std::vector<int> rates;
+    std::wistringstream sequence(argv[4]);
+    for (std::wstring value; std::getline(sequence, value, L',');) {
+        if (value != L"24" && value != L"30" && value != L"60")
+            return 2;
+        rates.push_back(_wtoi(value.c_str()));
+    }
+    if (rates.empty() || std::wstring_view(argv[4]).back() == L',')
         return 2;
 #elif defined(MDS_RECORDING_STACKS)
     if (argc != 6 || (wcscmp(argv[4], L"handles") && wcscmp(argv[4], L"heap")))
@@ -289,6 +309,10 @@ int wmain(int argc, wchar_t** argv) {
     const int rounds = _wtoi(argv[2]);
     if (rounds < 2 || rounds > 1000)
         return 2;
+#ifdef MDS_RECORDING_TARGETS
+    if (rates.size() != 1 && rates.size() != static_cast<size_t>(rounds + 1))
+        return 2;
+#endif
     // The isolated graph and file dialog don't need a renderer. Neither
     // operation should pay the startup cost of the editor or the plug-ins.
     if (argv[3] && (!wcscmp(argv[3], L"graph") || !wcscmp(argv[3], L"save"))) {
@@ -352,9 +376,13 @@ int wmain(int argc, wchar_t** argv) {
               "start application");
         PrepareEditor(*app);
 #ifdef MDS_RECORDING_TARGETS
-        app->AviRecordFps() = static_cast<float>(fps);
-#endif
+        app->AviRecordFps() = static_cast<float>(rates.front());
+        if (rates.size() == 1)
+            rates.clear();
+        Run(*app, rounds, argv[3], app->ExeDir(), rates);
+#else
         Run(*app, rounds, argv[3], app->ExeDir());
+#endif
 #ifdef MDS_RECORDING_TARGETS
         trace->checkpoint("before_reset");
         Check(PostDeviceReset(app.get()), "reset recording device");
